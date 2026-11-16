@@ -1,0 +1,41 @@
+# Third-Party Notices and Attribution
+
+Original tooling, build/verification scripts, and documentation authored in this lab repository are licensed under the MIT License (see `LICENSE`).
+Derived patches and companion source forks preserve their respective upstream licenses, attribution, and pinned source commits below.
+
+## Companion Source Forks
+
+1. **ravynOS / XNU / IOKit / Darwin (`src/ravynos`, branch `macos-bringup`)**
+   - Upstream repository: `https://github.com/ravynsoft/ravynos.git`
+   - Pinned base commit: `60aa4ff4b16a54ef8cc1a9ea656b8a827b3419b7` (`darwin`)
+   - License: Apple Public Source License 2.0 (`APSL-2.0`) and component open-source licenses present in the upstream tree (`bsd/`, `osfmk/`, `iokit/`, `libkern/`, `Kernel/Extensions/`, `Developer/`).
+   - Exported x86-64/ARM64 patches in `patches/` and `arm64/docs/` derived from this tree remain subject to those upstream component licenses.
+
+2. **ravynOS EFI Loader / EDK2 (`src/efiloader`, branch `macos-bringup`)**
+   - Upstream repository: `https://github.com/ravynsoft/efiloader.git`
+   - Pinned base commit: `05c194f2a59f582f0ffcf3c68bcd86a982de80c5` (`main`)
+   - License: `BSD-2-Clause-Patent` (see `License.txt` in `src/efiloader`), with host unit tests (`MdeModulePkg/Application/Loader/tests/`) carrying SPDX/MIT notices where noted.
+   - Restored Python build tools (`BaseTools/Source/Python/build/{__init__.py,build.py,buildoptions.py,BuildReport.py}`) were sourced from `https://github.com/tianocore/edk2` tag `edk2-stable202602` under EDK2's `BSD-2-Clause-Patent` license; exact git blob SHAs are recorded in `src/efiloader/BaseTools/Source/Python/build/EDK2_PROVENANCE.json` (copied from `logs/edk2-build-source.json`).
+   - Exported `patches/efiloader-vmware.patch` remains subject to the upstream EFI loader / EDK2 license.
+
+## Upstream Patches Exported in This Repository
+
+3. **QEMU (`arm64/docs/qemu-*.patch`, including `arm64/docs/qemu-pi5-core-recovery-disk.patch`)**
+   - Upstream repository: `https://github.com/qemu/qemu.git`
+   - Pinned base commit: `4fc49f46dc95d4a27de2509e7fceb2931e91faeb` (`Update version for 11.1.2 release`)
+   - License: GNU General Public License, version 2 or later (`GPL-2.0-or-later`) / QEMU `COPYING` (`GPL-2.0`). Specifically:
+     - `hw/arm/virt.c` (Copyright Linaro Limited): GNU General Public License, version 2 or later (`GPL-2.0-or-later`).
+     - `hw/display/ramfb.c` (Copyright Red Hat, Inc. 2017, Gerd Hoffmann): GNU GPL, version 2 or later (`GPL-2.0-or-later`).
+     - `hw/display/ramfb-standalone.c` and `include/hw/display/ramfb.h`: governed by QEMU's top-level `COPYING` (`GPL-2.0`).
+
+4. **hfsprogs (`arm64/docs/hfsprogs-host-source.patch`)**
+   - Upstream repository: `https://github.com/Artoria2e5/hfsprogs.git` (derived from Apple `diskdev_cmds-332.14` and Debian/Gentoo patches)
+   - Pinned base commit: `8caed30fc3609537ecf5f5ebcccf10509ac7d8f2` (`Update README`)
+   - License: Apple Public Source License Version 2.0 (`APSL-2.0`, per `debian/copyright`; Copyright Apple Computer Inc.).
+   - `arm64/docs/hfsprogs-host-source.patch` is tracked in this repository under `APSL-2.0`, while the full `arm64/src/hfsprogs/` source checkout remains excluded locally.
+
+## Local-Only Excluded Checkouts & Proprietary Assets
+
+5. **Untracked Third-Party Checkouts & Apple Media (Kept Local Only)**
+   - The full source/vendor checkouts under `arm64/src/` (`corecrypto-apple`, `hfsprogs`, `libdmg-hfsplus`, `libtomcrypt`, `lzfse-apple`) and `tools/vendor/` (`ipsw`, `neoaa`), as well as `arm64/tools/qemu-source/`, are kept locally outside Git history under their own upstream licenses (`arm64/docs/libdmg-hfsplus-host-source.patch` and `arm64/docs/libtomcrypt-host-source.patch` are 0-byte placeholders).
+   - All compiled probe binaries (`build/*probe*`), generated kernels, disk images (`*.raw`, `*.img`, `*.vmdk`, `*.qcow2`), and extracted/downloaded Apple macOS media (Catalina `19H2`, Monterey `21H1320`, Big Sur `20G165` IPSW/DMG/kexts/dyld caches) are strictly excluded from Git and remain governed locally by Apple's macOS Software License Agreements.

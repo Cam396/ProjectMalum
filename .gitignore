@@ -1,0 +1,72 @@
+# Large builds, downloads, disk images, logs, and nested source checkouts
+/build/
+/downloads/
+/images/
+/lab/
+/logs/
+/src/
+
+# ARM64 large builds, downloads, disk images, logs, and upstream reference repos
+/arm64/build/
+/arm64/downloads/
+/arm64/images/
+/arm64/logs/
+/arm64/src/
+
+# Vendored binaries / archives / large QEMU source checkout
+/tools/vendor/
+/arm64/tools/qemu-source/
+
+# Python caches
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Disk images, Apple packages, archives, binaries, and screenshots
+*.raw
+*.img
+*.dmg
+*.ipsw
+*.pkg
+*.qcow2
+*.vmdk
+*.vdi
+*.iso
+*.cdr
+*.sparseimage
+*.macho
+*.bin
+*.elf
+*.o
+*.a
+*.so
+*.dylib
+*.kext
+*.kc
+*.kc.*
+*.tar
+*.tar.*
+*.gz
+*.xz
+*.bz2
+*.zst
+*.zip
+*.7z
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.ppm
+*.wav
+*.mp4
+*.log
+
+# Editor / patch backups and OS noise
+*.orig
+*.bak*
+*~
+.DS_Store
+
+# Incomplete truncated scratch fragments
+/arm64/tools/append-notes.py
+/arm64/tools/patch-rootless.py
