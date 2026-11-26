@@ -22,6 +22,41 @@ A plan, ordinary ravynOS shell, renamed version strings, compiled test-only prog
 
 The user has switched active work to booting our own Darwin/ravynOS ARM64 kernel in a virtual machine. Preserve the working x86-64 checkpoint; its outstanding work is in X64-REMAINING.md. Start with an isolated QEMU ARM64 target and serial boot, then kernel/runtime bring-up. Snapintosh is reference material, not the selected implementation. A VM serial shell is an ARM milestone, not completion of macOS userspace or Pi5 support. The historical x86-64 phases below remain reference/backlog.
 
+## Current installed-system experiment — 2026-11-17
+
+Original Big Sur launchd now boots from persistent APFS with Recovery detached.
+System/Data grouping, cold-process write persistence, the genuine Data-template
+copy, real VM/XART/iSCPreboot mounts, swap, and all userspace FIPS tests pass.
+The genuine Big Sur EndpointSecurity provider now starts and original
+endpointsecurityd successfully sets early boot clients; launchd enters the normal
+335-job service graph. The desktop jobs are loaded but have not run. An opt-in
+test of the existing legacy extension-manager adapter launches kernelmanagerd,
+which aborts while resolving its Sandbox cache directory (EIO). Diagnose genuine
+directory-helper/cache and native policy activation on installed APFS next, then
+follow actual WindowServer failures toward Setup Assistant.
+No GUI or physical Pi acceptance is claimed. See
+arm64/docs/installed-boot-20261117.md; preserve the original target and all
+known-good Recovery/x64 inputs. Continue writable work only on the disposable
+copy. Expand the main container before sustained use; it has only ~179MiB free.
+
+## Installed ARM64 native-policy gate — 2026-11-18
+
+A fresh snapshot rebuild with the EndpointSecurity profile mounts the
+installed Big Sur APFS root with Recovery detached, passes userspace FIPS
+and sets the original EndpointSecurity early clients. Boot 93 records
+launchd early boot complete. The separate native-policy profile registers
+AMFI, Seatbelt and Quarantine, matches the installed launchd trust entry,
+starts the APFS crypto workers, and enters the installed root mount.
+
+Boot 92 reached the primary APFS checkpoint and panicked under memory
+pressure. Boot 97 traced nearly 7 GB of allocations to synthetic object
+destruction selecting a host ensureCapacity slot. Boot 98 uses the verified
+host free slot on synthetic tables and authenticates the native donor free
+slot on provider classes. At its next registry-path fault, guest free pages
+were 509,859 versus 20,905 in boot 92. Continue through the installed root
+mount, then verify daemon startup and Setup Assistant. Disk testing stays on
+disposable snapshots. See arm64/docs/endpointsecurity-installed-boot-20261117.md.
+
 ## Immediate acceptance target — Apple ARM recovery/installer UI
 
 User correction: boot the original Apple recovery/installer graphical interface. A visible shell/framebuffer, staged image or source audit is not the requested result. Preserve the existing ARM and x64 checkpoints while driving to the real installer UI and working interaction.

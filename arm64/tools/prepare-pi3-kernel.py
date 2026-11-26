@@ -6,6 +6,8 @@ import argparse,hashlib,json,struct,subprocess,os,shutil,uuid
 from pathlib import Path
 r=Path(__file__).resolve().parents[2]
 p=argparse.ArgumentParser();p.add_argument('--name',required=True);p.add_argument('--ramdisk',type=Path);p.add_argument('--reference-cpu',choices=['max','neoverse-v1']);p.add_argument('--arm64e-reference',action='store_true');p.add_argument('--extra-boot-args',default='');p.add_argument('--framebuffer',action='store_true',help='Reserve a 1024x768x32bpp RAM framebuffer for QEMU ramfb');p.add_argument('--board',choices=['pi3','pi5-core'],default='pi3');p.add_argument('--kernel',type=Path,default=r/'arm64/build/xnu/DEVELOPMENT_ARM64_BCM2837/kernel.development.bcm2837');p.add_argument("--serial-mode",type=int,choices=[0,1,2,3],default=3,help="XNU serial input/output bitmask");p.add_argument('--recovery-data',type=Path);p.add_argument('--recovery-volumes',type=Path);p.add_argument('--platform-uuid',type=uuid.UUID);p.add_argument('--link-ramdisks',action='store_true',help='Share immutable image inputs within the ARM images directory')
+p.add_argument('--scratch-ramdisk', action='store_true',
+               help='Expose --ramdisk as a volatile disk without selecting it as root')
 p.add_argument('--emulated-pointer', action='store_true', help='Describe the QEMU-only PL050 mouse')
 p.add_argument('--recovery-disk', action='store_true', help='Describe the paravirtual persistent recovery disk')
 p.add_argument('--recovery-hardware', type=Path,
@@ -13,6 +15,8 @@ p.add_argument('--recovery-hardware', type=Path,
 p.add_argument('--recovery-environment', action='store_true',
                help='Identify an explicit Recovery boot in the chosen device tree')
 a=p.parse_args()
+if a.scratch_ramdisk and (not a.ramdisk or a.recovery_environment):
+    p.error('--scratch-ramdisk requires --ramdisk and an installed-system profile')
 assert a.name.replace('-','').replace('_','').isalnum()
 out=r/'arm64/images'/a.name;out.mkdir(exist_ok=False)
 b=a.kernel.read_bytes();magic,cpu,sub,typ,ncmd,cmdsize,flags,res=struct.unpack_from('<8I',b)
@@ -86,7 +90,8 @@ if pi5:
   cpunodes.append(node('cpu'+str(i),{'device_type':b'cpu\0','compatible':b'arm,cortex-a76\0','state':b'stopped\0','reg':u32(i<<8),'cpu-id':u32(i),'cluster-id':u32(0),'clock-frequency':u32(2400000000),'bus-frequency':u32(250000000),'timebase-frequency':u32(54000000)}))
 platform_props={'ravyn,platform-uuid':a.platform_uuid.bytes} if a.platform_uuid else {}
 chosen_props = {'debug-enabled': u32(1), 'firmware-version': b'ravynos-arm64-qemu-loader\0',
-                'random-seed': os.urandom(64)}
+                'random-seed': os.urandom(64),
+                'nvram-proxy-data': (struct.pack('<BBH12s', 0x70, 0, 128, b'common\0\0\0\0\0\0') + b'prev-lang:kbd=en-US:0\0').ljust(2048, b'\0')}
 if a.recovery_environment:
     chosen_props['osenvironment'] = b'recoveryos\0'
 reference_devices = []
@@ -105,13 +110,19 @@ dt=node('device-tree',{**platform_props,'model':b'Ravyn Pi5 core development\0' 
  node('cpus',{'#address-cells':u32(1),'#size-cells':u32(0)},cpunodes),
  node('arm-io',{'device_type':b'ravyn,pi5-core-io\0' if pi5 else b'bcm2837-io\0','ranges':struct.pack('<QQQ',0,0x1000000000 if pi5 else 0x3f000000,0x80000000 if pi5 else 0x1000000),'chip-revision':u32(1)},[node('uart10',{'compatible':b'arm,pl011\0','reg':struct.pack('<QQ',0x7d001000,0x1000)}),node('gic',{'compatible':b'arm,gic-400\0','reg':struct.pack('<QQQQ',0x7fff9000,0x1000,0x7fffa000,0x2000)})] if pi5 else [node('gpio',{'reg':struct.pack('<QQ',0x200000,0x1000)}),node('aux',{'reg':struct.pack('<QQ',0x215000,0x1000)})]),
  *reference_devices,
- node('defaults'),node('memory',{'device_type':b'memory\0','reg':struct.pack('<QQ',0,memsize)})])
+ node('options', {'prev-lang:kbd': b'en-US:0'}),node('defaults'),node('memory',{'device_type':b'memory\0','reg':struct.pack('<QQ',0,memsize)})])
 assert len(dt)<=0x4000
 args=bytearray(736);struct.pack_into('<HH',args,0,2,2);struct.pack_into('<QQQQ',args,8,base,0,managed_memsize,align(dt_pa+len(dt)));struct.pack_into('<Q',args,96,base+dt_pa);struct.pack_into('<I',args,104,len(dt));
 if a.framebuffer:struct.pack_into('<6Q',args,40,fb_base,1,fb_stride,fb_width,fb_height,32)
 cl=f"-v debug=0x14e serial={a.serial_mode} kprintf=1 cpus=1 keepsyms=1".encode("ascii");cl+=b' '+a.extra_boot_args.encode('ascii') if a.extra_boot_args else b''
 if a.arm64e_reference:assert a.reference_cpu is not None
-cl+=b' ravyn_arm64e=1 ravyn_user_fault=1' if a.arm64e_reference else b'';cl+=b' rd=md0' if ramdisk is not None else b'';assert len(cl)<608, "Command line exceeds boot_args capacity";args[108:108+len(cl)]=cl;struct.pack_into('<Q',args,728,memsize)
+if a.arm64e_reference:
+    cl += b' ravyn_arm64e=1 ravyn_user_fault=1'
+if ramdisk is not None and not a.scratch_ramdisk:
+    cl += b' rd=md0'
+assert len(cl) < 608, 'Command line exceeds boot_args capacity'
+args[108:108 + len(cl)] = cl
+struct.pack_into('<Q', args, 728, memsize)
 # Preserve reviewed handoff instructions, replacing only the two physical addresses.
 template=(r/'arm64/images/first-kernel/handoff-near-kernel.S').read_text()
 assert 'ldr x0, =0x7a3c000' in template and 'ldr x1, =0x728a488' in template
@@ -146,6 +157,7 @@ def digest(path):
  with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 m={'status':'prepared real kernel; not boot acceptance','machine':'ravyn-pi5-core' if pi5 else 'raspi3b','cpu':'cortex-a76' if pi5 else 'cortex-a53','ram_bytes':memsize,'darwin_managed_ram_bytes':managed_memsize,'kernel_sha256':hashlib.sha256(b).hexdigest(),'kernel_pa':lo-base,'entry_pa':pc-base,'boot_args_pa':args_pa,'dt_pa':dt_pa,'top_of_kernel_data':align(dt_pa+len(dt)),'segments':segs,'files':{f.name:digest(f) for f in out.iterdir() if f.is_file()}}
 if ramdisk is not None:m['ramdisk_pa']=ramdisk_pa;m['ramdisk_bytes']=ramdisk
+if a.scratch_ramdisk:m['scratch_ramdisk']=True
 if a.emulated_pointer:m['emulated_pointer']='pl050'
 if a.recovery_disk:m['recovery_disk']=True
 if a.framebuffer:m['framebuffer']={'base':fb_base,'reserved_bytes':fb_reserve,'width':fb_width,'height':fb_height,'stride':fb_stride,'depth':32,'pixel_format':'x8r8g8b8'}

@@ -2,6 +2,16 @@
 // APFS-owned IOMedia subclasses. Ordinary disks use the native vtable.
 #include "apfs-registry-dispatch.h"
 
+#ifdef RAVYN_LEGACY_IOKIT_PAC_BRIDGE
+static bool
+apfsMediaCompareProperty(IOMedia *media, OSDictionary *table, const char *key)
+{
+    using Method = bool (*)(IOMedia *, OSDictionary *, const char *);
+    auto method = apfsAuthenticatedIOKitMethod<Method>(media, 0x688, 0x7e78);
+    return method ? method(media, table, key) : media->compareProperty(table, key);
+}
+#endif
+
 static bool
 apfsMediaIsWhole(const IOMedia *media)
 {
@@ -30,6 +40,14 @@ apfsSetBSDProperty(IOMedia *media, const char *key, const char *value)
 {
     using Method = bool (*)(IOMedia *, const char *, const char *);
     auto method = apfsIOKitMethod<Method>(media, 0x290);
+    return method ? method(media, key, value) : media->setProperty(key, value);
+}
+
+static bool
+apfsSetBSDProperty(IOMedia *media, const char *key, bool value)
+{
+    using Method = bool (*)(IOMedia *, const char *, bool);
+    auto method = apfsIOKitMethod<Method>(media, 0x298);
     return method ? method(media, key, value) : media->setProperty(key, value);
 }
 

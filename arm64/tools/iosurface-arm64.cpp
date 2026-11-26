@@ -423,6 +423,16 @@ IOReturn IOSurfaceRavynUserClient::insert(RavynSurface *surface, SurfaceInfo *re
     return mapped ? kIOReturnSuccess : kIOReturnNoMemory;
 }
 
+static IOReturn readStructureInput(IOMemoryDescriptor *descriptor, void *buffer, size_t length)
+{
+    IOReturn ret = descriptor->prepare(kIODirectionOut);
+    if (ret != kIOReturnSuccess)
+        return ret;
+    const IOByteCount actual = descriptor->readBytes(0, buffer, length);
+    ret = descriptor->complete(kIODirectionOut);
+    return actual == length ? ret : kIOReturnVMError;
+}
+
 IOReturn IOSurfaceRavynUserClient::create(const IOExternalMethodArguments *args, SurfaceInfo *result)
 {
     auto descriptor = args->structureInputDescriptor;
@@ -435,7 +445,12 @@ IOReturn IOSurfaceRavynUserClient::create(const IOExternalMethodArguments *args,
         copied = static_cast<char *>(IOMalloc(length));
         if (!copied)
             return kIOReturnNoMemory;
-        bytes = descriptor->readBytes(0, copied, length) == length ? copied : nullptr;
+        IOReturn ret = readStructureInput(descriptor, copied, length);
+        if (ret != kIOReturnSuccess) {
+            IOFree(copied, length);
+            return ret;
+        }
+        bytes = copied;
     }
     auto object = bytes ? OSUnserializeXML(bytes, length) : nullptr;
     if (copied)
@@ -486,7 +501,12 @@ IOReturn IOSurfaceRavynUserClient::setValue(const IOExternalMethodArguments *arg
         copied = static_cast<char *>(IOMalloc(length));
         if (!copied)
             return kIOReturnNoMemory;
-        bytes = descriptor->readBytes(0, copied, length) == length ? copied : nullptr;
+        IOReturn ret = readStructureInput(descriptor, copied, length);
+        if (ret != kIOReturnSuccess) {
+            IOFree(copied, length);
+            return ret;
+        }
+        bytes = copied;
     }
     uint32_t id = 0;
     OSObject *object = nullptr;
@@ -547,7 +567,12 @@ IOReturn IOSurfaceRavynUserClient::removeValue(const IOExternalMethodArguments *
         copied = static_cast<char *>(IOMalloc(length));
         if (!copied)
             return kIOReturnNoMemory;
-        bytes = descriptor->readBytes(0, copied, length) == length ? copied : nullptr;
+        IOReturn ret = readStructureInput(descriptor, copied, length);
+        if (ret != kIOReturnSuccess) {
+            IOFree(copied, length);
+            return ret;
+        }
+        bytes = copied;
     }
     IOReturn ret = kIOReturnBadArgument;
     if (bytes && bytes[length - 1] == '\0') {
@@ -848,6 +873,7 @@ bool ravyn_surface_copy_for_task(task_t task, uint32_t id, RavynSoftwareSurface 
         surface->retain();
         __atomic_add_fetch(&surface->state->useCount, 1, __ATOMIC_RELEASE);
         view.object = surface;
+        view.memory = surface->pixels;
         view.bytes = static_cast<const uint8_t *>(surface->pixels->getBytesNoCopy());
         view.length = surface->pixels->getLength();
         view.id = id;

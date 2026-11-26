@@ -3,28 +3,10 @@
 // The Big Sur APFS classes use padded IOKit vtables. The ravynOS ARM
 // kernel uses the embedded layout, so inherited registry helpers must
 // call the donor slots when their receiver is an APFS registry entry.
-extern "C" unsigned char rvn_apfs_const_begin[], rvn_apfs_const_end[];
+#include "apfs-object-dispatch.h"
 
 template <typename Key>
 using RegistryPropertyMethod = OSObject *(*)(const IORegistryEntry *, const Key *);
-
-template <typename Method>
-static Method
-apfsIOKitMethod(const OSObject *entry, uintptr_t offset)
-{
-    const uintptr_t table = *reinterpret_cast<const uintptr_t *>(entry);
-    const uintptr_t begin = reinterpret_cast<uintptr_t>(rvn_apfs_const_begin);
-    const uintptr_t end = reinterpret_cast<uintptr_t>(rvn_apfs_const_end);
-    if (table < begin || table >= end || end - table < offset + sizeof(uintptr_t)) {
-        return nullptr;
-    }
-
-    // Host C++ calls use the ARM64 ABI. Leave the original arm64e entry
-    // intact for calls made by the APFS provider itself.
-    uintptr_t target = *reinterpret_cast<const uintptr_t *>(table + offset);
-    __asm__ volatile(".arch_extension pauth\n\txpaci %0" : "+r"(target));
-    return reinterpret_cast<Method>(target);
-}
 
 template <typename Key>
 static OSObject *
@@ -40,6 +22,18 @@ registryCopyProperty(const IORegistryEntry *entry, const Key *key, uintptr_t slo
 {
     auto method = apfsIOKitMethod<RegistryPropertyMethod<Key>>(entry, slot);
     return method ? method(entry, key) : entry->copyProperty(key);
+}
+
+static IORegistryEntry *apfsCopyParentEntry(const IORegistryEntry *entry, const IORegistryPlane *plane)
+{
+    auto method = apfsIOKitMethod<IORegistryEntry *(*)(const IORegistryEntry *, const IORegistryPlane *)>(entry, 0x90);
+    return method ? method(entry, plane) : entry->copyParentEntry(plane);
+}
+
+static IORegistryEntry *apfsGetParentEntry(const IORegistryEntry *entry, const IORegistryPlane *plane)
+{
+    auto method = apfsIOKitMethod<IORegistryEntry *(*)(const IORegistryEntry *, const IORegistryPlane *)>(entry, 0x178);
+    return method ? method(entry, plane) : entry->getParentEntry(plane);
 }
 
 static IOOptionBits
@@ -90,17 +84,24 @@ apfsProbe(IOService *service, IOService *provider, SInt32 *score)
     if (!method) {
         return service->probe(provider, score);
     }
-    IOLog("RAVYN_APFS: IOKit probe %s\n", service->getMetaClass()->getClassName());
+    IOLog("RAVYN_APFS: IOKit probe %s\n", apfsObjectMetaClass(service)->getClassName());
     auto result = method(service, provider, score);
     IOLog("RAVYN_APFS: IOKit probe accepted=%d\n", result != nullptr);
     return result;
 }
 
 static bool
+apfsInit(IOService *service, OSDictionary *properties)
+{
+    auto method = apfsIOKitMethod<bool (*)(IOService *, OSDictionary *)>(service, 0xa8);
+    return method ? method(service, properties) : service->init(properties);
+}
+
+static bool
 apfsStart(IOService *service, IOService *provider)
 {
     auto method = apfsIOKitMethod<bool (*)(IOService *, IOService *)>(service, 0x5f0);
-    if (method) IOLog("RAVYN_APFS: IOKit start %s\n", service->getMetaClass()->getClassName());
+    if (method) IOLog("RAVYN_APFS: IOKit start %s\n", apfsObjectMetaClass(service)->getClassName());
     return method ? method(service, provider) : service->start(provider);
 }
 
@@ -365,7 +366,11 @@ static bool
 apfsAttachToParent(IORegistryEntry *entry, IORegistryEntry *parent, const IORegistryPlane *plane)
 {
     using Method = bool (*)(IORegistryEntry *, IORegistryEntry *, const IORegistryPlane *);
+#ifdef RAVYN_LEGACY_IOKIT_PAC_BRIDGE
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x378, 0xb4bb);
+#else
     auto method = apfsIOKitMethod<Method>(entry, 0x378);
+#endif
     return method ? method(entry, parent, plane) : entry->attachToParent(parent, plane);
 }
 
@@ -373,13 +378,83 @@ static void
 apfsDetachFromParent(IORegistryEntry *entry, IORegistryEntry *parent, const IORegistryPlane *plane)
 {
     using Method = void (*)(IORegistryEntry *, IORegistryEntry *, const IORegistryPlane *);
+#ifdef RAVYN_LEGACY_IOKIT_PAC_BRIDGE
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x380, 0x8ffc);
+#else
     auto method = apfsIOKitMethod<Method>(entry, 0x380);
+#endif
     if (method) {
         method(entry, parent, plane);
     } else {
         entry->detachFromParent(parent, plane);
     }
 }
+
+#ifdef RAVYN_LEGACY_IOKIT_PAC_BRIDGE
+static void
+apfsRemoveRegistryProperty(IORegistryEntry *entry, const OSSymbol *key)
+{
+    using Method = void (*)(IORegistryEntry *, const OSSymbol *);
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x2b0, 0xacb1);
+    if (method) {
+        method(entry, key);
+    } else {
+        entry->removeProperty(key);
+    }
+}
+
+static void
+apfsSetEntryName(IORegistryEntry *entry, const OSSymbol *name, const IORegistryPlane *plane)
+{
+    using Method = void (*)(IORegistryEntry *, const OSSymbol *, const IORegistryPlane *);
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x3c8, 0x848a);
+    if (method) {
+        method(entry, name, plane);
+    } else {
+        entry->setName(name, plane);
+    }
+}
+
+static void
+apfsSetEntryLocation(IORegistryEntry *entry, const OSSymbol *location, const IORegistryPlane *plane)
+{
+    using Method = void (*)(IORegistryEntry *, const OSSymbol *, const IORegistryPlane *);
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x3e8, 0x3025);
+    if (method) {
+        method(entry, location, plane);
+    } else {
+        entry->setLocation(location, plane);
+    }
+}
+
+static const OSSymbol *
+apfsCopyEntryLocation(const IORegistryEntry *entry, const IORegistryPlane *plane)
+{
+    using Method = const OSSymbol *(*)(const IORegistryEntry *, const IORegistryPlane *);
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x3e0, 0xc257);
+    return method ? method(entry, plane) : entry->copyLocation(plane);
+}
+
+static bool
+apfsAttachToChild(IORegistryEntry *entry, IORegistryEntry *child, const IORegistryPlane *plane)
+{
+    using Method = bool (*)(IORegistryEntry *, IORegistryEntry *, const IORegistryPlane *);
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x388, 0xb5b9);
+    return method ? method(entry, child, plane) : entry->attachToChild(child, plane);
+}
+
+static void
+apfsDetachFromChild(IORegistryEntry *entry, IORegistryEntry *child, const IORegistryPlane *plane)
+{
+    using Method = void (*)(IORegistryEntry *, IORegistryEntry *, const IORegistryPlane *);
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x390, 0x8764);
+    if (method) {
+        method(entry, child, plane);
+    } else {
+        entry->detachFromChild(child, plane);
+    }
+}
+#endif
 
 static IOReturn
 apfsGetResources(IOService *service)
@@ -412,15 +487,38 @@ apfsGetChildIterator(const IORegistryEntry *entry, const IORegistryPlane *plane)
 static bool
 apfsMatchPropertyTable(IOService *service, OSDictionary *table, SInt32 *score)
 {
-    auto method = apfsIOKitMethod<bool (*)(IOService *, OSDictionary *, SInt32 *)>(service, 0x668);
+    using Method = bool (*)(IOService *, OSDictionary *, SInt32 *);
+#ifdef RAVYN_LEGACY_IOKIT_PAC_BRIDGE
+    auto method = apfsAuthenticatedIOKitMethod<Method>(service, 0x668, 0xa27f);
+#else
+    auto method = apfsIOKitMethod<Method>(service, 0x668);
+#endif
     return method ? method(service, table, score) : service->matchPropertyTable(table, score);
 }
+
+#ifdef RAVYN_LEGACY_IOKIT_PAC_BRIDGE
+static bool
+apfsMatchPropertyTable(IOService *service, OSDictionary *table)
+{
+    using Method = bool (*)(IOService *, OSDictionary *);
+    auto method = apfsAuthenticatedIOKitMethod<Method>(service, 0x670, 0xc4f9);
+    return method ? method(service, table) : service->matchPropertyTable(table);
+}
+#endif
 
 static bool
 apfsSetRegistryProperty(IORegistryEntry *entry, const OSSymbol *key, OSObject *value)
 {
     using Method = bool (*)(IORegistryEntry *, const OSSymbol *, OSObject *);
     auto method = apfsIOKitMethod<Method>(entry, 0x278);
+    return method ? method(entry, key, value) : entry->setProperty(key, value);
+}
+
+static bool
+apfsSetRegistryProperty(IORegistryEntry *entry, const char *key, OSObject *value)
+{
+    using Method = bool (*)(IORegistryEntry *, const char *, OSObject *);
+    auto method = apfsIOKitMethod<Method>(entry, 0x288);
     return method ? method(entry, key, value) : entry->setProperty(key, value);
 }
 
@@ -442,3 +540,213 @@ apfsCopyPropertyDictionary(OSDictionary *dict)
     auto method = apfsIOKitMethod<OSCollection *(*)(OSDictionary *, OSDictionary *)>(dict, 0x188);
     return method ? method(dict, nullptr) : dict->copyCollection();
 }
+
+// Registry RPCs must preserve the donor receiver's virtual ABI just as
+// kernel matching does. APFS.framework enumerates volumes through these RPCs.
+static OSIterator *
+apfsGetParentIterator(const IORegistryEntry *entry, const IORegistryPlane *plane)
+{
+    using Method = OSIterator *(*)(const IORegistryEntry *, const IORegistryPlane *);
+    auto method = apfsIOKitMethod<Method>(entry, 0x328);
+    return method ? method(entry, plane) : entry->getParentIterator(plane);
+}
+
+static const char *
+apfsEntryLocation(const IORegistryEntry *entry, const IORegistryPlane *plane)
+{
+    using Method = const char *(*)(const IORegistryEntry *, const IORegistryPlane *);
+#ifdef RAVYN_LEGACY_IOKIT_PAC_BRIDGE
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x3d8, 0x3540);
+#else
+    auto method = apfsIOKitMethod<Method>(entry, 0x3d8);
+#endif
+    return method ? method(entry, plane) : entry->getLocation(plane);
+}
+
+static const char *
+apfsEntryName(const IORegistryEntry *entry, const IORegistryPlane *plane)
+{
+    using Method = const char *(*)(const IORegistryEntry *, const IORegistryPlane *);
+#ifdef RAVYN_LEGACY_IOKIT_PAC_BRIDGE
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x3a8, 0x0c9c);
+#else
+    auto method = apfsIOKitMethod<Method>(entry, 0x3a8);
+#endif
+    return method ? method(entry, plane) : entry->getName(plane);
+}
+
+static OSObject *
+apfsCopyEntryProperty(const IORegistryEntry *entry, const char *key,
+    const IORegistryPlane *plane, IOOptionBits options)
+{
+    using Method = OSObject *(*)(const IORegistryEntry *, const char *,
+        const IORegistryPlane *, IOOptionBits);
+    auto method = apfsIOKitMethod<Method>(entry, 0x138);
+    return method ? method(entry, key, plane, options) : entry->copyProperty(key, plane, options);
+}
+
+#ifdef _IOKIT_IOUSERCLIENT_H
+
+static IOService *
+apfsUserClientGetService(IOUserClient *client)
+{
+    using Method = IOService *(*)(IOUserClient *);
+    auto method = apfsIOKitMethod<Method>(client, 0x930);
+    return method ? method(client) : client->getService();
+}
+
+static IOExternalMethod *
+apfsGetExternalMethodForIndex(IOUserClient *client, UInt32 index)
+{
+    using Method = IOExternalMethod *(*)(IOUserClient *, UInt32);
+    auto method = apfsIOKitMethod<Method>(client, 0x960);
+    return method ? method(client, index) : client->getExternalMethodForIndex(index);
+}
+
+static IOExternalMethod *
+apfsGetTargetAndMethodForIndex(IOUserClient *client, IOService **targetP, UInt32 index)
+{
+    using Method = IOExternalMethod *(*)(IOUserClient *, IOService **, UInt32);
+    auto method = apfsIOKitMethod<Method>(client, 0x970);
+    return method ? method(client, targetP, index)
+                  : client->getTargetAndMethodForIndex(targetP, index);
+}
+
+static IOExternalTrap *
+apfsGetTargetAndTrapForIndex(IOUserClient *client, IOService **targetP, UInt32 index)
+{
+    using Method = IOExternalTrap *(*)(IOUserClient *, IOService **, UInt32);
+    auto method = apfsIOKitMethod<Method>(client, 0x988);
+    return method ? method(client, targetP, index)
+                  : client->getTargetAndTrapForIndex(targetP, index);
+}
+
+static bool
+apfsInitWithTask3(IOUserClient *client, task_t owningTask, void *securityID,
+    UInt32 type)
+{
+    using Method = bool (*)(IOUserClient *, task_t, void *, UInt32);
+    auto method = apfsIOKitMethod<Method>(client, 0x918);
+    return method ? method(client, owningTask, securityID, type)
+                  : client->initWithTask(owningTask, securityID, type);
+}
+
+static IOReturn
+apfsNewUserClient4(IOService *service, task_t owningTask, void *securityID,
+    UInt32 type, IOUserClient **handler)
+{
+    using Method = IOReturn (*)(IOService *, task_t, void *, UInt32,
+        IOUserClient **);
+    auto method = apfsIOKitMethod<Method>(service, 0x7a8);
+    return method ? method(service, owningTask, securityID, type, handler)
+                  : service->newUserClient(owningTask, securityID, type, handler);
+}
+
+static bool
+apfsInitWithTask(IOUserClient *client, task_t owningTask, void *securityID,
+    UInt32 type, OSDictionary *properties)
+{
+    using Method = bool (*)(IOUserClient *, task_t, void *, UInt32,
+        OSDictionary *);
+    auto method = apfsIOKitMethod<Method>(client, 0x910);
+    return method ? method(client, owningTask, securityID, type, properties)
+                  : client->initWithTask(owningTask, securityID, type, properties);
+}
+static IOReturn
+apfsNewUserClient(IOService *service, task_t owningTask, void *securityID,
+    UInt32 type, OSDictionary *properties, IOUserClient **handler)
+{
+    using Method = IOReturn (*)(IOService *, task_t, void *, UInt32,
+        OSDictionary *, IOUserClient **);
+    auto method = apfsIOKitMethod<Method>(service, 0x7a0);
+    return method ? method(service, owningTask, securityID, type, properties, handler)
+                  : service->newUserClient(owningTask, securityID, type, properties, handler);
+}
+
+static IOReturn
+apfsExternalMethod(IOUserClient *client, uint32_t selector,
+    IOExternalMethodArguments *arguments,
+    IOExternalMethodDispatch *dispatch = nullptr,
+    OSObject *target = nullptr, void *reference = nullptr)
+{
+    using Method = IOReturn (*)(IOUserClient *, uint32_t,
+        IOExternalMethodArguments *, IOExternalMethodDispatch *,
+        OSObject *, void *);
+    auto method = apfsIOKitMethod<Method>(client, 0x880);
+    return method ? method(client, selector, arguments, dispatch, target, reference)
+                  : client->externalMethod(selector, arguments, dispatch, target, reference);
+}
+
+static IOReturn
+apfsClientClose(IOUserClient *client)
+{
+    using Method = IOReturn (*)(IOUserClient *);
+    auto method = apfsIOKitMethod<Method>(client, 0x920);
+    return method ? method(client) : client->clientClose();
+}
+
+static IOReturn
+apfsClientDied(IOUserClient *client)
+{
+    using Method = IOReturn (*)(IOUserClient *);
+    auto method = apfsIOKitMethod<Method>(client, 0x928);
+    return method ? method(client) : client->clientDied();
+}
+
+static IOReturn
+apfsRegisterNotificationPort(IOUserClient *client, mach_port_t port,
+    UInt32 type, io_user_reference_t refCon)
+{
+    using Method = IOReturn (*)(IOUserClient *, mach_port_t, UInt32,
+        io_user_reference_t);
+    auto method = apfsIOKitMethod<Method>(client, 0x888);
+    return method ? method(client, port, type, refCon)
+                  : client->registerNotificationPort(port, type, refCon);
+}
+
+static IOReturn
+apfsRegisterNotificationPort32(IOUserClient *client, mach_port_t port,
+    UInt32 type, UInt32 refCon)
+{
+    using Method = IOReturn (*)(IOUserClient *, mach_port_t, UInt32, UInt32);
+    auto method = apfsIOKitMethod<Method>(client, 0x938);
+    return method ? method(client, port, type, refCon)
+                  : client->registerNotificationPort(port, type, refCon);
+}
+
+static IOReturn
+apfsConnectClient(IOUserClient *client, IOUserClient *other)
+{
+    using Method = IOReturn (*)(IOUserClient *, IOUserClient *);
+    auto method = apfsIOKitMethod<Method>(client, 0x948);
+    return method ? method(client, other) : client->connectClient(other);
+}
+
+static IOReturn
+apfsClientMemoryForType(IOUserClient *client, UInt32 type,
+    IOOptionBits *options, IOMemoryDescriptor **memory)
+{
+    using Method = IOReturn (*)(IOUserClient *, UInt32,
+        IOOptionBits *, IOMemoryDescriptor **);
+    auto method = apfsIOKitMethod<Method>(client, 0x950);
+    return method ? method(client, type, options, memory)
+                  : client->clientMemoryForType(type, options, memory);
+}
+static IOExternalMethodAction
+apfsExternalMethodFunction(IOExternalMethodAction fn)
+{
+    uintptr_t raw = reinterpret_cast<uintptr_t>(fn);
+    uintptr_t stripped = raw;
+    __asm__ volatile(".arch_extension pauth\n\txpaci %0" : "+r"(stripped));
+    if (stripped == raw) {
+        return fn;
+    }
+    uintptr_t authed = raw;
+    const uintptr_t modifier = 0xbcadULL;
+    __asm__ volatile(".arch_extension pauth\n\tautia %0, %1" : "+r"(authed) : "r"(modifier));
+    if (authed != stripped) {
+        panic("Big Sur IOExternalMethodDispatch::function PAC auth failed: %p", fn);
+    }
+    return reinterpret_cast<IOExternalMethodAction>(authed);
+}
+#endif

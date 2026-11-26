@@ -14,14 +14,14 @@ output.mkdir(parents=True, exist_ok=True)
 reference = json.loads((arm / "logs/iohid-embedded-commands.json").read_text())
 base = reference[0][:reference[0].index("-c")]
 base += [
-    "-I", str(source), "-DRAVYN_ARM64_STATIC_IOSTORAGE=1",
+    "-I", str(source), "-I", str(arm / "tools"), "-DRAVYN_ARM64_STATIC_IOSTORAGE=1",
     "-Wno-implicit-int-conversion", "-Wno-sign-conversion",
     "-Wno-deprecated-declarations", "-Wno-incompatible-library-redeclaration",
 ]
 names = re.findall(r"[A-Za-z0-9_/]+\.cpp", (source / "Makefile").read_text().split("SRCS =", 1)[1].split("CFLAGS", 1)[0])
 if not names:
     raise SystemExit("No IOStorageFamily sources in Makefile")
-sources = [source / name for name in names] + [arm / "tools/ravyn-recovery-ram-disk.cpp"]
+sources = [source / name for name in names] + [arm / "tools/ravyn-recovery-ram-disk.cpp", arm / "tools/ravyn-pi5-drivers.cpp", arm / "tools/ravyn-pi5-v3d.cpp"]
 logpath = arm / "logs/iostorage-embedded-build.log"
 with logpath.open("w") as log, tempfile.TemporaryDirectory(prefix="build-", dir=output) as temp:
     objects = []

@@ -48,6 +48,8 @@ BASE_ZTV_SPECS = [
 BASE_ZTV_NAMES = {name for name, _, _ in BASE_ZTV_SPECS}
 
 LIBKERN_FACTORIES = {
+    "__ZN12IOUserClient21copyClientEntitlementEP4taskPKc": "_rvn_apfs_copy_client_entitlement",
+    "_vnop_getattrlistbulk_desc": "_rvn_apfs_unsupported_getattrlistbulk_desc",
     "__ZN12OSDictionary12withCapacityEj": "_rvn_apfs_OSDictionary_withCapacity",
     "__ZN9IOService15serviceMatchingEPKcP12OSDictionary": "_rvn_apfs_IOService_serviceMatching",
     "__ZN9IOService16resourceMatchingEPKcP12OSDictionary": "_rvn_apfs_IOService_resourceMatching",
@@ -78,9 +80,9 @@ def address_range(segments, address):
                  if start <= address < start + size), None)
 
 
-def provider_symbols(collection):
+def provider_symbols(collection, extra_providers=()):
     owners = {}
-    providers = (KERNEL_IDENT, STORAGE_IDENT, CRYPTO_IDENT, EFFACEABLE_IDENT, ANALYTICS_IDENT)
+    providers = (KERNEL_IDENT, STORAGE_IDENT, CRYPTO_IDENT, EFFACEABLE_IDENT, ANALYTICS_IDENT) + tuple(extra_providers)
     for ident in providers:
         member = collection.member(ident)
         segments = {name: region for name, region in collection.segments(member).items()
@@ -92,32 +94,33 @@ def provider_symbols(collection):
     return owners
 
 
-def bridge_apfs_vtables(collection, signed_slots, host_path):
+def bridge_apfs_vtables(collection, signed_slots, host_path, module_ident=APFS_IDENT):
     nm_raw = subprocess.check_output(['llvm-nm', '-n', str(host_path)], text=True)
     syms = {int(p[0], 16): p[2] for p in (l.strip().split() for l in nm_raw.splitlines()) if len(p) >= 3}
     data = Path(host_path).read_bytes()
 
-    ztv_ioservice = [a for a, n in syms.items() if n == '__ZTV9IOService'][0]
-    file_off = ztv_ioservice - 0xfffffff007004000
-    vtable_host_ioservice = data[file_off + 16 : file_off + 16 + 1352]
-    host_ioservice_slots = {idx: syms.get(struct.unpack_from('<Q', vtable_host_ioservice, idx)[0], '') 
-                            for idx in range(0, len(vtable_host_ioservice), 8)}
+    def read_host_vtable(ztv_name, max_bytes=0x700):
+        ztv_addr = [a for a, n in syms.items() if n == ztv_name][0]
+        file_off = (ztv_addr - 0xfffffff007004000) + 16
+        slots = {}
+        for idx in range(0, max_bytes, 8):
+            val = struct.unpack_from('<Q', data, file_off + idx)[0]
+            if val == 0 and idx > 16:
+                break
+            slots[idx] = syms.get(val, '')
+        return slots
 
-    ztv_osobject = [a for a, n in syms.items() if n == '__ZTV8OSObject'][0]
-    file_off_obj = ztv_osobject - 0xfffffff007004000
-    vtable_host_osobject = data[file_off_obj + 16 : file_off_obj + 16 + 128]
-    host_osobject_slots = {idx: syms.get(struct.unpack_from('<Q', vtable_host_osobject, idx)[0], '')
-                           for idx in range(0, len(vtable_host_osobject), 8)}
-
-    ztv_iouserclient = [a for a, n in syms.items() if n == '__ZTV12IOUserClient'][0]
-    file_off_uc = ztv_iouserclient - 0xfffffff007004000
-    vtable_host_iouserclient = data[file_off_uc + 16 : file_off_uc + 16 + 1496]
-    host_iouserclient_slots = {idx: syms.get(struct.unpack_from('<Q', vtable_host_iouserclient, idx)[0], '')
-                               for idx in range(0, len(vtable_host_iouserclient), 8)}
+    host_ioservice_slots = read_host_vtable('__ZTV9IOService', 1352)
+    host_osobject_slots = read_host_vtable('__ZTV8OSObject', 128)
+    host_iouserclient_slots = read_host_vtable('__ZTV12IOUserClient', 1496)
+    host_iomediabsdclient_slots = read_host_vtable('__ZTV16IOMediaBSDClient')
+    host_iomedia_slots = read_host_vtable('__ZTV7IOMedia')
+    host_iopartitionscheme_slots = read_host_vtable('__ZTV17IOPartitionScheme')
+    host_iostorage_slots = read_host_vtable('__ZTV9IOStorage')
 
     slots_by_addr = {addr: (idx, slot, dest, fixup) for idx, (addr, slot, dest, fixup) in enumerate(signed_slots)}
 
-    member = collection.member(APFS_IDENT)
+    member = collection.member(module_ident)
     apfs_symbols = collection.symbols(member)
     
     ztv_classes = {}
@@ -127,7 +130,12 @@ def bridge_apfs_vtables(collection, signed_slots, host_path):
             ztv_classes[cname] = sym_addr + 16
 
     # Demangle all symbols using llvm-cxxfilt
-    all_symbols_to_demangle = set(host_ioservice_slots.values()) | set(host_osobject_slots.values()) | set(host_iouserclient_slots.values())
+    all_symbols_to_demangle = (
+        set(host_ioservice_slots.values()) | set(host_osobject_slots.values()) |
+        set(host_iouserclient_slots.values()) | set(host_iomediabsdclient_slots.values()) |
+        set(host_iomedia_slots.values()) | set(host_iopartitionscheme_slots.values()) |
+        set(host_iostorage_slots.values())
+    )
     for addr, slot, dest, fixup in signed_slots:
         if dest:
             all_symbols_to_demangle.add(dest)
@@ -162,8 +170,22 @@ def bridge_apfs_vtables(collection, signed_slots, host_path):
                 sig = get_sig(dest)
                 bs_by_sig[sig] = (dest, fixup)
 
-        if "UserClient" in cname:
+        if "UserClient" in cname or any(
+            get_sig(dest).startswith("externalMethod(")
+            for _, _, _, dest, _ in class_slots.values() if dest
+        ):
             host_template = host_iouserclient_slots
+        elif "BSDClient" in cname or any(
+            dest.startswith("__ZN16IOMediaBSDClient")
+            for _, _, _, dest, _ in class_slots.values() if dest
+        ):
+            host_template = host_iomediabsdclient_slots
+        elif any(dest.startswith("__ZN17IOPartitionScheme") for _, _, _, dest, _ in class_slots.values() if dest):
+            host_template = host_iopartitionscheme_slots
+        elif any(dest.startswith("__ZN7IOMedia") for _, _, _, dest, _ in class_slots.values() if dest):
+            host_template = host_iomedia_slots
+        elif any(dest.startswith("__ZN9IOStorage") for _, _, _, dest, _ in class_slots.values() if dest):
+            host_template = host_iostorage_slots
         elif len(class_slots) >= 169:
             host_template = host_ioservice_slots
         else:
@@ -233,6 +255,8 @@ def build_base_vtables(collection, host_symbols, signed_slots, missing_host, pre
     asm_lines = [
         f".section __DATA_CONST,{prefix}_ztv,regular",
         ".p2align 3",
+        f".globl {prefix}_ztv_begin, {prefix}_ztv_end",
+        f"{prefix}_ztv_begin:",
     ]
 
     overlay_count = 0
@@ -289,13 +313,18 @@ def build_base_vtables(collection, host_symbols, signed_slots, missing_host, pre
             else:
                 asm_lines += [f"{slot_label}:", ".quad 0"]
 
+    asm_lines.append(f"{prefix}_ztv_end:")
     print(f"Synthesized {len(BASE_ZTV_SPECS)} Big Sur base vtables with {overlay_count} host method overlays ({len(asm_lines)} asm lines)")
     return asm_lines
 
 
-def build_apfs_object(collection, host_symbols, adapt_probe=False):
-    prefix = "_rvn_apfs"
-    owners = provider_symbols(collection)
+def build_apfs_object(collection, host_symbols, adapt_probe=False, *,
+                      module_ident=APFS_IDENT, prefix="_rvn_apfs",
+                      extra_providers=(), import_overrides=None):
+    """Extract one pinned IOKit provider; APFS defaults preserve existing output."""
+    assert not adapt_probe or module_ident == APFS_IDENT
+    import_overrides = import_overrides or {}
+    owners = provider_symbols(collection, extra_providers)
 
     mach_sections = {
         "__TEXT": f"__TEXT,{prefix}_ro,regular",
@@ -304,7 +333,7 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         "__DATA": f"__DATA,{prefix}_data,regular",
     }
 
-    member = collection.member(APFS_IDENT)
+    member = collection.member(module_ident)
     native = collection.segments(member)
     sections = {name: native[name] for name in mach_sections}
     assert set(native) == {*sections, "__LINKEDIT"}
@@ -315,12 +344,13 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
 
     # Map defined APFS symbols
     for sym_name, sym_addr in all_symbols.items():
-        if sym_name in CLASHING_SYMBOLS:
+        if sym_name in CLASHING_SYMBOLS or (module_ident != APFS_IDENT and sym_name in host_symbols):
             # Keep clashing symbols internal / private
             labels[sym_addr].add(f"{prefix}_local_{sym_name.lstrip('_')}")
             if sym_name == "_kmod_info":
-                labels[sym_addr].add("_apfs_kmod_info")
-                aliases.add("_apfs_kmod_info")
+                name = "_apfs_kmod_info" if module_ident == APFS_IDENT else f"{prefix}_kmod_info"
+                labels[sym_addr].add(name)
+                aliases.add(name)
             elif sym_name == "__start":
                 labels[sym_addr].add(f"{prefix}_start")
                 aliases.add(f"{prefix}_start")
@@ -340,6 +370,20 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         labels[address].add(name)
         return name
 
+    adapt_probe_callback_overrides = {
+        "_kernel_thread_start": "_rvn_apfs_kernel_thread_start",
+        "_utf8_normalizeOptCaseFoldAndHash": "_rvn_apfs_utf8_normalizeOptCaseFoldAndHash",
+        "_buf_setcallback": "_rvn_apfs_buf_setcallback",
+        "_buf_setfilter": "_rvn_apfs_buf_setfilter",
+        "_fs_buffer_cache_gc_register": "_rvn_apfs_fs_buffer_cache_gc_register",
+        "_fs_buffer_cache_gc_unregister": "_rvn_apfs_fs_buffer_cache_gc_unregister",
+        "_kx_qsort": "_rvn_apfs_kx_qsort",
+        "_vfs_iterate": "_rvn_apfs_vfs_iterate",
+        "_vnode_iterate": "_rvn_apfs_vnode_iterate",
+        "_thread_block_parameter": "_rvn_apfs_thread_block_parameter",
+        "__ZN9IOService23addMatchingNotificationEPK8OSSymbolP12OSDictionaryPFbPvS5_PS_P10IONotifierES5_S5_i": "_rvn_apfs_addMatchingNotification",
+    }
+
     def target_symbol(address):
         if address_range(sections, address) is not None:
             # Check if there is already a label at this address
@@ -357,7 +401,11 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         assert names, f"No symbol name for address {hex(address)} in {owner}"
 
         ztv_matches = [n for n in names if n in BASE_ZTV_NAMES]
-        if ztv_matches:
+        override = next((n for n in names if n in import_overrides), None)
+        if override:
+            original = override
+            chosen = import_overrides[override]
+        elif ztv_matches:
             ztv_name = ztv_matches[0]
             chosen = f"{prefix}_base_{ztv_name}"
             original = ztv_name
@@ -374,6 +422,9 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         elif adapt_probe and "_kmem_alloc_external" in names:
             original = "_kmem_alloc_external"
             chosen = "_rvn_apfs_kmem_alloc"
+        elif adapt_probe and any(n in adapt_probe_callback_overrides for n in names):
+            original = next(n for n in names if n in adapt_probe_callback_overrides)
+            chosen = adapt_probe_callback_overrides[original]
         else:
             # If any alias is in host_symbols, prefer it
             available = [n for n in names if n in host_symbols]
@@ -430,7 +481,7 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
     # meaning host virtual call sites call through the unpadded offsets.
     # We bridge all host call sites by populating the unused _RESERVED dummy slots
     # with the actual implementation pointers so host callers execute the real methods.
-    bridge_apfs_vtables(collection, signed_slots, DEFAULT_HOST)
+    bridge_apfs_vtables(collection, signed_slots, DEFAULT_HOST, module_ident)
 
     # Synthesize Big Sur padded base class vtables for superclass calls
     base_vtable_lines = build_base_vtables(collection, host_symbols, signed_slots, missing_host, prefix)
@@ -451,6 +502,9 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
             0x16c: "block_size",
             0x1a0: "block_size",
             0x1f4: "open",
+            0x250: "md_prepare",
+            0x524: "md_complete",
+            0x550: "object_release",
             0x29c: "read",
             0x3b4: "block_size",
             0x588: "close",
@@ -476,7 +530,13 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         # registry, where both registry layouts can appear.
         property_probe = collection.symbols(member)["__ZL27search_for_boolean_propertyP15IORegistryEntryPKc"]
         sites[property_probe + 0x50] = "copy_property_in_plane"
+        sites[property_probe + 0x9c] = "object_release"
         external_probe = collection.symbols(member)["__ZL22_container_is_externalPvP10dev_handle"]
+        sites[external_probe + 0x09c] = "get_parent_entry"
+        sites[external_probe + 0x19c] = "object_release"
+        sites[external_probe + 0x1f0] = "get_parent_iterator"
+        sites[external_probe + 0x3a0] = "object_release"
+        sites[external_probe + 0x438] = "object_release"
         sites[external_probe + 0x234] = "iterator_next_object"  # slot 0x148 on the getParentIterator result
         # Same loop: parent walk over host registry entries.
         sites[external_probe + 0x2c8] = "copy_property_in_plane"  # entry->copyProperty(char*, plane, 3)
@@ -486,6 +546,7 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         sites[iokit_read + 0xd4] = "md_prepare"
         sites[iokit_read + 0x128] = "read"
         sites[iokit_read + 0x160] = "md_complete"
+        sites[iokit_read + 0x18c] = "object_release"
         # AppleAPFSContainerScheme::read forwards host-built descriptors and
         # host partition media through Big Sur slots.
         scheme_read = collection.symbols(member)["__ZN24AppleAPFSContainerScheme4readEP9IOServiceyP18IOMemoryDescriptorP19IOStorageAttributesP19IOStorageCompletion"]
@@ -499,6 +560,16 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         if instruction != 0xd71f08e6 or tail in edits:  # braa x7, x6
             raise ValueError(f"Unexpected tail call at {tail:#x}: {instruction:#x}")
         edits[tail] = (4, "b _rvn_apfs_host_media_async_read")
+        # The symmetric write path sees the same source-built statistics,
+        # memory descriptors and GPT media as read(). A donor reserved slot
+        # can return without completing I/O, stranding tx_flush at the BSD
+        # vnode's asynchronous-write throttle.
+        scheme_write = collection.symbols(member)["__ZN24AppleAPFSContainerScheme5writeEP9IOServiceyP18IOMemoryDescriptorP19IOStorageAttributesP19IOStorageCompletion"]
+        for off, method in ((0x088, "number_add"), (0x0c8, "md_get_length"),
+                            (0x104, "number_add"), (0x164, "md_get_length")):
+            sites[scheme_write + off] = method
+        internal_write = collection.symbols(member)["__ZN24AppleAPFSContainerScheme13internalWriteEyP18IOMemoryDescriptorP19IOStorageAttributesP19IOStorageCompletion"]
+        sites[internal_write + 0x064] = "async_write"
         # Scheme open/close forward to the host partition media.
         scheme_open = collection.symbols(member)["__ZN24AppleAPFSContainerScheme10handleOpenEP9IOServicejPv"]
         for off in (0x15c, 0x1b8, 0x294):
@@ -517,6 +588,12 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         set_props = collection.symbols(member)["__ZN18AppleAPFSContainer22setContainerPropertiesEPK2nx"]
         sites[set_props + 0x1d0] = "string_equals_cstr"
         sites[set_props + 0x20c] = "string_equals_cstr"
+        sites[set_props + 0x29c] = "object_release"
+        volume_init = collection.symbols(member)["__ZN15AppleAPFSVolume4initEP18AppleAPFSContainerPK2nxiPK4apfs"]
+        sites[volume_init + 0x194] = "object_release"
+        external_resources = collection.symbols(member)["_external_module_resources"]
+        sites[external_resources + 0x088] = "object_release"
+        sites[external_resources + 0x0bc] = "object_release"
         sites[external_probe + 0x148] = "dict_get_object"
         sites[external_probe + 0x318] = "dict_get_object"
         sites[external_probe + 0x360] = "string_equals_cstr"
@@ -524,6 +601,7 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         hib_unlock = collection.symbols(member)["_apfs_is_hibernate_unlock"]
         sites[hib_unlock + 0x080] = "get_property"
         sites[hib_unlock + 0x0b8] = "data_bytes"
+        sites[hib_unlock + 0x104] = "object_release"
         scan_med = collection.symbols(member)["_ScanForMediumType"]
         sites[scan_med + 0x0b8] = "get_parent_entry"
         sites[scan_med + 0x110] = "copy_property_in_plane"
@@ -534,15 +612,20 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         sites[root_vol + 0x0e0] = "get_property"
         sites[root_vol + 0x118] = "data_bytes"
         sites[root_vol + 0x184] = "data_bytes"
+        sites[root_vol + 0x1e0] = "object_release"
         dt_prop = collection.symbols(member)["__ZL11DT_propertyPKcS0_PP8OSObject"]
         sites[dt_prop + 0x07c] = "copy_property_cstr"
+        sites[dt_prop + 0x0c4] = "object_release"
+        sites[dt_prop + 0x0f0] = "object_release"
         extract_rh = collection.symbols(member)["_apfs_extract_root_hash_arm"]
         sites[extract_rh + 0x094] = "data_length"
         sites[extract_rh + 0x0dc] = "data_length"
         sites[extract_rh + 0x118] = "data_bytes"
+        sites[extract_rh + 0x1dc] = "object_release"
         gpt_guid = collection.symbols(member)["__ZL12get_gpt_guidP15IORegistryEntry"]
         sites[gpt_guid + 0x0a4] = "copy_property_in_plane"
         sites[gpt_guid + 0x0f4] = "get_parent_entry"
+        sites[gpt_guid + 0x14c] = "object_release"
         vnode_dev = collection.symbols(member)["__ZL17get_vnode_for_devPKcPK7IOMediabPb"]
         sites[vnode_dev + 0x0dc] = "get_property"
         sites[vnode_dev + 0x120] = "get_property"
@@ -571,17 +654,46 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         sites[vfs_mount + 0x2afc] = "get_property"
         sites[vfs_mount + 0x2b3c] = "number_u32"
         sites[vfs_mount + 0x2b78] = "number_u32"
+        # The mount implementation mixes source-built and donor objects.
+        # Preserve the reference change for either ABI at each audited call.
+        mount_release_offsets = (
+            0x0244, 0x0b7c, 0x0ba8, 0x0c10, 0x17fc, 0x1bdc, 0x1ecc, 0x1fd0,
+            0x20fc, 0x21f4, 0x2228, 0x2bc0, 0x2bf4, 0x2c28, 0x2e90, 0x2f1c,
+        )
+        for offset, method, discriminator in (
+            *((offset, "object_release", 0xf2e750f0) for offset in mount_release_offsets),
+            (0x1b10, "object_retain", 0xf2e5c950),
+        ):
+            address = vfs_mount + offset
+            previous = struct.unpack_from("<IIII", code, address - text_start - 16)
+            if discriminator not in previous or address in sites:
+                raise ValueError(f"Unexpected ownership dispatch in APFS mount at {address:#x}")
+            sites[address] = method
         handle_mount = collection.symbols(member)["_handle_mount"]
         sites[handle_mount + 0x0858] = "string_equals_cstr"
+        sites[handle_mount + 0x0890] = "object_release"
         copy_child_cont = collection.symbols(member)["__ZL20copy_child_containerP9IOService"]
         sites[copy_child_cont + 0x0050] = "get_child_iterator"
         sites[copy_child_cont + 0x0098] = "iterator_next_object"
+        sites[copy_child_cont + 0x00dc] = "object_retain"
+        sites[copy_child_cont + 0x0118] = "object_release"
         get_child_ent = collection.symbols(member)["__ZL15get_child_entryP9IOServicePKc"]
         sites[get_child_ent + 0x0058] = "get_child_iterator"
         sites[get_child_ent + 0x00a4] = "iterator_next_object"
+        sites[get_child_ent + 0x00f8] = "object_retain"
+        sites[get_child_ent + 0x0124] = "object_release"
         set_ext_info = collection.symbols(member)["__ZL24setContainerExtentedInfoPKcP12OSDictionary"]
         sites[set_ext_info + 0x009c] = "get_child_iterator"
         sites[set_ext_info + 0x00e4] = "iterator_next_object"
+        sites[set_ext_info + 0x0130] = "object_release"
+        sites[set_ext_info + 0x0168] = "object_retain"
+        sites[set_ext_info + 0x0198] = "object_release"
+        sites[set_ext_info + 0x01c4] = "object_release"
+        tail = set_ext_info + 0x021c
+        instruction, = struct.unpack_from("<I", code, tail - text_start)
+        if instruction != 0xd71f0830 or tail in edits:  # braa x1, x16
+            raise ValueError(f"Unexpected retain/release tail at {tail:#x}: {instruction:#x}")
+        edits[tail] = (4, "b _rvn_apfs_host_media_object_release")
         # Mount & container_load host IOMedia / OSString / OSDictionary call sites
         sites[container_load + 0x0280] = "copy_property_in_plane"
         sites[container_load + 0x0530] = "get_property"
@@ -599,9 +711,28 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
         sites[nx_is_virtual + 0x0068] = "copy_property_in_plane"
         sites[nx_is_virtual + 0x00c0] = "dict_get_object"
         sites[nx_is_virtual + 0x010c] = "string_cstr"
+        # APFS analytics reads registry entries returned by the host partition.
+        device_info = collection.symbols(member)["__ZN18APFS_AA_DeviceInfo4initEP7IOMedia"]
+        for offset, method in {
+            0x088: "get_parent_entry",
+            0x0bc: "copy_property_in_plane",
+            0x118: "dict_get_object",
+            0x160: "object_retain",
+            0x19c: "dict_get_object",
+            0x1e0: "object_retain",
+            0x210: "object_release",
+            0x248: "object_release",
+            0x288: "copy_property_in_plane",
+            0x2dc: "dict_get_object",
+            0x324: "object_retain",
+            0x360: "dict_get_object",
+            0x3a4: "object_retain",
+        }.items():
+            sites[device_info + offset] = method
         for address, method in sites.items():
             instruction, = struct.unpack_from("<I", code, address - text_start)
-            if instruction != 0xd73f0928 or address in edits:
+            expected = 0xd73f0910 if method in ("object_retain", "object_release") else 0xd73f0928
+            if instruction != expected or address in edits:
                 raise ValueError(f"Unexpected instruction at APFS host media call {address:#x}")
             edits[address] = (4, f"bl _rvn_apfs_host_media_{method}")
     adrp = Counter()
@@ -678,7 +809,7 @@ def build_apfs_object(collection, host_symbols, adapt_probe=False):
     assembly.append(f"{prefix}_fixups_end:")
 
     return assembly, {
-        "module": APFS_IDENT,
+        "module": module_ident,
         "fixup_counts": dict(fixup_summary),
         "relocated_adrp_counts": dict(adrp),
         "external_targets": external,

@@ -1,10 +1,12 @@
 // Private bridge between the RAM display and surfaces mapped by its task.
 #pragma once
 #include <IOKit/IOUserClient.h>
+#include <IOKit/IOMemoryDescriptor.h>
 #include <libkern/c++/OSObject.h>
 
 struct RavynSoftwareSurface {
     OSObject *object;
+    IOMemoryDescriptor *memory;
     const uint8_t *bytes;
     uint64_t length;
     uint32_t id, width, height, pitch, bytesPerElement, pixelFormat;

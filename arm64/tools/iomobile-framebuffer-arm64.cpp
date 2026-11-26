@@ -172,36 +172,56 @@ void IOMobileFramebuffer::free()
     IOService::free();
 }
 
+extern "C" bool ravyn_v3d_blit_surface_to_fb(
+    IOMemoryDescriptor *srcMem, const void *srcBytes, uint32_t surfaceId,
+    uint64_t fbPhys, uint32_t width, uint32_t height,
+    uint32_t srcPitch, uint32_t dstPitch) __attribute__((weak));
+
 void IOMobileFramebuffer::draw(const ScanoutLayer layers[3], uint32_t background)
 {
-    // Native SwapSetBackgroundColor packs R,G,B,A into consecutive bytes.
-    const uint32_t bg = (background & 0xff00ff00U) |
-        ((background & 0xffU) << 16) | ((background >> 16) & 0xffU);
-    for (uint32_t y = 0; y < height; ++y) {
-        auto out = reinterpret_cast<uint32_t *>(pixels + uint64_t(y) * pitch);
-        for (uint32_t x = 0; x < width; ++x)
-            out[x] = bg;
+    unsigned startLayer = 0;
+    const auto &l0 = layers[0];
+    if (l0.surface.object && l0.surface.memory && l0.surface.bytes &&
+        l0.source.x == 0 && l0.source.y == 0 &&
+        l0.destination.x == 0 && l0.destination.y == 0 &&
+        static_cast<uint32_t>(l0.source.width) == width &&
+        static_cast<uint32_t>(l0.source.height) == height &&
+        static_cast<uint32_t>(l0.destination.width) == width &&
+        static_cast<uint32_t>(l0.destination.height) == height &&
+        ravyn_v3d_blit_surface_to_fb &&
+        ravyn_v3d_blit_surface_to_fb(l0.surface.memory, l0.surface.bytes, l0.surface.id,
+                                     physical, width, height, l0.surface.pitch, pitch)) {
+        startLayer = 1;
+    } else {
+        const uint32_t bg = (background & 0xff00ff00U) |
+            ((background & 0xffU) << 16) | ((background >> 16) & 0xffU);
+        const uint64_t bg64 = (uint64_t(bg) << 32) | bg;
+        for (uint32_t y = 0; y < height; ++y) {
+            auto out64 = reinterpret_cast<uint64_t *>(pixels + uint64_t(y) * pitch);
+            for (uint32_t x = 0; x < (width >> 1); ++x)
+                out64[x] = bg64;
+        }
     }
-    for (unsigned index = 0; index < 3; ++index) {
+    for (unsigned index = startLayer; index < 3; ++index) {
         const auto &layer = layers[index];
         if (!layer.surface.object)
             continue;
         const auto &s = layer.source;
         const auto &d = layer.destination;
+        const bool unscaled = (s.width == d.width && s.height == d.height);
         for (int32_t y = 0; y < d.height; ++y) {
-            uint32_t sy = s.y + uint64_t(y) * s.height / d.height;
+            uint32_t sy = unscaled ? uint32_t(s.y + y) : uint32_t(s.y + uint64_t(y) * s.height / d.height);
             auto in = reinterpret_cast<const uint32_t *>(
                 layer.surface.bytes + uint64_t(sy) * layer.surface.pitch);
             auto out = reinterpret_cast<uint32_t *>(
                 pixels + uint64_t(d.y + y) * pitch) + d.x;
             for (int32_t x = 0; x < d.width; ++x) {
-                uint32_t sx = s.x + uint64_t(x) * s.width / d.width;
+                uint32_t sx = unscaled ? uint32_t(s.x + x) : uint32_t(s.x + uint64_t(x) * s.width / d.width);
                 const uint32_t color = in[sx];
                 const uint32_t alpha = color >> 24;
                 if (alpha == 255) {
                     out[x] = color;
                 } else if (alpha) {
-                    // IOSurface BGRA8 uses premultiplied source-over components.
                     const uint32_t old = out[x];
                     uint32_t result = 0xff000000U;
                     for (unsigned shift = 0; shift < 24; shift += 8) {
@@ -234,7 +254,13 @@ void IOMobileFramebuffer::setPowered(bool value, const ScanoutLayer layers[3], u
     if (powered)
         draw(layers, background);
     else
-        bzero(pixels, uint64_t(pitch) * height);
+        {
+            /* Safe Device-memory zero loop (avoids XNU bzero dc zva Alignment Fault on uncached FB) */
+            volatile uint64_t *dst64 = reinterpret_cast<volatile uint64_t *>(pixels);
+            const size_t n64 = (uint64_t(pitch) * height) >> 3;
+            for (size_t i = 0; i < n64; ++i)
+                dst64[i] = 0;
+        }
     __sync_synchronize();
     IOLockUnlock(frameLock);
 }

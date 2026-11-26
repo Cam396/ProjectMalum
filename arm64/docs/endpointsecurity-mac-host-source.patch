@@ -1,0 +1,345 @@
+diff --git a/Kernel/xnu/bsd/kern/kern_cs.c b/Kernel/xnu/bsd/kern/kern_cs.c
+index 6e0a0c5da..44fd329fa 100644
+--- a/Kernel/xnu/bsd/kern/kern_cs.c
++++ b/Kernel/xnu/bsd/kern/kern_cs.c
+@@ -278,6 +278,9 @@ cs_invalid_page(addr64_t vaddr, boolean_t *cs_killed)
+ 			p->p_csflags &= ~CS_VALID;
+ 			cs_procs_invalidated++;
+ 			verbose = 1;
++#if CONFIG_MACF
++            mac_proc_notify_cs_invalidated(p);
++#endif
+ 		}
+ 	}
+ 	csflags = p->p_csflags;
+diff --git a/Kernel/xnu/bsd/kern/kern_descrip.c b/Kernel/xnu/bsd/kern/kern_descrip.c
+index 442e96c64..9e3d1a48a 100644
+--- a/Kernel/xnu/bsd/kern/kern_descrip.c
++++ b/Kernel/xnu/bsd/kern/kern_descrip.c
+@@ -3040,6 +3040,17 @@ close_internal_locked(proc_t p, int fd, struct fileproc *fp, int flags)
+ 
+ 	fp->f_flags |= FP_CLOSING;
+ 
++#if CONFIG_MACF
++    if (fp->f_type == DTYPE_VNODE) {
++        kauth_cred_t close_cred;
++        proc_fdunlock(p);
++        close_cred = kauth_cred_proc_ref(p);
++        mac_file_notify_close(close_cred, fp->f_fglob);
++        kauth_cred_unref(&close_cred);
++        proc_fdlock(p);
++    }
++#endif
++
+ 	if ((fp->f_flags & FP_AIOISSUED) || kauth_authorize_fileop_has_listeners()) {
+ 		proc_fdunlock(p);
+ 
+@@ -6210,7 +6221,11 @@ fo_no_read(struct fileproc *fp, struct uio *uio, int flags, vfs_context_t ctx)
+ int
+ fo_write(struct fileproc *fp, struct uio *uio, int flags, vfs_context_t ctx)
+ {
+-	return (*fp->f_ops->fo_write)(fp, uio, flags, ctx);
++    user_ssize_t original = uio_resid(uio);
++    int error = (*fp->f_ops->fo_write)(fp, uio, flags, ctx);
++    if (uio_resid(uio) < original)
++        __atomic_fetch_or(&fp->f_fglob->fg_flag, FWASWRITTEN, __ATOMIC_RELAXED);
++    return error;
+ }
+ 
+ int
+diff --git a/Kernel/xnu/bsd/vfs/vfs_subr.c b/Kernel/xnu/bsd/vfs/vfs_subr.c
+index 276e02ca6..7ead13831 100644
+--- a/Kernel/xnu/bsd/vfs/vfs_subr.c
++++ b/Kernel/xnu/bsd/vfs/vfs_subr.c
+@@ -2420,6 +2420,11 @@ vclean(vnode_t vp, int flags)
+ 		clflags |= IO_REVOKE;
+ 	}
+ 
++#if CONFIG_MACF
++    if (vp->v_mount != NULL)
++        mac_vnode_notify_reclaim(vp);
++#endif
++
+ 	if (active && (flags & DOCLOSE)) {
+ 		VNOP_CLOSE(vp, clflags, ctx);
+ 	}
+diff --git a/Kernel/xnu/osfmk/kern/thread.c b/Kernel/xnu/osfmk/kern/thread.c
+index 35827d341..5896b474f 100644
+--- a/Kernel/xnu/osfmk/kern/thread.c
++++ b/Kernel/xnu/osfmk/kern/thread.c
+@@ -198,6 +198,11 @@ static void thread_deallocate_enqueue(thread_t thread);
+ static void thread_deallocate_complete(thread_t thread);
+ 
+ #ifdef MACH_BSD
++#if CONFIG_MACF
++/* Mach-side declaration: avoid pulling BSD kauth types into this unit. */
++extern int mac_proc_check_remote_thread_create(task_t, int, thread_state_t,
++    mach_msg_type_number_t);
++#endif
+ extern void proc_exit(void *);
+ extern mach_exception_data_type_t proc_encode_exit_exception_code(void *);
+ extern uint64_t get_dispatchqueue_offset_from_proc(void *);
+@@ -1454,6 +1459,12 @@ thread_create_internal2(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
++#if CONFIG_MACF
++    if (from_user && current_task() != task &&
++        mac_proc_check_remote_thread_create(task, -1, NULL, 0) != 0)
++        return KERN_DENIED;
++#endif
++
+ 	result = thread_create_internal(task, -1, continuation, NULL, TH_OPTION_NONE, &thread);
+ 	if (result != KERN_SUCCESS) {
+ 		return result;
+@@ -1584,6 +1595,12 @@ thread_create_running_internal2(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
++#if CONFIG_MACF
++    if (from_user && current_task() != task &&
++        mac_proc_check_remote_thread_create(task, flavor, new_state, new_state_count) != 0)
++        return KERN_DENIED;
++#endif
++
+ 	result = thread_create_internal(task, -1,
+ 	    (thread_continue_t)thread_bootstrap_return, NULL,
+ 	    TH_OPTION_NONE, &thread);
+diff --git a/Kernel/xnu/security/mac_file.c b/Kernel/xnu/security/mac_file.c
+index e6a9d49cc..a559f5000 100644
+--- a/Kernel/xnu/security/mac_file.c
++++ b/Kernel/xnu/security/mac_file.c
+@@ -284,3 +284,10 @@ mac_file_removexattr(struct fileglob *fg, const char *name)
+ 	vp = (struct vnode *)fg->fg_data;
+ 	return mac_vnop_removexattr(vp, name);
+ }
++
++/* Backported from Apple XNU 8020.140.41; v75/v80 signatures match. */
++void
++mac_file_notify_close(struct ucred *cred, struct fileglob *fg)
++{
++	MAC_PERFORM_V80(file_notify_close, (cred, fg, NULL, ((fg->fg_flag & FWASWRITTEN) ? 1 : 0)));
++}
+diff --git a/Kernel/xnu/security/mac_framework.h b/Kernel/xnu/security/mac_framework.h
+index f04af61c2..17cb2af94 100644
+--- a/Kernel/xnu/security/mac_framework.h
++++ b/Kernel/xnu/security/mac_framework.h
+@@ -194,6 +194,13 @@ void    mac_devfs_label_init(struct devnode *de);
+ void    mac_devfs_label_update(struct mount *mp, struct devnode *de,
+     struct vnode *vp);
+ int     mac_execve_enter(user_addr_t mac_p, struct image_params *imgp);
++/* Big Sur EndpointSecurity notification/remote-thread callbacks. */
++void mac_file_notify_close(kauth_cred_t, struct fileglob *);
++void mac_proc_notify_cs_invalidated(proc_t);
++void mac_vnode_notify_reclaim(struct vnode *);
++int mac_proc_check_remote_thread_create(struct task *, int, thread_state_t,
++    mach_msg_type_number_t);
++
+ int     mac_file_check_change_offset(kauth_cred_t cred, struct fileglob *fg);
+ int     mac_file_check_create(kauth_cred_t cred);
+ int     mac_file_check_dup(kauth_cred_t cred, struct fileglob *fg, int newfd);
+diff --git a/Kernel/xnu/security/mac_policy_v80.h b/Kernel/xnu/security/mac_policy_v80.h
+index 2346b4154..50c234a54 100644
+--- a/Kernel/xnu/security/mac_policy_v80.h
++++ b/Kernel/xnu/security/mac_policy_v80.h
+@@ -3,6 +3,9 @@
+  * mac_policy.h v80 ABI layout; generated by tools/prepare-mac-v80-backport.py
+  * (2026-10-21; attribution notice updated 2026-11-15 under APSL-2.0 clause 2.2(b)).
+  *
++ * 2026-11-17: added four typed v75/v80 EndpointSecurity callbacks and
++ * matching modern-only source dispatch sites.
++ *
+  * Original generator notes: only typed, unchanged callback signatures and
+  * explicitly dispatched changed signatures are admitted. All other nonzero
+  * slots fail registration; no callback is silently omitted. This is not
+@@ -170,6 +173,29 @@ typedef int mpo_vnode_check_signature_v80_t(
+ 	char **fatal_failure_desc, size_t *fatal_failure_desc_len
+ 	);
+ 
++typedef void mpo_file_notify_close_t(
++	kauth_cred_t cred,
++	struct fileglob *fg,
++	struct label *label,
++	int modified
++	);
++
++typedef void mpo_proc_notify_cs_invalidated_t(
++	struct proc *p
++	);
++
++typedef void mpo_vnode_notify_reclaim_t(
++	struct vnode *vp
++	);
++
++typedef int mpo_proc_check_remote_thread_create_t(
++	kauth_cred_t cred,
++	struct proc *proc,
++	int flavor,
++	thread_state_t new_state,
++	mach_msg_type_number_t new_state_count
++	);
++
+ struct mac_policy_ops_v80 {
+ 	mpo_audit_check_postselect_t *mpo_audit_check_postselect; /* 0: mpo_audit_check_postselect */
+ 	mpo_audit_check_preselect_t *mpo_audit_check_preselect; /* 1: mpo_audit_check_preselect */
+@@ -213,7 +239,7 @@ struct mac_policy_ops_v80 {
+ 	mpo_file_label_init_t *mpo_file_label_init; /* 39: mpo_file_label_init */
+ 	mpo_file_label_destroy_t *mpo_file_label_destroy; /* 40: mpo_file_label_destroy */
+ 	mpo_file_label_associate_t *mpo_file_label_associate; /* 41: mpo_file_label_associate */
+-	uintptr_t unsupported_slot_42; /* 42: mpo_file_notify_close */
++	mpo_file_notify_close_t *mpo_file_notify_close; /* 42: mpo_file_notify_close */
+ 	uintptr_t unsupported_slot_43; /* 43: mpo_reserved06 */
+ 	uintptr_t unsupported_slot_44; /* 44: mpo_reserved07 */
+ 	uintptr_t unsupported_slot_45; /* 45: mpo_reserved08 */
+@@ -294,7 +320,7 @@ struct mac_policy_ops_v80 {
+ 	mpo_vnode_check_rename_t *mpo_vnode_check_rename; /* 120: mpo_vnode_check_rename */
+ 	mpo_kext_check_query_t *mpo_kext_check_query; /* 121: mpo_kext_check_query */
+ 	mpo_proc_notify_exec_complete_t *mpo_proc_notify_exec_complete; /* 122: mpo_proc_notify_exec_complete */
+-	uintptr_t unsupported_slot_123; /* 123: mpo_proc_notify_cs_invalidated */
++	mpo_proc_notify_cs_invalidated_t *mpo_proc_notify_cs_invalidated; /* 123: mpo_proc_notify_cs_invalidated */
+ 	mpo_proc_check_syscall_unix_t *mpo_proc_check_syscall_unix; /* 124: mpo_proc_check_syscall_unix */
+ 	uintptr_t unsupported_slot_125; /* 125: mpo_proc_check_expose_task */
+ 	mpo_proc_check_set_host_special_port_t *mpo_proc_check_set_host_special_port; /* 126: mpo_proc_check_set_host_special_port */
+@@ -308,7 +334,7 @@ struct mac_policy_ops_v80 {
+ 	mpo_vnode_check_trigger_resolve_t *mpo_vnode_check_trigger_resolve; /* 134: mpo_vnode_check_trigger_resolve */
+ 	mpo_mount_check_mount_late_t *mpo_mount_check_mount_late; /* 135: mpo_mount_check_mount_late */
+ 	mpo_mount_check_snapshot_mount_t *mpo_mount_check_snapshot_mount; /* 136: mpo_mount_check_snapshot_mount */
+-	uintptr_t unsupported_slot_137; /* 137: mpo_vnode_notify_reclaim */
++	mpo_vnode_notify_reclaim_t *mpo_vnode_notify_reclaim; /* 137: mpo_vnode_notify_reclaim */
+ 	mpo_skywalk_flow_check_connect_t *mpo_skywalk_flow_check_connect; /* 138: mpo_skywalk_flow_check_connect */
+ 	mpo_skywalk_flow_check_listen_t *mpo_skywalk_flow_check_listen; /* 139: mpo_skywalk_flow_check_listen */
+ 	mpo_posixsem_check_create_t *mpo_posixsem_check_create; /* 140: mpo_posixsem_check_create */
+@@ -343,7 +369,7 @@ struct mac_policy_ops_v80 {
+ 	mpo_proc_check_signal_t *mpo_proc_check_signal; /* 169: mpo_proc_check_signal */
+ 	mpo_proc_check_wait_t *mpo_proc_check_wait; /* 170: mpo_proc_check_wait */
+ 	mpo_proc_check_dump_core_t *mpo_proc_check_dump_core; /* 171: mpo_proc_check_dump_core */
+-	uintptr_t unsupported_slot_172; /* 172: mpo_proc_check_remote_thread_create */
++	mpo_proc_check_remote_thread_create_t *mpo_proc_check_remote_thread_create; /* 172: mpo_proc_check_remote_thread_create */
+ 	mpo_socket_check_accept_t *mpo_socket_check_accept; /* 173: mpo_socket_check_accept */
+ 	mpo_socket_check_accepted_t *mpo_socket_check_accepted; /* 174: mpo_socket_check_accepted */
+ 	mpo_socket_check_bind_t *mpo_socket_check_bind; /* 175: mpo_socket_check_bind */
+@@ -556,7 +582,7 @@ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_file_check_set)
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_file_label_init) == 39 * sizeof(void *), "v80 slot 39");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_file_label_destroy) == 40 * sizeof(void *), "v80 slot 40");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_file_label_associate) == 41 * sizeof(void *), "v80 slot 41");
+-MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, unsupported_slot_42) == 42 * sizeof(void *), "v80 slot 42");
++MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_file_notify_close) == 42 * sizeof(void *), "v80 slot 42");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, unsupported_slot_43) == 43 * sizeof(void *), "v80 slot 43");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, unsupported_slot_44) == 44 * sizeof(void *), "v80 slot 44");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, unsupported_slot_45) == 45 * sizeof(void *), "v80 slot 45");
+@@ -637,7 +663,7 @@ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_proc_check_inhe
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_vnode_check_rename) == 120 * sizeof(void *), "v80 slot 120");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_kext_check_query) == 121 * sizeof(void *), "v80 slot 121");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_proc_notify_exec_complete) == 122 * sizeof(void *), "v80 slot 122");
+-MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, unsupported_slot_123) == 123 * sizeof(void *), "v80 slot 123");
++MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_proc_notify_cs_invalidated) == 123 * sizeof(void *), "v80 slot 123");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_proc_check_syscall_unix) == 124 * sizeof(void *), "v80 slot 124");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, unsupported_slot_125) == 125 * sizeof(void *), "v80 slot 125");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_proc_check_set_host_special_port) == 126 * sizeof(void *), "v80 slot 126");
+@@ -651,7 +677,7 @@ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_exc_action_labe
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_vnode_check_trigger_resolve) == 134 * sizeof(void *), "v80 slot 134");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_mount_check_mount_late) == 135 * sizeof(void *), "v80 slot 135");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_mount_check_snapshot_mount) == 136 * sizeof(void *), "v80 slot 136");
+-MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, unsupported_slot_137) == 137 * sizeof(void *), "v80 slot 137");
++MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_vnode_notify_reclaim) == 137 * sizeof(void *), "v80 slot 137");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_skywalk_flow_check_connect) == 138 * sizeof(void *), "v80 slot 138");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_skywalk_flow_check_listen) == 139 * sizeof(void *), "v80 slot 139");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_posixsem_check_create) == 140 * sizeof(void *), "v80 slot 140");
+@@ -686,7 +712,7 @@ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_proc_check_setl
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_proc_check_signal) == 169 * sizeof(void *), "v80 slot 169");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_proc_check_wait) == 170 * sizeof(void *), "v80 slot 170");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_proc_check_dump_core) == 171 * sizeof(void *), "v80 slot 171");
+-MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, unsupported_slot_172) == 172 * sizeof(void *), "v80 slot 172");
++MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_proc_check_remote_thread_create) == 172 * sizeof(void *), "v80 slot 172");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_socket_check_accept) == 173 * sizeof(void *), "v80 slot 173");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_socket_check_accepted) == 174 * sizeof(void *), "v80 slot 174");
+ MAC_V80_ASSERT(__builtin_offsetof(struct mac_policy_ops_v80, mpo_socket_check_bind) == 175 * sizeof(void *), "v80 slot 175");
+@@ -862,7 +888,7 @@ mac_policy_translate_v80(const struct mac_policy_ops_v80 *modern,
+ 	if (modern->unsupported_slot_5 != 0) return ENOTSUP;
+ 	if (modern->unsupported_slot_31 != 0) return ENOTSUP;
+ 	if (modern->unsupported_slot_33 != 0) return ENOTSUP;
+-	if (modern->unsupported_slot_42 != 0) return ENOTSUP;
++	/* Slot 42 uses the modern-only dispatcher. */
+ 	if (modern->unsupported_slot_43 != 0) return ENOTSUP;
+ 	if (modern->unsupported_slot_44 != 0) return ENOTSUP;
+ 	if (modern->unsupported_slot_45 != 0) return ENOTSUP;
+@@ -896,12 +922,12 @@ mac_policy_translate_v80(const struct mac_policy_ops_v80 *modern,
+ 	if (modern->unsupported_slot_108 != 0) return ENOTSUP;
+ 	if (modern->unsupported_slot_110 != 0) return ENOTSUP;
+ 	if (modern->unsupported_slot_112 != 0) return ENOTSUP;
+-	if (modern->unsupported_slot_123 != 0) return ENOTSUP;
++	/* Slot 123 uses the modern-only dispatcher. */
+ 	if (modern->unsupported_slot_125 != 0) return ENOTSUP;
+-	if (modern->unsupported_slot_137 != 0) return ENOTSUP;
++	/* Slot 137 uses the modern-only dispatcher. */
+ 	if (modern->unsupported_slot_159 != 0) return ENOTSUP;
+ 	if (modern->unsupported_slot_160 != 0) return ENOTSUP;
+-	if (modern->unsupported_slot_172 != 0) return ENOTSUP;
++	/* Slot 172 uses the modern-only dispatcher. */
+ 	if (modern->unsupported_slot_178 != 0) return ENOTSUP;
+ 	if (modern->unsupported_slot_179 != 0) return ENOTSUP;
+ 	if (modern->unsupported_slot_180 != 0) return ENOTSUP;
+diff --git a/Kernel/xnu/security/mac_process.c b/Kernel/xnu/security/mac_process.c
+index 1d93b344b..863a8a1ec 100644
+--- a/Kernel/xnu/security/mac_process.c
++++ b/Kernel/xnu/security/mac_process.c
+@@ -815,3 +815,42 @@ mac_proc_check_task_id_token_get_task(struct proc *target, unsigned int flavor)
+     kauth_cred_unref(&cred);
+     return error;
+ }
++
++/* Backported from Apple XNU 8020.140.41; v75/v80 signatures match. */
++void
++mac_proc_notify_cs_invalidated(proc_t proc)
++{
++	MAC_PERFORM_V80(proc_notify_cs_invalidated, (proc));
++}
++
++/* Backported from Apple XNU 8020.140.41; v75/v80 signatures match. */
++int
++mac_proc_check_remote_thread_create(struct task *task, int flavor, thread_state_t new_state, mach_msg_type_number_t new_state_count)
++{
++	proc_t curp = current_proc();
++	proc_t proc;
++	kauth_cred_t cred;
++	int error;
++
++#if SECURITY_MAC_CHECK_ENFORCE
++	/* 21167099 - only check if we allow write */
++	if (!mac_proc_enforce) {
++		return 0;
++	}
++#endif
++	if (!mac_proc_check_enforce(curp)) {
++		return 0;
++	}
++
++	proc = proc_find(task_pid(task));
++	if (proc == PROC_NULL) {
++		return ESRCH;
++	}
++
++	cred = kauth_cred_proc_ref(curp);
++	MAC_CHECK_V80(proc_check_remote_thread_create, (cred, proc, flavor, new_state, new_state_count));
++	kauth_cred_unref(&cred);
++	proc_rele(proc);
++
++	return error;
++}
+diff --git a/Kernel/xnu/security/mac_vfs.c b/Kernel/xnu/security/mac_vfs.c
+index b99b4c90a..ca990150f 100644
+--- a/Kernel/xnu/security/mac_vfs.c
++++ b/Kernel/xnu/security/mac_vfs.c
+@@ -2889,3 +2889,12 @@ mac_mount_check_quotactl(vfs_context_t ctx, struct mount *mp, int cmd, int id)
+ 
+ 	return error;
+ }
++
++/* Backported from Apple XNU 8020.140.41; v75/v80 signatures match. */
++void
++mac_vnode_notify_reclaim(struct vnode *vp)
++{
++	VFS_KERNEL_DEBUG_START1(94, vp);
++	MAC_PERFORM_V80(vnode_notify_reclaim, (vp));
++	VFS_KERNEL_DEBUG_END1(94, vp);
++}

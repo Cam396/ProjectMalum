@@ -44,13 +44,14 @@ with bridge_source.open("w") as f:
 #include <sys/systm.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
-#include <IOKit/storage/IOStorage.h>
+#include <IOKit/storage/IOStorage.h>\n#include <IOKit/IOUserClient.h>\n#include <kern/task.h>\n#include <sys/proc.h>\n#include <sys/codesign.h>\n#include <sys/ubc.h>\n#include <sys/vnode.h>
 
 #include "native-policy-pac.h"
 
 extern "C" {
     extern const struct native_pac_fixup rvn_apfs_fixups_begin[], rvn_apfs_fixups_end[];
     extern const struct native_pac_fixup rvn_zlib_fixups_begin[], rvn_zlib_fixups_end[];
+    extern unsigned char rvn_zlib_const_begin[];
     extern bool fscomp_zlib_register_all(void *self, void *provider);
     extern void *decmpfs_ctx;
     extern unsigned char rvn_apfs_const_begin[], rvn_apfs_const_end[];
@@ -59,6 +60,45 @@ extern "C" {
     extern int apfs_module_start(void *kmod, void *data);
     extern void *apfs_kmod_info;
     extern int ravyn_kernel_pauth_status(void);
+    extern unsigned char apfs_vfsops[];
+    extern unsigned char apfs_vnodeop_entries[];
+    extern unsigned char apfs_snap_vnodeop_entries[];
+    extern unsigned char apfs_nstream_vnodeop_entries[];
+    extern unsigned char apfs_iervnodeop_entries[];
+    extern unsigned char apfs_fifo_vnodeop_entries[];
+    extern unsigned char apfs_spec_vnodeop_entries[];
+    extern unsigned char apfs_fake_vnodeop_entries[];
+    extern unsigned char apfs_rawdev_ops[];
+    extern unsigned char sysctl__vfs_generic_apfs_fusion_rc_promotion_size_limit_mb[];
+    extern unsigned char authapfs_state[];
+}
+
+extern "C" __attribute__((weak)) int ravyn_apfs_use_unsigned_host_c_tables(void) {
+    return 0;
+}
+
+static bool rvn_apfs_is_host_c_table_slot(uintptr_t slot) {
+    struct Range { const unsigned char *base; size_t size; };
+    const Range ranges[] = {
+        { apfs_vfsops, 0xe0 },
+        { apfs_vnodeop_entries, 0x380 },
+        { apfs_snap_vnodeop_entries, 0xd0 },
+        { apfs_nstream_vnodeop_entries, 0x190 },
+        { apfs_iervnodeop_entries, 0x150 },
+        { apfs_fifo_vnodeop_entries, 0x280 },
+        { apfs_spec_vnodeop_entries, 0x270 },
+        { apfs_fake_vnodeop_entries, 0x2a0 },
+        { apfs_rawdev_ops, 0x38 },
+        { sysctl__vfs_generic_apfs_fusion_rc_promotion_size_limit_mb,
+          (size_t)(authapfs_state - sysctl__vfs_generic_apfs_fusion_rc_promotion_size_limit_mb) },
+    };
+    for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++) {
+        uintptr_t start = (uintptr_t)ranges[i].base;
+        if (slot >= start && slot < start + ranges[i].size) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // PAC Fixup Preparation
@@ -66,24 +106,39 @@ extern "C" int ravyn_native_apfs_prepare(void) {
     if (ravyn_kernel_pauth_status() != 1) {
         printf("RAVYN_APFS: Warning, kernel pauth inactive (status=%d)\\n", ravyn_kernel_pauth_status());
     }
+    const bool unsigned_host_tables = ravyn_apfs_use_unsigned_host_c_tables() != 0;
     const struct native_pac_fixup *row = rvn_apfs_fixups_begin;
     const struct native_pac_fixup *end = rvn_apfs_fixups_end;
     size_t count = 0;
+    size_t unsigned_count = 0;
     while (row < end) {
-        uintptr_t authenticated = native_sign_fixup(row);
-        *(uintptr_t *)row->slot = authenticated;
+        if (unsigned_host_tables && row->key == 0 && rvn_apfs_is_host_c_table_slot(row->slot)) {
+            *(uintptr_t *)row->slot = row->target;
+            unsigned_count++;
+        } else {
+            uintptr_t authenticated = native_sign_fixup(row);
+            *(uintptr_t *)row->slot = authenticated;
+        }
         row++;
         count++;
     }
     const struct native_pac_fixup *zrow = rvn_zlib_fixups_begin;
     const struct native_pac_fixup *zend = rvn_zlib_fixups_end;
     size_t zcount = 0;
+    const uintptr_t zlib_decmpfs_begin = (uintptr_t)rvn_zlib_const_begin + 0x1b30;
+    const uintptr_t zlib_decmpfs_end = (uintptr_t)rvn_zlib_const_begin + 0x1b80;
     while (zrow < zend) {
-        *(uintptr_t *)zrow->slot = native_sign_fixup(zrow);
+        if (unsigned_host_tables && zrow->key == 0 &&
+            zrow->slot >= zlib_decmpfs_begin && zrow->slot < zlib_decmpfs_end) {
+            *(uintptr_t *)zrow->slot = zrow->target;
+            unsigned_count++;
+        } else {
+            *(uintptr_t *)zrow->slot = native_sign_fixup(zrow);
+        }
         zrow++;
         zcount++;
     }
-    printf("RAVYN_APFS: Signed %zu PAC fixups (+%zu fscomp-zlib)\\n", count, zcount);
+    printf("RAVYN_APFS: Signed %zu PAC fixups (%zu unsigned host C-table entries, +%zu fscomp-zlib)\\n", count - unsigned_count, unsigned_count, zcount);
     return 0;
 }
 
@@ -178,6 +233,12 @@ extern "C" {
     };
     struct vnodeop_desc vnop_verify_desc = {
         0, "verify", 0x10000, NULL, -1, -1, -1, -1, -1, NULL
+    };
+    // Use Darwin 19's real readdirattr fallback for bulk enumeration.
+    // The pinned Darwin 20 bulk callback passes an incompatible uio to
+    // vfs_attr_pack_internal; retaining it causes a null-iovec abort.
+    struct vnodeop_desc rvn_apfs_unsupported_getattrlistbulk_desc = {
+        0, "getattrlistbulk", 0x10000, NULL, -1, -1, -1, -1, -1, NULL
     };
 }
 
@@ -371,8 +432,164 @@ if options.adapt_probe:
     with bridge_source.open("a") as f:
         f.write("""
 #include <IOKit/storage/IOMedia.h>
+#include <sys/buf.h>
+#include <sys/errno.h>
+#include <sys/mount.h>
+#include <kern/sched_prim.h>
 #include <vm/vm_kern.h>
+#define RAVYN_APFS_CALLBACK_BRIDGE 1
 #include "apfs-registry-dispatch.h"
+#include <kern/thread.h>
+#include "provider-callback-pac.h"
+
+extern "C" unsigned char rvn_apfs_text_begin[], rvn_apfs_text_end[];
+extern "C" {
+    int utf8_normalizeOptCaseFoldAndHash(const char *str, size_t str_len,
+        bool case_sens, void (*hash_func)(void *buf, size_t buf_len, void *ctx),
+        void *hash_ctx);
+    void buf_setfilter(buf_t bp, void (*filter)(buf_t, void *), void *transaction,
+        void (**old_filter)(buf_t, void *), void **old_transaction);
+    int rvn_host_fs_buffer_cache_gc_register(void (*callout)(int, void *), void *context)
+        __asm("_fs_buffer_cache_gc_register");
+    int rvn_host_fs_buffer_cache_gc_unregister(void (*callout)(int, void *), void *context)
+        __asm("_fs_buffer_cache_gc_unregister");
+    void kx_qsort(void *array, size_t nm, size_t member_size,
+        int (*cmpf)(const void *, const void *));
+    int vnode_iterate(mount_t mp, int flags, int (*callout)(vnode_t, void *), void *arg);
+}
+
+template <typename Fn>
+static inline Fn
+rvn_apfs_auth_cb(Fn cb, uintptr_t diversity, const char *label, bool *ok)
+{
+    if (!cb) {
+        *ok = true;
+        return nullptr;
+    }
+    uintptr_t entry = rvn_provider_callback(reinterpret_cast<uintptr_t>(cb), diversity,
+        reinterpret_cast<uintptr_t>(rvn_apfs_text_begin), reinterpret_cast<uintptr_t>(rvn_apfs_text_end));
+    if (!entry) {
+        IOLog("RAVYN_APFS: rejected %s callback %p\\n", label, reinterpret_cast<const void *>(cb));
+        *ok = false;
+        return nullptr;
+    }
+    *ok = true;
+    return reinterpret_cast<Fn>(entry);
+}
+
+extern "C" int
+rvn_apfs_utf8_normalizeOptCaseFoldAndHash(const char *str, size_t str_len,
+    bool case_sens, void (*hash_func)(void *buf, size_t buf_len, void *ctx),
+    void *hash_ctx)
+{
+    bool ok = false;
+    auto validated = rvn_apfs_auth_cb(hash_func, 0xc231, "unicode hash", &ok);
+    if (!ok) return EINVAL;
+    return utf8_normalizeOptCaseFoldAndHash(str, str_len, case_sens, validated, hash_ctx);
+}
+
+extern "C" errno_t
+rvn_apfs_buf_setcallback(buf_t bp, void (*callback)(buf_t, void *), void *transaction)
+{
+    bool ok = false;
+    auto validated = rvn_apfs_auth_cb(callback, 0x73d8, "buf_setcallback", &ok);
+    if (!ok) return EINVAL;
+    return buf_setcallback(bp, validated, transaction);
+}
+
+extern "C" void
+rvn_apfs_buf_setfilter(buf_t bp, void (*filter)(buf_t, void *), void *transaction,
+    void (**old_filter)(buf_t, void *), void **old_transaction)
+{
+    bool ok = false;
+    auto validated = rvn_apfs_auth_cb(filter, 0x73d8, "buf_setfilter", &ok);
+    if (!ok) return;
+    buf_setfilter(bp, validated, transaction, old_filter, old_transaction);
+    if (old_filter && *old_filter) {
+        uintptr_t raw = reinterpret_cast<uintptr_t>(*old_filter);
+        __asm__ volatile(".arch_extension pauth\\n\\txpaci %0\\n\\tpacia %0, %1"
+            : "+r"(raw) : "r"(static_cast<uintptr_t>(0x73d8)));
+        *old_filter = reinterpret_cast<void (*)(buf_t, void *)>(raw);
+    }
+}
+
+extern "C" int
+rvn_apfs_fs_buffer_cache_gc_register(void (*callout)(int, void *), void *context)
+{
+    bool ok = false;
+    auto validated = rvn_apfs_auth_cb(callout, 0xae56, "fs_buffer_cache_gc_register", &ok);
+    if (!ok) return EINVAL;
+    return rvn_host_fs_buffer_cache_gc_register(validated, context);
+}
+
+extern "C" int
+rvn_apfs_fs_buffer_cache_gc_unregister(void (*callout)(int, void *), void *context)
+{
+    bool ok = false;
+    auto validated = rvn_apfs_auth_cb(callout, 0xae56, "fs_buffer_cache_gc_unregister", &ok);
+    if (!ok) return EINVAL;
+    return rvn_host_fs_buffer_cache_gc_unregister(validated, context);
+}
+
+extern "C" void
+rvn_apfs_kx_qsort(void *array, size_t nm, size_t member_size,
+    int (*cmpf)(const void *, const void *))
+{
+    bool ok = false;
+    auto validated = rvn_apfs_auth_cb(cmpf, 0xe4fe, "kx_qsort", &ok);
+    if (!ok || !validated) return;
+    kx_qsort(array, nm, member_size, validated);
+}
+
+extern "C" int
+rvn_apfs_vfs_iterate(int flags, int (*callout)(mount_t, void *), void *arg)
+{
+    bool ok = false;
+    auto validated = rvn_apfs_auth_cb(callout, 0xe4fe, "vfs_iterate", &ok);
+    if (!ok) return EINVAL;
+    return vfs_iterate(flags, validated, arg);
+}
+
+extern "C" int
+rvn_apfs_vnode_iterate(mount_t mp, int flags, int (*callout)(vnode_t, void *), void *arg)
+{
+    bool ok = false;
+    auto validated = rvn_apfs_auth_cb(callout, 0xe4fe, "vnode_iterate", &ok);
+    if (!ok) return EINVAL;
+    return vnode_iterate(mp, flags, validated, arg);
+}
+
+extern "C" wait_result_t
+rvn_apfs_thread_block_parameter(thread_continue_t continuation, void *parameter)
+{
+    bool ok = false;
+    auto validated = rvn_apfs_auth_cb(continuation, 0xd507, "thread_block_parameter", &ok);
+    if (!ok) return THREAD_AWAKENED;
+    return thread_block_parameter(validated, parameter);
+}
+
+extern "C" IONotifier *
+rvn_apfs_addMatchingNotification(const OSSymbol *type, OSDictionary *matching,
+    IOServiceMatchingNotificationHandler handler, void *target, void *ref, SInt32 priority)
+{
+    bool ok = false;
+    auto validated = rvn_apfs_auth_cb(handler, 0x61de, "addMatchingNotification", &ok);
+    if (!ok) return nullptr;
+    return IOService::addMatchingNotification(type, matching, validated, target, ref, priority);
+}
+
+extern "C" kern_return_t
+rvn_apfs_kernel_thread_start(thread_continue_t continuation, void *parameter, thread_t *thread)
+{
+    // Big Sur passes the thread continuation signed with key IA and 0xd507.
+    uintptr_t entry = rvn_provider_callback(reinterpret_cast<uintptr_t>(continuation), 0xd507,
+        reinterpret_cast<uintptr_t>(rvn_apfs_text_begin), reinterpret_cast<uintptr_t>(rvn_apfs_text_end));
+    if (!entry) {
+        IOLog("RAVYN_APFS: rejected kernel thread callback\\n");
+        return KERN_INVALID_ARGUMENT;
+    }
+    return kernel_thread_start(reinterpret_cast<thread_continue_t>(entry), parameter, thread);
+}
 
 extern "C" kern_return_t
 rvn_apfs_kmem_alloc(vm_map_t map, vm_offset_t *address, vm_size_t size)
@@ -397,16 +614,18 @@ rvn_apfs_host_media_get_property(const IORegistryEntry *entry, const char *key)
     auto native = apfsIOKitMethod<GetPropM>(entry, 0x2d8);
     OSObject *res = native ? native(entry, key) : entry->getProperty(key);
     if (strcmp(key, "BSD Major") == 0 || strcmp(key, "BSD Minor") == 0) {
-        IOLog("RAVYN_APFS: host_media_get_property entry=%p key=%s res=%p\\n", entry, key, res);
+        static unsigned gpLog = 0; if (gpLog++ < 4) IOLog("RAVYN_APFS: host_media_get_property entry=%p key=%s res=%p\\n", entry, key, res);
     }
     return res;
 }
 
 extern "C" OSObject *
-rvn_apfs_host_media_get_property_in_plane(const IOMedia *media, const char *key,
+rvn_apfs_host_media_get_property_in_plane(const IORegistryEntry *entry, const char *key,
     const IORegistryPlane *plane, IOOptionBits options)
 {
-    return media->getProperty(key, plane, options);
+    using Method = OSObject *(*)(const IORegistryEntry *, const char *, const IORegistryPlane *, IOOptionBits);
+    auto method = apfsAuthenticatedIOKitMethod<Method>(entry, 0x2f0, 0xa20f);
+    return method ? method(entry, key, plane, options) : entry->getProperty(key, plane, options);
 }
 
 extern "C" OSObject *
@@ -426,9 +645,7 @@ rvn_apfs_host_media_iterator_next_object(OSIterator *iterator)
     using Method = OSObject *(*)(OSIterator *);
     auto method = apfsIOKitMethod<Method>(iterator, 0x148);
     OSObject *result = method ? method(iterator) : iterator->getNextObject();
-    IOLog("RAVYN_APFS: iterator_next it=%p vptr=%p provider_slot=%d result=%p rvptr=%p\\n",
-        iterator, *(void **)iterator, method != nullptr, result,
-        result ? *(void **)result : nullptr);
+    /* quieted for fast boot */ (void)0;
     return result;
 }
 
@@ -484,7 +701,7 @@ rvn_apfs_host_media_open(IOMedia *media, IOService *client, IOOptionBits options
     using OpenM = bool (*)(IOMedia *, IOService *, IOOptionBits, IOStorageAccess);
     auto native = apfsIOKitMethod<OpenM>(media, 0x880);
     bool ok = native ? native(media, client, options, access) : media->open(client, options, access);
-    IOLog("RAVYN_APFS: media_open media=%p opts=0x%x access=%d ok=%d\\n", media, (unsigned)options, (int)access, ok);
+    /* quieted for fast boot */ (void)0;
     static bool fscomp_registered = false;
     if (!fscomp_registered && decmpfs_ctx != NULL) {
         fscomp_registered = true;
@@ -502,16 +719,18 @@ rvn_apfs_host_media_read(IOMedia *media, IOService *client, UInt64 offset,
         using ReadM = IOReturn (*)(IOMedia *, IOService *, UInt64, IOMemoryDescriptor *, IOStorageAttributes *, UInt64 *);
         auto native = apfsIOKitMethod<ReadM>(media, 0x888);
         if (native) {
-            IOLog("RAVYN_APFS: media_read native media=%p off=0x%llx\\n", media, offset);
+            static unsigned nrdLog = 0;
             IOReturn nrc = native(media, client, offset, buffer, attributes, actual);
-            IOLog("RAVYN_APFS: media_read native rc=0x%x\\n", nrc);
+            if (nrc != 0 || nrdLog++ < 4)
+                IOLog("RAVYN_APFS: media_read native media=%p off=0x%llx rc=0x%x\\n", media, offset, nrc);
             return nrc;
         }
     }
     UInt64 len = buffer ? buffer->getLength() : 0;
-    IOLog("RAVYN_APFS: media_read media=%p off=0x%llx len=0x%llx\\n", media, offset, len);
+    static unsigned rdLog = 0;
     IOReturn rc = static_cast<IOStorage *>(media)->read(client, offset, buffer, attributes, actual);
-    IOLog("RAVYN_APFS: media_read rc=0x%x actual=0x%llx\\n", rc, actual ? *actual : 0ULL);
+    if (rc != 0 || rdLog++ < 4)
+        IOLog("RAVYN_APFS: media_read media=%p off=0x%llx len=0x%llx rc=0x%x\\n", media, offset, len, rc);
     return rc;
 }
 
@@ -521,7 +740,9 @@ rvn_apfs_host_media_md_prepare(IOMemoryDescriptor *md, IODirection direction)
     using M = IOReturn (*)(IOMemoryDescriptor *, IODirection);
     auto m = apfsIOKitMethod<M>(md, 0x218);
     IOReturn rc = m ? m(md, direction) : md->prepare(direction);
-    IOLog("RAVYN_APFS: md_prepare md=%p native=%d rc=0x%x\\n", md, m != nullptr, rc);
+    static unsigned mdpLog = 0;
+    if (rc != 0 || mdpLog++ < 4)
+        IOLog("RAVYN_APFS: md_prepare md=%p native=%d rc=0x%x\\n", md, m != nullptr, rc);
     return rc;
 }
 
@@ -531,6 +752,18 @@ rvn_apfs_host_media_md_complete(IOMemoryDescriptor *md, IODirection direction)
     using M = IOReturn (*)(IOMemoryDescriptor *, IODirection);
     auto m = apfsIOKitMethod<M>(md, 0x220);
     return m ? m(md, direction) : md->complete(direction);
+}
+
+extern "C" void
+rvn_apfs_host_media_object_retain(const OSMetaClassBase *object)
+{
+    apfsObjectRetain(object);
+}
+
+extern "C" void
+rvn_apfs_host_media_object_release(const OSMetaClassBase *object)
+{
+    apfsObjectRelease(object);
 }
 
 extern "C" IOByteCount
@@ -556,9 +789,50 @@ rvn_apfs_host_media_async_read(IOStorage *provider, IOService *client, UInt64 of
     using M = void (*)(IOStorage *, IOService *, UInt64, IOMemoryDescriptor *,
         IOStorageAttributes *, IOStorageCompletion *);
     auto m = apfsIOKitMethod<M>(provider, 0x8a0);
-    IOLog("RAVYN_APFS: async_read provider=%p native=%d off=0x%llx\\n", provider, m != nullptr, offset);
+    static unsigned readTraces;
+    if (readTraces++ < 16)
+        IOLog("RAVYN_APFS: async_read provider=%p native=%d off=0x%llx\\n",
+              provider, m != nullptr, offset);
     if (m) m(provider, client, offset, buffer, attributes, completion);
     else provider->read(client, offset, buffer, attributes, completion);
+}
+
+extern "C" OSObject *
+rvn_apfs_copy_client_entitlement(task_t task, const char *key)
+{
+    OSObject *value = IOUserClient::copyClientEntitlement(task, key);
+    proc_t proc = static_cast<proc_t>(get_bsdtask_info(task));
+    uint64_t flags = 0;
+    void *blob = nullptr;
+    size_t length = 0;
+    int error = proc ? cs_entitlements_blob_get(proc, &blob, &length) : -1;
+    if (proc) proc_csflags(proc, &flags);
+    vnode_t text = proc ? proc_getexecutablevnode(proc) : NULLVP;
+    struct cs_blob *csb = text ? ubc_cs_blob_get(text, -1, 0) : nullptr;
+    void *signedBlob = nullptr;
+    size_t signedLength = 0;
+    int signedError = csb ? csblob_get_entitlements(csb, &signedBlob, &signedLength) : -1;
+    static unsigned sigLog = 0; if (sigLog++ < 4) IOLog("RAVYN_APFS: signature vnode=%p csb=%p signed_blob=%p signed_len=%lu signed_err=%d\\n",
+          text, csb, signedBlob, signedLength, signedError);
+    if (text) vnode_put(text);
+    static unsigned entLog = 0; if (entLog++ < 4) IOLog("RAVYN_APFS: entitlement task=%p current=%p pid=%d flags=0x%llx blob=%p len=%lu err=%d key=%s value=%p true=%p\\n",
+          task, current_task(), proc ? proc_pid(proc) : -1, flags, blob, length, error,
+          key ? key : "<null>", value, kOSBooleanTrue);
+    return value;
+}
+
+extern "C" void
+rvn_apfs_host_media_async_write(IOStorage *provider, IOService *client, UInt64 offset,
+    IOMemoryDescriptor *buffer, IOStorageAttributes *attributes, IOStorageCompletion *completion)
+{
+    using M = void (*)(IOStorage *, IOService *, UInt64, IOMemoryDescriptor *,
+        IOStorageAttributes *, IOStorageCompletion *);
+    auto m = apfsIOKitMethod<M>(provider, 0x8a8);
+    static unsigned traces;
+    if (traces++ < 16)
+        /* quieted for fast boot */ (void)0;
+    if (m) m(provider, client, offset, buffer, attributes, completion);
+    else provider->write(client, offset, buffer, attributes, completion);
 }
 
 extern "C" void
@@ -637,6 +911,12 @@ rvn_apfs_host_media_number_u32(const OSNumber *num)
     using U32M = unsigned int (*)(const OSNumber *);
     auto native = apfsIOKitMethod<U32M>(num, 0x168);
     return native ? native(num) : num->unsigned32BitValue();
+}
+
+extern "C" OSIterator *
+rvn_apfs_host_media_get_parent_iterator(const IORegistryEntry *entry, const IORegistryPlane *plane)
+{
+    return entry ? apfsGetParentIterator(entry, plane) : nullptr;
 }
 
 extern "C" OSIterator *
