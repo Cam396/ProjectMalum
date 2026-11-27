@@ -1,7 +1,11 @@
 /* vma2_el2.c — 4-Core SMP EL2 Micro-Hypervisor for macOS 27.2.1 (26B131) vma2 on Cortex-A76 */
 #include <stdint.h>
 
+#ifdef TARGET_PI5
+#define UART_BASE 0x1c00030000ULL
+#else
 #define UART_BASE 0x09000000ULL
+#endif
 #define KERNEL_ENTRY_PA (0x43004000ULL + (0x09ed0480ULL - 0x07004000ULL))
 #define BOOT_ARGS_PA    0x48280000ULL
 #define MAX_CPUS 4
@@ -110,7 +114,13 @@ void el2_handle_sync(TrapFrame *tf) {
                 g_cpu_entry[target] = entry;
                 __asm__ volatile("dsb ishst" ::: "memory");
                 /* Wake secondary CPU via firmware/QEMU PSCI SMC into our EL2 trampoline */
-                uint64_t rc = psci_smc4(0xc4000003ULL, target, (uint64_t)(uintptr_t)el2_secondary_trampoline, target);
+                __asm__ volatile("dc civac, %0\ndc civac, %1\ndsb sy" :: "r"(&g_cpu_ctx[target]), "r"(&g_cpu_entry[target]) : "memory");
+#ifdef TARGET_PI5
+                uint64_t psci_mpidr = target << 8; /* BCM2712 Cortex-A76 uses Aff1 = core ID */
+#else
+                uint64_t psci_mpidr = target;
+#endif
+                uint64_t rc = psci_smc4(0xc4000003ULL, psci_mpidr, (uint64_t)(uintptr_t)el2_secondary_trampoline, target);
                 uart_puts("[EL2 SMP] smc PSCI_CPU_ON rc="); uart_hex(rc); uart_puts("\n");
                 __asm__ volatile("sev" ::: "memory");
                 tf->x[0] = (rc == 0 || rc == (uint64_t)-4LL) ? 0ULL : rc;

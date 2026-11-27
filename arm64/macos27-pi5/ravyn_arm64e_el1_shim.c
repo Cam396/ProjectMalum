@@ -340,6 +340,14 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
 #define VMA2_GICD_VA_PTR 0xfffffe000ac7d8f8ULL
 #define VMA2_GICC_VA_PTR 0xfffffe000ac7d900ULL
 
+static inline void hvc_crumb(uint64_t id, uint64_t a0, uint64_t a1) {
+    register uint64_t x0 __asm__("x0") = 0x77770003ULL;
+    register uint64_t x1 __asm__("x1") = id;
+    register uint64_t x2 __asm__("x2") = a0;
+    register uint64_t x3 __asm__("x3") = a1;
+    __asm__ volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
+}
+
 static inline int has_gicv3_sysregs(void) {
     uint64_t pfr0 = 0;
     __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
@@ -367,6 +375,7 @@ int ravyn_gicv2_pe_fiq_init(void) {
     gicc[0x004 / 4] = 0xffu;            /* GICC_PMR = 0xff */
     gicc[0x000 / 4] = 7u;               /* GICC_CTLR = EnableGrp0 | EnableGrp1 (FIQEn=0!) */
     __asm__ volatile("dsb sy\nisb" ::: "memory");
+    hvc_crumb(0x6100ULL, ((uint64_t)gicd[0] << 32) | gicd[0x100/4], ((uint64_t)gicc[0] << 32) | gicc[1]);
     return 1;
 }
 
@@ -451,6 +460,9 @@ uint64_t ravyn_gicv2_sleh_irq_hook(void) {
     volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
     if (!gicc) return ic;
     uint32_t hppir = gicc[0x018 / 4] & 0x3ffu; /* Non-destructive peek (GICC_HPPIR) */
+    if (ic == 0ULL && hppir != 27u) {
+        hvc_crumb(0x6200ULL, hppir, gicc[0x000 / 4]);
+    }
     if (hppir == 27u || ic == 0ULL) {
         uint32_t iar = gicc[0x00c / 4]; /* GICC_IAR */
         uint32_t intid = iar & 0x3ffu;
@@ -460,6 +472,11 @@ uint64_t ravyn_gicv2_sleh_irq_hook(void) {
             uint64_t cpu_data = *(volatile uint64_t *)(tpidr + 408);
             if (cpu_data) {
                 *(volatile uint32_t *)(cpu_data + 112) = 0xffffffffu;
+            }
+            if (cpu_data && *(volatile uint64_t *)(cpu_data + 560) == 0ULL) {
+                uint64_t mp = 0;
+                __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mp));
+                hvc_crumb(0x6300ULL, mp, iar);
             }
             ((void (*)(void))VMA2_RTCLOCK_INTR)();
         }
