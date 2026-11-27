@@ -50,8 +50,13 @@ static void el2_setup_cpu(uint64_t cpu_id) {
     __asm__ volatile("msr cptr_el2, %0" :: "r"(0x33ffULL));
     __asm__ volatile("msr vpidr_el2, %0" :: "r"(midr));
     __asm__ volatile("msr vmpidr_el2, %0" :: "r"(0x80000000ULL | cpu_id));
-    __asm__ volatile("msr S3_4_C12_C9_5, %0" :: "r"(0xfULL)); /* ICC_SRE_EL2 */
-    __asm__ volatile("msr S3_4_C12_C11_0, %0" :: "r"(0ULL));  /* ICH_HCR_EL2 */
+    uint64_t pfr0 = 0;
+    __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+    if (((pfr0 >> 24) & 0xfULL) != 0ULL) {
+        /* GICv3 system register interface present */
+        __asm__ volatile("msr S3_4_C12_C9_5, %0" :: "r"(0xfULL)); /* ICC_SRE_EL2 */
+        __asm__ volatile("msr S3_4_C12_C11_0, %0" :: "r"(0ULL));  /* ICH_HCR_EL2 */
+    }
     __asm__ volatile("msr sctlr_el1, %0" :: "r"(0x30d00800ULL));
     __asm__ volatile("msr cpacr_el1, %0" :: "r"(3ULL << 20));
     __asm__ volatile("isb");

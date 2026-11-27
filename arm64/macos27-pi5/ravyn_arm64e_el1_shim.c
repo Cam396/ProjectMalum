@@ -330,3 +330,144 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
     }
     return 1;
 }
+
+/*
+ * Universal GICv2 / GICv3 helpers for pe_fiq.c and sleh_fiq (Raspberry Pi 5 GIC-400 + Orange Pi GICv3!)
+ * XNU globals populated by pe_fiq_init:
+ *   g_gicd_va @ 0xfffffe000ac7d8f8 (reg[0])
+ *   g_gicc_va @ 0xfffffe000ac7d900 (reg[1] = GICC on GICv2, GICR on GICv3)
+ */
+#define VMA2_GICD_VA_PTR 0xfffffe000ac7d8f8ULL
+#define VMA2_GICC_VA_PTR 0xfffffe000ac7d900ULL
+
+static inline int has_gicv3_sysregs(void) {
+    uint64_t pfr0 = 0;
+    __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+    return (((pfr0 >> 24) & 0xfULL) != 0ULL);
+}
+
+/* Called at 0xfffffe000a7f7b24 in pe_fiq_init.
+ * Returns 1 if GICv2 handled (caller jumps straight to epilogue 0xfffffe000a7f7c88),
+ * returns 0 if GICv3 (caller continues stock GICR/ICC setup). */
+__attribute__((section(".text.gicv2")))
+int ravyn_gicv2_pe_fiq_init(void) {
+    if (has_gicv3_sysregs()) return 0;
+    volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
+    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
+    if (!gicd || !gicc) return 1;
+    /* Route all SGIs/PPIs as Group 1 IRQs (matches Pi 5 ATF Non-Secure GIC-400!)
+     * FIQEn=0 ensures SGI #1 IPIs, SPIs, and PPI 27 all arrive on IRQ -> sleh_irq. */
+    gicd[0x000 / 4] = 3u;               /* GICD_CTLR = EnableGrp0 | EnableGrp1 */
+    gicd[0x080 / 4] = 0xffffffffu;      /* GICD_IGROUPR0 = Group 1 (RAZ/WI in NS) */
+    for (uint32_t i = 0; i < 8; ++i) {
+        gicd[(0x400 / 4) + i] = 0u;     /* GICD_IPRIORITYR0..7 */
+    }
+    gicd[0x100 / 4] = 0x0800ffffu;      /* GICD_ISENABLER0: SGIs 0..15 + PPI 27 (vtimer) */
+    gicc[0x008 / 4] = 3u;               /* GICC_BPR */
+    gicc[0x004 / 4] = 0xffu;            /* GICC_PMR = 0xff */
+    gicc[0x000 / 4] = 7u;               /* GICC_CTLR = EnableGrp0 | EnableGrp1 (FIQEn=0!) */
+    __asm__ volatile("dsb sy\nisb" ::: "memory");
+    return 1;
+}
+
+__attribute__((section(".text.gicv2")))
+uint64_t ravyn_gic_read_iar0(void) {
+    if (has_gicv3_sysregs()) {
+        uint64_t v = 0;
+        __asm__ volatile("mrs %0, S3_0_C12_C8_0" : "=r"(v));
+        return v;
+    }
+    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
+    if (!gicc) return 0x3ffULL;
+    return (uint64_t)gicc[0x00c / 4]; /* GICC_IAR */
+}
+
+__attribute__((section(".text.gicv2")))
+void ravyn_gic_write_eoir0(uint64_t iar) {
+    if (has_gicv3_sysregs()) {
+        __asm__ volatile("msr S3_0_C12_C8_1, %0\nisb" :: "r"(iar));
+        return;
+    }
+    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
+    if (gicc) {
+        gicc[0x010 / 4] = (uint32_t)iar; /* GICC_EOIR */
+        __asm__ volatile("dsb sy\nisb" ::: "memory");
+    }
+}
+
+/* Fix Apple's untested AppleARMGICv2::initDistributor (0xfffffe0007fb06c8) which forgot gicd_base + ! */
+__attribute__((section(".text.gicv2")))
+void ravyn_gicv2_init_dist(uint8_t *self) {
+    uint32_t num_irqs = *(volatile uint32_t *)(self + 168);
+    volatile uint32_t *gicd = *(volatile uint32_t * volatile *)(self + 208);
+    if (!gicd) return;
+    uint32_t grp_regs = (num_irqs + 31u) >> 5;
+    for (uint32_t i = 1; i < grp_regs; ++i) {
+        gicd[(0x080 / 4) + i] = 0xffffffffu;  /* GICD_IGROUPR -> Group 1 */
+    }
+    uint32_t regs = (num_irqs + 3u) >> 2;
+    for (uint32_t i = 8; i < regs; ++i) {
+        gicd[(0x400 / 4) + i] = 0u;           /* GICD_IPRIORITYR */
+        gicd[(0x800 / 4) + i] = 0x01010101u;  /* GICD_ITARGETSR -> CPU0 */
+    }
+    gicd[0x000 / 4] = 3u;                     /* GICD_CTLR = EnableGrp0 | EnableGrp1 */
+    __asm__ volatile("dsb sy\nisb" ::: "memory");
+}
+
+/* Fix Apple's untested AppleARMGICv2::initCPU (0xfffffe0007fb072c) which forgot gicd_base + ! */
+__attribute__((section(".text.gicv2")))
+void ravyn_gicv2_init_cpu(uint8_t *self) {
+    volatile uint32_t *gicd = *(volatile uint32_t * volatile *)(self + 208);
+    volatile uint32_t *gicc = *(volatile uint32_t * volatile *)(self + 216);
+    if (gicd) {
+        gicd[0x080 / 4] = 0xffffffffu;        /* GICD_IGROUPR0 -> Group 1 */
+        for (uint32_t i = 0; i < 8; ++i) {
+            gicd[(0x400 / 4) + i] = 0u;       /* SGI/PPI priorities */
+        }
+        gicd[0x100 / 4] = 0x0800ffffu;        /* Enable SGIs 0..15 + PPI 27 (vtimer) */
+    }
+    if (gicc) {
+        gicc[0x008 / 4] = 3u;                 /* GICC_BPR */
+        gicc[0x004 / 4] = 0xffu;              /* GICC_PMR */
+        gicc[0x000 / 4] = 7u;                 /* GICC_CTLR = EnableGrp0 | EnableGrp1 (FIQEn=0!) */
+    }
+    __asm__ volatile("dsb sy\nisb" ::: "memory");
+}
+
+/* Non-Secure GICv2 delivers ARM Virtual Timer PPI 27 as an IRQ (not FIQ),
+ * BOTH during early boot (before AppleARMGICv2 attaches) AND after IOKit starts.
+ * Hooked at sleh_irq (0xfffffe000a0a7e38):
+ *   Returns 0 if handled here (trampoline jumps to 0xfffffe000a0a7e64),
+ *   Returns gInterruptController (in x0) to dispatch via handleInterrupt (0xfffffe000a0a7e40). */
+#define VMA2_RTCLOCK_INTR  0xfffffe000a0b17e4ULL
+#define VMA2_G_INT_CTRL    0xfffffe000ac7d8d0ULL
+
+__attribute__((section(".text.gicv2")))
+uint64_t ravyn_gicv2_sleh_irq_hook(void) {
+    uint64_t ic = *(volatile uint64_t *)VMA2_G_INT_CTRL;
+    if (has_gicv3_sysregs()) {
+        return ic;
+    }
+    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
+    if (!gicc) return ic;
+    uint32_t hppir = gicc[0x018 / 4] & 0x3ffu; /* Non-destructive peek (GICC_HPPIR) */
+    if (hppir == 27u || ic == 0ULL) {
+        uint32_t iar = gicc[0x00c / 4]; /* GICC_IAR */
+        uint32_t intid = iar & 0x3ffu;
+        if (intid == 27u) {
+            uint64_t tpidr = 0;
+            __asm__ volatile("mrs %0, tpidr_el1" : "=r"(tpidr));
+            uint64_t cpu_data = *(volatile uint64_t *)(tpidr + 408);
+            if (cpu_data) {
+                *(volatile uint32_t *)(cpu_data + 112) = 0xffffffffu;
+            }
+            ((void (*)(void))VMA2_RTCLOCK_INTR)();
+        }
+        if (intid != 0x3ffu) {
+            gicc[0x010 / 4] = iar; /* GICC_EOIR */
+            __asm__ volatile("dsb sy\nisb" ::: "memory");
+        }
+        return 0ULL;
+    }
+    return ic;
+}

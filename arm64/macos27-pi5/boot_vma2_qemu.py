@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Build vma2_el2.bin, patch DeviceTree.vma2macosap + boot_args for QEMU virt (-cpu cortex-a76),
 and boot REAL Apple macOS 27.2.1 (26B131) kernelcache.release.vma2 + Restore RAMDisk (rd=md0)!"""
-import os, struct, subprocess, sys
+import argparse, os, struct, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, "/mnt/build/Snapintosh-latest/probes")
 from appledt import DeviceTree
 from nvram import NVRAMBootSpec, empty_bank
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--gicv2", action="store_true", help="Test native ARM,gicv2 (Pi 5 GIC-400 mode)")
+ARGS = ap.parse_args()
 
 SRC  = Path("/mnt/build/ravynOS/arm64/macos27-pi5")
 WORK = Path("/mnt/build/ravynOS/arm64/build/macos27-vma2")
@@ -127,7 +131,7 @@ struct.pack_into("<Q", ba, 0x478, MEM_SIZE)
 # 4. Boot in QEMU virt (-cpu cortex-a76, EL2 virtualization=on, GICv3)
 cmd = [
     "qemu-system-aarch64",
-    "-M", "virt,virtualization=on,gic-version=3",
+    "-M", f"virt,virtualization=on,gic-version={2 if ARGS.gicv2 else 3}",
     "-cpu", "cortex-a76",
     "-smp", "4",
     "-m", "4G",
