@@ -123,3 +123,38 @@ Because `vma2` uses standard ARM architecture (`EL1`, `PSCI`, `GICv3`, `PL011`, 
 - **RTC Requirement (`pl031-rtc`):** Dropping `/arm-io/pl031-rtc` stalls `bsd_init` waiting for `IORTC` before `mbinit`. Pointing `pl031-rtc` to BCM2712's read-only 1 MHz `SYS_TIMER` (`0x10_7c00_3000`) immediately unblocks `mbinit`, `dlil_init`, `APFS`, and `IOSurfaceRoot`.
 - **BCM2712 `MPIDR_EL1` Aff1 (`i << 8`):** Setting `VMPIDR_EL2 = 0x80000000 | cpu_idx` keeps XNU's stock `/cpus/cpu0..3/reg = 0..3` topology while `vma2_el2.c` shifts `target << 8` (`0x100/0x200/0x300`) when forwarding `PSCI_CPU_ON` to Pi 5 `atf@0` via `smc #0`.
 - **Pi 5 EEPROM TFTP Timeout:** Pi 5's built-in TFTP client enforces a 30-second per-file timeout (~96 MiB max at 3.2 MiB/s). The 78 MiB `kernel_2712.img` transfers cleanly in ~24s; larger rootfs/RAMDisk images (358 MiB+) should be loaded from microSD/NVMe/USB or HTTP/UDP instead of single-file TFTP.
+
+---
+
+## Milestone 7 — Full Interactive macOS 27.2.1 (`26B131`) Userspace Shell via Native PCIe + Pure-EL1 `(e)` Shim
+
+We verified a complete end-to-end boot of stock Apple **macOS 27.2.1 Golden Gate (`26B131`)** on Cortex-A76 with **`HCR_EL2.VM = 0`** (native 16 KiB hardware MMU, zero Stage-2 microKVM) through `AppleVirtIOPCITransport` -> `AppleVirtIOBlockStorageDevice` -> APFS -> `dyld_shared_cache_arm64e` -> `Darwin Bootstrapper 7.0.0` (`/sbin/launchd`) -> interactive `-sh-3.2#` running `sw_vers`, `uname -a`, `sysctl`, and `ls`:
+
+```text
+ProductName:            macOS
+ProductVersion:         27.2.1
+BuildVersion:           26B131
+Darwin localhost 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:44:09 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_VMAPPLE arm64
+hw.model: VirtualMac2,1
+hw.ncpu: 4
+```
+
+### Portable Bring-Up Fixes Required on Non-Apple ARM64 Platforms (QEMU / Pi 5 / RK3588 / Snapdragon)
+
+When booting `vma2` (`26B131`) outside Apple's Virtualization.framework, four platform-independent bugs/assumptions in stock macOS 27.2.1 must be addressed (all cleanly implemented in `arm64/macos27-pi5/inject_el1_shim.py` and `ravyn_arm64e_el1_shim.c`):
+
+1. **Standard ARM GICv2m `MSI_TYPER` Bit 31 (`patch 3h`, `0xfffffe0008aaca64`)**
+   - `AppleVirtualPlatformPCIEMSIController` tests custom bit 31 (`kTypeRegisterValidMask`) on `MSI_TYPER (+0x08)`, whereas standard ARM GICv2m hardware (QEMU `v2m`, BCM2712/RK3588 MSI frames) leaves bit 31 clear while using the exact same `[28:16]` SPI base and `[12:0]` count layout. NOPing the bit-31 panic check enables native MSI/MSI-X on any standard GICv2m controller.
+2. **`IOPCIFamily` Ascending-Only Capability Cache Livelock (`patch 3i`, `0xfffffe000952d1b8`)**
+   - `IOPCIDevice::extendedFindPCICapability` checks a cached capability array using `cap.offset > prev_offset`. Standard PCIe devices whose Vendor-Specific (`0x09`) capability chain is ordered descending in config space (such as QEMU `virtio-pci`: `0xc4 -> 0xb4 -> 0xa4 -> ...`) trigger an infinite `0xc4 <-> 0xb4` ping-pong livelock between the cache and `IOPCIBridge::extendedFindPCICapability`. Branching unconditionally to `IOPCIBridge::extendedFindPCICapability` walks the true hardware PCI capability linked list cleanly for both ascending and descending chains.
+3. **Unauthenticated APFS Root Mounting (`patch 3j`, `0xfffffe000794a3f8`, `0xfffffe0009bcc3ec`, `0xfffffe0009bd431c`)**
+   - Setting `g_csr_active_config = 0x1fff` (`CSR_ALLOW_UNAUTHENTICATED_ROOT | CSR_ALLOW_UNTRUSTED_KEXTS | ...`), returning `0` from `_is_root_hash_authentication_required`, and skipping the mandatory sealed-snapshot lookup in `_apfs_vfsop_mount` allows mounting both `macOS Base System` (`basesystem.raw`) and the full 13.6 GiB `Macintosh HD` (`141-12228-174.dmg`) without an iBoot ARV auth blob.
+4. **`AppleImage4` Ignition Blob Infinite Sleep (`patch 3k`, `0xfffffe000844c74c`)**
+   - In `dyld`'s `Darwin Ignition Sequence 1.0.0`, PID 1 queries `sysctl("security.mac.img4.ignition_blob")` (`__darwin_trap_ignition_get_blob`). Without Apple's AVP/SEP daemon, that sysctl sleeps forever in `while (!ready) iosleep(1)`. Returning `ENOENT (2)` causes `libignition` to log `ignition blob not available` and continue directly into `launchd`.
+5. **ARMv8.6 `FEAT_ECV` Self-Synchronizing Counter (`ravyn_arm64e_el1_shim.c`)**
+   - macOS 27.2.1 `dyld` emits `MRS Xt, CNTVCTSS_EL0` (`0xd53be0c0`) and `CNTPCTSS_EL0` (`0xd53be0a0`). Rewriting them 1-to-1 in Tier 1 to standard ARMv8.0 `CNTVCT_EL0` (`0xd53be040`) and `CNTPCT_EL0` (`0xd53be020`) keeps ARMv8.2-A cores (Cortex-A76, Cortex-A72, Kryo) at 100% native speed.
+
+### Helper Tools Added
+- `arm64/macos27-pi5/dmg_to_raw.py` — Clean UDIF `.dmg` (ZLIB / LZFSE / RAW / ZERO) to raw GPT/APFS converter.
+- `arm64/macos27-pi5/wrap_apfs_gpt.py` — Wraps raw APFS container images (`NXSB`, such as decrypted `141-12228-174.dmg` OS rootfs and `141-12293-176.dmg` `Cryptex1,SystemOS`) in a valid 4 KiB-aligned GPT disk image.
+- `arm64/macos27-pi5/boot_vma2_pcie.py` — Reproducible PCIe ECAM + GICv2m + `AppleVirtIOBlockStorageDevice` macOS 27.2.1 boot harness.

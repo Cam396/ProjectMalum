@@ -166,6 +166,31 @@ assert struct.unpack_from("<I", kc, 0xfffffe0007fb0574 - VIRT_BASE)[0] == 0x3500
 struct.pack_into("<I", kc, 0xfffffe0007fb0574 - VIRT_BASE, 0xd503201f)
 # 3g. Allow cancelDeferredIPI on AppleARMGICv2 (0xfffffe0007fb1408 -> ret)
 struct.pack_into("<I", kc, 0xfffffe0007fb1408 - VIRT_BASE, 0xd65f03c0)
+# 3h. Standard ARM GICv2m compatibility in AppleVirtualPlatformPCIEMSIController (0xfffffe0008aaca64):
+#     Apple vmapple1 checks custom bit 31 (kTypeRegisterValidMask) on MSI_TYPER (+0x08);
+#     standard ARM GICv2m (QEMU v2m@8020000) keeps bit 31 = 0 with identical [28:16]=base, [12:0]=count!
+assert struct.unpack_from("<I", kc, 0xfffffe0008aaca64 - VIRT_BASE)[0] == 0x36f80468
+struct.pack_into("<I", kc, 0xfffffe0008aaca64 - VIRT_BASE, 0xd503201f)
+# 3i. Bypass IOPCIDevice::extendedFindPCICapability ascending-only capability cache
+#     (QEMU virtio-pci chains Vendor-Specific 0x9 caps descending: 0xc4->0xb4->0xa4...,
+#      causing an infinite 0xc4<->0xb4 livelock between cache lookup and IOPCIBridge).
+#     Always walk the true PCI capability linked list via IOPCIBridge::extendedFindPCICapability.
+assert struct.unpack_from("<I", kc, 0xfffffe000952d1b8 - VIRT_BASE)[0] == 0xb40002c9
+struct.pack_into("<I", kc, 0xfffffe000952d1b8 - VIRT_BASE, 0x14000016)
+# 3j. Disable SIP/ARV cleanly (CSR_ALLOW_ALL = 0x1fff) & allow mounting sealed APFS roots without iBoot ARV blob
+#     - g_csr_active_config (0xfffffe000794a3f8) = 0x1fff (CSR_ALLOW_UNAUTHENTICATED_ROOT | UNTRUSTED_KEXTS | ...)
+#     - _is_root_hash_authentication_required (0xfffffe0009bcc3ec): return 0 (keep bti c at +0)
+#     - _apfs_vfsop_mount (0xfffffe0009bd431c): skip mandatory sealed root snapshot lookup (NOP)
+struct.pack_into("<I", kc, 0xfffffe000794a3f8 - VIRT_BASE, 0x1fff)
+assert struct.unpack_from("<I", kc, 0xfffffe0009bcc3ec - VIRT_BASE)[0] == 0xd503237f
+struct.pack_into("<II", kc, 0xfffffe0009bcc3ec - VIRT_BASE, 0x52800000, 0xd65f03c0)
+assert struct.unpack_from("<I", kc, 0xfffffe0009bd431c - VIRT_BASE)[0] == 0x360016c0
+struct.pack_into("<I", kc, 0xfffffe0009bd431c - VIRT_BASE, 0xd503201f)
+# 3k. Prevent __darwin_trap_ignition_get_blob (sysctl security.mac.img4.ignition_blob) from
+#     sleeping forever waiting for Apple AVP/SEP ignition blob delivery -> return ENOENT (2)
+#     so libignition logs "no ignition blob" and proceeds cleanly to launchd!
+assert struct.unpack_from("<I", kc, 0xfffffe000844c74c - VIRT_BASE)[0] == 0xd503237f
+struct.pack_into("<II", kc, 0xfffffe000844c74c - VIRT_BASE, 0x52800040, 0xd65f03c0)
 
 # 4. Shorten di_root_ramfile_init waitQuiet(-1 -> 1.07s) & post-mountroot waitQuiet(30s -> 1.07s)
 wq_off = 0xfffffe000a7bd7c0 - VIRT_BASE

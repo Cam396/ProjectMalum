@@ -129,6 +129,16 @@ static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
         *out = 0xaa1f03e0u | rd;
         return 1;
     }
+    /* FEAT_ECV: MRS Xt, CNTVCTSS_EL0 (0xd53be0c0) -> CNTVCT_EL0 (0xd53be040) */
+    if ((w & 0xffffffe0u) == 0xd53be0c0u) {
+        *out = 0xd53be040u | (w & 31u);
+        return 1;
+    }
+    /* FEAT_ECV: MRS Xt, CNTPCTSS_EL0 (0xd53be0a0) -> CNTPCT_EL0 (0xd53be020) */
+    if ((w & 0xffffffe0u) == 0xd53be0a0u) {
+        *out = 0xd53be020u | (w & 31u);
+        return 1;
+    }
     /* SB (0xd50330ff) -> ISB (0xd5033fdf) */
     if (w == 0xd50330ffu) {
         *out = 0xd5033fdfu;
