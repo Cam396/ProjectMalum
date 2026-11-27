@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Build and inject the clean-room C++20 Raspberry Pi 5 (BCM2712) hardware driver
+suite (`pi5_kext`) into macOS 27.2.1 `vma2_arm64_e.img`.
+
+Memory placement inside dead FairPlayIOKit cipher regions (zero live symbol overlap):
+  - RX (.text + .rodata): 0xfffffe0008d88000 .. 0xfffffe0008df7000 (444 KiB max)
+  - RW (.data + .bss)   : 0xfffffe000ad1e000 .. 0xfffffe000ad24000 ( 24 KiB max)
+
+Single-instruction hook in bsd_init:
+  - 0xfffffe000a474e8c: `bl _IOFindBSDRoot` -> `bl ravyn_pi5_before_find_bsd_root`
+"""
+
+from __future__ import annotations
+
+import argparse
+import struct
+import subprocess
+from pathlib import Path
+
+VIRT_BASE = 0xfffffe0007004000
+KEXT_RX_VA = 0xfffffe0008d88000
+KEXT_RX_MAX = 0x6f000
+KEXT_RW_VA = 0xfffffe000ad1e000
+KEXT_RW_MAX = 0x6000
+HOOK_BL_VA = 0xfffffe000a474e8c
+HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
+
+SOURCES = [
+    "vc_mailbox.cpp",
+    "sdhci_bcm2712.cpp",
+    "v3d71_hw.cpp",
+    "ravyn_v3d_service.cpp",
+    "ravyn_pi5_entry.cpp",
+]
+
+
+def enc_bl(pc: int, target: int) -> int:
+    delta = (target - pc) >> 2
+    if not (-(1 << 25) <= delta < (1 << 25)):
+        raise ValueError(f"BL target out of range: {pc:#x} -> {target:#x}")
+    return 0x94000000 | (delta & 0x3ffffff)
+
+
+def main() -> None:
+    here = Path(__file__).resolve().parent
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--kc-ref", type=Path,
+                    default=Path("/mnt/build/ravynOS/arm64/build/macos27-vma2/vma2_arm64.img"))
+    ap.add_argument("--kc-in", type=Path,
+                    default=Path("/mnt/build/ravynOS/arm64/build/macos27-vma2/vma2_arm64_e.img"))
+    ap.add_argument("--kc-out", type=Path,
+                    default=Path("/mnt/build/ravynOS/arm64/build/macos27-vma2/vma2_arm64_e.img"))
+    ap.add_argument("--build-dir", type=Path,
+                    default=Path("/mnt/build/ravynOS/arm64/build/macos27-vma2/pi5_kext"))
+    ap.add_argument("--compile-only", action="store_true",
+                    help="Compile and link ELF without modifying kernelcache")
+    args = ap.parse_args()
+
+    build = args.build_dir
+    build.mkdir(parents=True, exist_ok=True)
+
+    # 1. Auto-generate KPI linker script and vtable slot header
+    subprocess.run(
+        ["python3", str(here / "gen_vma2_kpi.py"), "--kc", str(args.kc_ref), "--out-dir", str(build)],
+        check=True,
+    )
+
+    # 2. Compile every C++20 translation unit with strict zero-warning flags
+    objs: list[Path] = []
+    cflags = [
+        "clang++",
+        "--target=aarch64-none-elf",
+        "-std=c++20",
+        "-ffreestanding",
+        "-nostdlib",
+        "-O2",
+        "-mcpu=cortex-a76",
+        "-mgeneral-regs-only",
+        "-fno-pic",
+        "-fno-pie",
+        "-fno-exceptions",
+        "-fno-rtti",
+        "-fno-stack-protector",
+        "-fno-threadsafe-statics",
+        "-fno-use-cxa-atexit",
+        "-fno-builtin",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        f"-I{here}",
+        f"-I{build}",
+    ]
+    for src_name in SOURCES:
+        obj = build / (Path(src_name).stem + ".o")
+        subprocess.run([*cflags, "-c", str(here / src_name), "-o", str(obj)], check=True)
+        objs.append(obj)
+
+    # 3. Link into exact RX (FairPlayIOKit __TEXT_EXEC) and RW (FairPlayIOKit __DATA) addresses
+    ld_path = build / "pi5_kext.ld"
+    ld_path.write_text(f"""
+INCLUDE "{build / 'vma2_kpi_addrs.ld'}"
+ENTRY(ravyn_pi5_before_find_bsd_root)
+SECTIONS {{
+  . = {KEXT_RX_VA:#x};
+  .text : ALIGN(16) {{
+    *(.text.startup*)
+    *(.text*)
+  }}
+  .rodata : ALIGN(16) {{
+    *(.rodata*)
+  }}
+  _rx_end = .;
+
+  . = {KEXT_RW_VA:#x};
+  .data : ALIGN(16) {{
+    *(.data*)
+  }}
+  .bss : ALIGN(16) {{
+    *(.bss*)
+    *(COMMON)
+  }}
+  _rw_end = .;
+
+  /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) *(.ARM*) }}
+}}
+""")
+
+    elf_path = build / "pi5_kext.elf"
+    subprocess.run(
+        ["ld.lld", "-T", str(ld_path), "--gc-sections", "-z", "max-page-size=16384",
+         *[str(o) for o in objs], "-o", str(elf_path)],
+        check=True,
+    )
+
+    # 4. Extract RX and RW payloads and verify symbol & size invariants
+    rx_bin = build / "pi5_kext_rx.bin"
+    rw_bin = build / "pi5_kext_rw.bin"
+    subprocess.run(
+        ["llvm-objcopy", "-O", "binary", "-j", ".text", "-j", ".rodata", str(elf_path), str(rx_bin)],
+        check=True,
+    )
+    subprocess.run(
+        ["llvm-objcopy", "-O", "binary", "-j", ".data", str(elf_path), str(rw_bin)],
+        check=True,
+    )
+
+    nm_out = subprocess.check_output(["llvm-nm", str(elf_path)], text=True)
+    syms: dict[str, int] = {}
+    for line in nm_out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            try:
+                syms[parts[2]] = int(parts[0], 16)
+            except ValueError:
+                pass
+
+    rx_bytes = rx_bin.read_bytes()
+    rw_bytes = rw_bin.read_bytes()
+    rx_span = syms["_rx_end"] - KEXT_RX_VA
+    rw_span = syms["_rw_end"] - KEXT_RW_VA
+    entry_va = syms["ravyn_pi5_before_find_bsd_root"]
+
+    assert 0 < len(rx_bytes) <= KEXT_RX_MAX and rx_span <= KEXT_RX_MAX, (
+        f"RX overflow: {rx_span:#x} > {KEXT_RX_MAX:#x}"
+    )
+    assert rw_span <= KEXT_RW_MAX, f"RW overflow: {rw_span:#x} > {KEXT_RW_MAX:#x}"
+
+    print(
+        f"[PI5-KEXT] Built clean C++20 suite: RX={len(rx_bytes)}B @ {KEXT_RX_VA:#x} | "
+        f"RW(data+bss)={rw_span}B ({len(rw_bytes)}B init) @ {KEXT_RW_VA:#x} | "
+        f"entry={entry_va:#x}"
+    )
+    if args.compile_only:
+        return
+
+    # 5. Inject RX payload, zero+write RW payload, and patch bsd_init BL -> entry
+    kc = bytearray(args.kc_in.read_bytes())
+
+    rx_off = KEXT_RX_VA - VIRT_BASE
+    kc[rx_off : rx_off + len(rx_bytes)] = rx_bytes
+
+    rw_off = KEXT_RW_VA - VIRT_BASE
+    kc[rw_off : rw_off + rw_span] = b"\x00" * rw_span
+    if rw_bytes:
+        kc[rw_off : rw_off + len(rw_bytes)] = rw_bytes
+
+    hook_off = HOOK_BL_VA - VIRT_BASE
+    cur_insn = struct.unpack_from("<I", kc, hook_off)[0]
+    new_insn = enc_bl(HOOK_BL_VA, entry_va)
+    if cur_insn not in (HOOK_EXPECTED_INSN, new_insn):
+        raise RuntimeError(f"Unexpected instruction at {HOOK_BL_VA:#x}: {cur_insn:#010x}")
+    struct.pack_into("<I", kc, hook_off, new_insn)
+
+    args.kc_out.write_bytes(kc)
+    print(f"[PI5-KEXT] Injected into {args.kc_out} | hook {HOOK_BL_VA:#x} -> {entry_va:#x}")
+
+
+if __name__ == "__main__":
+    main()

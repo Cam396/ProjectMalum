@@ -54,6 +54,19 @@ static void el2_setup_cpu(uint64_t cpu_id) {
     __asm__ volatile("msr cptr_el2, %0" :: "r"(0x33ffULL));
     __asm__ volatile("msr vpidr_el2, %0" :: "r"(midr));
     __asm__ volatile("msr vmpidr_el2, %0" :: "r"(0x80000000ULL | cpu_id));
+#ifdef TARGET_PI5
+    /* Enable this core's banked GIC-400 Distributor PPI 27 (vtimer) + SGIs 0..15 & CPU interface
+     * so ALL 4 Cortex-A76 cores receive live 54 MHz timer IRQs and IPIs immediately! */
+    volatile uint32_t *gicd = (volatile uint32_t *)0x107fff9000ULL;
+    volatile uint32_t *gicc = (volatile uint32_t *)0x107fffa000ULL;
+    gicd[0x080 / 4] = 0xffffffffu;   /* GICD_IGROUPR0 = Group 1 (NS) */
+    for (uint32_t i = 0; i < 8u; ++i) gicd[(0x400 / 4) + i] = 0u;
+    gicd[0x100 / 4] = 0x0800ffffu;   /* GICD_ISENABLER0 = SGIs 0..15 + PPI 27 */
+    gicc[0x008 / 4] = 3u;            /* GICC_BPR */
+    gicc[0x004 / 4] = 0xffu;         /* GICC_PMR */
+    gicc[0x000 / 4] = 7u;            /* GICC_CTLR = EnableGrp0 | EnableGrp1 (FIQEn=0) */
+    __asm__ volatile("dsb sy\nisb" ::: "memory");
+#endif
     uint64_t pfr0 = 0;
     __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
     if (((pfr0 >> 24) & 0xfULL) != 0ULL) {

@@ -1,0 +1,41 @@
+#pragma once
+/* Clean-room BCM2712 VideoCore Property Mailbox driver (clocks, thermal, board info). */
+
+#include <stdint.h>
+
+namespace ravyn::mbox {
+
+/* Clock IDs defined by Raspberry Pi firmware Property Mailbox protocol */
+inline constexpr uint32_t kClkArm   = 3u;
+inline constexpr uint32_t kClkCore  = 4u;
+inline constexpr uint32_t kClkV3d   = 5u;
+inline constexpr uint32_t kClkEmmc2 = 12u;
+
+struct Telemetry {
+    uint32_t board_rev;
+    uint32_t arm_cur_hz;
+    uint32_t arm_meas_hz;
+    uint32_t arm_max_hz;
+    uint32_t v3d_cur_hz;
+    uint32_t v3d_meas_hz;
+    uint32_t v3d_max_hz;
+    uint32_t temp_millic;
+    uint32_t throttled;
+};
+
+bool init() noexcept;
+bool is_ready() noexcept;
+
+bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept;
+bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,
+                    uint32_t *actual_hz = nullptr) noexcept;
+bool get_clock_rate(uint32_t clk_id, uint32_t *out_hz) noexcept;
+bool get_clock_measured(uint32_t clk_id, uint32_t *out_hz) noexcept;
+bool get_temperature(uint32_t *out_millic) noexcept;
+
+uint32_t v3d_target_hz() noexcept;
+void query_telemetry(Telemetry &out) noexcept;
+void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
+                       uint32_t *actual_arm_mhz, uint32_t *actual_v3d_mhz) noexcept;
+
+}  // namespace ravyn::mbox

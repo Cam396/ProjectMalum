@@ -1,0 +1,267 @@
+/* Clean-room BCM2712 VideoCore Property Mailbox implementation. */
+
+#include "vc_mailbox.hpp"
+#include "vma2_kpi.hpp"
+
+namespace ravyn::mbox {
+
+namespace {
+
+/* Verified BCM2712 physical addresses (bcm2712-rpi-5-b.dtb).
+ * Low-RAM DMA arena at 0x06000000 is clear of EEPROM image (<0x05000000),
+ * optional initramfs (0x08000000), and XNU RAM (0x40000000+). */
+inline constexpr uint64_t kVcMboxPhys  = 0x107c013880ULL;
+inline constexpr uint64_t kMboxDmaPhys = 0x06000000ULL;
+
+inline constexpr uint32_t kMboxRegRead   = 0x00u;
+inline constexpr uint32_t kMboxRegStatus = 0x18u;
+inline constexpr uint32_t kMboxRegWrite  = 0x20u;
+inline constexpr uint32_t kMboxFull      = 0x80000000u;
+inline constexpr uint32_t kMboxEmpty     = 0x40000000u;
+inline constexpr uint32_t kPropChannel   = 8u;
+
+inline constexpr uint32_t kTagGetBoardRev      = 0x00010002u;
+inline constexpr uint32_t kTagGetClockRate     = 0x00030002u;
+inline constexpr uint32_t kTagGetMaxClockRate  = 0x00030004u;
+inline constexpr uint32_t kTagGetTemperature   = 0x00030006u;
+inline constexpr uint32_t kTagGetMinClockRate  = 0x00030007u;
+inline constexpr uint32_t kTagGetMaxTemp       = 0x0003000au;
+inline constexpr uint32_t kTagGetThrottled     = 0x00030046u;
+inline constexpr uint32_t kTagGetClockMeasured = 0x00030047u;
+inline constexpr uint32_t kTagSetClockState    = 0x00038001u;
+inline constexpr uint32_t kTagSetClockRate     = 0x00038002u;
+
+struct State {
+    bool ready;
+    IOLock *lock;
+    MmioRegion reg;
+    MmioRegion dma;
+    uint32_t board_rev;
+    uint32_t arm_min_hz;
+    uint32_t arm_max_hz;
+    uint32_t arm_target_hz;
+    uint32_t v3d_min_hz;
+    uint32_t v3d_max_hz;
+    uint32_t v3d_target_hz;
+    uint32_t core_max_hz;
+    bool thermal_throttled;
+};
+
+State g{};
+
+bool call_property(uint32_t *words, uint32_t count) noexcept {
+    if (!g.ready || count < 4u || count > 256u) return false;
+    kpi_IOLockLock(g.lock);
+
+    auto *dst = reinterpret_cast<volatile uint32_t *>(g.dma.raw());
+    for (uint32_t i = 0; i < count; ++i) dst[i] = words[i];
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    bool ok = false;
+    for (uint32_t i = 0; i < 100000u; ++i) {
+        if ((g.reg.rd32(kMboxRegStatus) & kMboxFull) == 0u) {
+            ok = true;
+            break;
+        }
+    }
+    if (!ok) {
+        kpi_IOLockUnlock(g.lock);
+        return false;
+    }
+
+    const uint32_t msg = (static_cast<uint32_t>(kMboxDmaPhys) & ~0xfu) | kPropChannel;
+    g.reg.wr32(kMboxRegWrite, msg);
+
+    ok = false;
+    for (uint32_t i = 0; i < 500000u; ++i) {
+        if ((g.reg.rd32(kMboxRegStatus) & kMboxEmpty) != 0u) continue;
+        const uint32_t resp = g.reg.rd32(kMboxRegRead);
+        if ((resp & 0xfu) == kPropChannel) {
+            ok = true;
+            break;
+        }
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    if (ok) {
+        for (uint32_t i = 0; i < count; ++i) words[i] = dst[i];
+        ok = (words[1] == 0x80000000u);
+    }
+    kpi_IOLockUnlock(g.lock);
+    return ok;
+}
+
+bool query_u32(uint32_t tag, uint32_t id, uint32_t *out) noexcept {
+    uint32_t req[8] = {32u, 0u, tag, 8u, 4u, id, 0u, 0u};
+    if (!call_property(req, 8u)) return false;
+    if (out) *out = req[6];
+    return true;
+}
+
+bool query_no_id(uint32_t tag, uint32_t *out) noexcept {
+    uint32_t req[7] = {28u, 0u, tag, 4u, 0u, 0u, 0u};
+    if (!call_property(req, 7u)) return false;
+    if (out) *out = req[5];
+    return true;
+}
+
+void apply_target_clocks(bool log_result) noexcept {
+    /* Only adjust ARM and V3D clocks; never push BCM2712 CORE fabric clock. */
+    uint32_t arm_actual = 0;
+    if (g.arm_target_hz != 0u) set_clock_rate(kClkArm, g.arm_target_hz, 0u, &arm_actual);
+    if (g.v3d_target_hz != 0u) set_clock_rate(kClkV3d, g.v3d_target_hz, 0u, nullptr);
+    udelay(2000u);
+    if (log_result && g.arm_target_hz != 0u) {
+        uint32_t meas = 0;
+        get_clock_measured(kClkArm, &meas);
+        klog("[RAVYN-MBOX] ARM clock target=%u MHz -> actual=%u MHz (meas=%u MHz)\n",
+                  g.arm_target_hz / 1000000u, arm_actual / 1000000u, meas / 1000000u);
+    }
+}
+
+void thermal_watchdog_thread(void *) {
+    constexpr uint32_t kHighMilliC = 82000u;
+    constexpr uint32_t kLowMilliC  = 72000u;
+    for (;;) {
+        kpi_IOSleep(5000u);
+        uint32_t temp = 0;
+        if (!get_temperature(&temp)) continue;
+        if (!g.thermal_throttled && temp >= kHighMilliC) {
+            g.thermal_throttled = true;
+            const uint32_t safe_arm = (g.arm_target_hz > 2400000000u) ? 2400000000u : g.arm_target_hz;
+            const uint32_t safe_v3d = (g.v3d_target_hz > 800000000u) ? 800000000u : g.v3d_target_hz;
+            if (safe_arm) set_clock_rate(kClkArm, safe_arm, 0u, nullptr);
+            if (safe_v3d) set_clock_rate(kClkV3d, safe_v3d, 0u, nullptr);
+            klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clocks (%u/%u MHz)\n",
+                      temp / 1000u, (temp % 1000u) / 100u,
+                      safe_arm / 1000000u, safe_v3d / 1000000u);
+        } else if (g.thermal_throttled && temp <= kLowMilliC) {
+            g.thermal_throttled = false;
+            apply_target_clocks(false);
+            klog("[RAVYN-THERMAL] die=%u.%u C <= 72.0 C -> restored clocks (%u/%u MHz)\n",
+                      temp / 1000u, (temp % 1000u) / 100u,
+                      g.arm_target_hz / 1000000u, g.v3d_target_hz / 1000000u);
+        }
+    }
+}
+
+}  // namespace
+
+bool init() noexcept {
+    if (g.ready) return true;
+    g.lock = kpi_IOLockAlloc();
+    if (!g.lock) return false;
+    if (!g.reg.map(kVcMboxPhys, 0x1000u) || !g.dma.map(kMboxDmaPhys, 0x1000u)) {
+        klog("[RAVYN-MBOX] failed to map VideoCore mailbox MMIO/DMA\n");
+        return false;
+    }
+    g.ready = true;
+
+    uint32_t arm_cur = 0, arm_meas = 0, v3d_cur = 0, core_cur = 0, emmc_cur = 0;
+    uint32_t temp = 0, max_temp = 0, throttled = 0;
+    query_no_id(kTagGetBoardRev, &g.board_rev);
+    query_u32(kTagGetClockRate, kClkArm, &arm_cur);
+    query_u32(kTagGetClockMeasured, kClkArm, &arm_meas);
+    query_u32(kTagGetMinClockRate, kClkArm, &g.arm_min_hz);
+    query_u32(kTagGetMaxClockRate, kClkArm, &g.arm_max_hz);
+    query_u32(kTagGetClockRate, kClkV3d, &v3d_cur);
+    query_u32(kTagGetMinClockRate, kClkV3d, &g.v3d_min_hz);
+    query_u32(kTagGetMaxClockRate, kClkV3d, &g.v3d_max_hz);
+    query_u32(kTagGetClockRate, kClkCore, &core_cur);
+    query_u32(kTagGetMaxClockRate, kClkCore, &g.core_max_hz);
+    query_u32(kTagGetClockRate, kClkEmmc2, &emmc_cur);
+    query_u32(kTagGetTemperature, 0u, &temp);
+    query_u32(kTagGetMaxTemp, 0u, &max_temp);
+    query_u32(kTagGetThrottled, 0u, &throttled);
+
+    klog("[RAVYN-MBOX] BCM2712 rev=0x%x temp=%u.%u C (max=%u.%u C) throttled=0x%x\n",
+              g.board_rev, temp / 1000u, (temp % 1000u) / 100u,
+              max_temp / 1000u, (max_temp % 1000u) / 100u, throttled);
+    klog("[RAVYN-MBOX] CLOCKS ARM=%u/%u MHz (meas=%u) V3D=%u/%u MHz CORE=%u/%u MHz EMMC2=%u MHz\n",
+              arm_cur / 1000000u, g.arm_max_hz / 1000000u, arm_meas / 1000000u,
+              v3d_cur / 1000000u, g.v3d_max_hz / 1000000u,
+              core_cur / 1000000u, g.core_max_hz / 1000000u, emmc_cur / 1000000u);
+
+    uint32_t req_arm_mhz = 0, req_v3d_mhz = 0;
+    kpi_PE_parse_boot_argn("pi5_arm_mhz", &req_arm_mhz, sizeof(req_arm_mhz));
+    kpi_PE_parse_boot_argn("pi5_v3d_mhz", &req_v3d_mhz, sizeof(req_v3d_mhz));
+
+    g.arm_target_hz = req_arm_mhz ? (req_arm_mhz * 1000000u) : g.arm_max_hz;
+    if (g.arm_max_hz && g.arm_target_hz > g.arm_max_hz) g.arm_target_hz = g.arm_max_hz;
+    g.v3d_target_hz = req_v3d_mhz ? (req_v3d_mhz * 1000000u) : g.v3d_max_hz;
+    if (g.v3d_max_hz && g.v3d_target_hz > g.v3d_max_hz) g.v3d_target_hz = g.v3d_max_hz;
+
+    apply_target_clocks(true);
+    klog("[RAVYN-MBOX] Starting thermal watchdog thread...\n");
+    kpi_IOCreateThread(thermal_watchdog_thread, nullptr);
+    klog("[RAVYN-MBOX] Mailbox ready!\n");
+    return true;
+}
+
+bool is_ready() noexcept { return g.ready; }
+
+bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept {
+    uint32_t req[8] = {32u, 0u, kTagSetClockState, 8u, 8u, clk_id, state, 0u};
+    return call_property(req, 8u);
+}
+
+bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,
+                    uint32_t *actual_hz) noexcept {
+    uint32_t req[9] = {36u, 0u, kTagSetClockRate, 12u, 12u, clk_id, rate_hz, skip_turbo, 0u};
+    if (!call_property(req, 9u)) return false;
+    if (actual_hz) *actual_hz = req[6];
+    return true;
+}
+
+bool get_clock_rate(uint32_t clk_id, uint32_t *out_hz) noexcept {
+    return query_u32(kTagGetClockRate, clk_id, out_hz);
+}
+
+bool get_clock_measured(uint32_t clk_id, uint32_t *out_hz) noexcept {
+    return query_u32(kTagGetClockMeasured, clk_id, out_hz);
+}
+
+bool get_temperature(uint32_t *out_millic) noexcept {
+    return query_u32(kTagGetTemperature, 0u, out_millic);
+}
+
+uint32_t v3d_target_hz() noexcept { return g.v3d_target_hz; }
+
+void query_telemetry(Telemetry &out) noexcept {
+    mem_zero(&out, sizeof(out));
+    out.board_rev = g.board_rev;
+    out.arm_max_hz = g.arm_max_hz;
+    out.v3d_max_hz = g.v3d_max_hz;
+    if (!g.ready) return;
+    query_u32(kTagGetClockRate, kClkArm, &out.arm_cur_hz);
+    query_u32(kTagGetClockMeasured, kClkArm, &out.arm_meas_hz);
+    query_u32(kTagGetClockRate, kClkV3d, &out.v3d_cur_hz);
+    query_u32(kTagGetClockMeasured, kClkV3d, &out.v3d_meas_hz);
+    query_u32(kTagGetTemperature, 0u, &out.temp_millic);
+    query_u32(kTagGetThrottled, 0u, &out.throttled);
+}
+
+void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
+                       uint32_t *actual_arm_mhz, uint32_t *actual_v3d_mhz) noexcept {
+    uint32_t a_hz = 0, v_hz = 0;
+    if (arm_mhz > 0u) {
+        uint32_t req = arm_mhz * 1000000u;
+        if (g.arm_max_hz && req > g.arm_max_hz) req = g.arm_max_hz;
+        g.arm_target_hz = req;
+        set_clock_rate(kClkArm, req, 0u, &a_hz);
+    } else {
+        get_clock_rate(kClkArm, &a_hz);
+    }
+    if (v3d_mhz > 0u) {
+        uint32_t req = v3d_mhz * 1000000u;
+        if (g.v3d_max_hz && req > g.v3d_max_hz) req = g.v3d_max_hz;
+        g.v3d_target_hz = req;
+        set_clock_rate(kClkV3d, req, 0u, &v_hz);
+    } else {
+        get_clock_rate(kClkV3d, &v_hz);
+    }
+    if (actual_arm_mhz) *actual_arm_mhz = a_hz / 1000000u;
+    if (actual_v3d_mhz) *actual_v3d_mhz = v_hz / 1000000u;
+}
+
+}  // namespace ravyn::mbox

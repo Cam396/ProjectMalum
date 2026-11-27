@@ -33,10 +33,10 @@ RP1_UART0_PA    = 0x1c00030000
 VC_MBOX_PA      = 0x107c013880
 
 EL2_PA    = 0x40080000
-PHYS_BASE = 0x42FE4000
-VIRT_BASE = 0xfffffe0006FE4000
+PHYS_BASE = 0x42F04000
+VIRT_BASE = 0xfffffe0006F04000
 MEM_SIZE  = 0xBC000000        # ~2.93 GiB (safe on both 4 GB & 8 GB Pi 5; expandable to 7 GiB)
-TC_PA     = 0x42FE4000
+TC_PA     = 0x42F04000
 KC_PA     = 0x43004000
 DT_PA     = 0x48200000
 BA_PA     = 0x48280000
@@ -50,8 +50,11 @@ def main():
     ap.add_argument("--deploy-tftp", action="store_true", help="Backup Big Sur & deploy to pi5-tftp/kernel_2712.img")
     ap.add_argument("--with-ramdisk", action="store_true", help="Stage 358 MiB APFS ramdisk via initramfs @ 0x10000000")
     ap.add_argument("--cpus", type=int, default=4)
-    ap.add_argument("--keep-rtc", action="store_true")
-    ap.add_argument("--mem-gb", type=int, default=3, choices=[3, 7], help="3 GiB (safe) or 7 GiB (Pi 5 8 GB full RAM)")
+    ap.add_argument("--keep-rtc", action="store_true", default=True, help="Keep pl031-rtc mapped to BCM2712 SYS_TIMER (required by bsd_init)")
+    ap.add_argument("--mem-gb", type=int, default=7, choices=[3, 7], help="3 GiB (safe) or 7 GiB (Pi 5 8 GB full RAM)")
+    ap.add_argument("--trustcache", type=Path, default=None, help="Raw or IM4P TrustCache file (default: WORK/ramdisk.trustcache.ext)")
+    ap.add_argument("--root-dev", default="", help="Optional BSD root device, e.g. disk0s3")
+    ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
     args = ap.parse_args()
 
     mem_size = 0x1BC000000 if args.mem_gb == 7 else MEM_SIZE
@@ -85,7 +88,27 @@ SECTIONS {
     dt = DeviceTree(DT_IN.read_bytes())
     dt.resolve_placeholders()
 
-    tc_blob = TC_IMG.read_bytes()
+    if args.trustcache is not None:
+        raw_tc = args.trustcache.read_bytes()
+        if len(raw_tc) >= 4 and struct.unpack_from("<I", raw_tc, 0)[0] in (1, 2):
+            tc_blob = struct.pack("<II", 1, 8) + raw_tc
+        elif raw_tc[:1] == b"\x30":
+            def _tlv(b, o):
+                t = b[o]; o += 1; l = b[o]; o += 1
+                if l & 0x80:
+                    nb = l & 0x7f; l = int.from_bytes(b[o:o+nb], "big"); o += nb
+                return t, o, o + l
+            _, pos, end = _tlv(raw_tc, 0)
+            elems = []
+            while pos < end:
+                t, vs, ve = _tlv(raw_tc, pos); elems.append((t, raw_tc[vs:ve])); pos = ve
+            assert len(elems) >= 4 and elems[0][1] == b"IM4P" and elems[3][0] == 0x04
+            tc_blob = struct.pack("<II", 1, 8) + elems[3][1]
+        else:
+            tc_blob = raw_tc
+    else:
+        tc_blob = TC_IMG.read_bytes()
+    assert len(tc_blob) <= (KC_PA - TC_PA), f"TrustCache too large: {len(tc_blob)}"
     kc_blob = KC_IMG.read_bytes()
     rd_sz = RD_IMG.stat().st_size if args.with_ramdisk else 0
     top_kd = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3fffff) & ~0x3fffff
@@ -156,9 +179,16 @@ SECTIONS {
     dt_va = VIRT_BASE + (DT_PA - PHYS_BASE)
     struct.pack_into("<Q", ba, 0x60, dt_va)
     struct.pack_into("<I", ba, 0x68, len(dt_blob))
-    cmdline = ("debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw" + (f" cpus={args.cpus}" if args.cpus != 4 else "")).encode()
-    if rd_sz:
-        cmdline += b" rd=disk1s1 -s"
+    parts = ["debug=0x14e", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw"]
+    if args.cpus != 4:
+        parts.append(f"cpus={args.cpus}")
+    if args.extra_args:
+        parts.append(args.extra_args.strip())
+    if args.root_dev:
+        parts.append(f"rd={args.root_dev}")
+    elif rd_sz:
+        parts.append("rd=disk1s1 -s")
+    cmdline = " ".join(parts).encode()
     ba[0x6c:0x6c + len(cmdline)] = cmdline
     struct.pack_into("<Q", ba, 0x470, 0)
     struct.pack_into("<Q", ba, 0x478, mem_size)
