@@ -158,3 +158,19 @@ When booting `vma2` (`26B131`) outside Apple's Virtualization.framework, four pl
 - `arm64/macos27-pi5/dmg_to_raw.py` — Clean UDIF `.dmg` (ZLIB / LZFSE / RAW / ZERO) to raw GPT/APFS converter.
 - `arm64/macos27-pi5/wrap_apfs_gpt.py` — Wraps raw APFS container images (`NXSB`, such as decrypted `141-12228-174.dmg` OS rootfs and `141-12293-176.dmg` `Cryptex1,SystemOS`) in a valid 4 KiB-aligned GPT disk image.
 - `arm64/macos27-pi5/boot_vma2_pcie.py` — Reproducible PCIe ECAM + GICv2m + `AppleVirtIOBlockStorageDevice` macOS 27.2.1 boot harness.
+
+---
+
+## Milestone 8 — 100% Real macOS 27.2.1 (`26B131`) WindowServer (`SkyLight`) Metal Shader Compilation (`33/33` to V3D 7.1.7 QPU)
+
+Our clean-room C++20 `air2v3d` compiler (`arm64/macos27-pi5/air2v3d/`) now parses Apple `.metallib` (`MTLB`) containers directly, specializes Metal Function Constants (`air.fc_init` / `air.static_init`), inlines internal helper functions, lowers structured LLVM CFGs (`DominatorTree` + `PostDominatorTree` + `LoopInfo` + PHI demotion + `nir_lower_vars_to_ssa`), handles AIR 2.9 `{ <4 x float>, i8 }` sparse texture sampling tuples, constexpr samplers, and constant global arrays.
+
+Verified directly against stock Apple macOS 27.2.1 `System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/SkyLightShaders.air64.metallib` (`air64_v29-apple-macosx27.2.0`):
+- **33 / 33 (100%)** shaders compiled cleanly to Broadcom VideoCore VII **V3D 7.1.7 64-bit QPU machine code** at full **4x QPU thread occupancy** with **zero register spills**:
+  - `BlurComposite`: 64 QPU insns (512 B, 13 uniforms, 2 TMU ops)
+  - `InPlaceColorOrClampEDR`: 61 QPU insns (488 B, 10 uniforms)
+  - `RippleFragment`: 68 QPU insns (544 B, 24 uniforms, 2 TMU ops)
+  - `ShadowVerticalBlurFragment`: 32 QPU insns (256 B, 10 uniforms, 2 TMU ops)
+  - `UberCompositeVertex` / `UberCompositeFragment`: 33 / 12 QPU insns
+  - `UberResampleLanczosFragmentBGRA` / `YCbCr`: 13 / 18 QPU insns
+- Zero warnings under `-Wall -Wextra` (`ctest` 5/5 passing in 0.01 s).

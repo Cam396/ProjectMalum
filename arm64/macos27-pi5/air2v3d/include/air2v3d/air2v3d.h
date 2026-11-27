@@ -65,6 +65,12 @@ typedef struct Air2V3DDeviceTarget {
     uint32_t page_size;     /* 16384 for macOS ARM64 16 KiB pages */
 } Air2V3DDeviceTarget;
 
+typedef struct Air2V3DFunctionConstant {
+    uint32_t index;         /* Metal [[function_constant(index)]] */
+    const void *data;       /* Pointer to constant bytes (bool/int/float) */
+    size_t size;            /* Byte size (1, 2, 4, or 8) */
+} Air2V3DFunctionConstant;
+
 typedef struct Air2V3DCompileOptions {
     Air2V3DStage stage;          /* AIR2V3D_STAGE_AUTO detects from !air.* metadata */
     const char *entry_name;      /* NULL selects first matching entry point */
@@ -74,6 +80,8 @@ typedef struct Air2V3DCompileOptions {
     bool f32_color_rt;           /* Float32 render target */
     bool emit_disassembly;       /* Populate program->disassembly */
     bool emit_nir_text;          /* Populate program->nir_text */
+    const Air2V3DFunctionConstant *function_constants; /* Optional Metal function constants */
+    uint32_t function_constant_count;
 } Air2V3DCompileOptions;
 
 typedef struct Air2V3DProgram {

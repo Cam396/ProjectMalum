@@ -87,7 +87,7 @@ Air2V3DStatus air2v3d_compile(Air2V3DContext *ctx,
     std::string err;
 
     air2v3d::ParsedAirModule parsed;
-    Air2V3DStatus st = air2v3d::parse_air_module(air_bytes, air_size, parsed, err);
+    Air2V3DStatus st = air2v3d::parse_air_module(air_bytes, air_size, resolved_opts.entry_name, parsed, err);
     if (st != AIR2V3D_OK) {
         write_error(err_buf, err_buf_size, err);
         return st;
@@ -99,6 +99,8 @@ Air2V3DStatus air2v3d_compile(Air2V3DContext *ctx,
         write_error(err_buf, err_buf_size, "No matching Metal AIR entry point found in module");
         return AIR2V3D_ERR_ENTRY_NOT_FOUND;
     }
+
+    air2v3d::specialize_air_module(*parsed.module, *entry->function, resolved_opts);
 
     air2v3d::TranslatedNir translated;
     st = air2v3d::translate_air_to_nir(*entry, resolved_opts, ctx->backend->nir_options(), translated, err);

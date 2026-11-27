@@ -69,8 +69,15 @@ struct ParsedAirModule {
  * and extract Apple Metal AIR entry points and binding metadata. */
 Air2V3DStatus parse_air_module(const void *bytes,
                                size_t size,
+                               const char *requested_name,
                                ParsedAirModule &out,
                                std::string &error_out);
+
+/* Specialize Metal function constants (air.fc_init / air.static_init), inline internal
+ * helper functions reachable from entry.function, and run LLVM cleanup passes. */
+void specialize_air_module(llvm::Module &mod,
+                           llvm::Function &entry_fn,
+                           const Air2V3DCompileOptions &opts);
 
 /* Select an entry point matching the requested stage and optional function name. */
 const AirEntryPoint *select_entry_point(const ParsedAirModule &parsed,
