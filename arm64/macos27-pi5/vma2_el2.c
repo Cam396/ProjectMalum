@@ -37,6 +37,8 @@ typedef struct {
 
 static uint32_t g_sysreg_logs = 0;
 static uint32_t g_hvc_logs = 0;
+static uint32_t g_t1_logs = 0;
+static uint32_t g_unhandled_el0_logs = 0;
 
 static void el2_setup_cpu(uint64_t cpu_id) {
     uint64_t midr = 0;
@@ -110,6 +112,27 @@ void el2_handle_sync(TrapFrame *tf) {
             } else {
                 tf->x[0] = (uint64_t)-2LL; /* INVALID_PARAMETERS */
             }
+        } else if (fid == 0x77770003ULL) {
+            uart_puts("[BREADCRUMB] id="); uart_hex(tf->x[1]);
+            uart_puts(" a0="); uart_hex(tf->x[2]);
+            uart_puts(" a1="); uart_hex(tf->x[3]); uart_puts("\n");
+            tf->x[0] = 0ULL;
+        } else if (fid == 0x77770002ULL) {
+            if (g_t1_logs < 12) {
+                g_t1_logs++;
+                uart_puts("[EL1-(e) TIER1] pc="); uart_hex(tf->x[1]);
+                uart_puts(" insn="); uart_hex(tf->x[2]);
+                uart_puts(" page_rewrites="); uart_hex(tf->x[3]); uart_puts("\n");
+            }
+            tf->x[0] = 0ULL;
+        } else if (fid == 0x77770001ULL) {
+            if (g_unhandled_el0_logs < 24) {
+                g_unhandled_el0_logs++;
+                uart_puts("[EL1-(e) UNHANDLED EL0] pc="); uart_hex(tf->x[1]);
+                uart_puts(" insn="); uart_hex(tf->x[2]);
+                uart_puts(" pa="); uart_hex(tf->x[3]); uart_puts("\n");
+            }
+            tf->x[0] = 0ULL;
         } else if ((fid & 0xffff0000ULL) == 0xc1000000ULL) {
             tf->x[0] = 0ULL;
         } else if (fid == 0x84000000ULL) {
