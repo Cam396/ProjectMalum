@@ -23,8 +23,19 @@ struct Telemetry {
     uint32_t throttled;
 };
 
+struct FramebufferInfo {
+    uint64_t phys_addr;
+    uint32_t size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t depth;
+};
+
 bool init() noexcept;
 bool is_ready() noexcept;
+bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
+                       FramebufferInfo &out) noexcept;
 
 bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept;
 bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,

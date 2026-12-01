@@ -52,12 +52,17 @@ def main():
     ap.add_argument("--cpus", type=int, default=4)
     ap.add_argument("--keep-rtc", action="store_true", default=True, help="Keep pl031-rtc mapped to BCM2712 SYS_TIMER (required by bsd_init)")
     ap.add_argument("--mem-gb", type=int, default=7, choices=[3, 7], help="3 GiB (safe) or 7 GiB (Pi 5 8 GB full RAM)")
-    ap.add_argument("--trustcache", type=Path, default=None, help="Raw or IM4P TrustCache file (default: WORK/ramdisk.trustcache.ext)")
+    ap.add_argument("--trustcache", type=Path, default=None, help="Single raw or IM4P TrustCache file (default: WORK/ramdisk.trustcache.ext)")
+    ap.add_argument("--trustcaches", default="", help="Comma-separated list of raw/IM4P TrustCache files to combine into a multi-module External TrustCache")
+    ap.add_argument("--extra-bins", default="", help="Comma-separated list of ad-hoc signed Mach-O binaries whose CDHashes are injected into TrustCache v2 Module 0")
     ap.add_argument("--root-dev", default="", help="Optional BSD root device, e.g. disk0s3")
     ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
     args = ap.parse_args()
 
     mem_size = 0x1BC000000 if args.mem_gb == 7 else MEM_SIZE
+    fb_width, fb_height, fb_stride, fb_reserve = 1024, 768, 4096, 4 * 1024 * 1024
+    fb_fallback_pa = PHYS_BASE + mem_size - fb_reserve
+    managed_mem = mem_size - fb_reserve
 
     # 1. Compile vma2_el2_pi5.bin with -DTARGET_PI5 (RP1 UART0 @ 0x1c00030000 + Aff1 PSCI)
     ld_script = WORK / "el2_pi5.ld"
@@ -88,11 +93,10 @@ SECTIONS {
     dt = DeviceTree(DT_IN.read_bytes())
     dt.resolve_placeholders()
 
-    if args.trustcache is not None:
-        raw_tc = args.trustcache.read_bytes()
+    def _unwrap_tc(raw_tc: bytes) -> bytes:
         if len(raw_tc) >= 4 and struct.unpack_from("<I", raw_tc, 0)[0] in (1, 2):
-            tc_blob = struct.pack("<II", 1, 8) + raw_tc
-        elif raw_tc[:1] == b"\x30":
+            return raw_tc
+        if raw_tc[:1] == b"\x30":
             def _tlv(b, o):
                 t = b[o]; o += 1; l = b[o]; o += 1
                 if l & 0x80:
@@ -103,9 +107,93 @@ SECTIONS {
             while pos < end:
                 t, vs, ve = _tlv(raw_tc, pos); elems.append((t, raw_tc[vs:ve])); pos = ve
             assert len(elems) >= 4 and elems[0][1] == b"IM4P" and elems[3][0] == 0x04
-            tc_blob = struct.pack("<II", 1, 8) + elems[3][1]
+            return elems[3][1]
+        return raw_tc
+
+    def _macho_cdhashes(bin_path: Path) -> list:
+        import hashlib
+        b = bin_path.read_bytes()
+        magic = struct.unpack_from("<I", b, 0)[0]
+        slices = []
+        if magic in (0xBEBAFECA, 0xCAFEBABE):  # FAT_MAGIC (big-endian on disk)
+            nfat = struct.unpack_from(">I", b, 4)[0]
+            for i in range(nfat):
+                _cpu, _sub, soff, ssz, _al = struct.unpack_from(">IIIII", b, 8 + i * 20)
+                slices.append(b[soff : soff + ssz])
+        elif magic == 0xFEEDFACF:
+            slices.append(b)
         else:
-            tc_blob = raw_tc
+            raise AssertionError(f"Not 64-bit LE or Fat Mach-O: {bin_path} (magic={magic:#x})")
+
+        hashes = []
+        for sb in slices:
+            assert struct.unpack_from("<I", sb, 0)[0] == 0xFEEDFACF, f"Slice not 64-bit LE Mach-O: {bin_path}"
+            ncmds = struct.unpack_from("<I", sb, 16)[0]
+            off = 32
+            cs_off = cs_sz = 0
+            for _ in range(ncmds):
+                cmd, cmdsz = struct.unpack_from("<II", sb, off)
+                if cmd == 0x1D:  # LC_CODE_SIGNATURE
+                    cs_off, cs_sz = struct.unpack_from("<II", sb, off + 8)
+                    break
+                off += cmdsz
+            assert cs_off and cs_sz, f"No LC_CODE_SIGNATURE in {bin_path}"
+            sb_magic, sb_len, sb_cnt = struct.unpack_from(">III", sb, cs_off)
+            assert sb_magic == 0xFADE0CC0, f"Not CSMAGIC_EMBEDDED_SIGNATURE in {bin_path}"
+            found = False
+            for i in range(sb_cnt):
+                btype, boff = struct.unpack_from(">II", sb, cs_off + 12 + i * 8)
+                cd_pos = cs_off + boff
+                cd_magic, cd_len = struct.unpack_from(">II", sb, cd_pos)
+                if cd_magic == 0xFADE0C02:  # CSMAGIC_CODEDIRECTORY
+                    hashes.append(hashlib.sha256(sb[cd_pos : cd_pos + cd_len]).digest()[:20])
+                    found = True
+                    break
+            if not found:
+                raise RuntimeError(f"No CodeDirectory found in {bin_path}")
+        return hashes
+
+    if args.trustcaches:
+        mods = [_unwrap_tc(Path(p.strip()).read_bytes()) for p in args.trustcaches.split(",") if p.strip()]
+        # Merge all TrustCache v2 entry tables into ONE sorted Module 0 so XNU loads 100%
+        # of entries (XNU skips external module indices >= 2 as engineering trustcaches).
+        if all(len(m) >= 24 and struct.unpack_from("<I", m, 0)[0] == 2 for m in mods):
+            by_hash = {}
+            base_uuid = mods[0][4:20]
+            for m in mods:
+                cnt = struct.unpack_from("<I", m, 20)[0]
+                assert len(m) == 24 + cnt * 24, f"Unexpected TCv2 size {len(m)} for {cnt} entries"
+                for i in range(cnt):
+                    ent = m[24 + i * 24 : 24 + (i + 1) * 24]
+                    cdhash = ent[:20]
+                    if cdhash not in by_hash:
+                        # Clear constraint_category (byte 22) so unsealed Macintosh HD binaries
+                        # never hit AMFI Launch Constraint Violations while keeping platform trust.
+                        by_hash[cdhash] = ent[:22] + b"\x00\x00"
+            if args.extra_bins:
+                for bp in [Path(x.strip()) for x in args.extra_bins.split(",") if x.strip()]:
+                    for cdh in _macho_cdhashes(bp):
+                        # TrustCache v2 entry: 20B cdhash + hash_type(2=SHA256) + flags(0) + constraint(0) + pad(0)
+                        by_hash[cdh] = cdh + bytes([2, 0, 0, 0])
+                        print(f"[PI5-M27] Added TrustCache CDHash for {bp.name}: {cdh.hex()}")
+            sorted_entries = [by_hash[k] for k in sorted(by_hash.keys())]
+            merged = struct.pack("<I", 2) + base_uuid + struct.pack("<I", len(sorted_entries)) + b"".join(sorted_entries)
+            tc_blob = struct.pack("<II", 1, 8) + merged
+            print(f"[PI5-M27] Merged {len(mods)} TrustCache v2 files -> 1 module ({len(sorted_entries):,} entries, {len(tc_blob):,} B)")
+        else:
+            hdr_sz = 4 + 4 * len(mods)
+            offs = []
+            body = bytearray()
+            for m in mods:
+                while (hdr_sz + len(body)) % 16 != 0:
+                    body.append(0)
+                offs.append(hdr_sz + len(body))
+                body.extend(m)
+            tc_blob = struct.pack(f"<I{len(mods)}I", len(mods), *offs) + bytes(body)
+            print(f"[PI5-M27] Packed {len(mods)} TrustCache modules ({len(tc_blob):,} B)")
+    elif args.trustcache is not None:
+        raw_tc = _unwrap_tc(args.trustcache.read_bytes())
+        tc_blob = struct.pack("<II", 1, 8) + raw_tc if (len(raw_tc) >= 4 and struct.unpack_from("<I", raw_tc, 0)[0] in (1, 2)) else raw_tc
     else:
         tc_blob = TC_IMG.read_bytes()
     assert len(tc_blob) <= (KC_PA - TC_PA), f"TrustCache too large: {len(tc_blob)}"
@@ -117,7 +205,7 @@ SECTIONS {
     dt.set_u32("/device-tree", "clock-frequency", PI5_FREQ)
     dt.set("/device-tree", "platform-name", b"vma2macos\x00")
     dt.put_u64("/device-tree/chosen", "dram-base", PHYS_BASE)
-    dt.put_u64("/device-tree/chosen", "dram-size", mem_size)
+    dt.put_u64("/device-tree/chosen", "dram-size", managed_mem)
     dt.put("/device-tree/chosen", "random-seed", os.urandom(256))
     dt.put("/device-tree/chosen", "protected-data-access", bytes(4))
     dt.put("/device-tree/chosen", "sepfw-load-at-boot", bytes(4))
@@ -127,8 +215,9 @@ SECTIONS {
     dt.put("/device-tree/chosen", "nvram-bank-count", struct.pack("<I", 1))
     dt.put("/device-tree/chosen", "nvram-current-bank", struct.pack("<I", 0))
     dt.put("/device-tree/chosen", "nvram-total-size", struct.pack("<I", 0x4000))
-    dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, mem_size))
+    dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, managed_mem))
     dt.put("/device-tree/chosen/memory-map", "TrustCache", struct.pack("<QQ", TC_PA, len(tc_blob)))
+    dt.put("/device-tree/chosen/memory-map", "Framebuffer", struct.pack("<QQ", fb_fallback_pa, fb_reserve))
 
     if rd_sz:
         dt.put("/device-tree/chosen", "boot-ramdmg-size", struct.pack("<Q", rd_sz))
@@ -175,7 +264,9 @@ SECTIONS {
     # 3. Build macOS 27 boot_args (4 KiB)
     ba = bytearray(0x1000)
     struct.pack_into("<HH", ba, 0, 2, 2)
-    struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, PHYS_BASE, mem_size, top_kd)
+    struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, PHYS_BASE, managed_mem, top_kd)
+    # Pre-populate 1024x768x32 fallback RAM framebuffer (display_bcm2712 upgrades to live VideoCore HDMI FB if plugged in)
+    struct.pack_into("<6Q", ba, 40, fb_fallback_pa, 1, fb_stride, fb_width, fb_height, 32)
     dt_va = VIRT_BASE + (DT_PA - PHYS_BASE)
     struct.pack_into("<Q", ba, 0x60, dt_va)
     struct.pack_into("<I", ba, 0x68, len(dt_blob))
@@ -191,7 +282,7 @@ SECTIONS {
     cmdline = " ".join(parts).encode()
     ba[0x6c:0x6c + len(cmdline)] = cmdline
     struct.pack_into("<Q", ba, 0x470, 0)
-    struct.pack_into("<Q", ba, 0x478, mem_size)
+    struct.pack_into("<Q", ba, 0x478, managed_mem)
 
     # 4. Pack Stage-1 ARM64 Linux Image header + payloads into kernel_2712.img
     stage1_sz = 0x2000

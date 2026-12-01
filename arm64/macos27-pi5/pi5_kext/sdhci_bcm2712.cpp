@@ -172,6 +172,74 @@ bool send_cmd(uint32_t cmd_idx, uint32_t arg, uint32_t resp_flags, uint32_t out_
     return true;
 }
 
+bool switch_high_speed() noexcept {
+    if (!wait_inhibit(0x03u, 500u)) return false;
+    g_ctl.mmio.wr32(kRegIntStatus, 0xFFFFFFFFu);
+    g_ctl.mmio.wr32(kRegBlkSizeCnt, (1u << 16) | 0x7040u); /* 1 block of 64 bytes */
+    g_ctl.mmio.wr32(kRegArg, 0x80FFFFF1u);                 /* Switch Group 1 -> SDR25 (50 MHz) */
+    g_ctl.mmio.wr32(kRegXferCmd, (((6u << 8) | 0x3Au) << 16) | 0x0010u);
+
+    bool cmd_ok = false;
+    for (uint32_t i = 0; i < 100000u; ++i) {
+        const uint32_t st = g_ctl.mmio.rd32(kRegIntStatus);
+        if ((st & 0x8000u) != 0u) {
+            g_ctl.mmio.wr32(kRegIntStatus, st);
+            reset_lines(0x06u);
+            return false;
+        }
+        if ((st & 0x01u) != 0u) {
+            g_ctl.mmio.wr32(kRegIntStatus, 0x01u);
+            cmd_ok = true;
+            break;
+        }
+        udelay(1u);
+    }
+    if (!cmd_ok) {
+        reset_lines(0x06u);
+        return false;
+    }
+
+    bool brr_ok = false;
+    for (uint32_t i = 0; i < 100000u; ++i) {
+        const uint32_t st = g_ctl.mmio.rd32(kRegIntStatus);
+        if ((st & 0x8000u) != 0u) {
+            g_ctl.mmio.wr32(kRegIntStatus, st);
+            reset_lines(0x06u);
+            return false;
+        }
+        if ((st & 0x20u) != 0u) {
+            g_ctl.mmio.wr32(kRegIntStatus, 0x20u);
+            brr_ok = true;
+            break;
+        }
+        udelay(1u);
+    }
+    if (!brr_ok) {
+        reset_lines(0x06u);
+        return false;
+    }
+
+    uint32_t words[16]{};
+    auto *data_port = reinterpret_cast<volatile uint32_t *>(g_ctl.mmio.raw() + kRegDataPort);
+    for (uint32_t w = 0; w < 16u; ++w) words[w] = *data_port;
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    for (uint32_t i = 0; i < 100000u; ++i) {
+        const uint32_t st = g_ctl.mmio.rd32(kRegIntStatus);
+        if ((st & 0x02u) != 0u) {
+            g_ctl.mmio.wr32(kRegIntStatus, 0x02u);
+            break;
+        }
+        udelay(1u);
+    }
+
+    const auto *bytes = reinterpret_cast<const uint8_t *>(words);
+    /* SD 3.01 Table 4-11: bits [379:376] = byte 16 low nibble == 1 (High-Speed selected) */
+    if ((bytes[16] & 0x0Fu) != 1u) return false;
+    g_ctl.mmio.wr32(kRegHostCtl1, g_ctl.mmio.rd32(kRegHostCtl1) | 0x04u);
+    return true;
+}
+
 bool init_card() noexcept {
     const uint32_t cap0 = g_ctl.mmio.rd32(kRegCap0);
     const uint32_t cap1 = g_ctl.mmio.rd32(kRegCap1);
@@ -272,9 +340,13 @@ bool init_card() noexcept {
     }
     if (!g_ctl.sdhc) send_cmd(16u, 512u, kResp48, resp);
 
-    int target_mhz = 25;
+    int target_mhz = 50;
     kpi_PE_parse_boot_argn("ravyn_sdhci_mhz", &target_mhz, sizeof(target_mhz));
-    if (target_mhz < 1 || target_mhz > 50) target_mhz = 25;
+    if (target_mhz < 1 || target_mhz > 50) target_mhz = 50;
+    if (target_mhz > 25 && !switch_high_speed()) {
+        klog("[RAVYN-SDHCI] High-Speed CMD6 declined -> falling back to 25 MHz\n");
+        target_mhz = 25;
+    }
     if (!set_clock(static_cast<uint32_t>(target_mhz) * 1000000u)) return false;
 
     /* Default to read-only protection unless explicit ravyn_sdhci_rw=1 is passed. */
@@ -325,7 +397,11 @@ bool transfer_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf) noe
             cmd_ok = true;
             break;
         }
-        udelay(1u);
+        if (i < 512u) {
+            __asm__ volatile("yield");
+        } else {
+            udelay(1u);
+        }
     }
     if (!cmd_ok) return false;
 
@@ -345,7 +421,11 @@ bool transfer_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf) noe
                 blk_ready = true;
                 break;
             }
-            udelay(1u);
+            if (i < 2048u) {
+                __asm__ volatile("yield");
+            } else {
+                udelay(1u);
+            }
         }
         if (!blk_ready) return false;
 
@@ -370,7 +450,11 @@ bool transfer_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf) noe
             xfer_ok = true;
             break;
         }
-        udelay(1u);
+        if (i < 512u) {
+            __asm__ volatile("yield");
+        } else {
+            udelay(1u);
+        }
     }
     if (!xfer_ok) return false;
 
@@ -748,7 +832,8 @@ bool register_service() noexcept {
     auto *svc = static_cast<IOService *>(g_instance);
     kpi_IORegistryEntry_setName(svc, "RavynPi5SDHCI", nullptr);
     kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynPi5SDHCI");
-    kpi_IORegistryEntry_setPropStr(svc, "Protocol Characteristics", "Internal");
+    /* Note: "Protocol Characteristics" in IOKit must be an OSDictionary (never an OSString),
+     * otherwise CarbonCore's FSNode_FillIOKitProperties throws -[NSTaggedPointerString objectForKey:]. */
 
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !kpi_IOService_attach(svc, resources)) {

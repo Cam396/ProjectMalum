@@ -10,6 +10,7 @@
  *   - Proceeds straight into _IOFindBSDRoot() so APFS mounts the root volume cleanly!
  */
 
+#include "display_bcm2712.hpp"
 #include "ravyn_v3d_service.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "v3d71_hw.hpp"
@@ -61,6 +62,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             if (ravyn::v3d::init()) {
                 ravyn::v3d_svc::register_service();
             }
+            ravyn::klog("[RAVYN-PI5] Stage 4: BCM2712 HDMI Display (IOBootFramebuffer)...\n");
+            ravyn::display::register_display();
             if (sd_ok) {
                 ravyn::udelay(300000u);
             }

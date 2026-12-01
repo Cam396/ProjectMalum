@@ -30,6 +30,7 @@ SOURCES = [
     "sdhci_bcm2712.cpp",
     "v3d71_hw.cpp",
     "ravyn_v3d_service.cpp",
+    "display_bcm2712.cpp",
     "ravyn_pi5_entry.cpp",
 ]
 

@@ -42,6 +42,11 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_OSObject_release", "__ZNK8OSObject7releaseEv"),
     # IORegistryEntry & IOService
     ("kpi_IOService_getResourceService", "__ZN9IOService18getResourceServiceEv"),
+    ("kpi_IOService_getPlatform", "__ZN9IOService11getPlatformEv"),
+    ("kpi_IOPlatformExpert_getConsoleInfo", "__ZN16IOPlatformExpert14getConsoleInfoEP8PE_Video"),
+    ("kpi_IOPlatformExpert_setConsoleInfo", "__ZN16IOPlatformExpert14setConsoleInfoEP8PE_Videoj"),
+    ("kpi_IOBootFramebuffer_alloc", "__ZNK17IOBootFramebuffer9MetaClass5allocEv"),
+    ("kpi_IOBootFramebuffer_probe", "__ZN17IOBootFramebuffer5probeEP9IOServicePi"),
     ("kpi_IOService_ctor", "__ZN9IOServiceC2EPK11OSMetaClass"),
     ("kpi_IOService_init", "__ZN9IOService4initEP12OSDictionary"),
     ("kpi_IOService_attach", "__ZN9IOService6attachEPS_"),
@@ -54,10 +59,13 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     # IOBlockStorageDevice
     ("kpi_IOBlockStorageDevice_ctor", "__ZN20IOBlockStorageDeviceC2EPK11OSMetaClass"),
     ("kpi_IOBlockStorageDevice_init", "__ZN20IOBlockStorageDevice4initEP12OSDictionary"),
-    # IOUserClient
+    # IOUserClient & IOAccelerator
     ("kpi_IOUserClient_ctor", "__ZN12IOUserClientC2EPK11OSMetaClass"),
     ("kpi_IOUserClient_initWithTask4", "__ZN12IOUserClient12initWithTaskEP4taskPvjP12OSDictionary"),
+    ("kpi_IOAccelerator_ctor", "__ZN13IOAcceleratorC2EPK11OSMetaClass"),
+    ("kpi_IOGPU_ctor", "__ZN5IOGPUC2EPK11OSMetaClass"),
     # IOMemoryDescriptor / IOBufferMemoryDescriptor
+    ("kpi_IOMemoryDescriptor_withPhysicalAddress", "__ZN18IOMemoryDescriptor19withPhysicalAddressEyyj"),
     ("kpi_IOBufferMemoryDescriptor_withOptions", "__ZN24IOBufferMemoryDescriptor11withOptionsEjmm"),
     ("kpi_IOBufferMemoryDescriptor_getBytesNoCopy", "__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv"),
     ("kpi_IOMemoryDescriptor_getDirection", "__ZNK18IOMemoryDescriptor12getDirectionEv"),
@@ -72,9 +80,14 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_vtable_IOService", "__ZTV9IOService"),
     ("kpi_vtable_IOBlockStorageDevice", "__ZTV20IOBlockStorageDevice"),
     ("kpi_vtable_IOUserClient", "__ZTV12IOUserClient"),
+    ("kpi_vtable_IOAccelerator", "__ZTV13IOAccelerator"),
+    ("kpi_vtable_IOGPU", "__ZTV5IOGPU"),
     ("kpi_gMetaClass_IOService", "__ZN9IOService10gMetaClassE"),
     ("kpi_gMetaClass_IOBlockStorageDevice", "__ZN20IOBlockStorageDevice10gMetaClassE"),
     ("kpi_gMetaClass_IOUserClient", "__ZN12IOUserClient10gMetaClassE"),
+    ("kpi_gMetaClass_IOAccelerator", "__ZN13IOAccelerator10gMetaClassE"),
+    ("kpi_gMetaClass_IOGPU", "__ZN5IOGPU10gMetaClassE"),
+    ("kpi_gMetaClass_IOBootFramebuffer", "__ZN17IOBootFramebuffer10gMetaClassE"),
 ]
 
 
@@ -139,6 +152,8 @@ def main() -> None:
     vt_blk = vtable_slots(raw, syms["__ZTV20IOBlockStorageDevice"])
     vt_vblk = vtable_slots(raw, syms["__ZTV29AppleVirtIOBlockStorageDevice"])
     vt_uc = vtable_slots(raw, syms["__ZTV12IOUserClient"])
+    vt_acc = vtable_slots(raw, syms["__ZTV13IOAccelerator"])
+    vt_gpu = vtable_slots(raw, syms["__ZTV5IOGPU"])
 
     slot_constants: list[tuple[str, int]] = [
         # Vtable slot counts (excluding the 2 header words)
@@ -146,6 +161,8 @@ def main() -> None:
         ("kVtableSlotsIOService", len(vt_svc)),
         ("kVtableSlotsIOBlockStorageDevice", len(vt_blk)),
         ("kVtableSlotsIOUserClient", len(vt_uc)),
+        ("kVtableSlotsIOAccelerator", len(vt_acc)),
+        ("kVtableSlotsIOGPU", len(vt_gpu)),
         # Common OSObject / IOService slots
         ("kSlotDtorD1", 0),
         ("kSlotDtorD0", 1),

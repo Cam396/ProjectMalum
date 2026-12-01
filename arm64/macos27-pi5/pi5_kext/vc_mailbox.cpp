@@ -225,6 +225,36 @@ bool get_temperature(uint32_t *out_millic) noexcept {
     return query_u32(kTagGetTemperature, 0u, out_millic);
 }
 
+bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
+                       FramebufferInfo &out) noexcept {
+    if (!g.ready) return false;
+    uint32_t req[36] = {
+        36u * 4u, 0u,
+        0x00048003u, 8u, 8u, width, height,    /* Set physical WH */
+        0x00048004u, 8u, 8u, width, height,    /* Set virtual WH */
+        0x00048009u, 8u, 8u, 0u, 0u,           /* Set virtual offset (0,0) */
+        0x00048005u, 4u, 4u, depth,            /* Set depth (32 bpp) */
+        0x00048006u, 4u, 4u, 0u,               /* Set pixel order (0 = BGR -> BGRA) */
+        0x00040001u, 8u, 4u, 4096u, 0u,        /* Allocate framebuffer (4K aligned) */
+        0x00040008u, 4u, 4u, 0u,               /* Get pitch */
+        0u, 0u
+    };
+    if (!call_property(req, 36u)) return false;
+    const uint32_t bus_addr = req[28];
+    const uint32_t fb_size  = req[29];
+    const uint32_t pitch    = req[33];
+    const uint64_t pa       = static_cast<uint64_t>(bus_addr & 0x3FFFFFFFu);
+    if (pa == 0ULL || fb_size == 0u || pitch == 0u) return false;
+
+    out.phys_addr = pa;
+    out.size      = fb_size;
+    out.width     = req[5] ? req[5] : width;
+    out.height    = req[6] ? req[6] : height;
+    out.pitch     = pitch;
+    out.depth     = req[20] ? req[20] : depth;
+    return true;
+}
+
 uint32_t v3d_target_hz() noexcept { return g.v3d_target_hz; }
 
 void query_telemetry(Telemetry &out) noexcept {

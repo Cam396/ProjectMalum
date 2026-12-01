@@ -14,6 +14,7 @@
  */
 
 #include "ravyn_v3d_service.hpp"
+#include "display_bcm2712.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
@@ -22,7 +23,7 @@ namespace ravyn::v3d_svc {
 
 namespace {
 
-inline constexpr uint32_t kSvcInstanceSize = 0x200u;
+inline constexpr uint32_t kSvcInstanceSize = 0x400u;
 inline constexpr uint32_t kUcInstanceSize  = 0x200u;
 inline constexpr uint32_t kUcTaskOffset    = 0x180u;
 
@@ -64,7 +65,8 @@ IOReturn uc_clientClose(void *self) noexcept {
 IOReturn uc_clientMemoryForType(void *, uint32_t type, IOOptionBits *options,
                                 IOMemoryDescriptor **memory) noexcept {
     if (!memory || !v3d::is_online()) return kIOReturnBadArgument;
-    IOMemoryDescriptor *md = v3d::retain_bo_memory(type);
+    IOMemoryDescriptor *md = (type == 0xFB00u) ? display::retain_fb_memory()
+                                               : v3d::retain_bo_memory(type);
     if (!md) return kIOReturnNotFound;
     *memory = md;
     if (options) *options = 0u;
@@ -168,6 +170,17 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
                        ? kIOReturnSuccess
                        : kIOReturnNotFound;
         }
+        case 9u: {  /* GET_FB_INFO */
+            if (!args->scalarOutput || args->scalarOutputCount < 5u) return kIOReturnBadArgument;
+            const auto &fb = display::active_fb();
+            args->scalarOutput[0] = fb.phys_addr;
+            args->scalarOutput[1] = fb.width;
+            args->scalarOutput[2] = fb.height;
+            args->scalarOutput[3] = fb.stride;
+            args->scalarOutput[4] = fb.size;
+            args->scalarOutputCount = 5u;
+            return kIOReturnSuccess;
+        }
         default:
             return kIOReturnUnsupported;
     }
@@ -215,7 +228,7 @@ bool register_service() noexcept {
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     if (!g_uc_meta.init("IOAccelV3DUserClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize, uc_alloc) ||
-        !g_svc_meta.init("RavynV3DAccelerator", &kpi_gMetaClass_IOService, kSvcInstanceSize, svc_alloc)) {
+        !g_svc_meta.init("RavynV3DAccelerator", &kpi_gMetaClass_IOGPU, kSvcInstanceSize, svc_alloc)) {
         if (mod) kpi_OSMetaClass_postModLoad(mod);
         klog("[RAVYN-V3D] failed to init OSMetaClass\n");
         return false;
@@ -223,7 +236,7 @@ bool register_service() noexcept {
     if (mod) kpi_OSMetaClass_postModLoad(mod);
 
     g_uc_vptr = clone_vtable(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient);
-    g_svc_vptr = clone_vtable(kpi_vtable_IOService, kpi::kVtableSlotsIOService);
+    g_svc_vptr = clone_vtable(kpi_vtable_IOGPU, kpi::kVtableSlotsIOGPU);
     g_svc_instance = kpi_IOMallocData(kSvcInstanceSize);
     if (!g_uc_vptr || !g_svc_vptr || !g_svc_instance) return false;
 
@@ -244,15 +257,23 @@ bool register_service() noexcept {
     set_vslot(g_svc_vptr, kpi::kSlotNewUserClient4, svc_newUserClient4);
 
     auto *svc = static_cast<IOService *>(g_svc_instance);
-    kpi_IOService_ctor(svc, g_svc_meta.as_meta());
+    kpi_IOGPU_ctor(svc, g_svc_meta.as_meta());
     install_vptr(svc, g_svc_vptr);
     kpi_OSMetaClass_instanceConstructed(g_svc_meta.as_meta());
 
     if (!kpi_IOService_init(svc, nullptr)) return false;
     kpi_IORegistryEntry_setName(svc, "RavynV3DAccelerator", nullptr);
     kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynV3DAccelerator");
+    kpi_IORegistryEntry_setPropStr(svc, "IOMatchCategory", "IOAccelerator");
     kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "IOAccelV3DUserClient");
+    kpi_IORegistryEntry_setPropStr(svc, "MetalPluginName", "RavynV3DMetal");
+    kpi_IORegistryEntry_setPropStr(svc, "MetalPluginClassName", "RavynV3DMTLDevice");
+    kpi_IORegistryEntry_setPropStr(svc, "IOGLBundleName", "AppleMetalOpenGLRenderer");
+    kpi_IORegistryEntry_setPropStr(svc, "IOGLESBundleName", "AppleMetalGLRenderer");
     kpi_IORegistryEntry_setPropStr(svc, "model", "Broadcom VideoCore VII (V3D 7.1.7)");
+    kpi_IORegistryEntry_setPropU64(svc, "IOAcceleratorTypes", 1ULL, 32u);
+    kpi_IORegistryEntry_setPropU64(svc, "GPUCoreCount", 16ULL, 32u);
+    kpi_IORegistryEntry_setPropU64(svc, "V3DMaxClockHz", 1000000000ULL, 32u);
 
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !kpi_IOService_attach(svc, resources)) return false;
