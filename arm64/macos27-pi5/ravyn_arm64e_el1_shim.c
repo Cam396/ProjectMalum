@@ -467,6 +467,12 @@ uint64_t ravyn_gicv2_sleh_irq_hook(void) {
     if (has_gicv3_sysregs()) {
         return ic;
     }
+    /* Clear any EL2 WFX virtual-IRQ relay pulse (HCR_EL2.IMO|VI) on entry to sleh_irq.
+     * Harmless no-op on QEMU; guarantees IMO|VI never leaks past sleh_irq on Pi 5. */
+    {
+        register uint64_t r0 __asm__("x0") = 0x77770007ULL;
+        __asm__ volatile("hvc #0" : "+r"(r0) :: "memory");
+    }
     volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
     if (!gicc) return ic;
     uint32_t hppir = gicc[0x018 / 4] & 0x3ffu; /* Non-destructive peek (GICC_HPPIR) */

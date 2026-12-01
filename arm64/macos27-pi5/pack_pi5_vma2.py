@@ -72,7 +72,7 @@ SECTIONS {
 }
 """)
     subprocess.run([
-        "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2", "-mcpu=cortex-a76",
+        "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2", "-Wall", "-Wextra", "-Werror", "-mcpu=cortex-a76",
         "-DTARGET_PI5", "-Wl,-T," + str(ld_script),
         str(SRC / "vma2_el2.S"), str(SRC / "vma2_el2.c"),
         "-o", str(WORK / "vma2_el2_pi5.elf")

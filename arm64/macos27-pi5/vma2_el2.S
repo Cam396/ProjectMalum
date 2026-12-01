@@ -75,10 +75,11 @@ _start:
     eret
 .endm
 
+/* ARMv8 EL2 Vector Table — every slot strictly 1 instruction (<= 128 bytes) */
 .balign 2048
 .global el2_vectors
 el2_vectors:
-    /* Current EL SP0 */
+    /* Current EL SP0 (+0x000..+0x1ff) */
     .balign 128
     b el2_unhandled
     .balign 128
@@ -87,7 +88,7 @@ el2_vectors:
     b el2_unhandled
     .balign 128
     b el2_unhandled
-    /* Current EL SPx */
+    /* Current EL SPx (+0x200..+0x3ff) */
     .balign 128
     b el2_unhandled
     .balign 128
@@ -96,27 +97,36 @@ el2_vectors:
     b el2_unhandled
     .balign 128
     b el2_unhandled
-    /* Lower EL AArch64 */
+    /* Lower EL AArch64 (+0x400..+0x5ff) */
     .balign 128
+    b el2_sync_a64
+    .balign 128
+    b el2_irq_a64
+    .balign 128
+    b el2_unhandled
+    .balign 128
+    b el2_unhandled
+    /* Lower EL AArch32 (+0x600..+0x7ff) */
+    .balign 128
+    b el2_unhandled
+    .balign 128
+    b el2_unhandled
+    .balign 128
+    b el2_unhandled
+    .balign 128
+    b el2_unhandled
+
+el2_sync_a64:
     SAVE_REGS
     mov x0, sp
     bl el2_handle_sync
     RESTORE_REGS
-    .balign 128
-    b el2_unhandled
-    .balign 128
-    b el2_unhandled
-    .balign 128
-    b el2_unhandled
-    /* Lower EL AArch32 */
-    .balign 128
-    b el2_unhandled
-    .balign 128
-    b el2_unhandled
-    .balign 128
-    b el2_unhandled
-    .balign 128
-    b el2_unhandled
+
+el2_irq_a64:
+    SAVE_REGS
+    mov x0, sp
+    bl el2_handle_irq
+    RESTORE_REGS
 
 el2_unhandled:
     SAVE_REGS
@@ -127,7 +137,7 @@ el2_unhandled:
 
 .global el2_secondary_trampoline
 el2_secondary_trampoline:
-    /* Entered directly at EL2 from QEMU PSCI_CPU_ON (x0 = cpu_id) */
+    /* Entered directly at EL2 from PSCI_CPU_ON (x0 = cpu_id) */
     mov x10, x0
     ldr x1, =0x4007f000
     lsl x2, x10, #14

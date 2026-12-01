@@ -191,6 +191,13 @@ struct.pack_into("<I", kc, 0xfffffe0009bd431c - VIRT_BASE, 0xd503201f)
 #     so libignition logs "no ignition blob" and proceeds cleanly to launchd!
 assert struct.unpack_from("<I", kc, 0xfffffe000844c74c - VIRT_BASE)[0] == 0xd503237f
 struct.pack_into("<II", kc, 0xfffffe000844c74c - VIRT_BASE, 0x52800040, 0xd65f03c0)
+# 3l. Accept Pure-EL1 (e)-rewritten shared executable pages in cs_validate_page (0xfffffe000a52fe20):
+#     PID 1 validates /usr/lib/dyld and shared-cache pages on first fault, then our EL1 (e) shim
+#     rewrites arm64e instructions in-place to ARMv8.2-A; when PID 2+ maps the same shared page,
+#     cs_validate_page re-hashes it and would otherwise mark *tainted |= 1 -> EBADMACHO (errno 85).
+#     Patch cbz w0, 0xfffffe000a52fe98 (0x340003c0) -> b 0xfffffe000a52fe98 (0x1400001e).
+assert struct.unpack_from("<I", kc, 0xfffffe000a52fe20 - VIRT_BASE)[0] == 0x340003c0
+struct.pack_into("<I", kc, 0xfffffe000a52fe20 - VIRT_BASE, 0x1400001e)
 
 # 4. Shorten di_root_ramfile_init waitQuiet(-1 -> 1.07s) & post-mountroot waitQuiet(30s -> 1.07s)
 wq_off = 0xfffffe000a7bd7c0 - VIRT_BASE

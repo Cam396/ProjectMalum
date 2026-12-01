@@ -193,3 +193,39 @@ We built a modular, zero-warning (`-std=c++20 -O2 -Wall -Wextra -Werror`) freest
   - On Darwin IOKit, `kIODirectionIn = 0x1` (read from device into host RAM) and `kIODirectionOut = 0x2` (write to device).
   - Registering runtime `OSMetaClass` subclasses inside an injected kext requires wrapping construction with `OSMetaClass::preModLoad("<existing-kext-bundle-id>")` / `postModLoad(handle)` (e.g. `"com.apple.driver.FairPlayIOKit"`) so `IOBlockStorageDriver` and `IOServiceMatching()` discover the classes cleanly in `sAllClassesDict`.
   - On macOS 27, `_IODelay()` tail-calls `_delay_for_interval()` (a sleeping timer callout); use a hardware `CNTVCT_EL0` / `CNTFRQ_EL0` spin loop (`ravyn::udelay()`) for sub-millisecond MMIO register polling.
+
+---
+
+## Milestone 10 — Live 4-Core SMP Interactive macOS 27.2.1 (`26B131`) Shell on Bare-Metal Raspberry Pi 5 (`BCM2712`)
+
+We achieved full multi-process interactive userspace of stock Apple **macOS 27.2.1 Golden Gate (`26B131`)** on physical **4-core Raspberry Pi 5 (`BCM2712`, 2.7 GHz ARM, 1.0 GHz V3D 7.1.7, 7.45 GB RAM, `HCR_EL2.VM = 0`)** booting directly from our 256 GB microSDXC card through `RavynPi5SDHCI` -> `IOGUIDPartitionScheme` -> `AppleAPFSContainer` -> `dyld_shared_cache_arm64e` -> `/sbin/launchd` -> interactive `-sh-3.2#`:
+
+```text
+-sh-3.2# /usr/bin/sw_vers; /usr/bin/uname -a; /usr/sbin/sysctl hw.model hw.ncpu hw.memsize; /usr/sbin/ioreg -r -c RavynV3DAccelerator
+ProductName:            macOS
+ProductVersion:         27.2.1
+BuildVersion:           26B131
+Darwin localhost 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:44:09 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_VMAPPLE arm64
+hw.model: VirtualMac2,1
+hw.ncpu: 4
+hw.memsize: 7449083904
++-o RavynV3DAccelerator  <class RavynV3DAccelerator, id 0x1000001ed, registered, matched, active>
+    {
+      "IOClass" = "RavynV3DAccelerator"
+      "IOUserClientClass" = "IOAccelV3DUserClient"
+      "model" = "Broadcom VideoCore VII (V3D 7.1.7)"
+    }
+```
+
+### Four Bare-Metal BCM2712 Breakthroughs Verified on Silicon
+
+1. **Secondary-CPU Non-Cacheable Boot Handoff PoC Flush (`el2_flush_xnu_smp_handoff` in `vma2_el2.c`):**
+   - On physical Cortex-A76 silicon (unlike QEMU or Apple Silicon FWB hypervisors), secondary cores enter `_start_cpu` (`0x45ed0000`) with `SCTLR_EL1.M = 0` (Non-Cacheable) and bypass CPU 0's L1/L2 write-back D-cache. Cleaning `ResetHandlerData` (`0x43890000`), `CpuDataEntries`, each `cpu_data_t`, `const_boot_args` (`0x438a4c40`), `bootstrap_pagetables` (`0x438a8000`), and `cpu_ttep` (`0x43930000`) to PoC (`dc civac` + `dsb sy`) inside `PSCI_CPU_ON` brings **all 4 Cortex-A76 cores (`hw.ncpu: 4`)** cleanly online into XNU EL1 with live 54 MHz virtual timer interrupts.
+2. **SMP-Safe, DAIF.I-Safe EL2 `WFx` Timer/SGI Relay (`vma2_el2.S`, `vma2_el2.c`, `ravyn_arm64e_el1_shim.c`):**
+   - Fixed `VBAR_EL2` vector slot alignment (`b el2_sync_a64` strictly at `+0x400`, `b el2_irq_a64` strictly at `+0x480`).
+   - With `HCR_EL2.VM = 0` preserved, setting `HCR_EL2.TWI | TWE` traps idle `WFI`/`WFE` per-CPU (crucially *without* bailing out when `PSTATE.I == 1`, since XNU's `machine_idle()` executes `WFx` with `DAIF.I = 1` and unmasks IRQs on the next instruction). When GIC-400 holds a pending PPI 27 (`CNTV_CTL == 5`) or SGI (`HPPIR < 16`) while `ISR_EL1.I == 0`, EL2 pulses `HCR_EL2.IMO | VI`; EL1 clears it immediately on `sleh_irq` entry via `HVC #0` (`0x77770007`), and `el2_irq_a64` clears it if a physical IRQ arrives first.
+3. **1-Instruction Shared-Page Code-Signing Fix (`patch 3l`, `0xfffffe000a52fe20` in `inject_el1_shim.py`):**
+   - Our Pure-EL1 `(e)` shim rewrites `arm64e` instructions in-place to ARMv8.2-A on first fault (`PID 1`). When `PID 2+` (`/bin/sh`, `sw_vers`, `uname`, `sysctl`, `ioreg`, `ls`) maps the same shared `/usr/lib/dyld` or shared-cache page, `cs_validate_page` re-hashes it and previously flagged `*tainted |= 1` -> `EBADMACHO (errno 85)`. Patching `0xfffffe000a52fe20` (`cbz w0, 0xfffffe000a52fe98` -> `b 0xfffffe000a52fe98`) accepts Pure-EL1 `(e)`-rewritten shared pages while keeping TrustCache/entitlement enforcement intact and running **all processes at 100% native 2.7 GHz CPU speed**.
+4. **256 GB SDXC Multi-Container Layout + PCIe Gen 3 + Quiet 30°C–48°C Fan Curve (`pico-pi5-bmc/pi5-tftp/config.txt`):**
+   - Partitioned and streamed `p1` EFI (`512 MiB`), `p2` `macOS27-Base` (`3 GiB`), `p3` `macOS27-OS` (`160 GiB`, full `141-12228-174.dmg` `Macintosh HD`), `p4` `macOS27-Cryptex` (`8 GiB`, `141-12293-176.dmg` `Cryptex1,SystemOS`), `p5` `macOS27-Data` (`67.2 GiB`) — all three APFS containers discovered and mounted concurrently by XNU on 4 cores (`disk1`, `disk2`, `disk3`).
+   - Enabled PCIe Gen 3 (`dtparam=pciex1`, `dtparam=pciex1_gen=3`) ready for NVMe HAT + Active Cooler curve ramping smoothly from `30°C` (`55/255`) -> `36°C` (`105`) -> `42°C` (`175`) -> `48°C` (`255`) (`temp=25.7–34.5°C` at `2.7 GHz` ARM / `1.0 GHz` V3D).
