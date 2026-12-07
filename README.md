@@ -33,7 +33,7 @@
 
 ![Project Malum — Hardware VideoCore VII 16-QPU Metal 3D Render on macOS 27.2.1](docs/assets/malum-v3d-3d-hw.png)
 
-*Rendered live on physical Broadcom VideoCore VII (`V3D 7.1.7`, 16 QPUs @ 1.0 GHz) through native macOS `Metal.framework` (`malum-metal` → `IOAccelV3DUserClient` → `CT0` Tile Binner + `CT1` Tile Renderer): real Blinn-Phong specular lighting, perspective-correct 2×2 bilinear texture mapping, hardware 32-bit float Z-buffer occlusion, hardware backface culling, and 5-tap frosted Liquid Glass HUD.*
+*Rendered live on physical Broadcom VideoCore VII (`V3D 7.1.7`, 16 QPUs @ 1.0 GHz) through native macOS `Metal.framework` (`malum-metal` → `IOAccelV3DUserClient` → `CT0` Tile Binner + `CT1` Tile Renderer): real Blinn-Phong specular lighting, zero-copy hardware `INDEXED_PRIM_LIST` + VCM vertex caching, hardware TFU 5-level UIF mipmaps + 16× anisotropic TMU trilinear filtering, hardware 32-bit float Z-buffer occlusion, hardware backface culling, and 5-tap frosted Liquid Glass HUD.*
 
 ---
 
@@ -57,7 +57,7 @@
 ├────────────────────────────────────────────────────────────────────────────┤
 │  malum-metal (Native Metal.framework GPU Plugin — Universal arm64/arm64e)  │
 │  • Bit-exact V3D 7.1.7 CLE (CT0 Binner + CT1 Renderer) & CSD Compute       │
-│  • 29 Mesa-compiled 16-QPU shaders (3D Lit/Tex, BGRA8, RGBA16F, XR10,      │
+│  • 32 Mesa-compiled 16-QPU shaders (3D Lit/TMU, BGRA8, RGBA16F, XR10, A8,      │
 │    5-tap Liquid Glass, CSD SAXPY/Fill) + Zero-Copy IOSurface MMU Import    │
 │  • malum-air2v3d: Apple Metal AIR (LLVM) -> Mesa NIR -> V3D 7.1.7 QPU      │
 ├────────────────────────────────────────────────────────────────────────────┤
@@ -81,10 +81,10 @@
 | **CPU Execution** | **4-Core Cortex-A76 SMP @ Pure EL1** | `HCR_EL2.VM = 0`, zero Stage-2 virtualization, native XNU scheduler |
 | **V3D 7.1.7 Hardware** | **`HUB_ID0=0x42554856`, 16 QPUs @ 1.0 GHz** | 4 GiB flat GPU MMU (`2,048` BOs), `2 MiB` persistent OOM tile pool |
 | **Hardware TFU Blit** | **`3,170 – 3,435 MB/s`** | Real hardware DMA blit verified at every boot |
-| **Hardware CSD Compute** | **`246.4 GFLOPS` FP32 · `472 µs` SAXPY (`6.66 GB/s`)** | Live `MTLComputeCommandEncoder` `cs_saxpy_f32` (`errs=0/262,144 BIT-EXACT PASS!`) |
-| **Hardware 3D Metal (TMU UIF)** | **`226.1 FPS` (`314.0 HW-FPS`) @ `720p` · `115.3 FPS` (`138.5 HW-FPS`) @ `1080p`** | 3,276 tris/f, TFU Linear→UIF + 67-insn Hardware TMU bilinear, 32-bit HW Z-buffer, Liquid Glass HUD (`clJobs=+180`, `tfuJobs=+1`, `csdJobs=+1`, `37.8°C`) |
+| **Hardware CSD Compute** | **`246.4 GFLOPS` FP32 · `472–475 µs` SAXPY (`6.6+ GB/s`)** | Live `MTLComputeCommandEncoder` `cs_saxpy_f32` (`errs=0/262,144 BIT-EXACT PASS!`) |
+| **Hardware 3D Metal (Indexed + TMU 16× Aniso)** | **`226.3 FPS` (`314.5 HW-FPS`) @ `720p` · `115.8 FPS` (`139.0 HW-FPS`) @ `1080p`** | 3,276 tris/f, HW `INDEXED_PRIM_LIST` + VCM cache, TFU 5-level UIF mipmaps + 67-insn TMU trilinear/16× aniso, 32-bit HW Z-buffer, Liquid Glass HUD (`clJobs=+180`, `tfuJobs=+1`, `csdJobs=+1`, `37.8°C`) |
 | **Shader Compiler** | **`33 / 33` (100%) stock `SkyLight` shaders** | `malum-air2v3d` -> V3D 7.1.7 QPU, 4× thread occupancy, 0 spills |
-| **Aqua Desktop Boot** | **`0` crashes · `0` Metal stubs** | Live `WindowServer`, `Finder`, `Dock`, `WallpaperAgent`, `NotificationCenter` |
+| **Hardware Aqua Desktop** | **`0` crashes · `0` Metal stubs · `sel=8` + `sel=11` HW** | Live 16-QPU composited 4K Golden Gate wallpaper, 20 `RGBA16F`→sRGB Dock icons, 2-plane `XR10` Finder volumes, `A8` Menu Bar glyphs & Liquid Glass |
 
 ---
 

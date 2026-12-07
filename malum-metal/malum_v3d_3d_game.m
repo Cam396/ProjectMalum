@@ -81,6 +81,7 @@ __attribute__((objc_root_class))
 - (void)setVertexBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i;
 - (void)setFragmentTexture:(id)t atIndex:(NSUInteger)i;
 - (void)drawPrimitives:(NSUInteger)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c;
+- (void)drawIndexedPrimitives:(NSUInteger)t indexCount:(NSUInteger)ic indexType:(NSUInteger)it indexBuffer:(id)ib indexBufferOffset:(NSUInteger)ibo;
 - (void)endEncoding;
 - (void)commit;
 - (void)waitUntilCompleted;
@@ -175,52 +176,67 @@ static void mat4_rot_x(float m[16], float a) {
     m[5] = c; m[6] = s; m[9] = -s; m[10] = c;
 }
 
-static int build_torus(Hw3DVert *v, float R, float r, int nu, int nv) {
-    int n = 0;
+static void build_torus_indexed(Hw3DVert *v, uint16_t *idx, int *outVerts, int *outIdx,
+                                float R, float r, int nu, int nv) {
     const float PI2 = 6.2831853f;
-    for (int i = 0; i < nu; ++i) {
-        float u0 = PI2 * i / nu, u1 = PI2 * (i + 1) / nu;
-        for (int j = 0; j < nv; ++j) {
-            float v0 = PI2 * j / nv, v1 = PI2 * (j + 1) / nv;
-            float us[4] = {u0, u1, u1, u0}, vs[4] = {v0, v0, v1, v1};
-            Hw3DVert q[4];
-            for (int k = 0; k < 4; ++k) {
-                float cu = cosf(us[k]), su = sinf(us[k]), cv = cosf(vs[k]), sv = sinf(vs[k]);
-                float px = (R + r * cv) * cu, py = r * sv, pz = (R + r * cv) * su;
-                float nx = cv * cu, ny = sv, nz = cv * su;
-                float cr = 0.55f + 0.45f * cu;
-                float cg = 0.45f + 0.45f * sv;
-                float cb = 0.65f + 0.35f * su;
-                q[k] = (Hw3DVert){ px, py, pz, nx, ny, nz, cr, cg, cb, 1.0f, us[k] / PI2 * 4.0f, vs[k] / PI2 * 2.0f };
-            }
-            v[n++] = q[0]; v[n++] = q[2]; v[n++] = q[1];
-            v[n++] = q[0]; v[n++] = q[3]; v[n++] = q[2];
+    int vc = 0, ic = 0;
+    for (int i = 0; i <= nu; ++i) {
+        float u = PI2 * i / nu;
+        float cu = cosf(u), su = sinf(u);
+        for (int j = 0; j <= nv; ++j) {
+            float vt = PI2 * j / nv;
+            float cv = cosf(vt), sv = sinf(vt);
+            float px = (R + r * cv) * cu, py = r * sv, pz = (R + r * cv) * su;
+            float nx = cv * cu, ny = sv, nz = cv * su;
+            float cr = 0.55f + 0.45f * cu;
+            float cg = 0.45f + 0.45f * sv;
+            float cb = 0.65f + 0.35f * su;
+            v[vc++] = (Hw3DVert){ px, py, pz, nx, ny, nz, cr, cg, cb, 1.0f,
+                                  (float)i / (float)nu * 4.0f, (float)j / (float)nv * 2.0f };
         }
     }
-    return n;
+    int stride = nv + 1;
+    for (int i = 0; i < nu; ++i) {
+        for (int j = 0; j < nv; ++j) {
+            uint16_t a = (uint16_t)(i * stride + j);
+            uint16_t b = (uint16_t)((i + 1) * stride + j);
+            uint16_t c = (uint16_t)((i + 1) * stride + (j + 1));
+            uint16_t d = (uint16_t)(i * stride + (j + 1));
+            idx[ic++] = a; idx[ic++] = c; idx[ic++] = b;
+            idx[ic++] = a; idx[ic++] = d; idx[ic++] = c;
+        }
+    }
+    *outVerts = vc;
+    *outIdx = ic;
 }
 
-static int build_sphere(Hw3DVert *v, float rad, int slices, int stacks, float cr, float cg, float cb) {
-    int n = 0;
+static void build_sphere_indexed(Hw3DVert *v, uint16_t *idx, int *outVerts, int *outIdx,
+                                 float rad, int slices, int stacks, float cr, float cg, float cb) {
     const float PI = 3.14159265f;
-    for (int i = 0; i < stacks; ++i) {
-        float t0 = PI * i / stacks, t1 = PI * (i + 1) / stacks;
-        for (int j = 0; j < slices; ++j) {
-            float p0 = 2.0f * PI * j / slices, p1 = 2.0f * PI * (j + 1) / slices;
-            float ts[4] = {t0, t1, t1, t0}, ps[4] = {p0, p0, p1, p1};
-            Hw3DVert q[4];
-            for (int k = 0; k < 4; ++k) {
-                float nx = sinf(ts[k]) * cosf(ps[k]);
-                float ny = cosf(ts[k]);
-                float nz = sinf(ts[k]) * sinf(ps[k]);
-                q[k] = (Hw3DVert){ rad * nx, rad * ny, rad * nz, nx, ny, nz, cr, cg, cb, 1.0f,
-                                   ps[k] / (2.0f * PI), ts[k] / PI };
-            }
-            v[n++] = q[0]; v[n++] = q[1]; v[n++] = q[2];
-            v[n++] = q[0]; v[n++] = q[2]; v[n++] = q[3];
+    int vc = 0, ic = 0;
+    for (int i = 0; i <= stacks; ++i) {
+        float t = PI * i / stacks;
+        float st = sinf(t), ct = cosf(t);
+        for (int j = 0; j <= slices; ++j) {
+            float p = 2.0f * PI * j / slices;
+            float nx = st * cosf(p), ny = ct, nz = st * sinf(p);
+            v[vc++] = (Hw3DVert){ rad * nx, rad * ny, rad * nz, nx, ny, nz, cr, cg, cb, 1.0f,
+                                  (float)j / (float)slices, (float)i / (float)stacks };
         }
     }
-    return n;
+    int stride = slices + 1;
+    for (int i = 0; i < stacks; ++i) {
+        for (int j = 0; j < slices; ++j) {
+            uint16_t a = (uint16_t)(i * stride + j);
+            uint16_t b = (uint16_t)((i + 1) * stride + j);
+            uint16_t c = (uint16_t)((i + 1) * stride + (j + 1));
+            uint16_t d = (uint16_t)(i * stride + (j + 1));
+            idx[ic++] = a; idx[ic++] = b; idx[ic++] = c;
+            idx[ic++] = a; idx[ic++] = c; idx[ic++] = d;
+        }
+    }
+    *outVerts = vc;
+    *outIdx = ic;
 }
 
 static int build_cube(Hw3DVert *v, float s) {
@@ -294,23 +310,30 @@ int main(void) {
     [glassDesc setLabel:[objc_getClass("NSString") stringWithUTF8String:"glass"]];
     id psoGlass = [dev newRenderPipelineStateWithDescriptor:glassDesc error:NULL];
 
-    /* Build 3D Geometry: Torus (1728 tris) + Cube (12 tris) + 2 Spheres (2560 tris) = 4,300 triangles/frame! */
-    Hw3DVert *torusV = (Hw3DVert *)malloc(16384 * sizeof(Hw3DVert));
-    Hw3DVert *sphere1V = (Hw3DVert *)malloc(16384 * sizeof(Hw3DVert));
-    Hw3DVert *sphere2V = (Hw3DVert *)malloc(16384 * sizeof(Hw3DVert));
+    /* Build Indexed 3D Geometry: Torus (1728 tris, 925 verts) + Cube (12 tris) + 2 Spheres (1536 tris, 425 verts ea) */
+    Hw3DVert *torusV = (Hw3DVert *)malloc(2048 * sizeof(Hw3DVert));
+    uint16_t *torusI = (uint16_t *)malloc(16384 * sizeof(uint16_t));
+    Hw3DVert *sphere1V = (Hw3DVert *)malloc(2048 * sizeof(Hw3DVert));
+    uint16_t *sphere1I = (uint16_t *)malloc(16384 * sizeof(uint16_t));
+    Hw3DVert *sphere2V = (Hw3DVert *)malloc(2048 * sizeof(Hw3DVert));
+    uint16_t *sphere2I = (uint16_t *)malloc(16384 * sizeof(uint16_t));
     Hw3DVert *cubeV = (Hw3DVert *)malloc(64 * sizeof(Hw3DVert));
-    int nTorus = build_torus(torusV, 1.35f, 0.42f, 36, 24);
-    int nSphere1 = build_sphere(sphere1V, 0.52f, 24, 16, 0.25f, 0.82f, 1.0f);
-    int nSphere2 = build_sphere(sphere2V, 0.42f, 24, 16, 1.0f, 0.45f, 0.25f);
+    int nTorusV = 0, nTorusI = 0, nSp1V = 0, nSp1I = 0, nSp2V = 0, nSp2I = 0;
+    build_torus_indexed(torusV, torusI, &nTorusV, &nTorusI, 1.35f, 0.42f, 36, 24);
+    build_sphere_indexed(sphere1V, sphere1I, &nSp1V, &nSp1I, 0.52f, 24, 16, 0.25f, 0.82f, 1.0f);
+    build_sphere_indexed(sphere2V, sphere2I, &nSp2V, &nSp2I, 0.42f, 24, 16, 1.0f, 0.45f, 0.25f);
     int nCube = build_cube(cubeV, 0.62f);
-    int totalTris = (nTorus + nSphere1 + nSphere2 + nCube) / 3;
-    printf("[V3D-3D] Geometry: torus=%d sphere1=%d sphere2=%d cube=%d -> %d triangles/frame\n",
-           nTorus / 3, nSphere1 / 3, nSphere2 / 3, nCube / 3, totalTris);
+    int totalTris = (nTorusI + nSp1I + nSp2I + nCube) / 3;
+    printf("[V3D-3D] Indexed HW Geometry: torus=%d tris (%dv) sp1=%d (%dv) sp2=%d (%dv) cube=%d -> %d triangles/frame\n",
+           nTorusI / 3, nTorusV, nSp1I / 3, nSp1V, nSp2I / 3, nSp2V, nCube / 3, totalTris);
 
-    id bufTorus = [dev newBufferWithBytes:torusV length:(NSUInteger)nTorus * sizeof(Hw3DVert) options:0];
-    id bufSp1   = [dev newBufferWithBytes:sphere1V length:(NSUInteger)nSphere1 * sizeof(Hw3DVert) options:0];
-    id bufSp2   = [dev newBufferWithBytes:sphere2V length:(NSUInteger)nSphere2 * sizeof(Hw3DVert) options:0];
-    id bufCube  = [dev newBufferWithBytes:cubeV length:(NSUInteger)nCube * sizeof(Hw3DVert) options:0];
+    id bufTorus  = [dev newBufferWithBytes:torusV length:(NSUInteger)nTorusV * sizeof(Hw3DVert) options:0];
+    id idxTorus  = [dev newBufferWithBytes:torusI length:(NSUInteger)nTorusI * sizeof(uint16_t) options:0];
+    id bufSp1    = [dev newBufferWithBytes:sphere1V length:(NSUInteger)nSp1V * sizeof(Hw3DVert) options:0];
+    id idxSp1    = [dev newBufferWithBytes:sphere1I length:(NSUInteger)nSp1I * sizeof(uint16_t) options:0];
+    id bufSp2    = [dev newBufferWithBytes:sphere2V length:(NSUInteger)nSp2V * sizeof(Hw3DVert) options:0];
+    id idxSp2    = [dev newBufferWithBytes:sphere2I length:(NSUInteger)nSp2I * sizeof(uint16_t) options:0];
+    id bufCube   = [dev newBufferWithBytes:cubeV length:(NSUInteger)nCube * sizeof(Hw3DVert) options:0];
 
     /* Build procedural 256x256 BGRA8 checkerboard + gold-accent texture */
     uint32_t *texPx = (uint32_t *)malloc(256u * 256u * 4u);
@@ -368,7 +391,7 @@ int main(void) {
             float ldir[4] = { 0.577f, 0.68f, 0.45f, 0.22f };
             float cpos[4] = { 0.0f, 0.15f, 4.6f, 0.65f };
 
-            /* 1. Rotating 3D Torus (1,728 tris) */
+            /* 1. Rotating 3D Torus (1,728 tris via HW INDEXED_PRIM_LIST + VCM cache!) */
             float rx[16], ry[16], mdl[16];
             mat4_rot_x(rx, t * 0.7f + 0.45f);
             mat4_rot_y(ry, t);
@@ -382,9 +405,9 @@ int main(void) {
             [enc setFragmentTexture:nil atIndex:0];
             [enc setVertexBuffer:bufTorus offset:0 atIndex:0];
             [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
-            [enc drawPrimitives:3 vertexStart:0 vertexCount:(NSUInteger)nTorus];
+            [enc drawIndexedPrimitives:3 indexCount:(NSUInteger)nTorusI indexType:0 indexBuffer:idxTorus indexBufferOffset:0];
 
-            /* 2. Rotating Textured Center Cube (12 tris, Hardware QPU Bilinear Texture!) */
+            /* 2. Rotating Textured Center Cube (12 tris, HW TFU Mipmaps + TMU Trilinear + 16x Aniso!) */
             mat4_rot_x(rx, -t * 0.9f);
             mat4_rot_y(ry, t * 1.3f);
             mat4_mul(mdl, ry, rx);
@@ -395,7 +418,7 @@ int main(void) {
             [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
             [enc drawPrimitives:3 vertexStart:0 vertexCount:(NSUInteger)nCube];
 
-            /* 3. Two Orbiting Z-Buffered Spheres (2,560 tris) */
+            /* 3. Two Orbiting Z-Buffered Spheres (1,536 tris via HW INDEXED_PRIM_LIST + VCM cache!) */
             [enc setFragmentTexture:nil atIndex:0];
             float tr[16];
             mat4_translate(tr, cosf(t * 1.5f) * 2.1f, sinf(t * 1.1f) * 0.85f, sinf(t * 1.5f) * 1.6f);
@@ -403,14 +426,14 @@ int main(void) {
             memcpy(u.model, tr, 64);
             [enc setVertexBuffer:bufSp1 offset:0 atIndex:0];
             [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
-            [enc drawPrimitives:3 vertexStart:0 vertexCount:(NSUInteger)nSphere1];
+            [enc drawIndexedPrimitives:3 indexCount:(NSUInteger)nSp1I indexType:0 indexBuffer:idxSp1 indexBufferOffset:0];
 
             mat4_translate(tr, -cosf(t * 1.2f) * 2.0f, cosf(t * 0.9f) * 0.9f, -sinf(t * 1.2f) * 1.5f);
             mat4_mul(u.mvp, pv, tr);
             memcpy(u.model, tr, 64);
             [enc setVertexBuffer:bufSp2 offset:0 atIndex:0];
             [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
-            [enc drawPrimitives:3 vertexStart:0 vertexCount:(NSUInteger)nSphere2];
+            [enc drawIndexedPrimitives:3 indexCount:(NSUInteger)nSp2I indexType:0 indexBuffer:idxSp2 indexBufferOffset:0];
 
             /* 4. Hardware 16-QPU Frosted Liquid Glass HUD overlay panel! */
             [enc setRenderPipelineState:psoGlass];

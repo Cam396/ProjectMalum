@@ -131,11 +131,12 @@ enum {
     RV_PIPE_2D_GLASS = 2,
     RV_PIPE_2D_TEX_RGBA16F = 3,
     RV_PIPE_2D_TEX_XR10_2P = 4,
-    RV_PIPE_2D_TMU = 5,
-    RV_PIPE_3D_LIT = 6,
-    RV_PIPE_3D_TEX = 7,
-    RV_PIPE_3D_TMU = 8,
-    RV_PIPE_COUNT = 9
+    RV_PIPE_2D_TEX_A8 = 5,
+    RV_PIPE_2D_TMU = 6,
+    RV_PIPE_3D_LIT = 7,
+    RV_PIPE_3D_TEX = 8,
+    RV_PIPE_3D_TMU = 9,
+    RV_PIPE_COUNT = 10
 };
 
 typedef struct {
@@ -262,6 +263,7 @@ static inline int ravyn_hw_ctx_init(RavynV3dHwCtx *ctx, mach_port_t conn) {
         { RV_PIPE_2D_GLASS,       &kSh_p2d_glass_cs, &kSh_p2d_glass_vs, &kSh_p2d_glass_fs },
         { RV_PIPE_2D_TEX_RGBA16F, &kSh_p2d_r16f_cs,  &kSh_p2d_r16f_vs,  &kSh_p2d_tex_rgba16f_fs },
         { RV_PIPE_2D_TEX_XR10_2P, &kSh_p2d_xr10_cs,  &kSh_p2d_xr10_vs,  &kSh_p2d_tex_xr10_2p_fs },
+        { RV_PIPE_2D_TEX_A8,      &kSh_p2d_a8_cs,    &kSh_p2d_a8_vs,    &kSh_p2d_tex_a8_fs },
         { RV_PIPE_2D_TMU,         &kSh_p2d_tmu_cs,   &kSh_p2d_tmu_vs,   &kSh_p2d_tmu_fs },
         { RV_PIPE_3D_LIT,         &kSh_p3d_lit_cs,   &kSh_p3d_lit_vs,   &kSh_p3d_lit_fs },
         { RV_PIPE_3D_TEX,         &kSh_p3d_tex_cs,   &kSh_p3d_tex_vs,   &kSh_p3d_tex_fs },
@@ -540,6 +542,123 @@ static inline int ravyn_hw_emit_draw_ex(RavynV3dHwCtx *ctx,
     return 1;
 }
 
+/* Internal helper: emit CFG_BITS + BLEND + GL_SHADER_STATE_RECORD + attrs + INDEX_BUFFER_SETUP + INDEXED_PRIM_LIST
+ * Zero-copy GPU index buffer draw with hardware VCM post-transform vertex caching! */
+static inline int ravyn_hw_emit_draw_indexed_ex(RavynV3dHwCtx *ctx,
+                                                int pipeId,
+                                                uint32_t vboVa, uint32_t stride, uint32_t maxIndex,
+                                                const uint32_t *attrOffs, const uint32_t *attrVecSizes, uint32_t numAttrs,
+                                                uint32_t idxVa, uint32_t idxBytes, int is32BitIdx, uint32_t indexCount,
+                                                const uint32_t *ubo0, uint32_t ssbo0Va, uint32_t ssbo1Va,
+                                                int cullBack, int depthTest, int depthWrite, int blendMode) {
+    if (!ctx || !ctx->inPass || pipeId < 0 || pipeId >= RV_PIPE_COUNT || !idxVa || indexCount < 3) return 0;
+    if ((uint32_t)(ctx->bcl.cur - ctx->bcl.base) + 256u > ctx->bcl.cap) return 0;
+
+    const RavynHwPipelineSlot *sl = &ctx->pipes[pipeId];
+    const uint32_t ssbos[3] = { ssbo0Va, ssbo1Va, 0u };
+    uint32_t csUnif = ravyn_hw_write_uniforms_ex(ctx, sl->cs, ubo0, ssbos);
+    uint32_t vsUnif = ravyn_hw_write_uniforms_ex(ctx, sl->vs, ubo0, ssbos);
+    uint32_t fsUnif = ravyn_hw_write_uniforms_ex(ctx, sl->fs, ubo0, ssbos);
+    if (!csUnif || !vsUnif || !fsUnif) return 0;
+
+    ctx->indirectOff = (ctx->indirectOff + 31u) & ~31u;
+    uint32_t ssrBytes = V3D71_GL_SHADER_STATE_RECORD_length +
+                        numAttrs * V3D71_GL_SHADER_STATE_ATTRIBUTE_RECORD_length;
+    if (ctx->indirectOff + ssrBytes > (uint32_t)ctx->indirectBo.size) return 0;
+    uint32_t ssrVa = ctx->indirectBo.gpuVa + ctx->indirectOff;
+    uint8_t *p = ctx->indirectBo.cpu + ctx->indirectOff;
+
+    struct V3D71_GL_SHADER_STATE_RECORD ssr = {0};
+    ssr.enable_clipping = true;
+    ssr.fragment_shader_does_z_writes = sl->fs->writes_z != 0;
+    ssr.turn_off_early_z_test = sl->fs->disable_ez != 0;
+    ssr.fragment_shader_uses_real_pixel_centre_w_in_addition_to_centroid_w2 = sl->fs->uses_center_w != 0;
+    ssr.do_scoreboard_wait_on_first_thread_switch = sl->fs->lock_sb != 0;
+    ssr.disable_implicit_point_line_varyings = (sl->fs->impl_pl == 0);
+    ssr.number_of_varyings_in_fragment_shader = sl->fs->num_inputs;
+
+    ssr.coordinate_shader_code_address = sl->csGpuVa;
+    ssr.coordinate_shader_uniforms_address = csUnif;
+    ssr.coordinate_shader_4_way_threadable = (sl->cs->threads == 4);
+    ssr.coordinate_shader_start_in_final_thread_section = (sl->cs->single_seg != 0);
+    ssr.coordinate_shader_input_vpm_segment_size = sl->cs->vpm_in;
+    ssr.coordinate_shader_output_vpm_segment_size = sl->cs->vpm_out;
+    ssr.min_coord_shader_input_segments_required_in_play = sl->cs->As;
+    ssr.min_coord_shader_output_segments_required_in_play_in_addition_to_vcm_cache_size = sl->cs->Ve;
+
+    ssr.vertex_shader_code_address = sl->vsGpuVa;
+    ssr.vertex_shader_uniforms_address = vsUnif;
+    ssr.vertex_shader_4_way_threadable = (sl->vs->threads == 4);
+    ssr.vertex_shader_start_in_final_thread_section = (sl->vs->single_seg != 0);
+    ssr.vertex_shader_input_vpm_segment_size = sl->vs->vpm_in;
+    ssr.vertex_shader_output_vpm_segment_size = sl->vs->vpm_out;
+    ssr.min_vertex_shader_input_segments_required_in_play = sl->vs->As;
+    ssr.min_vertex_shader_output_segments_required_in_play_in_addition_to_vcm_cache_size = sl->vs->Ve;
+
+    ssr.fragment_shader_code_address = sl->fsGpuVa;
+    ssr.fragment_shader_uniforms_address = fsUnif;
+    ssr.fragment_shader_4_way_threadable = (sl->fs->threads == 4);
+    ssr.fragment_shader_start_in_final_thread_section = (sl->fs->single_seg != 0);
+
+    V3D71_GL_SHADER_STATE_RECORD_pack(NULL, p, &ssr);
+    p += V3D71_GL_SHADER_STATE_RECORD_length;
+
+    for (uint32_t a = 0; a < numAttrs; ++a) {
+        struct V3D71_GL_SHADER_STATE_ATTRIBUTE_RECORD ar = {0};
+        ar.address = vboVa + attrOffs[a];
+        ar.vec_size = attrVecSizes[a] & 3u;
+        ar.type = ATTRIBUTE_FLOAT;
+        ar.number_of_values_read_by_coordinate_shader = sl->cs->vattr_sizes[a];
+        ar.number_of_values_read_by_vertex_shader = sl->vs->vattr_sizes[a];
+        ar.stride = stride;
+        ar.maximum_index = maxIndex;
+        V3D71_GL_SHADER_STATE_ATTRIBUTE_RECORD_pack(NULL, p, &ar);
+        p += V3D71_GL_SHADER_STATE_ATTRIBUTE_RECORD_length;
+    }
+    ctx->indirectOff += ssrBytes;
+
+    V3D_EMIT(&ctx->bcl, CFG_BITS, cfg) {
+        cfg.enable_forward_facing_primitive = true;
+        cfg.enable_reverse_facing_primitive = !cullBack;
+        cfg.clockwise_primitives = true;
+        cfg.z_clipping_mode = V3D_Z_CLIP_MODE_ZERO_TO_ONE;
+        cfg.depth_test_function = depthTest ? V3D_COMPARE_FUNC_LESS : V3D_COMPARE_FUNC_ALWAYS;
+        cfg.z_updates_enable = (depthWrite != 0);
+        cfg.blend_enable = (blendMode != 0);
+    }
+    if (blendMode != 0) {
+        V3D_EMIT(&ctx->bcl, BLEND_ENABLES, be) { be.mask = 0x1u; }
+        V3D_EMIT(&ctx->bcl, BLEND_CFG, bc) {
+            bc.render_target_mask = 0x1u;
+            bc.color_blend_mode = V3D_BLEND_MODE_ADD;
+            bc.color_blend_src_factor = (blendMode == 1) ? V3D_BLEND_FACTOR_ONE : V3D_BLEND_FACTOR_SRC_ALPHA;
+            bc.color_blend_dst_factor = V3D_BLEND_FACTOR_INV_SRC_ALPHA;
+            bc.alpha_blend_mode = V3D_BLEND_MODE_ADD;
+            bc.alpha_blend_src_factor = V3D_BLEND_FACTOR_ONE;
+            bc.alpha_blend_dst_factor = V3D_BLEND_FACTOR_INV_SRC_ALPHA;
+        }
+    } else {
+        V3D_EMIT(&ctx->bcl, BLEND_ENABLES, be) { be.mask = 0x0u; }
+    }
+    V3D_EMIT(&ctx->bcl, GL_SHADER_STATE, gss) {
+        gss.address = ssrVa;
+        gss.number_of_attribute_arrays = numAttrs;
+    }
+    V3D_EMIT(&ctx->bcl, INDEX_BUFFER_SETUP, ibs) {
+        ibs.address = idxVa;
+        ibs.size = idxBytes;
+    }
+    V3D_EMIT(&ctx->bcl, INDEXED_PRIM_LIST, ipl) {
+        ipl.mode = V3D_PRIM_TRIANGLES;
+        ipl.index_type = is32BitIdx ? INDEX_TYPE_32_BIT : INDEX_TYPE_16_BIT;
+        ipl.length = indexCount;
+        ipl.enable_primitive_restarts = false;
+        ipl.index_offset = 0u;
+    }
+    ctx->drawCount++;
+    return 1;
+}
+
 /* High-level 2D Hardware Textured / Solid / Liquid Glass / RGBA16F / XR10_2P Quad Draw */
 static inline int ravyn_hw_draw_2d_quad_ex(RavynV3dHwCtx *ctx,
                                            int pipeId,
@@ -776,23 +895,58 @@ static inline int ravyn_hw_end_pass(RavynV3dHwCtx *ctx, uint64_t *outHwUs) {
     return 1;
 }
 
-/* Convert linear BGRA8 texture -> V3D 7.1.7 UIF tiled layout (optionally with hardware mipmaps!)
- * via Hardware TFU engine (Selector 4, ~3.17 GB/s). */
+/* Compute exact V3D 7.1.7 bottom-up UIF mipmap memory layout for 4Bpp (BGRA8/RGBA8) textures.
+ * Matches Mesa v3d_setup_slices(): mip levels [maxLevel..1] live BEFORE level 0 (4K aligned)! */
+static inline void ravyn_hw_uif_mip_layout(uint32_t w, uint32_t h, uint32_t maxLevel,
+                                           uint32_t *outLevel0Off, uint32_t *outTotalBytes) {
+    uint32_t off = 0u;
+    for (int i = (int)maxLevel; i >= 1; --i) {
+        uint32_t lw = w >> i; if (!lw) lw = 1u;
+        uint32_t lh = h >> i; if (!lh) lh = 1u;
+        if (lw <= 4u || lh <= 4u) {
+            lw = (lw + 3u) & ~3u;
+            lh = (lh + 3u) & ~3u;
+        } else if (lw <= 8u) {
+            lw = (lw + 7u) & ~7u;
+            lh = (lh + 7u) & ~7u;
+        } else if (lw <= 16u) {
+            lw = (lw + 15u) & ~15u;
+            lh = (lh + 7u) & ~7u;
+        } else {
+            lw = (lw + 31u) & ~31u;
+            lh = (lh + 7u) & ~7u;
+        }
+        uint32_t ssz = lw * lh * 4u;
+        if (i == 1 && lw > 32u && lh > 116u) ssz = (ssz + 4095u) & ~4095u;
+        off += ssz;
+    }
+    uint32_t level0Off = (off + 4095u) & ~4095u;
+    uint32_t lw0 = (w + 31u) & ~31u;
+    uint32_t lh0 = (h + 7u) & ~7u;
+    uint32_t level0Sz = lw0 * lh0 * 4u;
+    if (outLevel0Off) *outLevel0Off = level0Off;
+    if (outTotalBytes) *outTotalBytes = level0Off + level0Sz + 4096u;
+}
+
+/* Convert linear BGRA8 texture -> V3D 7.1.7 UIF tiled layout + optional hardware mipmap chain
+ * via Hardware TFU engine (Selector 4, ~3.17 GB/s). dstLevel0Va MUST point to Level 0! */
 static inline int ravyn_hw_tfu_linear_to_uif(mach_port_t conn,
-                                             uint32_t srcLinearVa, uint32_t dstUifVa,
+                                             uint32_t srcLinearVa, uint32_t dstLevel0Va,
                                              uint32_t w, uint32_t h, uint32_t srcStridePx,
                                              uint32_t numMips, uint64_t *outHwUs) {
-    if (!conn || !srcLinearVa || !dstUifVa || !w || !h) return 0;
+    if (!conn || !srcLinearVa || !dstLevel0Va || !w || !h) return 0;
     /* UIF block height for 4Bpp = 8 px (2 * 4px utile height) */
     uint32_t paddedUbH = (h + 7u) / 8u;
+    int level0Xor = ((paddedUbH % 16u) == 0u);
+    uint32_t dstFmt = level0Xor ? 7u /* UIF_XOR */ : 6u /* UIF_NO_XOR */;
     RavynTfuReq tfu;
     memset(&tfu, 0, sizeof(tfu));
     tfu.iia  = srcLinearVa;
-    tfu.iis  = (h << 16) | (srcStridePx & 0xffffu);
-    tfu.ioa  = dstUifVa;
-    tfu.ios  = (w << 16) | (h & 0xffffu);
+    tfu.iis  = srcStridePx & 0xffffu;
+    tfu.ioa  = dstLevel0Va;
+    tfu.ios  = (h << 16) | (w & 0xffffu); /* Mesa V3D71: (height << 16) | width */
     tfu.icfg = (0u /* RASTER */ << 23) | ((uint32_t)TEXTURE_DATA_FORMAT_RGBA8 << 16);
-    tfu.ioc  = (6u /* UIF_NO_XOR */ << 12) | (paddedUbH << 16) | ((numMips & 0xfu) << 4) | (numMips ? 1u : 0u);
+    tfu.ioc  = (dstFmt << 12) | (paddedUbH << 16) | ((numMips & 0xfu) << 4);
     uint64_t dtUs = 0;
     uint32_t oc = 1;
     kern_return_t kr = IOConnectCallMethod(conn, 4 /* SUBMIT_TFU */,
@@ -803,18 +957,22 @@ static inline int ravyn_hw_tfu_linear_to_uif(mach_port_t conn,
     return 1;
 }
 
-/* Emit 32-byte aligned V3D71_TEXTURE_SHADER_STATE + V3D71_SAMPLER_STATE for hardware TMU sampling! */
+/* Emit 32-byte aligned V3D71_TEXTURE_SHADER_STATE + V3D71_SAMPLER_STATE for hardware TMU sampling
+ * with hardware trilinear mipmapping & 16x anisotropic filtering! */
 static inline int ravyn_hw_write_tmu_state(RavynV3dHwCtx *ctx,
-                                           uint32_t uifGpuVa, uint32_t w, uint32_t h,
+                                           uint32_t uifLevel0Va, uint32_t w, uint32_t h,
                                            uint32_t maxLevel, int rBSwap, int bilinear, int clampEdge,
                                            uint32_t *outTexStateVa, uint32_t *outSampStateVa) {
-    if (!ctx || !uifGpuVa || !w || !h) return 0;
+    if (!ctx || !uifLevel0Va || !w || !h) return 0;
     ctx->indirectOff = (ctx->indirectOff + 31u) & ~31u;
     if (ctx->indirectOff + 64u > (uint32_t)ctx->indirectBo.size) return 0;
 
+    uint32_t paddedUbH = (h + 7u) / 8u;
+    int level0Xor = ((paddedUbH % 16u) == 0u);
+
     uint32_t texVa = ctx->indirectBo.gpuVa + ctx->indirectOff;
     struct V3D71_TEXTURE_SHADER_STATE tss = {0};
-    tss.texture_base_pointer = uifGpuVa;
+    tss.texture_base_pointer = uifLevel0Va;
     tss.texture_type = TEXTURE_DATA_FORMAT_RGBA8;
     tss.image_width = w;
     tss.image_height = h;
@@ -822,8 +980,8 @@ static inline int ravyn_hw_write_tmu_state(RavynV3dHwCtx *ctx,
     tss.base_level = 0;
     tss.max_level = maxLevel;
     tss.level_0_is_strictly_uif = true;
-    tss.level_0_xor_enable = false;
-    tss.uif_xor_disable = true;
+    tss.level_0_xor_enable = level0Xor;
+    tss.uif_xor_disable = false;
     tss.extended = true;
     tss.r_b_swap = (rBSwap != 0);
     tss.swizzle_r = SWIZZLE_RED;
@@ -838,6 +996,8 @@ static inline int ravyn_hw_write_tmu_state(RavynV3dHwCtx *ctx,
     ss.mag_filter_nearest = !bilinear;
     ss.min_filter_nearest = !bilinear;
     ss.mip_filter_nearest = (maxLevel == 0);
+    ss.anisotropy_enable = (maxLevel > 0 && bilinear);
+    ss.maximum_anisotropy = 3; /* 16x hardware anisotropic filtering! */
     ss.min_level_of_detail = 0.0f;
     ss.max_level_of_detail = (float)maxLevel;
     ss.wrap_s = clampEdge ? V3D_WRAP_MODE_CLAMP : V3D_WRAP_MODE_REPEAT;

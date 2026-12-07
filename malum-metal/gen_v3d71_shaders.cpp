@@ -445,6 +445,69 @@ nir_shader *make_2d_tex_xr10_2p_fs() {
     return b.shader;
 }
 
+/* Fetch 1-byte A8Unorm/R8Unorm glyph alpha from SSBO 0 at clamped (ix, iy) -> float in [0..1] */
+nir_def *fetch_a8_clamped(nir_builder *b, nir_def *ix, nir_def *iy,
+                          nir_def *w_m1, nir_def *h_m1, nir_def *pitch_bytes) {
+    nir_def *cx = nir_imax(b, nir_imm_int(b, 0), nir_imin(b, ix, w_m1));
+    nir_def *cy = nir_imax(b, nir_imm_int(b, 0), nir_imin(b, iy, h_m1));
+    nir_def *boff = nir_iadd(b, nir_imul(b, cy, pitch_bytes), cx);
+    nir_def *word = ssbo_u32_idx(b, 0, nir_iand_imm(b, boff, ~3));
+    nir_def *shift = nir_ishl_imm(b, nir_iand_imm(b, boff, 3), 3);
+    nir_def *u8 = nir_iand_imm(b, nir_ushr(b, word, shift), 0xff);
+    return nir_fmul_imm(b, nir_u2f32(b, u8), 1.0f / 255.0f);
+}
+
+/* 2D Hardware Bilinear A8Unorm/R8Unorm (pf=1/10/11) macOS Menu Bar & Text Glyph Fragment Shader
+ * UBO 0 layout: u0=w(u32), u4=h(u32), u8=pitch_bytes(u32), u12=flags(u32) */
+nir_shader *make_2d_tex_a8_fs() {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, get_nir_opts(), "p2d_tex_a8_fs");
+    b.shader->info.num_ubos = 1;
+    b.shader->info.num_ssbos = 1;
+
+    nir_variable *in_uv = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec4_type(), "v_uv");
+    in_uv->data.location = VARYING_SLOT_VAR0;
+    in_uv->data.driver_location = 0;
+    in_uv->data.interpolation = INTERP_MODE_SMOOTH;
+
+    nir_variable *in_col = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec4_type(), "v_col");
+    in_col->data.location = VARYING_SLOT_VAR1;
+    in_col->data.driver_location = 1;
+    in_col->data.interpolation = INTERP_MODE_SMOOTH;
+
+    nir_variable *out_col = nir_variable_create(b.shader, nir_var_shader_out, glsl_vec4_type(), "out_col");
+    out_col->data.location = FRAG_RESULT_DATA0;
+    out_col->data.driver_location = 0;
+
+    nir_def *uv = nir_load_var(&b, in_uv);
+    nir_def *tint = nir_load_var(&b, in_col);
+    nir_def *w_u = ubo_u32(&b, 0);
+    nir_def *h_u = ubo_u32(&b, 4);
+    nir_def *pitch_bytes = ubo_u32(&b, 8);
+    nir_def *w_m1 = nir_iadd_imm(&b, w_u, -1);
+    nir_def *h_m1 = nir_iadd_imm(&b, h_u, -1);
+
+    nir_def *fx = nir_fsub(&b, nir_fmul(&b, nir_channel(&b, uv, 0), nir_u2f32(&b, w_u)), nir_imm_float(&b, 0.5f));
+    nir_def *fy = nir_fsub(&b, nir_fmul(&b, nir_channel(&b, uv, 1), nir_u2f32(&b, h_u)), nir_imm_float(&b, 0.5f));
+    nir_def *flx = nir_ffloor(&b, fx);
+    nir_def *fly = nir_ffloor(&b, fy);
+    nir_def *tx = nir_fsub(&b, fx, flx);
+    nir_def *ty = nir_fsub(&b, fy, fly);
+    nir_def *x0 = nir_f2i32(&b, flx);
+    nir_def *y0 = nir_f2i32(&b, fly);
+    nir_def *x1 = nir_iadd_imm(&b, x0, 1);
+    nir_def *y1 = nir_iadd_imm(&b, y0, 1);
+
+    nir_def *a00 = fetch_a8_clamped(&b, x0, y0, w_m1, h_m1, pitch_bytes);
+    nir_def *a10 = fetch_a8_clamped(&b, x1, y0, w_m1, h_m1, pitch_bytes);
+    nir_def *a01 = fetch_a8_clamped(&b, x0, y1, w_m1, h_m1, pitch_bytes);
+    nir_def *a11 = fetch_a8_clamped(&b, x1, y1, w_m1, h_m1, pitch_bytes);
+
+    nir_def *a = nir_flrp(&b, nir_flrp(&b, a00, a10, tx), nir_flrp(&b, a01, a11, tx), ty);
+    nir_def *rgba = nir_vec4(&b, a, a, a, a);
+    nir_store_var(&b, out_col, nir_fmul(&b, rgba, tint), 0xf);
+    return b.shader;
+}
+
 /* =========================================================================
  * 1b. Hardware 16-QPU Compute Shaders (CSD via Selector 5!)
  * ========================================================================= */
@@ -897,7 +960,7 @@ int main(int argc, char **argv) {
 
     /* Compile 2D Pipelines */
     v3d_fs_prog_data *fs2d_solid = nullptr, *fs2d_bgra = nullptr, *fs2d_glass = nullptr;
-    v3d_fs_prog_data *fs2d_r16f = nullptr, *fs2d_xr10 = nullptr;
+    v3d_fs_prog_data *fs2d_r16f = nullptr, *fs2d_xr10 = nullptr, *fs2d_a8 = nullptr;
     compile_fs("p2d_solid_fs", make_2d_solid_fs(), &fs2d_solid);
     compile_vs_pair("p2d_solid_cs", "p2d_solid_vs", make_2d_vs, fs2d_solid);
 
@@ -912,6 +975,9 @@ int main(int argc, char **argv) {
 
     compile_fs("p2d_tex_xr10_2p_fs", make_2d_tex_xr10_2p_fs(), &fs2d_xr10);
     compile_vs_pair("p2d_xr10_cs", "p2d_xr10_vs", make_2d_vs, fs2d_xr10);
+
+    compile_fs("p2d_tex_a8_fs", make_2d_tex_a8_fs(), &fs2d_a8);
+    compile_vs_pair("p2d_a8_cs", "p2d_a8_vs", make_2d_vs, fs2d_a8);
 
     /* Compile 2D TMU UIF & 3D Lit / Textured / TMU UIF Pipelines */
     v3d_fs_prog_data *fs2d_tmu = nullptr, *fs3d_lit = nullptr, *fs3d_tex = nullptr, *fs3d_tmu = nullptr;
@@ -964,6 +1030,7 @@ int main(int argc, char **argv) {
     ralloc_free(fs2d_glass);
     ralloc_free(fs2d_r16f);
     ralloc_free(fs2d_xr10);
+    ralloc_free(fs2d_a8);
     ralloc_free(fs2d_tmu);
     ralloc_free(fs3d_lit);
     ralloc_free(fs3d_tex);
