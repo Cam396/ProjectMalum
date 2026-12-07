@@ -122,15 +122,34 @@ inline constexpr uint32_t kCsdStatus     = 0x00900u;
 inline constexpr uint32_t kCsdQueuedCfg0 = 0x00930u;
 inline constexpr uint32_t kCsdQueuedCfg7 = 0x0094cu;
 
-inline constexpr uint32_t kMaxBos = 256u;
+inline constexpr uint32_t kMaxBos = 2048u;
+inline constexpr uint32_t kMaxFreeSpans = 512u;
+
+enum BoKind : uint8_t {
+    kBoKindAlloc = 0,
+    kBoKindIOSurface = 1,
+    kBoKindPhys = 2,
+};
+
+struct VaSpan {
+    uint32_t start_page;
+    uint32_t page_count;
+};
 
 struct BoEntry {
     bool used;
+    uint8_t kind;
+    bool prepared;
+    uint8_t pad_;
     uint32_t handle;
     uint32_t gpu_va;
     uint32_t num_pages_4k;
+    uint32_t va_alloc_pages;
     size_t size_bytes;
     IOBufferMemoryDescriptor *mem;
+    IOSurface *iosurf;
+    IOMemoryDescriptor *ext_md;
+    IOMemoryMap *iomap;
     void *kvaddr;
 };
 
@@ -153,6 +172,16 @@ struct State {
     uint32_t next_va_page;
     uint32_t next_handle;
     BoEntry *bos;
+    VaSpan *free_spans;
+    uint32_t free_span_count;
+    IOSurfaceRoot *surface_root;
+    uint32_t oom_bo_handle;
+    uint32_t oom_bo_va;
+    uint32_t oom_bo_size;
+    uint32_t fb_bo_handle;
+    uint32_t fb_bo_va;
+    uint64_t fb_bo_phys;
+    size_t   fb_bo_size;
 
     uint64_t tfu_jobs, cl_jobs, csd_jobs;
     uint32_t self_test_pass, self_test_mbps;
@@ -212,6 +241,58 @@ BoEntry *find_bo_locked(uint32_t handle) noexcept {
     return nullptr;
 }
 
+uint32_t alloc_va_pages_locked(uint32_t pages_4k, uint32_t *out_alloc_pages) noexcept {
+    /* Round up to 16-page (64 KiB) granularity + 4-page guard band so every GPU VA is 64 KiB aligned */
+    const uint32_t need = (pages_4k + 15u) & ~15u;
+    if (g.free_spans) {
+        for (uint32_t i = 0; i < g.free_span_count; ++i) {
+            if (g.free_spans[i].page_count >= need) {
+                const uint32_t start = g.free_spans[i].start_page;
+                if (g.free_spans[i].page_count == need) {
+                    g.free_spans[i] = g.free_spans[--g.free_span_count];
+                } else {
+                    g.free_spans[i].start_page += need;
+                    g.free_spans[i].page_count -= need;
+                }
+                if (out_alloc_pages) *out_alloc_pages = need;
+                return start;
+            }
+        }
+    }
+    const uint32_t start_page = (g.next_va_page + 15u) & ~15u;
+    if (start_page + need >= kV3dPtEntries - 16u) return 0u;
+    g.next_va_page = start_page + need;
+    if (out_alloc_pages) *out_alloc_pages = need;
+    return start_page;
+}
+
+void free_va_pages_locked(uint32_t start_page, uint32_t alloc_pages) noexcept {
+    if (!g.free_spans || start_page == 0u || alloc_pages == 0u) return;
+    /* Coalesce with any immediately adjacent free span */
+    for (uint32_t i = 0; i < g.free_span_count; ++i) {
+        if (g.free_spans[i].start_page + g.free_spans[i].page_count == start_page) {
+            g.free_spans[i].page_count += alloc_pages;
+            return;
+        }
+        if (start_page + alloc_pages == g.free_spans[i].start_page) {
+            g.free_spans[i].start_page = start_page;
+            g.free_spans[i].page_count += alloc_pages;
+            return;
+        }
+    }
+    if (g.free_span_count < kMaxFreeSpans) {
+        g.free_spans[g.free_span_count++] = VaSpan{start_page, alloc_pages};
+    }
+}
+
+int alloc_bo_slot_locked() noexcept {
+    if (!g.bos) return -1;
+    for (uint32_t i = 0; i < kMaxBos; ++i) {
+        if (!g.bos[i].used) return static_cast<int>(i);
+    }
+    return -1;
+}
+
 BoEntry *create_bo_locked(size_t req_size) noexcept {
     if (!g.online || !g.bos || req_size == 0u || req_size > (256u * 1024u * 1024u)) {
         return nullptr;
@@ -219,31 +300,31 @@ BoEntry *create_bo_locked(size_t req_size) noexcept {
     const size_t size = (req_size + kHostPageSize - 1u) & ~(kHostPageSize - 1u);
     const uint32_t pages_4k = static_cast<uint32_t>(size >> 12);
 
-    int slot = -1;
-    for (uint32_t i = 0; i < kMaxBos; ++i) {
-        if (!g.bos[i].used) {
-            slot = static_cast<int>(i);
-            break;
-        }
-    }
+    const int slot = alloc_bo_slot_locked();
     if (slot < 0) return nullptr;
 
-    const uint32_t start_page = (g.next_va_page + 15u) & ~15u;
-    if (start_page + pages_4k >= kV3dPtEntries - 16u) return nullptr;
+    uint32_t va_alloc = 0u;
+    const uint32_t start_page = alloc_va_pages_locked(pages_4k, &va_alloc);
+    if (start_page == 0u) return nullptr;
 
     auto *mem = kpi_IOBufferMemoryDescriptor_withOptions(
         kIOMemoryKernelUserShared | kIODirectionInOut, size, kHostPageSize);
-    if (!mem) return nullptr;
+    if (!mem) {
+        free_va_pages_locked(start_page, va_alloc);
+        return nullptr;
+    }
 
     auto *md = reinterpret_cast<IOMemoryDescriptor *>(mem);
     if (kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) != kIOReturnSuccess) {
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
+        free_va_pages_locked(start_page, va_alloc);
         return nullptr;
     }
     void *kv = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(mem);
     if (!kv) {
         kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
+        free_va_pages_locked(start_page, va_alloc);
         return nullptr;
     }
     mem_zero(kv, size);
@@ -258,6 +339,7 @@ BoEntry *create_bo_locked(size_t req_size) noexcept {
             for (uint32_t p = start_page; p < cur_page; ++p) g.pt[p] = 0u;
             kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
             kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
+            free_va_pages_locked(start_page, va_alloc);
             return nullptr;
         }
         const uint32_t seg_pages = static_cast<uint32_t>(seg_len >> 12);
@@ -270,15 +352,136 @@ BoEntry *create_bo_locked(size_t req_size) noexcept {
     __asm__ volatile("dsb sy" ::: "memory");
     mmu_flush_all();
 
-    g.next_va_page = start_page + pages_4k + 4u;
     BoEntry &bo = g.bos[slot];
+    mem_zero(&bo, sizeof(BoEntry));
     bo.used = true;
+    bo.kind = kBoKindAlloc;
+    bo.prepared = true;
     bo.handle = g.next_handle++;
     bo.gpu_va = start_page << 12;
     bo.num_pages_4k = pages_4k;
+    bo.va_alloc_pages = va_alloc;
     bo.size_bytes = size;
     bo.mem = mem;
     bo.kvaddr = kv;
+    return &bo;
+}
+
+IOSurfaceRoot *get_surface_root_locked() noexcept {
+    if (g.surface_root) return g.surface_root;
+    OSDictionary *match = kpi_IOService_serviceMatching("IOSurfaceRoot", nullptr);
+    if (!match) return nullptr;
+    IOService *svc = kpi_IOService_copyMatchingService(match);
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(match));
+    if (svc) g.surface_root = reinterpret_cast<IOSurfaceRoot *>(svc);
+    return g.surface_root;
+}
+
+BoEntry *import_iosurface_locked(uint32_t surface_id, task_t task) noexcept {
+    if (!g.online || !g.bos || !surface_id) return nullptr;
+    IOSurfaceRoot *root = get_surface_root_locked();
+    if (!root) return nullptr;
+
+    IOSurface *surf = kpi_IOSurfaceRoot_lookupSurface(root, surface_id, task);
+    if (!surf) return nullptr;
+
+    IOMemoryDescriptor *md = kpi_IOSurface_getMemoryDescriptor(surf);
+    if (!md) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
+        return nullptr;
+    }
+
+    const size_t raw_len = static_cast<size_t>(kpi_IOMemoryDescriptor_getLength(md));
+    if (raw_len == 0u || raw_len > (256u * 1024u * 1024u)) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
+        return nullptr;
+    }
+    const size_t size = (raw_len + 4095u) & ~4095u;
+    const uint32_t pages_4k = static_cast<uint32_t>(size >> 12);
+
+    const int slot = alloc_bo_slot_locked();
+    if (slot < 0) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
+        return nullptr;
+    }
+
+    uint32_t va_alloc = 0u;
+    const uint32_t start_page = alloc_va_pages_locked(pages_4k, &va_alloc);
+    if (start_page == 0u) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
+        return nullptr;
+    }
+
+    const bool did_prep = (kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) == kIOReturnSuccess);
+    uint32_t cur_page = start_page;
+    IOByteCount offset = 0;
+    while (offset < raw_len && cur_page < start_page + pages_4k) {
+        IOByteCount seg_len = 0;
+        const addr64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, offset, &seg_len, 0u);
+        if (pa == 0u || seg_len == 0u) {
+            for (uint32_t p = start_page; p < cur_page; ++p) g.pt[p] = 0u;
+            if (did_prep) kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
+            kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
+            free_va_pages_locked(start_page, va_alloc);
+            return nullptr;
+        }
+        const uint32_t seg_pages = static_cast<uint32_t>((seg_len + 4095u) >> 12);
+        const uint32_t pfn = static_cast<uint32_t>(pa >> 12);
+        for (uint32_t k = 0; k < seg_pages && cur_page < start_page + pages_4k; ++k) {
+            g.pt[cur_page++] = kPteValid | kPteWriteable | (pfn + k);
+        }
+        offset += seg_len;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    mmu_flush_all();
+
+    IOMemoryMap *iomap = kpi_IOMemoryDescriptor_map(md, 0u);
+    void *kv = iomap ? reinterpret_cast<void *>(kpi_IOMemoryMap_getVirtualAddress(iomap)) : nullptr;
+    if (kv) cpu_cache_clean_inv(kv, raw_len);
+
+    BoEntry &bo = g.bos[slot];
+    mem_zero(&bo, sizeof(BoEntry));
+    bo.used = true;
+    bo.kind = kBoKindIOSurface;
+    bo.prepared = did_prep;
+    bo.handle = g.next_handle++;
+    bo.gpu_va = start_page << 12;
+    bo.num_pages_4k = pages_4k;
+    bo.va_alloc_pages = va_alloc;
+    bo.size_bytes = raw_len;
+    bo.iosurf = surf;
+    bo.ext_md = md;
+    bo.iomap = iomap;
+    bo.kvaddr = kv;
+    return &bo;
+}
+
+BoEntry *map_phys_bo_locked(uint64_t phys_addr, size_t size_bytes) noexcept {
+    if (!g.online || !g.bos || phys_addr == 0u || size_bytes == 0u) return nullptr;
+    const size_t size = (size_bytes + 4095u) & ~4095u;
+    const uint32_t pages_4k = static_cast<uint32_t>(size >> 12);
+    const int slot = alloc_bo_slot_locked();
+    if (slot < 0) return nullptr;
+    uint32_t va_alloc = 0u;
+    const uint32_t start_page = alloc_va_pages_locked(pages_4k, &va_alloc);
+    if (start_page == 0u) return nullptr;
+
+    const uint32_t base_pfn = static_cast<uint32_t>(phys_addr >> 12);
+    for (uint32_t k = 0; k < pages_4k; ++k) {
+        g.pt[start_page + k] = kPteValid | kPteWriteable | (base_pfn + k);
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    mmu_flush_all();
+
+    BoEntry &bo = g.bos[slot];
+    mem_zero(&bo, sizeof(BoEntry));
+    bo.used = true;
+    bo.kind = kBoKindPhys;
+    bo.handle = g.next_handle++;
+    bo.gpu_va = start_page << 12;
+    bo.num_pages_4k = pages_4k;
+    bo.va_alloc_pages = va_alloc;
+    bo.size_bytes = size;
     return &bo;
 }
 
@@ -287,14 +490,24 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
     if (!bo) return false;
 
     const uint32_t start_page = bo->gpu_va >> 12;
+    const uint32_t va_alloc = bo->va_alloc_pages ? bo->va_alloc_pages : bo->num_pages_4k;
     for (uint32_t i = 0; i < bo->num_pages_4k; ++i) g.pt[start_page + i] = 0u;
     __asm__ volatile("dsb sy" ::: "memory");
     mmu_flush_all();
+    free_va_pages_locked(start_page, va_alloc);
 
-    if (bo->mem) {
-        auto *md = reinterpret_cast<IOMemoryDescriptor *>(bo->mem);
-        kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->mem));
+    if (bo->kind == kBoKindAlloc) {
+        if (bo->mem) {
+            auto *md = reinterpret_cast<IOMemoryDescriptor *>(bo->mem);
+            if (bo->prepared) kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
+            kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->mem));
+        }
+    } else if (bo->kind == kBoKindIOSurface) {
+        if (bo->iomap) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->iomap));
+        if (bo->prepared && bo->ext_md) {
+            kpi_IOGeneralMemoryDescriptor_complete(bo->ext_md, kIODirectionInOut);
+        }
+        if (bo->iosurf) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->iosurf));
     }
     mem_zero(bo, sizeof(BoEntry));
     return true;
@@ -386,12 +599,14 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
 
     uint32_t oom_handles[4] = {};
     uint32_t oom_count = 0;
+    bool used_persistent_oom = false;
     bool ok = true;
 
     if (req.bcl_start && req.bcl_end > req.bcl_start) {
         g.core0.wr32(kPtbBpos, 0u);
         invalidate_gpu_caches();
         g.core0.wr32(kCtlIntClr, kIntFlDone | kIntOutOMem);
+        g.hub.wr32(kHubIntClr, kHubIntMmuErr);
         if (req.qma) {
             g.core0.wr32(kCleCt0Qma, req.qma);
             g.core0.wr32(kCleCt0Qms, req.qms);
@@ -404,11 +619,23 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
 
         bool bdone = false;
         for (uint32_t i = 0; i < 500000u; ++i) {
+            const uint32_t hsts = g.hub.rd32(kHubIntSts);
+            if ((hsts & kHubIntMmuErr) != 0u) {
+                g.hub.wr32(kHubIntClr, hsts);
+                klog("[RAVYN-V3D] BCL MMU FAULT hsts=0x%08x vio=0x%08x ct0cs=0x%08x\n",
+                     hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt0Cs));
+                ok = false;
+                break;
+            }
             const uint32_t csts = g.core0.rd32(kCtlIntSts);
             if ((csts & kIntOutOMem) != 0u) {
                 g.core0.wr32(kCtlIntClr, kIntOutOMem);
-                if (oom_count < 4u) {
-                    if (BoEntry *oom_bo = create_bo_locked(256u * 1024u)) {
+                if (!used_persistent_oom && g.oom_bo_va != 0u && g.oom_bo_size != 0u) {
+                    used_persistent_oom = true;
+                    g.core0.wr32(kPtbBpoa, g.oom_bo_va);
+                    g.core0.wr32(kPtbBpos, g.oom_bo_size);
+                } else if (oom_count < 4u) {
+                    if (BoEntry *oom_bo = create_bo_locked(512u * 1024u)) {
                         oom_handles[oom_count++] = oom_bo->handle;
                         g.core0.wr32(kPtbBpoa, oom_bo->gpu_va);
                         g.core0.wr32(kPtbBpos, static_cast<uint32_t>(oom_bo->size_bytes));
@@ -422,7 +649,7 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
             }
             udelay(1u);
         }
-        if (!bdone) {
+        if (ok && !bdone) {
             klog("[RAVYN-V3D] BCL timeout ct0cs=0x%08x sts=0x%08x\n",
                       g.core0.rd32(kCleCt0Cs), g.core0.rd32(kCtlIntSts));
             ok = false;
@@ -432,11 +659,20 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
     if (ok && req.rcl_start && req.rcl_end > req.rcl_start) {
         invalidate_gpu_caches();
         g.core0.wr32(kCtlIntClr, kIntFrDone);
+        g.hub.wr32(kHubIntClr, kHubIntMmuErr);
         g.core0.wr32(kCleCt1Qba, req.rcl_start);
         g.core0.wr32(kCleCt1Qea, req.rcl_end);
 
         bool rdone = false;
         for (uint32_t i = 0; i < 500000u; ++i) {
+            const uint32_t hsts = g.hub.rd32(kHubIntSts);
+            if ((hsts & kHubIntMmuErr) != 0u) {
+                g.hub.wr32(kHubIntClr, hsts);
+                klog("[RAVYN-V3D] RCL MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x\n",
+                     hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt1Cs));
+                ok = false;
+                break;
+            }
             const uint32_t csts = g.core0.rd32(kCtlIntSts);
             if ((csts & kIntFrDone) != 0u) {
                 g.core0.wr32(kCtlIntClr, kIntFrDone);
@@ -446,7 +682,7 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
             udelay(1u);
         }
         clean_gpu_caches();
-        if (!rdone) {
+        if (ok && !rdone) {
             klog("[RAVYN-V3D] RCL timeout ct1cs=0x%08x sts=0x%08x\n",
                       g.core0.rd32(kCleCt1Cs), g.core0.rd32(kCtlIntSts));
             ok = false;
@@ -577,9 +813,12 @@ bool init() noexcept {
 
     g.lock = kpi_IOLockAlloc();
     g.bos = static_cast<BoEntry *>(kpi_IOMallocData(sizeof(BoEntry) * kMaxBos));
-    if (!g.lock || !g.bos) return false;
+    g.free_spans = static_cast<VaSpan *>(kpi_IOMallocData(sizeof(VaSpan) * kMaxFreeSpans));
+    if (!g.lock || !g.bos || !g.free_spans) return false;
     mem_zero(g.bos, sizeof(BoEntry) * kMaxBos);
-    g.next_va_page = 0x00900000u >> 12;
+    mem_zero(g.free_spans, sizeof(VaSpan) * kMaxFreeSpans);
+    g.free_span_count = 0u;
+    g.next_va_page = 0x01000000u >> 12;
     g.next_handle = 1u;
 
     /* 1. Power & clock V3D via VideoCore Mailbox */
@@ -683,6 +922,12 @@ bool init() noexcept {
               static_cast<unsigned long long>(kV3dScratchPhys));
 
     kpi_IOLockLock(g.lock);
+    /* Pre-allocate a persistent 2 MiB OOM overflow BO for complex 3D binning lists */
+    if (BoEntry *oom = create_bo_locked(2u * 1024u * 1024u)) {
+        g.oom_bo_handle = oom->handle;
+        g.oom_bo_va = oom->gpu_va;
+        g.oom_bo_size = static_cast<uint32_t>(oom->size_bytes);
+    }
     run_boot_selftests_locked();
     kpi_IOLockUnlock(g.lock);
     return true;
@@ -739,6 +984,45 @@ bool create_bo(size_t req_size, BoCreateResult &out) noexcept {
     return ok;
 }
 
+bool import_iosurface(uint32_t surface_id, task_t task, BoCreateResult &out) noexcept {
+    if (!g.online) return false;
+    kpi_IOLockLock(g.lock);
+    BoEntry *bo = import_iosurface_locked(surface_id, task);
+    const bool ok = (bo != nullptr);
+    if (ok) {
+        out.handle = bo->handle;
+        out.gpu_va = bo->gpu_va;
+        out.aligned_size = bo->size_bytes;
+    }
+    kpi_IOLockUnlock(g.lock);
+    return ok;
+}
+
+bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult &out) noexcept {
+    if (!g.online || phys_addr == 0u || size_bytes == 0u) return false;
+    kpi_IOLockLock(g.lock);
+    if (g.fb_bo_handle && g.fb_bo_phys == phys_addr && g.fb_bo_size >= size_bytes) {
+        out.handle = g.fb_bo_handle;
+        out.gpu_va = g.fb_bo_va;
+        out.aligned_size = g.fb_bo_size;
+        kpi_IOLockUnlock(g.lock);
+        return true;
+    }
+    BoEntry *bo = map_phys_bo_locked(phys_addr, size_bytes);
+    const bool ok = (bo != nullptr);
+    if (ok) {
+        g.fb_bo_handle = bo->handle;
+        g.fb_bo_va = bo->gpu_va;
+        g.fb_bo_phys = phys_addr;
+        g.fb_bo_size = bo->size_bytes;
+        out.handle = bo->handle;
+        out.gpu_va = bo->gpu_va;
+        out.aligned_size = bo->size_bytes;
+    }
+    kpi_IOLockUnlock(g.lock);
+    return ok;
+}
+
 bool destroy_bo(uint32_t handle) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
@@ -751,7 +1035,12 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle) noexcept {
     if (!g.online) return nullptr;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = find_bo_locked(handle);
-    IOMemoryDescriptor *md = bo ? reinterpret_cast<IOMemoryDescriptor *>(bo->mem) : nullptr;
+    IOMemoryDescriptor *md = nullptr;
+    if (bo) {
+        md = (bo->kind == kBoKindAlloc)
+                 ? reinterpret_cast<IOMemoryDescriptor *>(bo->mem)
+                 : bo->ext_md;
+    }
     if (md) kpi_OSObject_retain(reinterpret_cast<const OSObject *>(md));
     kpi_IOLockUnlock(g.lock);
     return md;
@@ -779,6 +1068,26 @@ bool submit_cl(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
     const bool ok = submit_cl_locked(req, elapsed_us);
+    kpi_IOLockUnlock(g.lock);
+    return ok;
+}
+
+bool submit_cl_batch(const ClBatchReq &req, uint64_t *elapsed_us) noexcept {
+    if (!g.online) return false;
+    kpi_IOLockLock(g.lock);
+    const uint32_t pre_n = req.pre_sync_count < 32u ? req.pre_sync_count : 32u;
+    for (uint32_t i = 0; i < pre_n; ++i) {
+        BoEntry *bo = find_bo_locked(req.pre_sync_handles[i]);
+        if (bo && bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+    }
+    const bool ok = submit_cl_locked(req.cl, elapsed_us);
+    if (ok) {
+        const uint32_t post_n = req.post_sync_count < 4u ? req.post_sync_count : 4u;
+        for (uint32_t i = 0; i < post_n; ++i) {
+            BoEntry *bo = find_bo_locked(req.post_sync_handles[i]);
+            if (bo && bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+        }
+    }
     kpi_IOLockUnlock(g.lock);
     return ok;
 }

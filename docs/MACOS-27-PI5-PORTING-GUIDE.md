@@ -36,7 +36,7 @@ A core design rule of this port is **Stage-2 virtualization stays OFF (`HCR_EL2.
 - **Tiny EL2 Firmware Boot Stub (`vma2_el2.S` + `vma2_el2.c`, ~9 KB):** Only configures `CNTVOFF_EL2=0`, drops CPUs 0..N-1 into native EL1, forwards `PSCI_CPU_ON`, and answers the 3 Apple `vma2` boot HVCs (`0xc1000000/1/f0`). Every kernel and userspace instruction runs directly on the CPU with single-stage hardware page tables.
 
 ### Kernel `arm64e` → ARMv8.2-A (Static 1-to-1 Same-PC Rewrite — 0% Overhead)
-`arm64/macos27-pi5/xlate_vma2_kc.py` rewrites all **538,696** ARMv8.3/8.4/8.5 instructions in `vma2`'s `__TEXT_EXEC` statically in place in ~1.5 seconds (0 `LDRAA`, 0 trampolines):
+`malum-xlate/malum_xlate.py` rewrites all **538,696** ARMv8.3/8.4/8.5 instructions in `vma2`'s `__TEXT_EXEC` statically in place in ~1.5 seconds (0 `LDRAA`, 0 trampolines):
 - `RETAA` / `RETAB` (`83,768`) → `RET`
 - `BLRAA*` / `BLRAB*` (`171,395`) → `BLR Xn`
 - `BRAA*` / `BRAB*` (`38,127`) → `BR Xn`
@@ -169,7 +169,7 @@ When booting `vma2` (`26B131`) outside Apple's Virtualization.framework, four pl
 
 ## Milestone 8 — 100% Real macOS 27.2.1 (`26B131`) WindowServer (`SkyLight`) Metal Shader Compilation (`33/33` to V3D 7.1.7 QPU)
 
-Our clean-room C++20 `air2v3d` compiler (`arm64/macos27-pi5/air2v3d/`) now parses Apple `.metallib` (`MTLB`) containers directly, specializes Metal Function Constants (`air.fc_init` / `air.static_init`), inlines internal helper functions, lowers structured LLVM CFGs (`DominatorTree` + `PostDominatorTree` + `LoopInfo` + PHI demotion + `nir_lower_vars_to_ssa`), handles AIR 2.9 `{ <4 x float>, i8 }` sparse texture sampling tuples, constexpr samplers, and constant global arrays.
+Our clean-room C++20 `air2v3d` compiler (`malum-air2v3d/`) now parses Apple `.metallib` (`MTLB`) containers directly, specializes Metal Function Constants (`air.fc_init` / `air.static_init`), inlines internal helper functions, lowers structured LLVM CFGs (`DominatorTree` + `PostDominatorTree` + `LoopInfo` + PHI demotion + `nir_lower_vars_to_ssa`), handles AIR 2.9 `{ <4 x float>, i8 }` sparse texture sampling tuples, constexpr samplers, and constant global arrays.
 
 Verified directly against stock Apple macOS 27.2.1 `System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/SkyLightShaders.air64.metallib` (`air64_v29-apple-macosx27.2.0`):
 - **33 / 33 (100%)** shaders compiled cleanly to Broadcom VideoCore VII **V3D 7.1.7 64-bit QPU machine code** at full **4x QPU thread occupancy** with **zero register spills**:
@@ -185,7 +185,7 @@ Verified directly against stock Apple macOS 27.2.1 `System/Library/PrivateFramew
 
 ## Milestone 9 — Clean-Room C++20 Raspberry Pi 5 (`BCM2712`) Native Driver Suite (`pi5_kext`) Verified Live on Bare-Metal Silicon
 
-We built a modular, zero-warning (`-std=c++20 -O2 -Wall -Wextra -Werror`) freestanding C++20 kernel driver suite (`arm64/macos27-pi5/pi5_kext/`) that auto-resolves 50 macOS 27.2.1 KPIs and 38 IOKit vtable slots directly from `vma2_arm64.img` (`gen_vma2_kpi.py`), injects cleanly into dead `FairPlayIOKit` space (`28 KiB RX @ 0xfffffe0008d88000`, `705 B RW @ 0xfffffe000ad1e000`), and initializes right before `_IOFindBSDRoot` (no-op on QEMU/non-Pi5 unless `ravyn_pi5=1` is passed):
+We built a modular, zero-warning (`-std=c++20 -O2 -Wall -Wextra -Werror`) freestanding C++20 kernel driver suite (`malum-kext/`) that auto-resolves 50 macOS 27.2.1 KPIs and 38 IOKit vtable slots directly from `vma2_arm64.img` (`gen_vma2_kpi.py`), injects cleanly into dead `FairPlayIOKit` space (`28 KiB RX @ 0xfffffe0008d88000`, `705 B RW @ 0xfffffe000ad1e000`), and initializes right before `_IOFindBSDRoot` (no-op on QEMU/non-Pi5 unless `ravyn_pi5=1` is passed):
 
 - **Darwin ARM64 Variadic Trampoline (`ravyn::klog`):** Marshals ELF-compiled C++20 variadic arguments onto the stack (`[sp + 0..]`) to match Darwin ARM64 PCS `_IOLog`.
 - **VideoCore Property Mailbox (`vc_mailbox.{hpp,cpp}`):** Live BCM2712 silicon verified (`rev=0xd04170`, `temp=33.9 C`, `ARM=2700/2700 MHz`, `V3D=1000/1000 MHz`, `CORE=910/910 MHz`) plus automatic thermal protection watchdog (`82 C` step-down / `72 C` restore).
@@ -232,7 +232,7 @@ hw.memsize: 7449083904
    - With `HCR_EL2.VM = 0` preserved, setting `HCR_EL2.TWI | TWE` traps idle `WFI`/`WFE` per-CPU (crucially *without* bailing out when `PSTATE.I == 1`, since XNU's `machine_idle()` executes `WFx` with `DAIF.I = 1` and unmasks IRQs on the next instruction). When GIC-400 holds a pending PPI 27 (`CNTV_CTL == 5`) or SGI (`HPPIR < 16`) while `ISR_EL1.I == 0`, EL2 pulses `HCR_EL2.IMO | VI`; EL1 clears it immediately on `sleh_irq` entry via `HVC #0` (`0x77770007`), and `el2_irq_a64` clears it if a physical IRQ arrives first.
 3. **1-Instruction Shared-Page Code-Signing Fix (`patch 3l`, `0xfffffe000a52fe20` in `inject_el1_shim.py`):**
    - Our Pure-EL1 `(e)` shim rewrites `arm64e` instructions in-place to ARMv8.2-A on first fault (`PID 1`). When `PID 2+` (`/bin/sh`, `sw_vers`, `uname`, `sysctl`, `ioreg`, `ls`) maps the same shared `/usr/lib/dyld` or shared-cache page, `cs_validate_page` re-hashes it and previously flagged `*tainted |= 1` -> `EBADMACHO (errno 85)`. Patching `0xfffffe000a52fe20` (`cbz w0, 0xfffffe000a52fe98` -> `b 0xfffffe000a52fe98`) accepts Pure-EL1 `(e)`-rewritten shared pages while keeping TrustCache/entitlement enforcement intact and running **all processes at 100% native 2.7 GHz CPU speed**.
-4. **256 GB SDXC Multi-Container Layout + PCIe Gen 3 + Quiet 30°C–48°C Fan Curve (`pico-pi5-bmc/pi5-tftp/config.txt`):**
+4. **256 GB SDXC Multi-Container Layout + PCIe Gen 3 + Quiet 30°C–48°C Fan Curve (`malum-bmc/pi5-tftp/config.txt`):**
    - Partitioned and streamed `p1` EFI (`512 MiB`), `p2` `macOS27-Base` (`3 GiB`), `p3` `macOS27-OS` (`160 GiB`, full `141-12228-174.dmg` `Macintosh HD`), `p4` `macOS27-Cryptex` (`8 GiB`, `141-12293-176.dmg` `Cryptex1,SystemOS`), `p5` `macOS27-Data` (`67.2 GiB`) — all three APFS containers discovered and mounted concurrently by XNU on 4 cores (`disk1`, `disk2`, `disk3`).
    - Enabled PCIe Gen 3 (`dtparam=pciex1`, `dtparam=pciex1_gen=3`) ready for NVMe HAT + Active Cooler curve ramping smoothly from `30°C` (`55/255`) -> `36°C` (`105`) -> `42°C` (`175`) -> `48°C` (`255`) (`temp=25.7–34.5°C` at `2.7 GHz` ARM / `1.0 GHz` V3D).
 
@@ -283,13 +283,13 @@ We brought up the complete multi-process **macOS 27.2.1 Golden Gate (`26B131`)**
 | `WindowManager` | 501 | 36 MB | macOS window/stage manager |
 
 ### Critical Kernel, EL1 Shim, and Metal (`RavynV3DMetal v25`) Breakthroughs (Boots 26–46)
-1. **Pure-EL1 `arm64e` + `FEAT_SHA3` + `FEAT_DIT` + `FEAT_JSCVT` + PAC-Stripped `LDRAA/LDRAB` (`arm64/macos27-pi5/ravyn_arm64e_el1_shim.c`, `5,104` bytes):**
+1. **Pure-EL1 `arm64e` + `FEAT_SHA3` + `FEAT_DIT` + `FEAT_JSCVT` + PAC-Stripped `LDRAA/LDRAB` (`malum-xlate/malum_el1_shim.c`, `5,104` bytes):**
    - Added `FEAT_SHA3` (`EOR3`, `BCAX`, `RAX1`, `XAR`) emulation in Tier 3 for Apple `arm64e` crypto (`SecurityAgent`, `apsd`, `MobileAsset`).
    - Added **PAC-bit stripping (`base &= 0x0000ffffffffffffULL` when bit 55 == 0)** in Tier 3 `LDRAA`/`LDRAB` (including pre-indexed writeback `W=1`), eliminating the last `SIGILL` in `Finder` (`libc++abi.dylib:__dynamic_cast` `ldraa x10, [x9, #40]!`, `0xf8205d2a`).
    - Added Tier 1 1:1 rewrite of `MSR DIT, #imm` (`0xd503405f` mask `0xfffff0ff` → `NOP`) and Tier 3 `FEAT_JSCVT` (`FJCVTZS Wd, Dn`) for JavaScriptCore.
 2. **SEP-less `AppleKeyStore` / `AppleVPKeyStore` / `xART` Bring-Up (Boots 26–29):**
    - Patched `AppleVirtualPlatformXART::{initialize_key,load,save}` to return cleanly and `AppleKeyStore::secureRoot` to return `false`, plus `_hw_crypt` software AES/SHA handoff and `_xart_*_call` flags, allowing `loginwindow`, `WindowServer`, and all `gui/501` agents to boot cleanly without physical SEP/OTP hardware.
-3. **`-[_MTLDevice initLimits]` & `MPSCore` Stability Rules (`pico-pi5-bmc/host/RavynV3DMetal.m`):**
+3. **`-[_MTLDevice initLimits]` & `MPSCore` Stability Rules (`malum-metal/MalumV3DMetal.m`):**
    - **Rule:** When subclassing `_MTLDevice` (rather than `IOGPUMetalDevice`), keep `featureProfile = 10001`, empty `initFeatureQueries`, `argumentBuffersSupport = 1` (Tier 1), `readWriteTextureSupport = 1`, `supportIndirectCommandBuffers = NO`, and `supportsFamily:` `Apple1..4` (`1001..1004`) + `Mac1..2` (`2001..2002`) + `Common1..3` (`3001..3003`). Advertising Tier-2 argument buffers, indirect command buffers, or `Apple5+`/`Metal3` triggers `-[_MTLDevice initLimits]` assertion `_limits.maxIndirectBuffers > 0` (`SIGABRT`).
    - Zero-filling `NSInvocation`'s return buffer (256 bytes) inside `RAVYN_RESOLVE_FALLBACK`'s `forwardInvocation:`, implementing `RavynV3DMTLArchitecture` (`applegpu_g13g`), lazy `-[RavynV3DMTLCommandBuffer userDictionary]`, per-class `conformsToProtocol:`, `buffer`/`makeAliasable`, `setImageblockWidth:height:`, and CPU-coherent texture pass-through in `RavynV3DMTLComputeCommandEncoder` achieved **0 crashes and 0 missing Metal stubs OS-wide** across `WindowServer`, `MPSCore`, `SecurityAgent`, `Dock`, `Finder`, `ControlCenter`, and `WallpaperAgent`.
 4. **QuartzCore / SkyLight 2D Metal Compositor Accuracy & Real 4K Golden Gate Wallpaper (`RavynV3DMetal v26–v32`, Boots 47–56):**

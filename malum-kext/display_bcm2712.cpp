@@ -640,7 +640,8 @@ bool register_display() noexcept {
     PE_Video vid{};
     const IOReturn kr = kpi_IOPlatformExpert_getConsoleInfo(platform, &vid);
     mbox::FramebufferInfo fbi{};
-    if (mbox::alloc_framebuffer(1024u, 768u, 32u, fbi)) {
+    if (mbox::alloc_framebuffer(1920u, 1080u, 32u, fbi) ||
+        mbox::alloc_framebuffer(1024u, 768u, 32u, fbi)) {
         mem_zero(&vid, sizeof(vid));
         vid.v_baseAddr = static_cast<unsigned long>(fbi.phys_addr);
         vid.v_rowBytes = static_cast<unsigned long>(fbi.pitch);

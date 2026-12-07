@@ -1,4 +1,7 @@
-# `ravyn-pico-bmc`: Automated Bare-Metal Control & Netboot Layer (Pico WH → Raspberry Pi 5)
+# `malum-bmc` — Automated Raspberry Pi 5 Hardware Test & Netboot BMC
+
+> Part of **Project Malum** (`https://github.com/Cam396/projectmalum`).
+
 
 Turns a **Raspberry Pi Pico WH** into an automated Baseboard Management Controller (BMC) for bare-metal **Raspberry Pi 5 (`BCM2712`) macOS 27.2.1 / XNU** bring-up: live UART serial capture + panic detection, hard/soft power cycling over `J2`, 3.3V power-state sensing, dual USB + Wi-Fi control, onboard Morse status LED, and runtime `BOOTSEL` physical operator controls — paired with zero-dependency Gigabit DHCP/TFTP netboot servers and the Universal `RavynV3DMetal` plugin in [`host/`](host/).
 

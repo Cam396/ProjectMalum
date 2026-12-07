@@ -35,6 +35,14 @@ struct ClJobReq {
     uint32_t qts;
 };
 
+struct ClBatchReq {
+    ClJobReq cl;
+    uint32_t pre_sync_count;
+    uint32_t post_sync_count;
+    uint32_t pre_sync_handles[32];
+    uint32_t post_sync_handles[4];
+};
+
 struct CsdJobReq {
     uint32_t cfg[7];
     uint32_t cfg7;
@@ -85,12 +93,15 @@ bool is_online() noexcept;
 
 void query_info(DeviceInfo &out) noexcept;
 bool create_bo(size_t req_size, BoCreateResult &out) noexcept;
+bool import_iosurface(uint32_t surface_id, task_t task, BoCreateResult &out) noexcept;
+bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult &out) noexcept;
 bool destroy_bo(uint32_t handle) noexcept;
 IOMemoryDescriptor *retain_bo_memory(uint32_t handle) noexcept;
 bool cache_sync_bo(uint32_t handle) noexcept;
 
 bool submit_tfu(const TfuJobReq &req, uint64_t *elapsed_us) noexcept;
 bool submit_cl(const ClJobReq &req, uint64_t *elapsed_us) noexcept;
+bool submit_cl_batch(const ClBatchReq &req, uint64_t *elapsed_us) noexcept;
 bool submit_csd(const CsdJobReq &req, uint64_t *elapsed_us) noexcept;
 
 }  // namespace ravyn::v3d

@@ -13,7 +13,7 @@
  * clientMemoryForType(type = boHandle): zero-copy maps BO directly into caller VM!
  */
 
-#include "ravyn_v3d_service.hpp"
+#include "malum_v3d_service.hpp"
 #include "display_bcm2712.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
@@ -69,13 +69,15 @@ IOReturn uc_clientMemoryForType(void *, uint32_t type, IOOptionBits *options,
                                                : v3d::retain_bo_memory(type);
     if (!md) return kIOReturnNotFound;
     *memory = md;
-    if (options) *options = 0u;
+    /* kIOMapCopybackCache (0x300) maps V3D BOs as Normal Cacheable WB RAM (SIMD memcpy-safe + fast CPU writes,
+     * flushed via dc civac in SUBMIT_CL_BATCH / CACHE_SYNC); keep default for HDMI FB (0xFB00). */
+    if (options) *options = (type == 0xFB00u) ? 0u : 0x00000300u;
     return kIOReturnSuccess;
 }
 
 uint64_t g_uc_logged_mask = 0ULL;
 
-IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments *args,
+IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArguments *args,
                            IOExternalMethodDispatch *, OSObject *, void *) noexcept {
     if (!args) return kIOReturnBadArgument;
     if (selector < 64u && !(g_uc_logged_mask & (1ULL << selector))) {
@@ -178,6 +180,22 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
                        ? kIOReturnSuccess
                        : kIOReturnNotFound;
         }
+        case 8u: {  /* IMPORT_IOSURFACE -> scalarOut[0]=handle, [1]=gpuVa, [2]=size */
+            if (args->scalarInputCount < 1u || !args->scalarInput ||
+                args->scalarOutputCount < 3u || !args->scalarOutput) {
+                return kIOReturnBadArgument;
+            }
+            const task_t task = *reinterpret_cast<task_t *>(static_cast<uint8_t *>(self) + kUcTaskOffset);
+            v3d::BoCreateResult res{};
+            if (!v3d::import_iosurface(static_cast<uint32_t>(args->scalarInput[0]), task, res)) {
+                return kIOReturnNotFound;
+            }
+            args->scalarOutput[0] = res.handle;
+            args->scalarOutput[1] = res.gpu_va;
+            args->scalarOutput[2] = res.aligned_size;
+            args->scalarOutputCount = 3u;
+            return kIOReturnSuccess;
+        }
         case 9u: {  /* GET_FB_INFO */
             if (!args->scalarOutput || args->scalarOutputCount < 5u) return kIOReturnBadArgument;
             const auto &fb = display::active_fb();
@@ -187,6 +205,33 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
             args->scalarOutput[3] = fb.stride;
             args->scalarOutput[4] = fb.size;
             args->scalarOutputCount = 5u;
+            return kIOReturnSuccess;
+        }
+        case 10u: {  /* GET_FB_GPU_VA -> scalarOut[0]=handle, [1]=gpuVa, [2]=size */
+            if (!args->scalarOutput || args->scalarOutputCount < 3u) return kIOReturnBadArgument;
+            const auto &fb = display::active_fb();
+            v3d::BoCreateResult res{};
+            if (!v3d::get_or_map_fb_gpu_va(fb.phys_addr, fb.size, res)) {
+                return kIOReturnNotFound;
+            }
+            args->scalarOutput[0] = res.handle;
+            args->scalarOutput[1] = res.gpu_va;
+            args->scalarOutput[2] = res.aligned_size;
+            args->scalarOutputCount = 3u;
+            return kIOReturnSuccess;
+        }
+        case 11u: {  /* SUBMIT_CL_BATCH (pre-sync + BCL/RCL + post-sync in 1 syscall) */
+            if (!args->structureInput || args->structureInputSize < sizeof(v3d::ClBatchReq)) {
+                return kIOReturnBadArgument;
+            }
+            v3d::ClBatchReq req{};
+            mem_copy(&req, args->structureInput, sizeof(req));
+            uint64_t dt = 0;
+            if (!v3d::submit_cl_batch(req, &dt)) return kIOReturnIOError;
+            if (args->scalarOutput && args->scalarOutputCount >= 1u) {
+                args->scalarOutput[0] = dt;
+                args->scalarOutputCount = 1u;
+            }
             return kIOReturnSuccess;
         }
         default:

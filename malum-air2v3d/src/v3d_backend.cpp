@@ -47,12 +47,12 @@ V3DBackend::V3DBackend(const Air2V3DDeviceTarget &target) {
     devinfo_->ver = target.ver ? target.ver : 71;
     devinfo_->rev = target.rev ? target.rev : 7;
     devinfo_->compat_rev = target.compat_rev ? target.compat_rev : 7;
-    devinfo_->qpu_count = target.qpu_count ? target.qpu_count : 12;
+    devinfo_->qpu_count = target.qpu_count ? target.qpu_count : 16;
     devinfo_->vpm_size = 16384;
     devinfo_->has_accumulators = (devinfo_->ver < 71);
     devinfo_->has_reset_counter = true;
-    devinfo_->clipper_xy_granularity = 256.0f;
-    devinfo_->cle_readahead = 256;
+    devinfo_->clipper_xy_granularity = (devinfo_->ver >= 71) ? 64.0f : 256.0f;
+    devinfo_->cle_readahead = (devinfo_->ver >= 71) ? 1024u : 256u;
     devinfo_->page_size = target.page_size ? target.page_size : 16384;
     devinfo_->max_framebuffer_size = 4096;
     devinfo_->max_render_targets = 4;
@@ -136,11 +136,15 @@ Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry,
 
     nir_shader *nir = translated.shader;
 
-    /* Run canonical NIR cleanup & lowering passes before V3D backend */
+    /* Run canonical NIR cleanup & lowering passes before V3D backend.
+     * IMPORTANT: Mesa's V3D vir.c lowers VS IO internally after ntq_setup_vs_inputs();
+     * calling nir_lower_io on a Vertex Shader beforehand breaks VPM attribute numbering! */
     NIR_PASS(_, nir, nir_lower_vars_to_ssa);
     NIR_PASS(_, nir, nir_lower_system_values);
-    NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
-             type_size_vec4, static_cast<nir_lower_io_options>(0));
+    if (entry.stage == AIR2V3D_STAGE_FRAGMENT) {
+        NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
+                 type_size_vec4, static_cast<nir_lower_io_options>(0));
+    }
     NIR_PASS(_, nir, nir_opt_copy_prop);
     NIR_PASS(_, nir, nir_opt_dce);
     nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
@@ -173,6 +177,7 @@ Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry,
         vs_key.num_used_outputs = n_used;
         key_ptr = &vs_key.base;
     } else if (entry.stage == AIR2V3D_STAGE_FRAGMENT) {
+        fs_key.logicop_func = PIPE_LOGICOP_COPY;
         fs_key.base.sampler_is_32b = translated.sampler_32b_mask;
         fs_key.cbufs = opts.color_rt_mask ? opts.color_rt_mask : 0x1u;
         fs_key.swap_color_rb = opts.swap_color_rb ? fs_key.cbufs : 0u;

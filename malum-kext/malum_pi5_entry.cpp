@@ -11,7 +11,7 @@
  */
 
 #include "display_bcm2712.hpp"
-#include "ravyn_v3d_service.hpp"
+#include "malum_v3d_service.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"

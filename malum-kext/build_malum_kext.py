@@ -29,9 +29,9 @@ SOURCES = [
     "vc_mailbox.cpp",
     "sdhci_bcm2712.cpp",
     "v3d71_hw.cpp",
-    "ravyn_v3d_service.cpp",
+    "malum_v3d_service.cpp",
     "display_bcm2712.cpp",
-    "ravyn_pi5_entry.cpp",
+    "malum_pi5_entry.cpp",
 ]
 
 
@@ -188,7 +188,14 @@ SECTIONS {{
     hook_off = HOOK_BL_VA - VIRT_BASE
     cur_insn = struct.unpack_from("<I", kc, hook_off)[0]
     new_insn = enc_bl(HOOK_BL_VA, entry_va)
-    if cur_insn not in (HOOK_EXPECTED_INSN, new_insn):
+    cur_is_kext_bl = False
+    if (cur_insn & 0xfc000000) == 0x94000000:
+        imm26 = cur_insn & 0x3ffffff
+        if imm26 & (1 << 25):
+            imm26 -= (1 << 26)
+        cur_target = HOOK_BL_VA + (imm26 << 2)
+        cur_is_kext_bl = (KEXT_RX_VA <= cur_target < KEXT_RX_VA + KEXT_RX_MAX)
+    if cur_insn not in (HOOK_EXPECTED_INSN, new_insn) and not cur_is_kext_bl:
         raise RuntimeError(f"Unexpected instruction at {HOOK_BL_VA:#x}: {cur_insn:#010x}")
     struct.pack_into("<I", kc, hook_off, new_insn)
 

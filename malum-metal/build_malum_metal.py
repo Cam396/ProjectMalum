@@ -7,7 +7,7 @@ import struct
 import subprocess
 from pathlib import Path
 
-SRC_M = Path("/mnt/c/Users/Whoever/Documents/ravynOS/pico-pi5-bmc/host/RavynV3DMetal.m")
+SRC_M = Path("/mnt/c/Users/Whoever/Documents/ravynOS/pico-pi5-bmc/host/MalumV3DMetal.m")
 SCRATCH = Path("/mnt/c/Users/Whoever/.gemini/antigravity/brain/13af5d95-bcba-4773-b38b-4416877ba545/scratch")
 WORK = Path("/tmp/m27_metal_v3")
 INC = WORK / "inc"
@@ -284,6 +284,14 @@ def main() -> None:
     INC.mkdir(parents=True, exist_ok=True)
     TBD.mkdir(parents=True, exist_ok=True)
     (INC / "math.h").write_text(MATH_H)
+    (INC / "string.h").write_text("""#pragma once
+#include <stddef.h>
+void *memcpy(void *dst, const void *src, size_t n);
+void *memset(void *dst, int c, size_t n);
+int strcmp(const char *a, const char *b);
+size_t strlen(const char *s);
+""")
+    (INC / "stdio.h").write_text("#pragma once\n")
     for name, body in TBDS.items():
         (TBD / name).write_text(body)
 
@@ -304,7 +312,7 @@ def main() -> None:
 
     subprocess.run([
         "clang", "-target", "arm64-apple-macos15.0", "-x", "objective-c",
-        "-nostdinc", "-I", str(INC), "-isystem", res_inc,
+        "-nostdinc", "-I", str(INC), "-I", str(SRC_M.parent), "-isystem", res_inc,
         "-O2", "-fno-stack-protector", "-fno-builtin",
         "-fobjc-runtime=macosx-15.0", "-fno-objc-arc",
         "-c", str(patched_m), "-o", str(obj),

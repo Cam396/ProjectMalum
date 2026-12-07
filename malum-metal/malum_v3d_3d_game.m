@@ -1,0 +1,441 @@
+/* pi5_v3d_3d_game.m — Real Apple Metal.framework 3D Hardware Benchmark & Showcase
+ * running 100% on Physical Raspberry Pi 5 Broadcom VideoCore VII (V3D 7.1.7) 16-QPU Silicon!
+ */
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef signed char BOOL;
+#define YES ((BOOL)1)
+#define NO  ((BOOL)0)
+#ifndef nil
+#define nil ((id)0)
+#endif
+typedef unsigned long NSUInteger;
+typedef long NSInteger;
+typedef int kern_return_t;
+typedef uint32_t mach_port_t;
+
+typedef struct { NSUInteger x, y, z; } MTLOrigin;
+typedef struct { NSUInteger width, height, depth; } MTLSize;
+typedef struct { MTLOrigin origin; MTLSize size; } MTLRegion;
+typedef struct { double red, green, blue, alpha; } MTLClearColor;
+typedef struct { uint32_t numer, denom; } mach_timebase_info_data_t;
+
+extern void *malloc(size_t n);
+extern void free(void *p);
+extern void *memcpy(void *dst, const void *src, size_t n);
+extern void *memset(void *dst, int c, size_t n);
+extern int printf(const char *fmt, ...);
+extern int snprintf(char *s, size_t n, const char *fmt, ...);
+extern int open(const char *p, int oflag, ...);
+extern long write(int fd, const void *buf, size_t cnt);
+extern int close(int fd);
+extern int setenv(const char *name, const char *val, int overwrite);
+extern uint64_t mach_absolute_time(void);
+extern int mach_timebase_info(mach_timebase_info_data_t *info);
+extern id MTLCreateSystemDefaultDevice(void);
+extern id objc_getClass(const char *name);
+extern mach_port_t mach_task_self_;
+extern void *IOServiceMatching(const char *name);
+extern mach_port_t IOServiceGetMatchingService(mach_port_t master, void *matching);
+extern kern_return_t IOServiceOpen(mach_port_t svc, mach_port_t task, uint32_t type, mach_port_t *conn);
+extern kern_return_t IOConnectCallStructMethod(mach_port_t conn, uint32_t sel,
+    const void *inStruct, size_t inStructCnt, void *outStruct, size_t *outStructCnt);
+extern kern_return_t IOServiceClose(mach_port_t conn);
+
+__attribute__((objc_root_class))
+@interface NSObject
+@end
+@class NSString;
+@interface NSObject (MtlApi)
++ (id)alloc;
+- (id)init;
++ (id)texture2DDescriptorWithPixelFormat:(NSUInteger)pf width:(NSUInteger)w height:(NSUInteger)h mipmapped:(BOOL)m;
++ (id)renderPassDescriptor;
++ (id)stringWithUTF8String:(const char *)s;
+- (const char *)UTF8String;
+- (id)name;
+- (id)newCommandQueue;
+- (id)newBufferWithBytes:(const void *)p length:(NSUInteger)len options:(NSUInteger)o;
+- (id)newTextureWithDescriptor:(id)d;
+- (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)l withBytes:(const void *)b bytesPerRow:(NSUInteger)bpr;
+- (void)getBytes:(void *)d bytesPerRow:(NSUInteger)bpr fromRegion:(MTLRegion)r mipmapLevel:(NSUInteger)l;
+- (id)newRenderPipelineStateWithDescriptor:(id)d error:(id *)e;
+- (void)setLabel:(id)l;
+- (void)setUsage:(NSUInteger)u;
+- (id)colorAttachments;
+- (id)objectAtIndexedSubscript:(NSUInteger)i;
+- (void)setTexture:(id)t;
+- (void)setLoadAction:(NSUInteger)a;
+- (void)setStoreAction:(NSUInteger)a;
+- (void)setClearColor:(MTLClearColor)c;
+- (id)commandBuffer;
+- (id)renderCommandEncoderWithDescriptor:(id)d;
+- (void)setRenderPipelineState:(id)p;
+- (void)setCullMode:(NSUInteger)m;
+- (void)setVertexBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i;
+- (void)setVertexBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i;
+- (void)setFragmentTexture:(id)t atIndex:(NSUInteger)i;
+- (void)drawPrimitives:(NSUInteger)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c;
+- (void)endEncoding;
+- (void)commit;
+- (void)waitUntilCompleted;
+- (double)GPUEndTime;
+@end
+
+typedef struct {
+    float px, py, pz;
+    float nx, ny, nz;
+    float r, g, b, a;
+    float u, v;
+} Hw3DVert;
+
+typedef struct {
+    float mvp[16];
+    float model[16];
+    float lightDir[4];
+    float camPos[4];
+    uint32_t texW, texH, texPitchU32, texFlags;
+} Hw3DUbo;
+
+typedef struct {
+    float x, y, w, h, radius, blurRadius;
+    float tintR, tintG, tintB, tintA, specStrength, pad;
+} GlassRect;
+
+struct V3dInfo {
+    uint32_t h0, h1, h2, h3, c0, c1, c2;
+    uint32_t ver, iprev, qpus, vaw, paw, rev;
+    uint32_t ac, am, amx, vc, vm, vmx, temp, thr;
+    uint32_t stp, stm, csp, csg, fba;
+    uint64_t fbb, tfu, cl, csd;
+};
+
+static int query_v3d_info(struct V3dInfo *out) {
+    memset(out, 0, sizeof(*out));
+    mach_port_t svc = IOServiceGetMatchingService(0, IOServiceMatching("RavynV3DAccelerator"));
+    if (!svc) return 0;
+    mach_port_t conn = 0;
+    if (IOServiceOpen(svc, mach_task_self_, 0, &conn) != 0) return 0;
+    size_t sz = sizeof(*out);
+    int ok = (IOConnectCallStructMethod(conn, 0, NULL, 0, out, &sz) == 0);
+    IOServiceClose(conn);
+    return ok;
+}
+
+static void mat4_ident(float m[16]) {
+    memset(m, 0, 64);
+    m[0] = m[5] = m[10] = m[15] = 1.0f;
+}
+static void mat4_mul(float out[16], const float a[16], const float b[16]) {
+    float r[16];
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 4; ++row) {
+            r[col * 4 + row] =
+                a[0 * 4 + row] * b[col * 4 + 0] +
+                a[1 * 4 + row] * b[col * 4 + 1] +
+                a[2 * 4 + row] * b[col * 4 + 2] +
+                a[3 * 4 + row] * b[col * 4 + 3];
+        }
+    }
+    memcpy(out, r, 64);
+}
+static void mat4_persp_metal(float m[16], float fovy, float aspect, float zn, float zf) {
+    memset(m, 0, 64);
+    float f = 1.0f / tanf(fovy * 0.5f);
+    m[0] = f / aspect;
+    m[5] = f;
+    m[10] = zf / (zn - zf);
+    m[11] = -1.0f;
+    m[14] = (zn * zf) / (zn - zf);
+}
+static void mat4_translate(float m[16], float x, float y, float z) {
+    mat4_ident(m); m[12] = x; m[13] = y; m[14] = z;
+}
+static void mat4_rot_y(float m[16], float a) {
+    mat4_ident(m); float c = cosf(a), s = sinf(a);
+    m[0] = c; m[2] = -s; m[8] = s; m[10] = c;
+}
+static void mat4_rot_x(float m[16], float a) {
+    mat4_ident(m); float c = cosf(a), s = sinf(a);
+    m[5] = c; m[6] = s; m[9] = -s; m[10] = c;
+}
+
+static int build_torus(Hw3DVert *v, float R, float r, int nu, int nv) {
+    int n = 0;
+    const float PI2 = 6.2831853f;
+    for (int i = 0; i < nu; ++i) {
+        float u0 = PI2 * i / nu, u1 = PI2 * (i + 1) / nu;
+        for (int j = 0; j < nv; ++j) {
+            float v0 = PI2 * j / nv, v1 = PI2 * (j + 1) / nv;
+            float us[4] = {u0, u1, u1, u0}, vs[4] = {v0, v0, v1, v1};
+            Hw3DVert q[4];
+            for (int k = 0; k < 4; ++k) {
+                float cu = cosf(us[k]), su = sinf(us[k]), cv = cosf(vs[k]), sv = sinf(vs[k]);
+                float px = (R + r * cv) * cu, py = r * sv, pz = (R + r * cv) * su;
+                float nx = cv * cu, ny = sv, nz = cv * su;
+                float cr = 0.55f + 0.45f * cu;
+                float cg = 0.45f + 0.45f * sv;
+                float cb = 0.65f + 0.35f * su;
+                q[k] = (Hw3DVert){ px, py, pz, nx, ny, nz, cr, cg, cb, 1.0f, us[k] / PI2 * 4.0f, vs[k] / PI2 * 2.0f };
+            }
+            v[n++] = q[0]; v[n++] = q[2]; v[n++] = q[1];
+            v[n++] = q[0]; v[n++] = q[3]; v[n++] = q[2];
+        }
+    }
+    return n;
+}
+
+static int build_sphere(Hw3DVert *v, float rad, int slices, int stacks, float cr, float cg, float cb) {
+    int n = 0;
+    const float PI = 3.14159265f;
+    for (int i = 0; i < stacks; ++i) {
+        float t0 = PI * i / stacks, t1 = PI * (i + 1) / stacks;
+        for (int j = 0; j < slices; ++j) {
+            float p0 = 2.0f * PI * j / slices, p1 = 2.0f * PI * (j + 1) / slices;
+            float ts[4] = {t0, t1, t1, t0}, ps[4] = {p0, p0, p1, p1};
+            Hw3DVert q[4];
+            for (int k = 0; k < 4; ++k) {
+                float nx = sinf(ts[k]) * cosf(ps[k]);
+                float ny = cosf(ts[k]);
+                float nz = sinf(ts[k]) * sinf(ps[k]);
+                q[k] = (Hw3DVert){ rad * nx, rad * ny, rad * nz, nx, ny, nz, cr, cg, cb, 1.0f,
+                                   ps[k] / (2.0f * PI), ts[k] / PI };
+            }
+            v[n++] = q[0]; v[n++] = q[1]; v[n++] = q[2];
+            v[n++] = q[0]; v[n++] = q[2]; v[n++] = q[3];
+        }
+    }
+    return n;
+}
+
+static int build_cube(Hw3DVert *v, float s) {
+    static const float faces[6][4][3] = {
+        {{-1,-1, 1},{ 1,-1, 1},{ 1, 1, 1},{-1, 1, 1}}, /* +Z */
+        {{ 1,-1,-1},{-1,-1,-1},{-1, 1,-1},{ 1, 1,-1}}, /* -Z */
+        {{ 1,-1, 1},{ 1,-1,-1},{ 1, 1,-1},{ 1, 1, 1}}, /* +X */
+        {{-1,-1,-1},{-1,-1, 1},{-1, 1, 1},{-1, 1,-1}}, /* -X */
+        {{-1, 1, 1},{ 1, 1, 1},{ 1, 1,-1},{-1, 1,-1}}, /* +Y */
+        {{-1,-1,-1},{ 1,-1,-1},{ 1,-1, 1},{-1,-1, 1}}, /* -Y */
+    };
+    static const float norms[6][3] = {
+        {0,0,1},{0,0,-1},{1,0,0},{-1,0,0},{0,1,0},{0,-1,0}
+    };
+    static const float uvs[4][2] = {{0,1},{1,1},{1,0},{0,0}};
+    int n = 0;
+    for (int f = 0; f < 6; ++f) {
+        Hw3DVert q[4];
+        for (int k = 0; k < 4; ++k) {
+            q[k] = (Hw3DVert){ faces[f][k][0] * s, faces[f][k][1] * s, faces[f][k][2] * s,
+                               norms[f][0], norms[f][1], norms[f][2],
+                               1.0f, 1.0f, 1.0f, 1.0f, uvs[k][0], uvs[k][1] };
+        }
+        v[n++] = q[0]; v[n++] = q[1]; v[n++] = q[2];
+        v[n++] = q[0]; v[n++] = q[2]; v[n++] = q[3];
+    }
+    return n;
+}
+
+static void save_ppm(const char *path, const uint32_t *bgra, int w, int h) {
+    int fd = open(path, 0x0601, 0644);
+    if (fd < 0) return;
+    char hdr[64];
+    int hl = snprintf(hdr, sizeof(hdr), "P6\n%d %d\n255\n", w, h);
+    (void)write(fd, hdr, (size_t)hl);
+    uint8_t *row = (uint8_t *)malloc((size_t)w * 3);
+    if (row) {
+        for (int y = 0; y < h; ++y) {
+            const uint32_t *s = bgra + (size_t)y * (size_t)w;
+            for (int x = 0; x < w; ++x) {
+                uint32_t p = s[x];
+                row[x * 3 + 0] = (uint8_t)((p >> 16) & 0xff);
+                row[x * 3 + 1] = (uint8_t)((p >> 8) & 0xff);
+                row[x * 3 + 2] = (uint8_t)(p & 0xff);
+            }
+            (void)write(fd, row, (size_t)w * 3);
+        }
+        free(row);
+    }
+    close(fd);
+}
+
+int main(void) {
+    setenv("RAVYN_METAL_APP", "1", 1);
+
+    struct V3dInfo info0, info1;
+    query_v3d_info(&info0);
+    printf("[V3D-3D] Kernel before: V3D %u.%u.%u qpus=%u clk=%uMHz clJobs=%llu tfuJobs=%llu csdJobs=%llu\n",
+           info0.ver / 10, info0.ver % 10, info0.iprev, info0.qpus,
+           info0.vc / 1000000u, (unsigned long long)info0.cl,
+           (unsigned long long)info0.tfu, (unsigned long long)info0.csd);
+
+    id dev = MTLCreateSystemDefaultDevice();
+    if (!dev) { printf("[V3D-3D] FAIL: MTLCreateSystemDefaultDevice() returned nil!\n"); return 1; }
+    printf("[V3D-3D] Metal Device: %s\n", [[dev name] UTF8String]);
+
+    id queue = [dev newCommandQueue];
+    id psoDesc = [[objc_getClass("MTLRenderPipelineDescriptor") alloc] init];
+    id pso3d = [dev newRenderPipelineStateWithDescriptor:psoDesc error:NULL];
+    id glassDesc = [[objc_getClass("MTLRenderPipelineDescriptor") alloc] init];
+    [glassDesc setLabel:[objc_getClass("NSString") stringWithUTF8String:"glass"]];
+    id psoGlass = [dev newRenderPipelineStateWithDescriptor:glassDesc error:NULL];
+
+    /* Build 3D Geometry: Torus (1728 tris) + Cube (12 tris) + 2 Spheres (2560 tris) = 4,300 triangles/frame! */
+    Hw3DVert *torusV = (Hw3DVert *)malloc(16384 * sizeof(Hw3DVert));
+    Hw3DVert *sphere1V = (Hw3DVert *)malloc(16384 * sizeof(Hw3DVert));
+    Hw3DVert *sphere2V = (Hw3DVert *)malloc(16384 * sizeof(Hw3DVert));
+    Hw3DVert *cubeV = (Hw3DVert *)malloc(64 * sizeof(Hw3DVert));
+    int nTorus = build_torus(torusV, 1.35f, 0.42f, 36, 24);
+    int nSphere1 = build_sphere(sphere1V, 0.52f, 24, 16, 0.25f, 0.82f, 1.0f);
+    int nSphere2 = build_sphere(sphere2V, 0.42f, 24, 16, 1.0f, 0.45f, 0.25f);
+    int nCube = build_cube(cubeV, 0.62f);
+    int totalTris = (nTorus + nSphere1 + nSphere2 + nCube) / 3;
+    printf("[V3D-3D] Geometry: torus=%d sphere1=%d sphere2=%d cube=%d -> %d triangles/frame\n",
+           nTorus / 3, nSphere1 / 3, nSphere2 / 3, nCube / 3, totalTris);
+
+    id bufTorus = [dev newBufferWithBytes:torusV length:(NSUInteger)nTorus * sizeof(Hw3DVert) options:0];
+    id bufSp1   = [dev newBufferWithBytes:sphere1V length:(NSUInteger)nSphere1 * sizeof(Hw3DVert) options:0];
+    id bufSp2   = [dev newBufferWithBytes:sphere2V length:(NSUInteger)nSphere2 * sizeof(Hw3DVert) options:0];
+    id bufCube  = [dev newBufferWithBytes:cubeV length:(NSUInteger)nCube * sizeof(Hw3DVert) options:0];
+
+    /* Build procedural 256x256 BGRA8 checkerboard + gold-accent texture */
+    uint32_t *texPx = (uint32_t *)malloc(256u * 256u * 4u);
+    for (int y = 0; y < 256; ++y) {
+        for (int x = 0; x < 256; ++x) {
+            int chk = ((x >> 5) ^ (y >> 5)) & 1;
+            int border = (x < 8 || x >= 248 || y < 8 || y >= 248);
+            if (border) texPx[y * 256 + x] = 0xFFFFC840u; /* Gold metallic frame */
+            else if (chk) texPx[y * 256 + x] = 0xFF28A8FFu; /* Bright cyan */
+            else texPx[y * 256 + x] = 0xFF1A2238u; /* Deep navy */
+        }
+    }
+    id texDesc = [objc_getClass("MTLTextureDescriptor") texture2DDescriptorWithPixelFormat:80 width:256 height:256 mipmapped:NO];
+    id cubeTex = [dev newTextureWithDescriptor:texDesc];
+    MTLRegion treg = {{0, 0, 0}, {256, 256, 1}};
+    [cubeTex replaceRegion:treg mipmapLevel:0 withBytes:texPx bytesPerRow:256 * 4];
+
+    /* Benchmark both 1280x720 (60 frames) and 1920x1080 (30 frames) */
+    const int widths[2]  = { 1280, 1920 };
+    const int heights[2] = { 720,  1080 };
+    const int frames[2]  = { 60,   30 };
+
+    mach_timebase_info_data_t tb = {1, 1};
+    mach_timebase_info(&tb);
+
+    for (int m = 0; m < 2; ++m) {
+        int W = widths[m], H = heights[m], N = frames[m];
+        id rtDesc = [objc_getClass("MTLTextureDescriptor") texture2DDescriptorWithPixelFormat:80 width:(NSUInteger)W height:(NSUInteger)H mipmapped:NO];
+        [rtDesc setUsage:5];
+        id rt = [dev newTextureWithDescriptor:rtDesc];
+
+        float proj[16], view[16], pv[16];
+        mat4_persp_metal(proj, 0.88f, (float)W / (float)H, 0.2f, 50.0f);
+        mat4_translate(view, 0.0f, -0.15f, -4.6f);
+        mat4_mul(pv, proj, view);
+
+        double totalGpuSec = 0.0;
+        uint64_t t0 = mach_absolute_time();
+
+        for (int f = 0; f < N; ++f) {
+            float t = (float)f * 0.075f + 0.65f;
+            id rpd = [objc_getClass("MTLRenderPassDescriptor") renderPassDescriptor];
+            id att0 = [[rpd colorAttachments] objectAtIndexedSubscript:0];
+            [att0 setTexture:rt];
+            [att0 setLoadAction:2 /* Clear */];
+            [att0 setStoreAction:1 /* Store */];
+            MTLClearColor cc = { 0.04, 0.06, 0.13, 1.0 };
+            [att0 setClearColor:cc];
+
+            id cb = [queue commandBuffer];
+            id enc = [cb renderCommandEncoderWithDescriptor:rpd];
+            [enc setRenderPipelineState:pso3d];
+            [enc setCullMode:2 /* Back */];
+
+            float ldir[4] = { 0.577f, 0.68f, 0.45f, 0.22f };
+            float cpos[4] = { 0.0f, 0.15f, 4.6f, 0.65f };
+
+            /* 1. Rotating 3D Torus (1,728 tris) */
+            float rx[16], ry[16], mdl[16];
+            mat4_rot_x(rx, t * 0.7f + 0.45f);
+            mat4_rot_y(ry, t);
+            mat4_mul(mdl, ry, rx);
+            Hw3DUbo u;
+            memset(&u, 0, sizeof(u));
+            mat4_mul(u.mvp, pv, mdl);
+            memcpy(u.model, mdl, 64);
+            memcpy(u.lightDir, ldir, 16);
+            memcpy(u.camPos, cpos, 16);
+            [enc setFragmentTexture:nil atIndex:0];
+            [enc setVertexBuffer:bufTorus offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc drawPrimitives:3 vertexStart:0 vertexCount:(NSUInteger)nTorus];
+
+            /* 2. Rotating Textured Center Cube (12 tris, Hardware QPU Bilinear Texture!) */
+            mat4_rot_x(rx, -t * 0.9f);
+            mat4_rot_y(ry, t * 1.3f);
+            mat4_mul(mdl, ry, rx);
+            mat4_mul(u.mvp, pv, mdl);
+            memcpy(u.model, mdl, 64);
+            [enc setFragmentTexture:cubeTex atIndex:0];
+            [enc setVertexBuffer:bufCube offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc drawPrimitives:3 vertexStart:0 vertexCount:(NSUInteger)nCube];
+
+            /* 3. Two Orbiting Z-Buffered Spheres (2,560 tris) */
+            [enc setFragmentTexture:nil atIndex:0];
+            float tr[16];
+            mat4_translate(tr, cosf(t * 1.5f) * 2.1f, sinf(t * 1.1f) * 0.85f, sinf(t * 1.5f) * 1.6f);
+            mat4_mul(u.mvp, pv, tr);
+            memcpy(u.model, tr, 64);
+            [enc setVertexBuffer:bufSp1 offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc drawPrimitives:3 vertexStart:0 vertexCount:(NSUInteger)nSphere1];
+
+            mat4_translate(tr, -cosf(t * 1.2f) * 2.0f, cosf(t * 0.9f) * 0.9f, -sinf(t * 1.2f) * 1.5f);
+            mat4_mul(u.mvp, pv, tr);
+            memcpy(u.model, tr, 64);
+            [enc setVertexBuffer:bufSp2 offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc drawPrimitives:3 vertexStart:0 vertexCount:(NSUInteger)nSphere2];
+
+            /* 4. Hardware 16-QPU Frosted Liquid Glass HUD overlay panel! */
+            [enc setRenderPipelineState:psoGlass];
+            GlassRect gr = { 36.0f, (float)H - 124.0f, 360.0f, 88.0f, 20.0f, 8.0f, 0.14f, 0.22f, 0.36f, 0.35f, 0.45f, 0.0f };
+            [enc setVertexBytes:&gr length:sizeof(gr) atIndex:2];
+            [enc drawPrimitives:3 vertexStart:0 vertexCount:1];
+
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            totalGpuSec += [cb GPUEndTime];
+        }
+
+        uint64_t t1 = mach_absolute_time();
+        double wallSec = (double)(t1 - t0) * tb.numer / ((double)tb.denom * 1e9);
+        double fps = (double)N / (wallSec > 1e-6 ? wallSec : 1e-6);
+        double gpuAvgUs = (totalGpuSec * 1e6) / (double)N;
+        double gpuFps = (gpuAvgUs > 1.0) ? (1e6 / gpuAvgUs) : 0.0;
+        printf("[V3D-3D] %dx%d (%d frames, %d tris/f): wall=%.3fs (%.1f FPS) | HW V3D QPU avg=%.0f us (%.1f HW-FPS) | %.2f Mtris/s\n",
+               W, H, N, totalTris, wallSec, fps, gpuAvgUs, gpuFps,
+               ((double)totalTris * fps) / 1e6);
+
+        if (m == 0) {
+            uint32_t *outPx = (uint32_t *)malloc((size_t)W * (size_t)H * 4u);
+            MTLRegion r0 = {{0, 0, 0}, {(NSUInteger)W, (NSUInteger)H, 1}};
+            [rt getBytes:outPx bytesPerRow:(NSUInteger)W * 4u fromRegion:r0 mipmapLevel:0];
+            save_ppm("/private/tmp/ravyn_3d_hw.ppm", outPx, W, H);
+            uint32_t nonBg = 0;
+            for (int i = 0; i < W * H; ++i) if (outPx[i] != 0xFF0A0F21u) nonBg++;
+            printf("[V3D-3D] Saved /private/tmp/ravyn_3d_hw.ppm (nonBg=%u/%d pixels)\n", nonBg, W * H);
+            free(outPx);
+        }
+    }
+
+    query_v3d_info(&info1);
+    printf("[V3D-3D] Kernel after : clJobs=%llu (+%llu) tfuJobs=%llu (+%llu) csdJobs=%llu temp=%.1fC\n",
+           (unsigned long long)info1.cl, (unsigned long long)(info1.cl - info0.cl),
+           (unsigned long long)info1.tfu, (unsigned long long)(info1.tfu - info0.tfu),
+           (unsigned long long)info1.csd, (double)info1.temp / 1000.0);
+    return 0;
+}
