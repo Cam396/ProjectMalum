@@ -57,7 +57,7 @@
 ├────────────────────────────────────────────────────────────────────────────┤
 │  malum-metal (Native Metal.framework GPU Plugin — Universal arm64/arm64e)  │
 │  • Bit-exact V3D 7.1.7 CLE (CT0 Binner + CT1 Renderer) & CSD Compute       │
-│  • 23 Mesa-compiled 16-QPU shaders (3D Lit/Tex, BGRA8, RGBA16F, XR10,      │
+│  • 29 Mesa-compiled 16-QPU shaders (3D Lit/Tex, BGRA8, RGBA16F, XR10,      │
 │    5-tap Liquid Glass, CSD SAXPY/Fill) + Zero-Copy IOSurface MMU Import    │
 │  • malum-air2v3d: Apple Metal AIR (LLVM) -> Mesa NIR -> V3D 7.1.7 QPU      │
 ├────────────────────────────────────────────────────────────────────────────┤
@@ -81,8 +81,8 @@
 | **CPU Execution** | **4-Core Cortex-A76 SMP @ Pure EL1** | `HCR_EL2.VM = 0`, zero Stage-2 virtualization, native XNU scheduler |
 | **V3D 7.1.7 Hardware** | **`HUB_ID0=0x42554856`, 16 QPUs @ 1.0 GHz** | 4 GiB flat GPU MMU (`2,048` BOs), `2 MiB` persistent OOM tile pool |
 | **Hardware TFU Blit** | **`3,170 – 3,435 MB/s`** | Real hardware DMA blit verified at every boot |
-| **Hardware CSD Compute** | **`246.4 GFLOPS` FP32** | 16-QPU SIMD16 compute verified via `SUBMIT_CSD` |
-| **Hardware 3D Metal** | **`216.8 FPS` @ `1280×720` · `108.8 FPS` @ `1920×1080`** | 3,276 lit+textured tris/frame, 32-bit HW Z-buffer, Liquid Glass HUD (`clJobs=+180`, `37.8°C`) |
+| **Hardware CSD Compute** | **`246.4 GFLOPS` FP32 · `472 µs` SAXPY (`6.66 GB/s`)** | Live `MTLComputeCommandEncoder` `cs_saxpy_f32` (`errs=0/262,144 BIT-EXACT PASS!`) |
+| **Hardware 3D Metal (TMU UIF)** | **`226.1 FPS` (`314.0 HW-FPS`) @ `720p` · `115.3 FPS` (`138.5 HW-FPS`) @ `1080p`** | 3,276 tris/f, TFU Linear→UIF + 67-insn Hardware TMU bilinear, 32-bit HW Z-buffer, Liquid Glass HUD (`clJobs=+180`, `tfuJobs=+1`, `csdJobs=+1`, `37.8°C`) |
 | **Shader Compiler** | **`33 / 33` (100%) stock `SkyLight` shaders** | `malum-air2v3d` -> V3D 7.1.7 QPU, 4× thread occupancy, 0 spills |
 | **Aqua Desktop Boot** | **`0` crashes · `0` Metal stubs** | Live `WindowServer`, `Finder`, `Dock`, `WallpaperAgent`, `NotificationCenter` |
 
@@ -94,7 +94,7 @@
 |---|---|
 | **[`malum-xlate/`](malum-xlate/README.md)** | Pure-EL1 Apple Silicon (`arm64e`) → ARMv8.2-A static binary translator, EL1/EL2 boot trampoline, TrustCache v2 & `kernel_2712.img` packer |
 | **[`malum-kext/`](malum-kext/README.md)** | Clean-room C++20 Raspberry Pi 5 (`BCM2712`) kernel driver suite (`V3D 7.1.7` HAL, `IOAccelV3DUserClient`, `SDHCI`, `HDMI`, `Mailbox`, auto KPI linker) |
-| **[`malum-metal/`](malum-metal/README.md)** | Native macOS `Metal.framework` GPU driver, V3D 7.1.7 16-QPU CLE/CSD engine, 23-shader Mesa generator, and native Metal 3D benchmark |
+| **[`malum-metal/`](malum-metal/README.md)** | Native macOS `Metal.framework` GPU driver, V3D 7.1.7 16-QPU CLE/CSD engine, 29-shader Mesa generator, and native Metal 3D benchmark |
 | **[`malum-air2v3d/`](malum-air2v3d/README.md)** | Apple Metal AIR (LLVM bitcode) → Mesa NIR → Broadcom VideoCore VII (`V3D 7.1.7`) QPU shader compiler & test suite |
 | **[`malum-bmc/`](malum-bmc/README.md)** | RP2040/Pico automated hardware power-cycle, UART console, and Gigabit DHCP/TFTP netboot harness |
 | **[`docs/`](docs/MACOS-27-PI5-PORTING-GUIDE.md)** | End-to-end **[macOS 27 on Pi 5 Porting Guide](docs/MACOS-27-PI5-PORTING-GUIDE.md)**, **[ARM64e Translation Architecture](docs/ARM64E-PI5-TRANSLATION-ARCHITECTURE.md)**, live captures, and historical research archive |

@@ -578,12 +578,52 @@ nir_shader *make_3d_vs() {
     return b.shader;
 }
 
-/* 3D Blinn-Phong Per-Pixel Lit Fragment Shader (16-QPU VideoCore VII!) */
-nir_shader *make_3d_fs(bool with_texture) {
-    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, get_nir_opts(),
-                                                   with_texture ? "p3d_tex_fs" : "p3d_lit_fs");
+/* Hardware TMU 2D texture sample via nir_texop_tex (single hardware TMU instruction!) */
+nir_def *sample_tmu_2d(nir_builder *b, nir_def *u, nir_def *v, uint32_t tex_idx) {
+    nir_tex_instr *tex = nir_tex_instr_create(b->shader, 1);
+    tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+    tex->op = nir_texop_tex;
+    tex->dest_type = nir_type_float32;
+    tex->coord_components = 2;
+    tex->texture_index = tex_idx;
+    tex->sampler_index = tex_idx;
+    tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, nir_vec2(b, u, v));
+    nir_def_init(&tex->instr, &tex->def, 4, 32);
+    nir_builder_instr_insert(b, &tex->instr);
+    return &tex->def;
+}
+
+/* 2D Hardware TMU UIF Textured Compositor Fragment Shader (single TMU bilinear/mip lookup!) */
+nir_shader *make_2d_tmu_fs() {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, get_nir_opts(), "p2d_tmu_fs");
+    nir_variable *in_uv = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec4_type(), "v_uv");
+    in_uv->data.location = VARYING_SLOT_VAR0;
+    in_uv->data.driver_location = 0;
+    in_uv->data.interpolation = INTERP_MODE_SMOOTH;
+
+    nir_variable *in_col = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec4_type(), "v_col");
+    in_col->data.location = VARYING_SLOT_VAR1;
+    in_col->data.driver_location = 1;
+    in_col->data.interpolation = INTERP_MODE_SMOOTH;
+
+    nir_variable *out_col = nir_variable_create(b.shader, nir_var_shader_out, glsl_vec4_type(), "out_col");
+    out_col->data.location = FRAG_RESULT_DATA0;
+    out_col->data.driver_location = 0;
+
+    nir_def *uv = nir_load_var(&b, in_uv);
+    nir_def *tint = nir_load_var(&b, in_col);
+    nir_def *tex = sample_tmu_2d(&b, nir_channel(&b, uv, 0), nir_channel(&b, uv, 1), 0u);
+    nir_store_var(&b, out_col, nir_fmul(&b, tex, tint), 0xf);
+    return b.shader;
+}
+
+/* 3D Blinn-Phong Per-Pixel Lit Fragment Shader (16-QPU VideoCore VII!)
+ * tex_mode: 0 = untextured, 1 = linear SSBO BGRA8, 2 = Hardware TMU UIF Bilinear/Mipmapped */
+nir_shader *make_3d_fs(int tex_mode) {
+    const char *nm = (tex_mode == 2) ? "p3d_tmu_fs" : (tex_mode == 1 ? "p3d_tex_fs" : "p3d_lit_fs");
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, get_nir_opts(), nm);
     b.shader->info.num_ubos = 1;
-    if (with_texture) b.shader->info.num_ssbos = 1;
+    if (tex_mode == 1) b.shader->info.num_ssbos = 1;
 
     nir_variable *in_nrm = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec4_type(), "v_nrm");
     in_nrm->data.location = VARYING_SLOT_VAR0;
@@ -636,13 +676,16 @@ nir_shader *make_3d_fs(bool with_texture) {
     nir_def *spec = nir_fmul(&b, s32, specK);
 
     nir_def *albedo = vc;
-    if (with_texture) {
+    if (tex_mode == 1) {
         nir_def *tw = ubo_u32(&b, 160);
         nir_def *th = ubo_u32(&b, 164);
         nir_def *tp = ubo_u32(&b, 168);
         nir_def *tex = sample_bgra8_bilinear(&b, nir_channel(&b, vu, 0), nir_channel(&b, vu, 1),
                                              nir_u2f32(&b, tw), nir_u2f32(&b, th),
                                              nir_iadd_imm(&b, tw, -1), nir_iadd_imm(&b, th, -1), tp);
+        albedo = nir_fmul(&b, vc, tex);
+    } else if (tex_mode == 2) {
+        nir_def *tex = sample_tmu_2d(&b, nir_channel(&b, vu, 0), nir_channel(&b, vu, 1), 0u);
         albedo = nir_fmul(&b, vc, tex);
     }
 
@@ -870,13 +913,19 @@ int main(int argc, char **argv) {
     compile_fs("p2d_tex_xr10_2p_fs", make_2d_tex_xr10_2p_fs(), &fs2d_xr10);
     compile_vs_pair("p2d_xr10_cs", "p2d_xr10_vs", make_2d_vs, fs2d_xr10);
 
-    /* Compile 3D Lit & 3D Textured+Lit Pipelines */
-    v3d_fs_prog_data *fs3d_lit = nullptr, *fs3d_tex = nullptr;
-    compile_fs("p3d_lit_fs", make_3d_fs(false), &fs3d_lit);
+    /* Compile 2D TMU UIF & 3D Lit / Textured / TMU UIF Pipelines */
+    v3d_fs_prog_data *fs2d_tmu = nullptr, *fs3d_lit = nullptr, *fs3d_tex = nullptr, *fs3d_tmu = nullptr;
+    compile_fs("p2d_tmu_fs", make_2d_tmu_fs(), &fs2d_tmu);
+    compile_vs_pair("p2d_tmu_cs", "p2d_tmu_vs", make_2d_vs, fs2d_tmu);
+
+    compile_fs("p3d_lit_fs", make_3d_fs(0), &fs3d_lit);
     compile_vs_pair("p3d_lit_cs", "p3d_lit_vs", make_3d_vs, fs3d_lit);
 
-    compile_fs("p3d_tex_fs", make_3d_fs(true), &fs3d_tex);
+    compile_fs("p3d_tex_fs", make_3d_fs(1), &fs3d_tex);
     compile_vs_pair("p3d_tex_cs", "p3d_tex_vs", make_3d_vs, fs3d_tex);
+
+    compile_fs("p3d_tmu_fs", make_3d_fs(2), &fs3d_tmu);
+    compile_vs_pair("p3d_tmu_cs", "p3d_tmu_vs", make_3d_vs, fs3d_tmu);
 
     /* Compile Hardware CSD Compute Pipelines */
     auto compile_cs = [&](const char *name, nir_shader *nir) {
@@ -915,8 +964,10 @@ int main(int argc, char **argv) {
     ralloc_free(fs2d_glass);
     ralloc_free(fs2d_r16f);
     ralloc_free(fs2d_xr10);
+    ralloc_free(fs2d_tmu);
     ralloc_free(fs3d_lit);
     ralloc_free(fs3d_tex);
+    ralloc_free(fs3d_tmu);
 
     std::ofstream os(out_path);
     os << "/* AUTO-GENERATED by gen_v3d71_shaders.cpp via Mesa V3D 7.1.7 Compiler — DO NOT EDIT */\n"
@@ -944,6 +995,8 @@ int main(int argc, char **argv) {
        << "    RV_QUNIFORM_SSBO_OFFSET = " << (int)QUNIFORM_SSBO_OFFSET << ",\n"
        << "    RV_QUNIFORM_GET_SSBO_SIZE = " << (int)QUNIFORM_GET_SSBO_SIZE << ",\n"
        << "    RV_QUNIFORM_GET_UBO_SIZE = " << (int)QUNIFORM_GET_UBO_SIZE << ",\n"
+       << "    RV_QUNIFORM_TMU_CONFIG_P0 = " << (int)QUNIFORM_TMU_CONFIG_P0 << ",\n"
+       << "    RV_QUNIFORM_TMU_CONFIG_P1 = " << (int)QUNIFORM_TMU_CONFIG_P1 << ",\n"
        << "};\n\n";
 
     for (const auto &p : progs) emit_prog_c(os, p);

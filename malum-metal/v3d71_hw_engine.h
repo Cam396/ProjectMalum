@@ -106,7 +106,20 @@ typedef struct {
     uint32_t post_sync_handles[4];
 } RavynClBatchReq;
 
-/* Kernel ABI for Selector 5 (SUBMIT_CSD) */
+/* Kernel ABI for Selector 4 (SUBMIT_TFU) */
+typedef struct {
+    uint32_t icfg;
+    uint32_t iia;
+    uint32_t iis;
+    uint32_t ica;
+    uint32_t iua;
+    uint32_t ioa;
+    uint32_t ios;
+    uint32_t ioc;
+    uint32_t coef[4];
+} RavynTfuReq;
+
+/* Kernel ABI for Selector 5/6 (SUBMIT_CSD) */
 typedef struct {
     uint32_t cfg[7];
     uint32_t cfg7;
@@ -118,9 +131,11 @@ enum {
     RV_PIPE_2D_GLASS = 2,
     RV_PIPE_2D_TEX_RGBA16F = 3,
     RV_PIPE_2D_TEX_XR10_2P = 4,
-    RV_PIPE_3D_LIT = 5,
-    RV_PIPE_3D_TEX = 6,
-    RV_PIPE_COUNT = 7
+    RV_PIPE_2D_TMU = 5,
+    RV_PIPE_3D_LIT = 6,
+    RV_PIPE_3D_TEX = 7,
+    RV_PIPE_3D_TMU = 8,
+    RV_PIPE_COUNT = 9
 };
 
 typedef struct {
@@ -247,8 +262,10 @@ static inline int ravyn_hw_ctx_init(RavynV3dHwCtx *ctx, mach_port_t conn) {
         { RV_PIPE_2D_GLASS,       &kSh_p2d_glass_cs, &kSh_p2d_glass_vs, &kSh_p2d_glass_fs },
         { RV_PIPE_2D_TEX_RGBA16F, &kSh_p2d_r16f_cs,  &kSh_p2d_r16f_vs,  &kSh_p2d_tex_rgba16f_fs },
         { RV_PIPE_2D_TEX_XR10_2P, &kSh_p2d_xr10_cs,  &kSh_p2d_xr10_vs,  &kSh_p2d_tex_xr10_2p_fs },
+        { RV_PIPE_2D_TMU,         &kSh_p2d_tmu_cs,   &kSh_p2d_tmu_vs,   &kSh_p2d_tmu_fs },
         { RV_PIPE_3D_LIT,         &kSh_p3d_lit_cs,   &kSh_p3d_lit_vs,   &kSh_p3d_lit_fs },
         { RV_PIPE_3D_TEX,         &kSh_p3d_tex_cs,   &kSh_p3d_tex_vs,   &kSh_p3d_tex_fs },
+        { RV_PIPE_3D_TMU,         &kSh_p3d_tmu_cs,   &kSh_p3d_tmu_vs,   &kSh_p3d_tmu_fs },
     };
     for (int i = 0; i < RV_PIPE_COUNT; ++i) {
         RavynHwPipelineSlot *sl = &ctx->pipes[defs[i].id];
@@ -290,6 +307,10 @@ static inline uint32_t ravyn_hw_write_uniforms_ex(RavynV3dHwCtx *ctx,
                 out[i] = fui(ctx->vpScaleZ); break;
             case RV_QUNIFORM_SSBO_OFFSET:
                 out[i] = (ssbo_vas && d < 3u) ? ssbo_vas[d] : 0u; break;
+            case RV_QUNIFORM_TMU_CONFIG_P0:
+                out[i] = (ssbo_vas ? ssbo_vas[0] : 0u) | (d & 0x00ffffffu); break;
+            case RV_QUNIFORM_TMU_CONFIG_P1:
+                out[i] = (ssbo_vas ? ssbo_vas[1] : 0u) | (d & 0x00ffffffu); break;
             case 29u: /* QUNIFORM_WORK_GROUP_BASE */
                 out[i] = 0u; break;
             case 37u: /* QUNIFORM_INLINE_UBO_0 */
@@ -755,7 +776,82 @@ static inline int ravyn_hw_end_pass(RavynV3dHwCtx *ctx, uint64_t *outHwUs) {
     return 1;
 }
 
-/* Dispatch a real V3D 7.1.7 16-QPU Compute Shader via CSD (Selector 5)!
+/* Convert linear BGRA8 texture -> V3D 7.1.7 UIF tiled layout (optionally with hardware mipmaps!)
+ * via Hardware TFU engine (Selector 4, ~3.17 GB/s). */
+static inline int ravyn_hw_tfu_linear_to_uif(mach_port_t conn,
+                                             uint32_t srcLinearVa, uint32_t dstUifVa,
+                                             uint32_t w, uint32_t h, uint32_t srcStridePx,
+                                             uint32_t numMips, uint64_t *outHwUs) {
+    if (!conn || !srcLinearVa || !dstUifVa || !w || !h) return 0;
+    /* UIF block height for 4Bpp = 8 px (2 * 4px utile height) */
+    uint32_t paddedUbH = (h + 7u) / 8u;
+    RavynTfuReq tfu;
+    memset(&tfu, 0, sizeof(tfu));
+    tfu.iia  = srcLinearVa;
+    tfu.iis  = (h << 16) | (srcStridePx & 0xffffu);
+    tfu.ioa  = dstUifVa;
+    tfu.ios  = (w << 16) | (h & 0xffffu);
+    tfu.icfg = (0u /* RASTER */ << 23) | ((uint32_t)TEXTURE_DATA_FORMAT_RGBA8 << 16);
+    tfu.ioc  = (6u /* UIF_NO_XOR */ << 12) | (paddedUbH << 16) | ((numMips & 0xfu) << 4) | (numMips ? 1u : 0u);
+    uint64_t dtUs = 0;
+    uint32_t oc = 1;
+    kern_return_t kr = IOConnectCallMethod(conn, 4 /* SUBMIT_TFU */,
+                                           NULL, 0, &tfu, sizeof(tfu),
+                                           &dtUs, &oc, NULL, NULL);
+    if (kr != KERN_SUCCESS) return 0;
+    if (outHwUs) *outHwUs = dtUs;
+    return 1;
+}
+
+/* Emit 32-byte aligned V3D71_TEXTURE_SHADER_STATE + V3D71_SAMPLER_STATE for hardware TMU sampling! */
+static inline int ravyn_hw_write_tmu_state(RavynV3dHwCtx *ctx,
+                                           uint32_t uifGpuVa, uint32_t w, uint32_t h,
+                                           uint32_t maxLevel, int rBSwap, int bilinear, int clampEdge,
+                                           uint32_t *outTexStateVa, uint32_t *outSampStateVa) {
+    if (!ctx || !uifGpuVa || !w || !h) return 0;
+    ctx->indirectOff = (ctx->indirectOff + 31u) & ~31u;
+    if (ctx->indirectOff + 64u > (uint32_t)ctx->indirectBo.size) return 0;
+
+    uint32_t texVa = ctx->indirectBo.gpuVa + ctx->indirectOff;
+    struct V3D71_TEXTURE_SHADER_STATE tss = {0};
+    tss.texture_base_pointer = uifGpuVa;
+    tss.texture_type = TEXTURE_DATA_FORMAT_RGBA8;
+    tss.image_width = w;
+    tss.image_height = h;
+    tss.image_depth = 1;
+    tss.base_level = 0;
+    tss.max_level = maxLevel;
+    tss.level_0_is_strictly_uif = true;
+    tss.level_0_xor_enable = false;
+    tss.uif_xor_disable = true;
+    tss.extended = true;
+    tss.r_b_swap = (rBSwap != 0);
+    tss.swizzle_r = SWIZZLE_RED;
+    tss.swizzle_g = SWIZZLE_GREEN;
+    tss.swizzle_b = SWIZZLE_BLUE;
+    tss.swizzle_a = SWIZZLE_ALPHA;
+    V3D71_TEXTURE_SHADER_STATE_pack(NULL, ctx->indirectBo.cpu + ctx->indirectOff, &tss);
+    ctx->indirectOff += 32u;
+
+    uint32_t sampVa = ctx->indirectBo.gpuVa + ctx->indirectOff;
+    struct V3D71_SAMPLER_STATE ss = {0};
+    ss.mag_filter_nearest = !bilinear;
+    ss.min_filter_nearest = !bilinear;
+    ss.mip_filter_nearest = (maxLevel == 0);
+    ss.min_level_of_detail = 0.0f;
+    ss.max_level_of_detail = (float)maxLevel;
+    ss.wrap_s = clampEdge ? V3D_WRAP_MODE_CLAMP : V3D_WRAP_MODE_REPEAT;
+    ss.wrap_t = clampEdge ? V3D_WRAP_MODE_CLAMP : V3D_WRAP_MODE_REPEAT;
+    ss.wrap_r = V3D_WRAP_MODE_CLAMP;
+    V3D71_SAMPLER_STATE_pack(NULL, ctx->indirectBo.cpu + ctx->indirectOff, &ss);
+    ctx->indirectOff += 32u;
+
+    if (outTexStateVa) *outTexStateVa = texVa;
+    if (outSampStateVa) *outSampStateVa = sampVa;
+    return 1;
+}
+
+/* Dispatch a real V3D 7.1.7 16-QPU Compute Shader via CSD (Selector 6)!
  * Fixed local_size = {64, 1, 1} (4 SIMD16 batches per workgroup). */
 static inline int ravyn_hw_dispatch_csd(RavynV3dHwCtx *ctx,
                                         uint32_t shaderVa,

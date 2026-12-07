@@ -562,6 +562,9 @@ typedef struct {
     mach_port_t _conn;
     uint32_t _boHandle;
     uint32_t _gpuVa;
+    uint32_t _uifBoHandle;
+    uint32_t _uifGpuVa;
+    int _uifDirty;
     uint32_t _resSlot;
     uint64_t _resId;
     uint32_t _ioLockOpts;
@@ -898,6 +901,39 @@ static inline uint32_t ravyn_tex_ensure_gpu_va(RavynV3DMTLTexture *tex) {
         }
     }
     return 0u;
+}
+
+static inline uint32_t ravyn_tex_ensure_uif_va(RavynV3DMTLTexture *tex) {
+    if (!tex || !gDev.conn || (tex->_pixelFormat != 80u && tex->_pixelFormat != 81u)) return 0u;
+    if (tex->_width < 64 || tex->_height < 64 || (tex->_width & 15u) != 0 || (tex->_height & 7u) != 0) return 0u;
+    uint32_t linVa = ravyn_tex_ensure_gpu_va(tex);
+    if (!linVa) return 0u;
+    if (!tex->_uifGpuVa) {
+        /* UIF padded size: align width to 64px (256B), height to 8px UIF blocks */
+        uint64_t uw = (tex->_width + 63u) & ~63u;
+        uint64_t uh = (tex->_height + 7u) & ~7u;
+        uint64_t ubytes = uw * uh * 4u + 4096u;
+        uint64_t out3[3] = {0, 0, 0}; uint32_t oc = 3;
+        if (IOConnectCallScalarMethod(gDev.conn, 2 /* CREATE_BO */, &ubytes, 1, out3, &oc) != KERN_SUCCESS)
+            return 0u;
+        tex->_uifBoHandle = (uint32_t)out3[0];
+        tex->_uifGpuVa = (uint32_t)out3[1];
+        tex->_uifDirty = 1;
+    }
+    if (tex->_uifDirty) {
+        if (tex->_boHandle) {
+            uint64_t sh = tex->_boHandle;
+            IOConnectCallScalarMethod(gDev.conn, 7 /* CACHE_SYNC */, &sh, 1, NULL, NULL);
+        }
+        if (ravyn_hw_tfu_linear_to_uif(gDev.conn, linVa, tex->_uifGpuVa,
+                                       (uint32_t)tex->_width, (uint32_t)tex->_height,
+                                       (uint32_t)(tex->_pitch >> 2), 0u, NULL)) {
+            tex->_uifDirty = 0;
+        } else {
+            return 0u;
+        }
+    }
+    return tex->_uifGpuVa;
 }
 
 @interface RavynV3DMTLArchitecture : NSObject
@@ -1917,6 +1953,7 @@ RAVYN_RESOLVE_FALLBACK
     ravyn_tex_unregister(self);
     if (_depthBuf) { free(_depthBuf); _depthBuf = NULL; }
     int hadBo = (_boHandle != 0);
+    if (_uifBoHandle && _conn) { uint64_t fh = _uifBoHandle; IOConnectCallScalarMethod(_conn, 3, &fh, 1, NULL, NULL); _uifBoHandle = 0; _uifGpuVa = 0; }
     if (_boHandle && _conn) { uint64_t fh = _boHandle; IOConnectCallScalarMethod(_conn, 3, &fh, 1, NULL, NULL); _boHandle = 0; _gpuVa = 0; }
     if (_iosurface) { IOSurfaceUnlock(_iosurface, _ioLockOpts, NULL); CFRelease(_iosurface); _iosurface = NULL; }
     else if (_parentBuf) { [_parentBuf release]; _parentBuf = nil; _contents = NULL; }
@@ -2005,6 +2042,7 @@ RAVYN_RESOLVE_FALLBACK
         const uint8_t *src = (const uint8_t *)bytes + y * (bpr ? bpr : n);
         memcpy(dst, src, n);
     }
+    _uifDirty = 1;
     if (_boHandle && _conn) { uint64_t sh = _boHandle; IOConnectCallScalarMethod(_conn, 7, &sh, 1, NULL, NULL); }
 }
 - (void)getBytes:(void *)dst bytesPerRow:(NSUInteger)bpr bytesPerImage:(NSUInteger)bpi fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice {
@@ -3257,11 +3295,11 @@ static int gRavynDumpedIcon = 0;
                 ravyn_dump_tex_ppm("/private/tmp/ravyn_dbg_icon.ppm", src, 128u, 128u);
             }
         }
-        /* Batched Hardware VideoCore VII 16-QPU Single-Pass WindowServer Compositor!
+        /* Batched Hardware VideoCore VII 16-QPU Single-Pass 2D Compositor (WindowServer + Wallpaper/CoreImage)!
          * Accelerates BGRA8 (pf=80/81), RGBA16Float+sRGB (pf=115), 2-Plane RGB10A8_2P_XR10 (pf=550/551),
          * and BGR10_XR (pf=554/555) layers in ONE batched CT0+CT1 pass per frame! */
         int hwDidBlit = 0;
-        if (gRavynIsWS && gDev.hwCtx.initialized && !getenv("RAVYN_WS_NO_HW") &&
+        if (gDev.hwCtx.initialized && !getenv("RAVYN_WS_NO_HW") &&
             _colorTex->_pixelFormat == 80u && (_colorTex->_pitch & 3u) == 0 && dw >= 8 && dh >= 8) {
             NSUInteger spf = src->_pixelFormat;
             int pipeId = -1;
@@ -3441,22 +3479,41 @@ static int gRavynDumpedIcon = 0;
             memcpy(u3.lightDir, lu->lightDir, sizeof(u3.lightDir));
         }
 
-        uint32_t texVa = 0u, texHandle = 0u;
+        uint32_t texVa = 0u, texHandle = 0u, tmuTexStateVa = 0u, tmuSampStateVa = 0u;
         if (_fragTex[0]) {
-            texVa = ravyn_tex_ensure_gpu_va(_fragTex[0]);
-            if (texVa) {
-                texHandle = _fragTex[0]->_boHandle;
-                u3.texW = (uint32_t)_fragTex[0]->_width;
-                u3.texH = (uint32_t)_fragTex[0]->_height;
-                u3.texPitchU32 = (uint32_t)(_fragTex[0]->_pitch >> 2);
+            uint32_t uifVa = (!getenv("RAVYN_NO_TMU")) ? ravyn_tex_ensure_uif_va(_fragTex[0]) : 0u;
+            if (uifVa && ravyn_hw_write_tmu_state(&gDev.hwCtx, uifVa,
+                                                  (uint32_t)_fragTex[0]->_width, (uint32_t)_fragTex[0]->_height,
+                                                  0u, 1 /* BGRA r_b_swap */, 1 /* hardware bilinear */, 0 /* repeat */,
+                                                  &tmuTexStateVa, &tmuSampStateVa)) {
+                /* 67-insn Hardware TMU UIF Bilinear 3D Pipeline! */
+            } else {
+                texVa = ravyn_tex_ensure_gpu_va(_fragTex[0]);
+                if (texVa) {
+                    texHandle = _fragTex[0]->_boHandle;
+                    u3.texW = (uint32_t)_fragTex[0]->_width;
+                    u3.texH = (uint32_t)_fragTex[0]->_height;
+                    u3.texPitchU32 = (uint32_t)(_fragTex[0]->_pitch >> 2);
+                }
             }
         }
 
         if (isHw48 && _vbufs[0]->_gpuVa) {
             /* Zero-copy VBO directly from MTLBuffer GPU VA! */
-            ravyn_hw_draw_3d_mesh(&gDev.hwCtx, _vbufs[0]->_gpuVa, _vbufs[0]->_boHandle,
-                                  (uint32_t)_voffs[0], (uint32_t)vstart, (uint32_t)vcount,
-                                  &u3, texVa, texHandle, _cullBack ? 1 : 0, 1, 1, 0);
+            if (tmuTexStateVa) {
+                if (_vbufs[0]->_boHandle) ravyn_hw_add_presync(&gDev.hwCtx, _vbufs[0]->_boHandle);
+                static const uint32_t offs4[4] = { 0u, 12u, 24u, 40u };
+                static const uint32_t vecs4[4] = { 3u, 3u, 4u, 2u };
+                ravyn_hw_emit_draw_ex(&gDev.hwCtx, RV_PIPE_3D_TMU, _vbufs[0]->_gpuVa + (uint32_t)_voffs[0],
+                                      sizeof(RavynHw3DVert), (uint32_t)(vstart + vcount),
+                                      offs4, vecs4, 4u, (uint32_t)vstart, (uint32_t)vcount,
+                                      (const uint32_t *)&u3, tmuTexStateVa, tmuSampStateVa,
+                                      _cullBack ? 1 : 0, 1, 1, 0);
+            } else {
+                ravyn_hw_draw_3d_mesh(&gDev.hwCtx, _vbufs[0]->_gpuVa, _vbufs[0]->_boHandle,
+                                      (uint32_t)_voffs[0], (uint32_t)vstart, (uint32_t)vcount,
+                                      &u3, texVa, texHandle, _cullBack ? 1 : 0, 1, 1, 0);
+            }
             return;
         }
         /* Up-pack 40-byte legacy RavynMtlVertex (or non-BO VBO) into resident dynVbo for 100% HW QPU execution */
@@ -3745,8 +3802,9 @@ static int gRavynCommitLog = 0;
                                 ((uint32_t)(clamp01((float)cc.green) * 255.0f) << 8)  |
                                 ((uint32_t)(clamp01((float)cc.blue)  * 255.0f));
                 NSUInteger bpp = ravyn_bpp(tex->_pixelFormat);
-                /* Client 3D/2D Metal apps: open a real batched Hardware V3D 7.1.7 render pass! */
-                if (!gRavynIsWS && gDev.hwCtx.initialized && bpp == 4 && (tex->_pitch & 3u) == 0) {
+                /* Client 3D Metal apps (RAVYN_METAL_APP / MALUM_METAL_APP): open a real batched Hardware V3D 7.1.7 3D pass! */
+                if (!gRavynIsWS && (getenv("RAVYN_METAL_APP") || getenv("MALUM_METAL_APP")) &&
+                    gDev.hwCtx.initialized && bpp == 4 && (tex->_pitch & 3u) == 0) {
                     uint32_t dstVa = ravyn_tex_ensure_gpu_va(tex);
                     if (dstVa && ravyn_hw_begin_pass(&gDev.hwCtx, dstVa, tex->_boHandle,
                                                      (uint32_t)tex->_width, (uint32_t)tex->_height,
@@ -4116,7 +4174,7 @@ RAVYN_RESOLVE_FALLBACK
     RavynV3DMTLTexture *tex = [[RavynV3DMTLTexture alloc] init];
     tex->_device = self; tex->_conn = gDev.conn;
     tex->_width = w; tex->_height = h; tex->_pitch = pitch; tex->_pixelFormat = pf; tex->_bytesLen = bytes;
-    int wantHwBo = gDev.useHwBo || (gRavynIsWS && (pf == 80u || pf == 81u || pf == 115u) && w >= 64 && h >= 64 && bytes <= 16u * 1024u * 1024u);
+    int wantHwBo = gDev.useHwBo || (gRavynIsWS && (pf == 80u || pf == 81u || pf == 115u) && w >= 64 && h >= 64 && bytes <= 40u * 1024u * 1024u);
     if (wantHwBo && gDev.conn) {
         uint64_t in1 = bytes, out3[3] = {0, 0, 0}; uint32_t oc = 3;
         if (IOConnectCallScalarMethod(gDev.conn, 2, &in1, 1, out3, &oc) == KERN_SUCCESS) {

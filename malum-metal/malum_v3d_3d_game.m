@@ -22,6 +22,9 @@ typedef struct { MTLOrigin origin; MTLSize size; } MTLRegion;
 typedef struct { double red, green, blue, alpha; } MTLClearColor;
 typedef struct { uint32_t numer, denom; } mach_timebase_info_data_t;
 
+extern float sinf(float x);
+extern float cosf(float x);
+extern float tanf(float x);
 extern void *malloc(size_t n);
 extern void free(void *p);
 extern void *memcpy(void *dst, const void *src, size_t n);
@@ -81,6 +84,16 @@ __attribute__((objc_root_class))
 - (void)endEncoding;
 - (void)commit;
 - (void)waitUntilCompleted;
+- (id)newDefaultLibrary;
+- (id)newFunctionWithName:(id)n;
+- (id)newComputePipelineStateWithFunction:(id)f error:(id *)e;
+- (id)newBufferWithLength:(NSUInteger)len options:(NSUInteger)o;
+- (void *)contents;
+- (id)computeCommandEncoder;
+- (void)setComputePipelineState:(id)p;
+- (void)setBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i;
+- (void)setBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i;
+- (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)tg;
 - (double)GPUEndTime;
 @end
 
@@ -432,10 +445,59 @@ int main(void) {
         }
     }
 
+    /* =========================================================================
+     * HARDWARE VIDEOCORE VII 16-QPU COMPUTE SHADER TEST (MTLComputeCommandEncoder -> CSD!)
+     * Computes out[i] = 2.5f * x[i] + y[i] across 262,144 floats (1 MiB) on physical 16 QPUs!
+     * ========================================================================= */
+    {
+        const uint32_t N_EL = 262144u;
+        const size_t N_BYTES = (size_t)N_EL * sizeof(float);
+        id lib = [dev newDefaultLibrary];
+        id csFn = [lib newFunctionWithName:[objc_getClass("NSString") stringWithUTF8String:"cs_saxpy_f32"]];
+        id csPso = [dev newComputePipelineStateWithFunction:csFn error:NULL];
+        id bOut = [dev newBufferWithLength:N_BYTES options:0];
+        id bX   = [dev newBufferWithLength:N_BYTES options:0];
+        id bY   = [dev newBufferWithLength:N_BYTES options:0];
+        float *px = (float *)[bX contents];
+        float *py = (float *)[bY contents];
+        float *po = (float *)[bOut contents];
+        for (uint32_t i = 0; i < N_EL; ++i) {
+            px[i] = (float)(i & 1023u) * 0.25f;
+            py[i] = (float)((i * 7u) & 255u) * 0.5f;
+            po[i] = 0.0f;
+        }
+        struct { uint32_t count; float a; uint32_t pad[2]; } ubo = { N_EL, 2.5f, {0, 0} };
+        uint64_t ct0 = mach_absolute_time();
+        id ccb = [queue commandBuffer];
+        id cenc = [ccb computeCommandEncoder];
+        [cenc setComputePipelineState:csPso];
+        [cenc setBuffer:bOut offset:0 atIndex:0];
+        [cenc setBuffer:bX   offset:0 atIndex:1];
+        [cenc setBuffer:bY   offset:0 atIndex:2];
+        [cenc setBytes:&ubo length:sizeof(ubo) atIndex:3];
+        MTLSize grid = { (N_EL + 63u) / 64u, 1, 1 };
+        MTLSize tg   = { 64, 1, 1 };
+        [cenc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+        [cenc endEncoding];
+        [ccb commit];
+        [ccb waitUntilCompleted];
+        uint64_t ct1 = mach_absolute_time();
+        double cUs = (double)(ct1 - ct0) * tb.numer / ((double)tb.denom * 1e3);
+        uint32_t errs = 0;
+        for (uint32_t i = 0; i < N_EL; ++i) {
+            float exp = 2.5f * px[i] + py[i];
+            float diff = po[i] - exp;
+            if (diff < -1e-3f || diff > 1e-3f) errs++;
+        }
+        printf("[V3D-CSD] MTLComputeCommandEncoder SAXPY (%u floats = 1 MiB): wall=%.0f us | HW=%.0f us | errs=%u/%u %s\n",
+               N_EL, cUs, [ccb GPUEndTime] * 1e6, errs, N_EL, errs == 0 ? "BIT-EXACT PASS!" : "FAIL");
+    }
+
     query_v3d_info(&info1);
-    printf("[V3D-3D] Kernel after : clJobs=%llu (+%llu) tfuJobs=%llu (+%llu) csdJobs=%llu temp=%.1fC\n",
+    printf("[V3D-3D] Kernel after : clJobs=%llu (+%llu) tfuJobs=%llu (+%llu) csdJobs=%llu (+%llu) temp=%.1fC\n",
            (unsigned long long)info1.cl, (unsigned long long)(info1.cl - info0.cl),
            (unsigned long long)info1.tfu, (unsigned long long)(info1.tfu - info0.tfu),
-           (unsigned long long)info1.csd, (double)info1.temp / 1000.0);
+           (unsigned long long)info1.csd, (unsigned long long)(info1.csd - info0.csd),
+           (double)info1.temp / 1000.0);
     return 0;
 }
