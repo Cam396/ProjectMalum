@@ -11,7 +11,7 @@
 - [x] **Full macOS 27.2.1 Aqua Desktop (`WindowServer` + `Finder` + `Dock` + `WallpaperAgent`):** Real 4K Golden Gate wallpaper, transparent Menu Bar, 20 crisp Dock icons + Trash inside frosted Liquid Glass pill, NotificationCenter, Plane-1 anti-aliased Finder shadows, **0 crashes, 0 Metal stubs**.
 - [x] **True Hardware Broadcom VideoCore VII (`V3D 7.1.7`) 16-QPU Metal 3D / 2D / Compute Engine (`malum-metal`):**
   - 23 Mesa-compiled 16-QPU SIMD16 shaders (4× occupancy, 0 spills): 3D Blinn-Phong Lit, 3D Blinn-Phong Textured, 2D Bilinear BGRA8, 2D Bilinear `RGBA16Float`→sRGB, 2D 2-Plane `RGB10A8_2P_XR10`, 2D 5-Tap Liquid Glass, 2D Solid, and CSD Compute (`cs_saxpy_f32`, `cs_fill_u32`).
-  - Live hardware 3D verified on physical Raspberry Pi 5 silicon: perspective-correct bilinear texturing, Blinn-Phong specular lighting, hardware 32-bit float Z-buffer, hardware backface culling, and hardware alpha blending at **113+ FPS (720p)** / **55+ FPS (1080p)**.
+  - Live hardware 3D verified on physical Raspberry Pi 5 silicon: perspective-correct bilinear texturing, Blinn-Phong specular lighting, hardware 32-bit float Z-buffer, hardware backface culling, and hardware alpha blending at **216.8 FPS (720p, 290.2 HW-FPS)** / **108.8 FPS (1080p, 129.3 HW-FPS)**.
 - [x] **Apple Metal AIR → Mesa NIR → V3D 7.1.7 Compiler (`malum-air2v3d`):** Compiles **33 / 33 (100%)** stock macOS 27 `SkyLightShaders.air64.metallib` shaders into 4× threaded V3D 7.1.7 QPU machine code with 0 spills.
 
 ---

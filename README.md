@@ -82,7 +82,7 @@
 | **V3D 7.1.7 Hardware** | **`HUB_ID0=0x42554856`, 16 QPUs @ 1.0 GHz** | 4 GiB flat GPU MMU (`2,048` BOs), `2 MiB` persistent OOM tile pool |
 | **Hardware TFU Blit** | **`3,170 – 3,435 MB/s`** | Real hardware DMA blit verified at every boot |
 | **Hardware CSD Compute** | **`246.4 GFLOPS` FP32** | 16-QPU SIMD16 compute verified via `SUBMIT_CSD` |
-| **Hardware 3D Metal** | **`113.8+ FPS` @ `1280×720` · `54.9+ FPS` @ `1920×1080`** | 3,276 lit+textured tris/frame, 32-bit HW Z-buffer, Liquid Glass HUD (`clJobs=+180`, `37.8°C`) |
+| **Hardware 3D Metal** | **`216.8 FPS` @ `1280×720` · `108.8 FPS` @ `1920×1080`** | 3,276 lit+textured tris/frame, 32-bit HW Z-buffer, Liquid Glass HUD (`clJobs=+180`, `37.8°C`) |
 | **Shader Compiler** | **`33 / 33` (100%) stock `SkyLight` shaders** | `malum-air2v3d` -> V3D 7.1.7 QPU, 4× thread occupancy, 0 spills |
 | **Aqua Desktop Boot** | **`0` crashes · `0` Metal stubs** | Live `WindowServer`, `Finder`, `Dock`, `WallpaperAgent`, `NotificationCenter` |
 
