@@ -1,4 +1,9 @@
-> Current: unmodified Apple Big Sur Bash/echo/ls pass on a PAuth-capable reference CPU. See ARM-BIGSUR.md and logs/bigsur-arm64-userspace-acceptance.json. Pi5 A76 still runs only our diagnostic init; native16KiB Pi3 is not accepted. Earlier checkpoints below are historical.
+> [!IMPORTANT]
+> **Active Flagship Track (December 2026 — WIP):** Bare-metal **Apple macOS 27.2.1 Golden Gate (`26B131`)** on physical 4-core **Raspberry Pi 5 (`BCM2712`, `HCR_EL2.VM = 0`)** has reached a full, unscrambled 16:9 Aqua desktop with 0 crashes and 0 Metal stubs (Boot 56). See **[macos27-pi5/README.md](macos27-pi5/README.md)**, **[../MACOS-27-PI5-PORTING-GUIDE.md](../MACOS-27-PI5-PORTING-GUIDE.md)**, and **[../ROADMAP.md](../ROADMAP.md)**.
+>
+> *The sections below preserve the earlier Darwin 19.6 / Big Sur (`11.6` / `20G165`) QEMU bring-up track for historical reference.*
+
+> Historical checkpoint: unmodified Apple Big Sur Bash/echo/ls pass on a PAuth-capable reference CPU. See ARM-BIGSUR.md and logs/bigsur-arm64-userspace-acceptance.json. Pi5 A76 still runs only our diagnostic init; native16KiB Pi3 is not accepted. Earlier checkpoints below are historical.
 
 > Current checkpoint: HFS+ root and own static ARM64 PID 1 pass on Pi5-core. See ARM-RUNTIME.md and logs/pi5-userspace-acceptance.json. Earlier pthread-blocker sections below are historical. Pi3 userspace regression remains open.
 

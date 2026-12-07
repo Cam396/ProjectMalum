@@ -1,0 +1,74 @@
+/* Clean-room Raspberry Pi 5 (BCM2712) hardware bundle entry point for macOS 27.2.1 (vma2).
+ *
+ * Hooked at bsd_init's call to _IOFindBSDRoot:
+ *   - No-op on non-Pi5 platforms (QEMU/virtual): requires explicit boot-arg `ravyn_pi5=1`.
+ *   - On Raspberry Pi 5:
+ *       1. VideoCore Property Mailbox (clocks, thermal watchdog, board rev)
+ *       2. BCM2712 SDHCI v3.0 microSD block storage (`RavynPi5SDHCI` -> disk0/APFS)
+ *       3. Broadcom VideoCore VII V3D 7.1.7 GPU + MMU + TFU/CSD self-tests +
+ *          `RavynV3DAccelerator` / `IOAccelV3DUserClient`
+ *   - Proceeds straight into _IOFindBSDRoot() so APFS mounts the root volume cleanly!
+ */
+
+#include "display_bcm2712.hpp"
+#include "ravyn_v3d_service.hpp"
+#include "sdhci_bcm2712.hpp"
+#include "v3d71_hw.hpp"
+#include "vc_mailbox.hpp"
+#include "vma2_kpi.hpp"
+
+/* Darwin ARM64 variadic ABI trampoline:
+ *   x0 = fmt, x1 = const uint64_t *args, x2 = count
+ * Places args[0..count-1] sequentially at [sp + 0..], 16-byte aligned, then calls kpi_IOLog. */
+__asm__(
+    ".text\n"
+    ".balign 4\n"
+    ".global ravyn_darwin_iolog_tramp\n"
+    "ravyn_darwin_iolog_tramp:\n"
+    "  stp x29, x30, [sp, #-16]!\n"
+    "  mov x29, sp\n"
+    "  cbz x2, 2f\n"
+    "  lsl x3, x2, #3\n"
+    "  add x3, x3, #15\n"
+    "  and x3, x3, #~15\n"
+    "  sub sp, sp, x3\n"
+    "  mov x4, #0\n"
+    "1:\n"
+    "  ldr x5, [x1, x4, lsl #3]\n"
+    "  str x5, [sp, x4, lsl #3]\n"
+    "  add x4, x4, #1\n"
+    "  cmp x4, x2\n"
+    "  b.lo 1b\n"
+    "2:\n"
+    "  bl kpi_IOLog\n"
+    "  mov sp, x29\n"
+    "  ldp x29, x30, [sp], #16\n"
+    "  ret\n"
+);
+
+extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize,
+                                              uint32_t *rootDev, uint32_t *flags) {
+    static bool s_initialized = false;
+    if (!s_initialized) {
+        s_initialized = true;
+        int is_pi5 = 0;
+        if (kpi_PE_parse_boot_argn("ravyn_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {
+            ravyn::klog("[RAVYN-PI5] macOS 27.2.1 BCM2712 native driver suite starting...\n");
+            ravyn::klog("[RAVYN-PI5] Stage 1: VideoCore Property Mailbox...\n");
+            ravyn::mbox::init();
+            ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
+            const bool sd_ok = ravyn::sdhci::register_service();
+            ravyn::klog("[RAVYN-PI5] Stage 3: Broadcom VideoCore VII V3D 7.1.7...\n");
+            if (ravyn::v3d::init()) {
+                ravyn::v3d_svc::register_service();
+            }
+            ravyn::klog("[RAVYN-PI5] Stage 4: BCM2712 HDMI Display (IOBootFramebuffer)...\n");
+            ravyn::display::register_display();
+            if (sd_ok) {
+                ravyn::udelay(300000u);
+            }
+            ravyn::klog("[RAVYN-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot\n");
+        }
+    }
+    return kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+}

@@ -70,3 +70,23 @@
 # Incomplete truncated scratch fragments
 /arm64/tools/append-notes.py
 /arm64/tools/patch-rootless.py
+
+# macOS 27 Pi 5 large artifacts, firmware images, logs, and Apple payloads
+*.aea
+*.uf2
+*.b64
+*.json.bak
+/pico-pi5-bmc/audit/
+/pico-pi5-bmc/pi5-tftp/
+/pico-pi5-bmc/sd-boot*/
+/pico-pi5-bmc/sd-flash.log
+/vmware/
+/evidence/
+/arm64/macos27-pi5/air2v3d/build/
+/arm64/macos27-pi5/air2v3d/mesa-v3d/
+
+# Explicitly allow curated documentation screenshots and wiring diagrams
+!docs/assets/*.png
+!pico-pi5-bmc/wiring-diagram.png
+!pico-pi5-bmc/wiring-diagram-40pin.png
+!pico-pi5-bmc/j2-under-cooler-guide.png
