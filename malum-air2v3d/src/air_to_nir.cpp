@@ -1499,7 +1499,11 @@ class AirToNirTranslator {
                 nir_def *v = get_value(fr->getOperand(0), err);
                 if (!v) return false;
                 values_[&inst] = v;
+#if LLVM_VERSION_MAJOR >= 23
             } else if (llvm::isa<llvm::UncondBrInst>(&inst) || llvm::isa<llvm::CondBrInst>(&inst)) {
+#else
+            } else if (llvm::isa<llvm::BranchInst>(&inst)) {
+#endif
                 /* Handled by structured CFG walker translate_region() */
                 continue;
             } else {
