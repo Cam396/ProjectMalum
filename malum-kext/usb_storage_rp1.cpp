@@ -1,0 +1,403 @@
+/* Clean-room USB Mass Storage (Bulk-Only Transport / SCSI) Block Storage Driver
+ * (`RavynUSBStorage`) publishing attached USB flash drives and SSDs as native
+ * macOS `IOBlockStorageDevice` instances on Raspberry Pi 5 RP1 xHCI.
+ */
+
+#include "usb_storage_rp1.hpp"
+#include "malum_platform.hpp"
+#include "usb_protocol.hpp"
+#include "vma2_kpi.hpp"
+
+namespace ravyn::usb_stor {
+
+namespace {
+
+inline constexpr uint32_t kMaxUsbDisks = 4u;
+inline constexpr uint32_t kBlkInstanceSize = 0x400u;
+inline constexpr uint32_t kDiskCtxOffset = 0x380u;
+inline constexpr uint32_t kMaxBotChunkBytes = 16384u;
+
+struct UsbDiskCtx {
+    bool active;
+    bool online;
+    BulkDeviceConfig cfg;
+    IOLock *lock;
+    uint32_t next_tag;
+    uint32_t block_size;
+    uint64_t total_blocks;
+    char vendor[9];
+    char product[17];
+    char revision[5];
+    uint8_t bounce[kMaxBotChunkBytes];
+    void *blk_obj;
+};
+
+UsbDiskCtx *g_disks = nullptr;
+CustomMetaClass g_blk_meta{};
+uint64_t *g_blk_vptr = nullptr;
+bool g_meta_ready = false;
+
+inline UsbDiskCtx *disk_from_self(void *self) noexcept {
+    return *reinterpret_cast<UsbDiskCtx **>(static_cast<uint8_t *>(self) + kDiskCtxOffset);
+}
+
+inline void copy_scsi_str(char *dst, const uint8_t *src, size_t len) noexcept {
+    size_t end = len;
+    while (end > 0u && (src[end - 1u] == ' ' || src[end - 1u] == '\0'))
+        --end;
+    for (size_t i = 0; i < end; ++i) {
+        const uint8_t ch = src[i];
+        dst[i] = (ch >= 0x20u && ch <= 0x7Eu) ? static_cast<char>(ch) : ' ';
+    }
+    dst[end] = '\0';
+}
+
+inline uint32_t read_be32(const uint8_t *p) noexcept {
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
+bool bot_scsi_cmd_locked(UsbDiskCtx &d, const uint8_t *cdb, uint8_t cdb_len, bool dir_in, void *data,
+                         uint32_t data_len) noexcept {
+    if (!d.cfg.bulk_xfer || cdb_len == 0u || cdb_len > 16u) return false;
+
+    usb::BulkCbw cbw{};
+    cbw.signature = usb::kCbwSignature;
+    cbw.tag = ++d.next_tag;
+    cbw.data_xfer_len = data_len;
+    cbw.flags = dir_in ? 0x80u : 0x00u;
+    cbw.lun = 0u;
+    cbw.cb_len = cdb_len;
+    mem_copy(cbw.cb, cdb, cdb_len);
+
+    uint32_t got = 0u;
+    if (!d.cfg.bulk_xfer(d.cfg.transport_ctx, false, &cbw, sizeof(cbw), &got)) {
+        if (d.cfg.recover_stall) d.cfg.recover_stall(d.cfg.transport_ctx, false);
+        return false;
+    }
+
+    if (data_len > 0u && data != nullptr) {
+        if (!d.cfg.bulk_xfer(d.cfg.transport_ctx, dir_in, data, data_len, &got)) {
+            if (d.cfg.recover_stall) d.cfg.recover_stall(d.cfg.transport_ctx, dir_in);
+            /* Always attempt to drain CSW after a data-phase STALL per USB BOT 6.7 */
+        }
+    }
+
+    usb::BulkCsw csw{};
+    if (!d.cfg.bulk_xfer(d.cfg.transport_ctx, true, &csw, sizeof(csw), &got)) {
+        if (d.cfg.recover_stall) d.cfg.recover_stall(d.cfg.transport_ctx, true);
+        if (!d.cfg.bulk_xfer(d.cfg.transport_ctx, true, &csw, sizeof(csw), &got)) return false;
+    }
+
+    return got >= sizeof(csw) && csw.signature == usb::kCswSignature && csw.tag == cbw.tag &&
+           csw.status == 0u;
+}
+
+bool probe_scsi_lun_locked(UsbDiskCtx &d) noexcept {
+    /* 1. INQUIRY (36 bytes) */
+    uint8_t inq_cdb[6] = {usb::kScsiInquiry, 0u, 0u, 0u, 36u, 0u};
+    uint8_t inq[36]{};
+    if (!bot_scsi_cmd_locked(d, inq_cdb, 6u, true, inq, sizeof(inq))) return false;
+    copy_scsi_str(d.vendor, inq + 8u, 8u);
+    copy_scsi_str(d.product, inq + 16u, 16u);
+    copy_scsi_str(d.revision, inq + 32u, 4u);
+
+    /* 2. TEST_UNIT_READY (bounded retries with REQUEST_SENSE for unit-attention media) */
+    uint8_t tur_cdb[6] = {usb::kScsiTestUnitReady, 0u, 0u, 0u, 0u, 0u};
+    uint8_t sense_cdb[6] = {usb::kScsiRequestSense, 0u, 0u, 0u, 18u, 0u};
+    uint8_t sense[18]{};
+    bool ready = false;
+    for (uint32_t attempt = 0; attempt < 6u; ++attempt) {
+        if (bot_scsi_cmd_locked(d, tur_cdb, 6u, true, nullptr, 0u)) {
+            ready = true;
+            break;
+        }
+        (void)bot_scsi_cmd_locked(d, sense_cdb, 6u, true, sense, sizeof(sense));
+        udelay(50000u);
+    }
+    if (!ready) return false;
+
+    /* 3. READ_CAPACITY_10 */
+    uint8_t cap_cdb[10] = {usb::kScsiReadCapacity10, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    uint8_t cap[8]{};
+    if (!bot_scsi_cmd_locked(d, cap_cdb, 10u, true, cap, sizeof(cap))) return false;
+    const uint32_t last_lba = read_be32(cap + 0u);
+    const uint32_t blk_sz = read_be32(cap + 4u);
+    if (blk_sz < 512u || blk_sz > 4096u || (blk_sz & (blk_sz - 1u)) != 0u) return false;
+
+    d.block_size = blk_sz;
+    d.total_blocks = static_cast<uint64_t>(last_lba) + 1ULL;
+    d.online = true;
+    return true;
+}
+
+/* =========================================================================
+ * IOBlockStorageDevice virtual methods (`RavynUSBStorage`)
+ * ========================================================================= */
+const OSMetaClass *usb_blk_getMetaClass(const void *) noexcept {
+    return g_blk_meta.as_meta();
+}
+OSObject *usb_blk_alloc(const OSMetaClass *) noexcept {
+    return nullptr;
+}
+void usb_blk_dtor_noop(void *) noexcept {}
+
+IOReturn usb_blk_doEjectMedia(void *) noexcept {
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_doFormatMedia(void *, uint64_t) noexcept {
+    return kIOReturnUnsupported;
+}
+uint32_t usb_blk_doGetFormatCapacities(void *self, uint64_t *caps, uint32_t max_caps) noexcept {
+    UsbDiskCtx *d = disk_from_self(self);
+    if (d && caps && max_caps > 0u) {
+        caps[0] = d->total_blocks * d->block_size;
+        return 1u;
+    }
+    return 0u;
+}
+IOReturn usb_blk_doLockUnlockMedia(void *, bool) noexcept {
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_doSynchronizeCache(void *self) noexcept {
+    UsbDiskCtx *d = disk_from_self(self);
+    if (!d || !d->online) return kIOReturnNotReady;
+    platform::ScopedIoLock guard(d->lock);
+    uint8_t cdb[10] = {usb::kScsiSyncCache10, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    (void)bot_scsi_cmd_locked(*d, cdb, 10u, false, nullptr, 0u);
+    return kIOReturnSuccess;
+}
+const char *usb_blk_getVendor(void *self) noexcept {
+    UsbDiskCtx *d = disk_from_self(self);
+    return (d && d->vendor[0]) ? d->vendor : "USB";
+}
+const char *usb_blk_getProduct(void *self) noexcept {
+    UsbDiskCtx *d = disk_from_self(self);
+    return (d && d->product[0]) ? d->product : "RP1 USB Storage";
+}
+const char *usb_blk_getRevision(void *self) noexcept {
+    UsbDiskCtx *d = disk_from_self(self);
+    return (d && d->revision[0]) ? d->revision : "1.0";
+}
+const char *usb_blk_getInfo(void *) noexcept {
+    return "RP1 USB 3.0 Mass Storage";
+}
+IOReturn usb_blk_reportBlockSize(void *self, uint64_t *bs) noexcept {
+    UsbDiskCtx *d = disk_from_self(self);
+    if (!d || !bs) return kIOReturnBadArgument;
+    *bs = d->block_size;
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_reportEjectability(void *, bool *ej) noexcept {
+    if (ej) *ej = true;
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_reportLockability(void *, bool *lk) noexcept {
+    if (lk) *lk = false;
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_reportMaxValidBlock(void *self, uint64_t *mb) noexcept {
+    UsbDiskCtx *d = disk_from_self(self);
+    if (!d || !mb || d->total_blocks == 0ULL) return kIOReturnBadArgument;
+    *mb = d->total_blocks - 1ULL;
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_reportMediaState(void *self, bool *pres, bool *chg) noexcept {
+    UsbDiskCtx *d = disk_from_self(self);
+    if (pres) *pres = (d && d->online);
+    if (chg) *chg = false;
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_reportPollReqs(void *, bool *pr, bool *pe) noexcept {
+    if (pr) *pr = false;
+    if (pe) *pe = false;
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_reportRemovability(void *, bool *rm) noexcept {
+    if (rm) *rm = true;
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_reportWriteProtection(void *, bool *wp) noexcept {
+    if (wp) *wp = false;
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_getWriteCache(void *, bool *en) noexcept {
+    if (en) *en = false;
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_setWriteCache(void *, bool) noexcept {
+    return kIOReturnSuccess;
+}
+IOReturn usb_blk_doSynchronize(void *self, uint64_t, uint64_t, uint32_t) noexcept {
+    return usb_blk_doSynchronizeCache(self);
+}
+
+IOReturn usb_blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks,
+                                  IOStorageAttributes *, IOStorageCompletion *completion) noexcept {
+    UsbDiskCtx *d = disk_from_self(self);
+    if (!d || !d->online || !buffer || d->block_size == 0u) return kIOReturnBadArgument;
+    if (block >= d->total_blocks || nblks > (d->total_blocks - block)) return kIOReturnBadArgument;
+
+    const bool is_write = (kpi_IOMemoryDescriptor_getDirection(buffer) == kIODirectionOut);
+    const uint32_t max_chunk_blks = kMaxBotChunkBytes / d->block_size;
+    uint64_t done_blks = 0ULL;
+    bool ok = true;
+
+    {
+        platform::ScopedIoLock guard(d->lock);
+        while (done_blks < nblks) {
+            const uint32_t chunk = ((nblks - done_blks) > max_chunk_blks)
+                                       ? max_chunk_blks
+                                       : static_cast<uint32_t>(nblks - done_blks);
+            const uint32_t byte_len = chunk * d->block_size;
+            const uint64_t byte_off = done_blks * d->block_size;
+            const uint32_t lba32 = static_cast<uint32_t>(block + done_blks);
+
+            if (is_write) {
+                kpi_IOMemoryDescriptor_readBytes(buffer, byte_off, d->bounce, byte_len);
+            }
+            uint8_t cdb[10] = {
+                is_write ? usb::kScsiWrite10 : usb::kScsiRead10,
+                0u,
+                static_cast<uint8_t>((lba32 >> 24) & 0xFFu),
+                static_cast<uint8_t>((lba32 >> 16) & 0xFFu),
+                static_cast<uint8_t>((lba32 >> 8) & 0xFFu),
+                static_cast<uint8_t>(lba32 & 0xFFu),
+                0u,
+                static_cast<uint8_t>((chunk >> 8) & 0xFFu),
+                static_cast<uint8_t>(chunk & 0xFFu),
+                0u,
+            };
+            if (!bot_scsi_cmd_locked(*d, cdb, 10u, !is_write, d->bounce, byte_len)) {
+                ok = false;
+                break;
+            }
+            if (!is_write) {
+                kpi_IOMemoryDescriptor_writeBytes(buffer, byte_off, d->bounce, byte_len);
+            }
+            done_blks += chunk;
+        }
+    }
+
+    const uint64_t bytes = done_blks * d->block_size;
+    const IOReturn st = ok ? kIOReturnSuccess : kIOReturnIOError;
+    if (completion && completion->action) {
+        completion->action(completion->target, completion->parameter, st, bytes);
+    }
+    return kIOReturnSuccess;
+}
+
+bool ensure_meta() noexcept {
+    if (g_meta_ready) return true;
+    void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
+    const bool ok = g_blk_meta.init("RavynUSBStorage", &kpi_gMetaClass_IOBlockStorageDevice, kBlkInstanceSize,
+                                    usb_blk_alloc);
+    if (mod) kpi_OSMetaClass_postModLoad(mod);
+    if (!ok) return false;
+    g_blk_vptr = clone_vtable(kpi_vtable_IOBlockStorageDevice, kpi::kVtableSlotsIOBlockStorageDevice);
+    if (!g_blk_vptr) return false;
+    set_vslot(g_blk_vptr, kpi::kSlotDtorD1, usb_blk_dtor_noop);
+    set_vslot(g_blk_vptr, kpi::kSlotDtorD0, usb_blk_dtor_noop);
+    set_vslot(g_blk_vptr, kpi::kSlotGetMetaClass, usb_blk_getMetaClass);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoEjectMedia, usb_blk_doEjectMedia);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoFormatMedia, usb_blk_doFormatMedia);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoGetFormatCapacities, usb_blk_doGetFormatCapacities);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoLockUnlockMedia, usb_blk_doLockUnlockMedia);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoSynchronizeCache, usb_blk_doSynchronizeCache);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkGetVendorString, usb_blk_getVendor);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkGetProductString, usb_blk_getProduct);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkGetRevisionString, usb_blk_getRevision);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkGetAdditionalInfo, usb_blk_getInfo);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkReportBlockSize, usb_blk_reportBlockSize);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkReportEjectability, usb_blk_reportEjectability);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkReportLockability, usb_blk_reportLockability);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkReportMaxValidBlock, usb_blk_reportMaxValidBlock);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkReportMediaState, usb_blk_reportMediaState);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkReportPollRequirements, usb_blk_reportPollReqs);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkReportRemovability, usb_blk_reportRemovability);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkReportWriteProtection, usb_blk_reportWriteProtection);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkGetWriteCacheState, usb_blk_getWriteCache);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkSetWriteCacheState, usb_blk_setWriteCache);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoAsyncReadWrite, usb_blk_doAsyncReadWrite);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoSynchronize, usb_blk_doSynchronize);
+    g_meta_ready = true;
+    return true;
+}
+
+} // namespace
+
+bool attach_bot_device(const BulkDeviceConfig &cfg) noexcept {
+    if (!g_disks) {
+        g_disks = static_cast<UsbDiskCtx *>(kpi_IOMallocData(sizeof(UsbDiskCtx) * kMaxUsbDisks));
+        if (!g_disks) return false;
+        mem_zero(g_disks, sizeof(UsbDiskCtx) * kMaxUsbDisks);
+    }
+    UsbDiskCtx *slot = nullptr;
+    for (uint32_t i = 0; i < kMaxUsbDisks; ++i) {
+        if (!g_disks[i].active) {
+            slot = &g_disks[i];
+            break;
+        }
+    }
+    if (!slot || !ensure_meta()) return false;
+    mem_zero(slot, sizeof(*slot));
+    slot->cfg = cfg;
+    slot->lock = kpi_IOLockAlloc();
+    if (!slot->lock) return false;
+
+    bool ok = false;
+    {
+        platform::ScopedIoLock guard(slot->lock);
+        ok = probe_scsi_lun_locked(*slot);
+    }
+    if (!ok) {
+        kpi_IOLockFree(slot->lock);
+        slot->lock = nullptr;
+        return false;
+    }
+
+    void *obj = kpi_IOMallocData(kBlkInstanceSize);
+    if (!obj) {
+        kpi_IOLockFree(slot->lock);
+        slot->lock = nullptr;
+        return false;
+    }
+    mem_zero(obj, kBlkInstanceSize);
+    auto *blk = static_cast<IOService *>(obj);
+    kpi_IOBlockStorageDevice_ctor(blk, g_blk_meta.as_meta());
+    install_vptr(blk, g_blk_vptr);
+    kpi_OSMetaClass_instanceConstructed(g_blk_meta.as_meta());
+    *reinterpret_cast<UsbDiskCtx **>(static_cast<uint8_t *>(obj) + kDiskCtxOffset) = slot;
+    if (!kpi_IOService_init(blk, nullptr)) return false;
+
+    kpi_IORegistryEntry_setName(blk, "RavynUSBStorage", nullptr);
+    kpi_IORegistryEntry_setPropStr(blk, "Vendor Name", slot->vendor);
+    kpi_IORegistryEntry_setPropStr(blk, "Product Name", slot->product);
+    kpi_IORegistryEntry_setPropU64(blk, "idVendor", cfg.vid, 32u);
+    kpi_IORegistryEntry_setPropU64(blk, "idProduct", cfg.pid, 32u);
+
+    IOService *resources = kpi_IOService_getResourceService();
+    if (!resources || !kpi_IOService_attach(blk, resources)) return false;
+    kpi_IOService_start(blk, resources);
+    kpi_IOService_registerService(blk, 0u);
+    slot->blk_obj = obj;
+    slot->active = true;
+
+    klog("[RAVYN-USB] Attached Mass Storage '%s %s' (VID=%04x PID=%04x) %llu blks x %uB (%llu MiB)\n",
+         slot->vendor, slot->product, cfg.vid, cfg.pid, slot->total_blocks, slot->block_size,
+         (slot->total_blocks * slot->block_size) >> 20);
+    return true;
+}
+
+void detach_slot(uint8_t hc_idx, uint8_t slot_id) noexcept {
+    if (!g_disks) return;
+    for (uint32_t i = 0; i < kMaxUsbDisks; ++i) {
+        if (g_disks[i].active && g_disks[i].cfg.hc_idx == hc_idx && g_disks[i].cfg.slot_id == slot_id) {
+            g_disks[i].online = false;
+            g_disks[i].active = false;
+            klog("[RAVYN-USB] Detached Mass Storage xHCI%u slot=%u\n", hc_idx, slot_id);
+        }
+    }
+}
+
+} // namespace ravyn::usb_stor

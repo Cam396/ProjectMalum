@@ -15,6 +15,8 @@
 
 #include "xhci_rp1.hpp"
 #include "eth_rp1_macb.hpp"
+#include "usb_protocol.hpp"
+#include "usb_storage_rp1.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::xhci {
@@ -130,6 +132,7 @@ struct XhciController {
     uint32_t evt_deq;
     uint8_t evt_ccs;
     uint8_t port_enumerated[16];
+    uint8_t port_slot[16];
 
     DmaPage dcbaa;
     DmaPage cmd_ring;
@@ -145,9 +148,29 @@ struct XhciController {
     uint8_t ep0_pcs[kMaxSlotsPerHc + 1u];
 };
 
+inline constexpr uint32_t kMaxBulkDevs = 4u;
+
+struct BulkTransportCtx {
+    bool active;
+    uint8_t hc_idx;
+    uint8_t slot_id;
+    uint8_t in_dci;
+    uint8_t out_dci;
+    uint8_t in_ep_addr;
+    uint8_t out_ep_addr;
+    uint8_t in_pcs;
+    uint8_t out_pcs;
+    uint32_t in_enq;
+    uint32_t out_enq;
+    DmaPage in_ring;
+    DmaPage out_ring;
+    DmaPage xfer_buf;
+};
+
 struct UsbDriverState {
     XhciController hc[kNumControllers];
     HidDeviceCtx hid[kMaxHidDevs];
+    BulkTransportCtx bulk[kMaxBulkDevs];
     IOService *usb_provider;
     CustomMetaClass prov_meta;
     CustomMetaClass hid_meta;
@@ -470,6 +493,109 @@ void arm_hid_intr_in(XhciController &hc, HidDeviceCtx &h) noexcept {
     ring_db(hc, h.slot_id, h.ep_dci);
 }
 
+bool xhci_bulk_xfer(void *raw_ctx, bool dir_in, void *buf, uint32_t len, uint32_t *got_out) noexcept {
+    auto *b = static_cast<BulkTransportCtx *>(raw_ctx);
+    if (!b || !b->active || !g_usb || len > kHostPageSize) return false;
+    XhciController &hc = g_usb->hc[b->hc_idx];
+    if (!hc.online) return false;
+
+    DmaPage &ring_pg = dir_in ? b->in_ring : b->out_ring;
+    uint32_t &enq = dir_in ? b->in_enq : b->out_enq;
+    uint8_t &pcs = dir_in ? b->in_pcs : b->out_pcs;
+    const uint8_t dci = dir_in ? b->in_dci : b->out_dci;
+
+    if (!dir_in && len > 0u && buf) {
+        mem_copy(b->xfer_buf.nc_va, buf, len);
+        __asm__ volatile("dsb st" ::: "memory");
+    }
+    const uint64_t dma = to_rp1_dma(b->xfer_buf.pa);
+    ring_push(reinterpret_cast<Trb *>(ring_pg.nc_va), to_rp1_dma(ring_pg.pa), enq, pcs,
+              static_cast<uint32_t>(dma & 0xFFFFFFFFULL), static_cast<uint32_t>(dma >> 32), len,
+              (kTrbNormal << 10) | (1u << 5) /* IOC */ | (1u << 2) /* ISP */);
+    ring_db(hc, b->slot_id, dci);
+
+    Trb ev{};
+    if (!wait_event_type(hc, kTrbXferEvt, 2000u, ev)) return false;
+    const uint32_t cc = (ev.status >> 24) & 0xFFu;
+    if (cc != usb::kCompSuccess && cc != usb::kCompShortPkt) return false;
+
+    const uint32_t rem = ev.status & 0xFFFFFFu;
+    const uint32_t got = (rem <= len) ? (len - rem) : len;
+    if (dir_in && got > 0u && buf) {
+        __asm__ volatile("dsb ld" ::: "memory");
+        mem_copy(buf, b->xfer_buf.nc_va, got);
+    }
+    if (got_out) *got_out = got;
+    return true;
+}
+
+bool xhci_recover_bulk_stall(void *raw_ctx, bool dir_in) noexcept {
+    auto *b = static_cast<BulkTransportCtx *>(raw_ctx);
+    if (!b || !b->active || !g_usb) return false;
+    XhciController &hc = g_usb->hc[b->hc_idx];
+    const uint8_t dci = dir_in ? b->in_dci : b->out_dci;
+    const uint8_t ep_addr = dir_in ? b->in_ep_addr : b->out_ep_addr;
+    DmaPage &ring_pg = dir_in ? b->in_ring : b->out_ring;
+    const uint32_t enq = dir_in ? b->in_enq : b->out_enq;
+    const uint8_t pcs = dir_in ? b->in_pcs : b->out_pcs;
+
+    Trb comp{};
+    (void)submit_cmd(hc, 0u, 0u, 0u,
+                     (usb::kTrbResetEp << 10) | (static_cast<uint32_t>(dci) << 16) |
+                         (static_cast<uint32_t>(b->slot_id) << 24),
+                     comp);
+    const uint64_t deq = (to_rp1_dma(ring_pg.pa) + static_cast<uint64_t>(enq) * 16u) | (pcs ? 1ULL : 0ULL);
+    (void)submit_cmd(hc, static_cast<uint32_t>(deq & 0xFFFFFFFFULL), static_cast<uint32_t>(deq >> 32), 0u,
+                     (usb::kTrbSetTrDeq << 10) | (static_cast<uint32_t>(dci) << 16) |
+                         (static_cast<uint32_t>(b->slot_id) << 24),
+                     comp);
+    return usb_control_xfer(hc, b->slot_id, 0x02u, 0x01u /* CLEAR_FEATURE */, 0u /* ENDPOINT_HALT */, ep_addr,
+                            0u, nullptr, nullptr);
+}
+
+void probe_usb_hub(XhciController &hc, uint8_t slot_id, uint32_t speed) noexcept {
+    uint8_t hd[16]{};
+    uint32_t got = 0u;
+    const uint16_t desc_val = (speed >= 4u) ? 0x2A00u : 0x2900u;
+    if (!usb_control_xfer(hc, slot_id, 0xA0u, 6u, desc_val, 0u, 9u, hd, &got) || got < 7u) return;
+    const uint8_t nports = hd[2] > 15u ? 15u : hd[2];
+    const uint32_t pwr_ms = static_cast<uint32_t>(hd[5]) * 2u + 20u;
+    for (uint8_t p = 1u; p <= nports; ++p) {
+        (void)usb_control_xfer(hc, slot_id, 0x23u, 3u, usb::kHubFeatPortPower, p, 0u, nullptr, nullptr);
+    }
+    udelay(pwr_ms * 1000u);
+    uint32_t connected = 0u;
+    for (uint8_t p = 1u; p <= nports; ++p) {
+        uint8_t pst[4]{};
+        if (usb_control_xfer(hc, slot_id, 0xA3u, 0u, 0u, p, 4u, pst, &got) && got >= 4u) {
+            const uint16_t st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
+            if (st & usb::kHubPortStatConn) ++connected;
+        }
+    }
+    klog("[RAVYN-USB] Hub xHCI%u slot=%u: %u downstream port(s) powered, %u connected\n", hc.idx, slot_id,
+         nports, connected);
+}
+
+void teardown_port_slot(XhciController &hc, uint32_t port_idx) noexcept {
+    const uint8_t slot_id = hc.port_slot[port_idx];
+    hc.port_slot[port_idx] = 0u;
+    if (slot_id == 0u) return;
+    usb_stor::detach_slot(hc.idx, slot_id);
+    for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
+        if (g_usb->hid[i].active && g_usb->hid[i].hc_idx == hc.idx && g_usb->hid[i].slot_id == slot_id) {
+            g_usb->hid[i].active = false;
+        }
+    }
+    for (uint32_t i = 0; i < kMaxBulkDevs; ++i) {
+        if (g_usb->bulk[i].active && g_usb->bulk[i].hc_idx == hc.idx && g_usb->bulk[i].slot_id == slot_id) {
+            g_usb->bulk[i].active = false;
+        }
+    }
+    Trb comp{};
+    (void)submit_cmd(hc, 0u, 0u, 0u, (usb::kTrbDisableSlot << 10) | (static_cast<uint32_t>(slot_id) << 24),
+                     comp);
+}
+
 void enumerate_port(XhciController &hc, uint32_t port_idx) noexcept {
     const uint32_t p_off = kOpPortScBase + port_idx * 0x10u;
     uint32_t psc = op_rd32(hc, p_off);
@@ -551,23 +677,41 @@ void enumerate_port(XhciController &hc, uint32_t port_idx) noexcept {
     if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0200u, 0u, total_cfg, cfg, &got)) return;
     const uint8_t cfg_val = cfg[5];
 
+    hc.port_slot[port_idx] = slot_id;
+
     /* 5. SET_CONFIGURATION */
     if (!usb_control_xfer(hc, slot_id, 0x00u, 9u, cfg_val, 0u, 0u, nullptr, nullptr)) return;
 
-    /* 6. Parse HID interfaces (bInterfaceClass == 3) and publish native IOHIDDevice */
+    if (dev_desc[4] == usb::kClassHub) {
+        probe_usb_hub(hc, slot_id, speed);
+    }
+
+    /* 6. Parse interfaces: HID (0x03), Mass Storage BOT (0x08), Hub (0x09), and class diagnostics */
     uint32_t pos = 0u;
     bool in_hid_if = false;
+    bool in_msc_if = false;
     uint8_t cur_if_num = 0u;
     uint8_t cur_proto = 0u;
     uint16_t cur_rep_len = 0u;
+    uint8_t msc_in_ep = 0u, msc_out_ep = 0u;
+    uint16_t msc_in_mps = 512u, msc_out_mps = 512u;
+    uint8_t msc_proto = 0u;
     while (pos + 2u <= got) {
         const uint8_t dlen = cfg[pos];
         const uint8_t dtype = cfg[pos + 1u];
         if (dlen < 2u || pos + dlen > got) break;
         if (dtype == 4u && dlen >= 9u) {
             cur_if_num = cfg[pos + 2u];
-            in_hid_if = (cfg[pos + 5u] == 3u); /* USB_CLASS_HID */
-            cur_proto = cfg[pos + 7u];         /* 1=Keyboard, 2=Mouse */
+            const uint8_t if_cls = cfg[pos + 5u];
+            const uint8_t if_sub = cfg[pos + 6u];
+            cur_proto = cfg[pos + 7u];
+            klog("[RAVYN-USB] xHCI%u slot=%u if#%u class=0x%02x(%s) sub=0x%02x proto=0x%02x\n", hc.idx,
+                 slot_id, cur_if_num, if_cls, usb::class_name(if_cls), if_sub, cur_proto);
+            in_hid_if = (if_cls == usb::kClassHid);
+            in_msc_if = (if_cls == usb::kClassMassStorage && if_sub == usb::kMscSubScsi &&
+                         cur_proto == usb::kMscProtoBbb && msc_in_ep == 0u);
+            if (in_msc_if) msc_proto = cur_proto;
+            if (if_cls == usb::kClassHub && dev_desc[4] != usb::kClassHub) probe_usb_hub(hc, slot_id, speed);
             cur_rep_len = 64u;
         } else if (dtype == 0x21u && in_hid_if && dlen >= 9u) {
             cur_rep_len = static_cast<uint16_t>(cfg[pos + 7u] | (cfg[pos + 8u] << 8));
@@ -633,8 +777,80 @@ void enumerate_port(XhciController &hc, uint32_t port_idx) noexcept {
                 }
                 in_hid_if = false;
             }
+        } else if (dtype == 5u && in_msc_if && dlen >= 7u) {
+            const uint8_t ep_addr = cfg[pos + 2u];
+            const uint8_t ep_attr = cfg[pos + 3u] & 0x3u;
+            const uint16_t ep_mps = static_cast<uint16_t>(cfg[pos + 4u] | (cfg[pos + 5u] << 8)) & 0x7FFu;
+            if (ep_attr == 2u /* Bulk */) {
+                if ((ep_addr & 0x80u) != 0u) {
+                    msc_in_ep = ep_addr;
+                    msc_in_mps = ep_mps ? ep_mps : 512u;
+                } else {
+                    msc_out_ep = ep_addr;
+                    msc_out_mps = ep_mps ? ep_mps : 512u;
+                }
+            }
         }
         pos += dlen;
+    }
+
+    if (msc_in_ep != 0u && msc_out_ep != 0u) {
+        BulkTransportCtx *b = nullptr;
+        for (uint32_t i = 0; i < kMaxBulkDevs; ++i) {
+            if (!g_usb->bulk[i].active) {
+                b = &g_usb->bulk[i];
+                break;
+            }
+        }
+        if (b && alloc_dma_page(b->in_ring) && alloc_dma_page(b->out_ring) && alloc_dma_page(b->xfer_buf)) {
+            b->hc_idx = hc.idx;
+            b->slot_id = slot_id;
+            b->in_ep_addr = msc_in_ep;
+            b->out_ep_addr = msc_out_ep;
+            b->in_dci = static_cast<uint8_t>(((msc_in_ep & 0x0Fu) * 2u) + 1u);
+            b->out_dci = static_cast<uint8_t>((msc_out_ep & 0x0Fu) * 2u);
+            b->in_enq = 0u;
+            b->out_enq = 0u;
+            b->in_pcs = 1u;
+            b->out_pcs = 1u;
+
+            const uint8_t max_dci = (b->in_dci > b->out_dci) ? b->in_dci : b->out_dci;
+            mem_zero(hc.in_ctx.nc_va, 2048u);
+            auto *c_icc = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 0u * cs);
+            auto *c_slot = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 1u * cs);
+            auto *c_in = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + (1u + b->in_dci) * cs);
+            auto *c_out = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + (1u + b->out_dci) * cs);
+            c_icc[1] = 1u | (1u << b->in_dci) | (1u << b->out_dci);
+            c_slot[0] = (static_cast<uint32_t>(max_dci) << 27) | (speed << 20);
+            c_slot[1] = ((port_idx + 1u) << 16);
+            const uint64_t in_r = to_rp1_dma(b->in_ring.pa);
+            const uint64_t out_r = to_rp1_dma(b->out_ring.pa);
+            c_in[1] = (3u << 1) | (6u << 3) /* Bulk IN */ | (static_cast<uint32_t>(msc_in_mps) << 16);
+            c_in[2] = static_cast<uint32_t>(in_r & 0xFFFFFFFFULL) | 1u;
+            c_in[3] = static_cast<uint32_t>(in_r >> 32);
+            c_in[4] = 1024u;
+            c_out[1] = (3u << 1) | (2u << 3) /* Bulk OUT */ | (static_cast<uint32_t>(msc_out_mps) << 16);
+            c_out[2] = static_cast<uint32_t>(out_r & 0xFFFFFFFFULL) | 1u;
+            c_out[3] = static_cast<uint32_t>(out_r >> 32);
+            c_out[4] = 1024u;
+            __asm__ volatile("dsb st" ::: "memory");
+
+            if (submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL),
+                           static_cast<uint32_t>(in_dma >> 32), 0u,
+                           (kTrbConfigEp << 10) | (static_cast<uint32_t>(slot_id) << 24), comp)) {
+                b->active = true;
+                usb_stor::BulkDeviceConfig scfg{};
+                scfg.transport_ctx = b;
+                scfg.bulk_xfer = xhci_bulk_xfer;
+                scfg.recover_stall = xhci_recover_bulk_stall;
+                scfg.vid = vid;
+                scfg.pid = pid;
+                scfg.hc_idx = hc.idx;
+                scfg.slot_id = slot_id;
+                scfg.proto = msc_proto;
+                if (!usb_stor::attach_bot_device(scfg)) b->active = false;
+            }
+        }
     }
 }
 
@@ -679,6 +895,7 @@ void xhci_worker_thread(void *) {
                         enumerate_port(hc, p);
                     } else if (!conn && hc.port_enumerated[p]) {
                         hc.port_enumerated[p] = 0u;
+                        teardown_port_slot(hc, p);
                     }
                 }
             }
