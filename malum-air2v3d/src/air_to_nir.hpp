@@ -21,10 +21,8 @@ struct TranslatedNir {
 
 /* Translate a single Apple Metal AIR entry point (LLVM IR + !air.* metadata)
  * into a validated Mesa NIR shader ready for Broadcom V3D 7.1.7 compilation. */
-Air2V3DStatus translate_air_to_nir(const AirEntryPoint &entry,
-                                   const Air2V3DCompileOptions &opts,
-                                   const nir_shader_compiler_options *nir_opts,
-                                   TranslatedNir &out,
+Air2V3DStatus translate_air_to_nir(const AirEntryPoint &entry, const Air2V3DCompileOptions &opts,
+                                   const nir_shader_compiler_options *nir_opts, TranslatedNir &out,
                                    std::string &error_out);
 
 } // namespace air2v3d

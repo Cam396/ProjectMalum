@@ -100,6 +100,8 @@ target_compile_definitions(air2v3d PRIVATE
     HAVE_FUNC_ATTRIBUTE_NORETURN
     HAVE_STRUCT_TIMESPEC
     MESA_DEBUG=0
+    UTIL_ARCH_LITTLE_ENDIAN=1
+    UTIL_ARCH_BIG_ENDIAN=0
 )
 
 target_compile_options(air2v3d PRIVATE

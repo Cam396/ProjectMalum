@@ -1,4 +1,3 @@
-import os
 #!/usr/bin/env python3
 """Test booting macOS 27.2.1 (26B131) BaseSystem / Full OS APFS disk image over
 PCIe ECAM + GICv2m MSI + AppleVirtIOBlockStorageDevice (virtio-blk-pci) on Cortex-A76

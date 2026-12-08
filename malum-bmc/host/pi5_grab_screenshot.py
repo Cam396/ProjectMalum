@@ -3,7 +3,7 @@
 running macOS Big Sur 11.6 over 1 Gbps RP1 Ethernet (UDP port 9999).
 Uses pure Python stdlib (socket + zlib PNG writer).
 """
-import argparse, socket, struct, sys, time, zlib
+import argparse, socket, struct, time, zlib
 from pathlib import Path
 
 

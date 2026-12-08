@@ -38,9 +38,12 @@ int main(int argc, char **argv) {
             opts.entry_name = argv[++i];
         } else if (arg == "--stage" && i + 1 < argc) {
             std::string st = argv[++i];
-            if (st == "vs") opts.stage = AIR2V3D_STAGE_VERTEX;
-            else if (st == "fs") opts.stage = AIR2V3D_STAGE_FRAGMENT;
-            else if (st == "cs") opts.stage = AIR2V3D_STAGE_COMPUTE;
+            if (st == "vs")
+                opts.stage = AIR2V3D_STAGE_VERTEX;
+            else if (st == "fs")
+                opts.stage = AIR2V3D_STAGE_FRAGMENT;
+            else if (st == "cs")
+                opts.stage = AIR2V3D_STAGE_COMPUTE;
         } else if (arg == "--bgra") {
             opts.swap_color_rb = true;
         } else if (arg == "--dump-nir") {
@@ -78,11 +81,9 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    std::cout << "[air2v3d] Compiled '" << prog->entry_name << "' -> V3D 7.1.7 QPU: "
-              << prog->qpu_inst_count << " insns (" << prog->qpu_code_bytes << " bytes), "
-              << static_cast<unsigned>(prog->threads) << "x threads, "
-              << prog->uniform_count << " uniforms, "
-              << prog->tmu_count << " TMU ops, "
+    std::cout << "[air2v3d] Compiled '" << prog->entry_name << "' -> V3D 7.1.7 QPU: " << prog->qpu_inst_count
+              << " insns (" << prog->qpu_code_bytes << " bytes), " << static_cast<unsigned>(prog->threads)
+              << "x threads, " << prog->uniform_count << " uniforms, " << prog->tmu_count << " TMU ops, "
               << prog->binding_count << " bindings\n";
 
     if (prog->nir_text) {

@@ -12,7 +12,7 @@ struct nir_shader_compiler_options;
 namespace air2v3d {
 
 class V3DBackend {
-public:
+  public:
     explicit V3DBackend(const Air2V3DDeviceTarget &target);
     ~V3DBackend();
 
@@ -22,13 +22,11 @@ public:
     bool valid() const { return compiler_ != nullptr; }
     const nir_shader_compiler_options *nir_options() const;
 
-    Air2V3DStatus compile(const AirEntryPoint &entry,
-                          TranslatedNir &translated,
-                          const Air2V3DCompileOptions &opts,
-                          Air2V3DProgram **out_program,
+    Air2V3DStatus compile(const AirEntryPoint &entry, TranslatedNir &translated,
+                          const Air2V3DCompileOptions &opts, Air2V3DProgram **out_program,
                           std::string &error_out);
 
-private:
+  private:
     v3d_device_info *devinfo_ = nullptr;
     const v3d_compiler *compiler_ = nullptr;
 };

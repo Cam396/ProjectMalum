@@ -1,8 +1,7 @@
-import os
-import os
 #!/usr/bin/env python3
 """Extract macOS 27.2.1 (26B131) BuildManifest, DeviceTrees, and kernelcaches (vma2, M1, J700, M6)
 via HTTP Range requests and inspect their exact platform/SPTM/ISA requirements for Raspberry Pi 5."""
+import os
 import plistlib, struct, urllib.request, zlib
 from pathlib import Path
 

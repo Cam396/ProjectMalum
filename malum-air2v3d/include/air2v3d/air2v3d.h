@@ -46,34 +46,42 @@ typedef enum Air2V3DBindingKind {
 
 typedef struct Air2V3DBinding {
     Air2V3DBindingKind kind;
-    uint32_t metal_index;   /* [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]] / [[color(n)]] */
-    uint32_t v3d_slot;      /* Mapped V3D UBO / SSBO / TMU / varying slot */
-    uint32_t components;    /* 1..4 */
+    uint32_t metal_index; /* [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]] / [[color(n)]] */
+    uint32_t v3d_slot;    /* Mapped V3D UBO / SSBO / TMU / varying slot */
+    uint32_t components;  /* 1..4 */
     char name[64];
 } Air2V3DBinding;
 
 typedef struct Air2V3DUniformEntry {
-    uint32_t contents;      /* Mesa enum quniform_contents */
-    uint32_t data;          /* Uniform payload word (constant value or binding offset) */
+    uint32_t contents; /* Mesa enum quniform_contents */
+    uint32_t data;     /* Uniform payload word (constant value or binding offset) */
 } Air2V3DUniformEntry;
 
 typedef struct Air2V3DDeviceTarget {
-    uint8_t ver;            /* 71 for Raspberry Pi 5 VideoCore VII (V3D 7.1) */
-    uint8_t rev;            /* 7 for BCM2712 C1/D0 (V3D 7.1.7) */
-    uint8_t compat_rev;     /* 7 */
-    uint8_t qpu_count;      /* 12 QPUs (3 slices x 4 QPUs) */
-    uint32_t page_size;     /* 16384 for macOS ARM64 16 KiB pages */
+    uint8_t ver;        /* 71 for Raspberry Pi 5 VideoCore VII (V3D 7.1) */
+    uint8_t rev;        /* 7 for BCM2712 C1/D0 (V3D 7.1.7) */
+    uint8_t compat_rev; /* 7 */
+    uint8_t qpu_count;  /* 12 QPUs (3 slices x 4 QPUs) */
+    uint32_t page_size; /* 16384 for macOS ARM64 16 KiB pages */
 } Air2V3DDeviceTarget;
 
+typedef struct Air2V3DFunctionConstant {
+    uint32_t index;   /* Metal [[function_constant(index)]] */
+    const void *data; /* Pointer to constant bytes (bool/int/float) */
+    size_t size;      /* Byte size (1, 2, 4, or 8) */
+} Air2V3DFunctionConstant;
+
 typedef struct Air2V3DCompileOptions {
-    Air2V3DStage stage;          /* AIR2V3D_STAGE_AUTO detects from !air.* metadata */
-    const char *entry_name;      /* NULL selects first matching entry point */
-    uint32_t workgroup_size[3];  /* Compute local workgroup size (0 = default 16x1x1) */
-    uint8_t color_rt_mask;       /* Fragment RT bitmask (default 0x1 = RT0) */
-    bool swap_color_rb;          /* BGRA8Unorm -> RGBA swap */
-    bool f32_color_rt;           /* Float32 render target */
-    bool emit_disassembly;       /* Populate program->disassembly */
-    bool emit_nir_text;          /* Populate program->nir_text */
+    Air2V3DStage stage;                                /* AIR2V3D_STAGE_AUTO detects from !air.* metadata */
+    const char *entry_name;                            /* NULL selects first matching entry point */
+    uint32_t workgroup_size[3];                        /* Compute local workgroup size (0 = default 16x1x1) */
+    uint8_t color_rt_mask;                             /* Fragment RT bitmask (default 0x1 = RT0) */
+    bool swap_color_rb;                                /* BGRA8Unorm -> RGBA swap */
+    bool f32_color_rt;                                 /* Float32 render target */
+    bool emit_disassembly;                             /* Populate program->disassembly */
+    bool emit_nir_text;                                /* Populate program->nir_text */
+    const Air2V3DFunctionConstant *function_constants; /* Optional Metal function constants */
+    uint32_t function_constant_count;
 } Air2V3DCompileOptions;
 
 typedef struct Air2V3DProgram {
@@ -86,12 +94,12 @@ typedef struct Air2V3DProgram {
     uint32_t qpu_code_bytes;
 
     /* V3D hardware shader state parameters (for Shader State Record / CSD) */
-    uint8_t threads;             /* 1, 2, or 4 QPU hardware threads */
-    bool single_seg;             /* Dispatch in after-final-THRSW state */
-    bool tmu_dirty_rcl;          /* Shader wrote memory via TMU */
-    uint32_t spill_size;         /* Per-thread spill BO requirement (bytes) */
-    uint32_t tmu_count;          /* TMU operations scheduled */
-    uint32_t num_inputs;         /* Fragment varying inputs / vertex attributes */
+    uint8_t threads;     /* 1, 2, or 4 QPU hardware threads */
+    bool single_seg;     /* Dispatch in after-final-THRSW state */
+    bool tmu_dirty_rcl;  /* Shader wrote memory via TMU */
+    uint32_t spill_size; /* Per-thread spill BO requirement (bytes) */
+    uint32_t tmu_count;  /* TMU operations scheduled */
+    uint32_t num_inputs; /* Fragment varying inputs / vertex attributes */
 
     /* V3D uniform stream specification */
     Air2V3DUniformEntry *uniforms;
@@ -120,12 +128,8 @@ void air2v3d_context_destroy(Air2V3DContext *ctx);
 
 /* Compile Apple Metal AIR bitcode, LLVM IR text (.ll), or .metallib container bytes
  * directly into Broadcom VideoCore VII V3D 7.1.7 QPU binary code. */
-Air2V3DStatus air2v3d_compile(Air2V3DContext *ctx,
-                              const void *air_bytes,
-                              size_t air_size,
-                              const Air2V3DCompileOptions *opts,
-                              Air2V3DProgram **out_program,
-                              char *err_buf,
+Air2V3DStatus air2v3d_compile(Air2V3DContext *ctx, const void *air_bytes, size_t air_size,
+                              const Air2V3DCompileOptions *opts, Air2V3DProgram **out_program, char *err_buf,
                               size_t err_buf_size);
 
 void air2v3d_program_destroy(Air2V3DProgram *program);

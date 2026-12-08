@@ -1,11 +1,11 @@
-import os
 #!/usr/bin/env python3
 """Detailed audit of kernelcache.release.vma2.macho (macOS 27.2.1 / 26B131):
 1. Exact breakdown of all PAC / ARMv8.3+ / non-1:1 instructions in __TEXT_EXEC
 2. LC_DYLD_CHAINED_FIXUPS pointer format & count
 3. Exact 56 IMPDEF system register sites (with surrounding disassembly context)
 """
-import struct, subprocess
+import os
+import struct
 from pathlib import Path
 
 KC_PATH = Path(os.environ.get("MALUM_KC_MACHO", "build/downloads/macos27-27.2.1-26B131/kernelcache.release.vma2.macho"))

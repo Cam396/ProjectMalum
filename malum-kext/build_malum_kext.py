@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -61,6 +62,18 @@ def main() -> None:
     ap.add_argument("--synthetic-kpi", action="store_true",
                     help="Use synthetic KPI stubs for CI/host -Werror compile checks without Apple kernelcache")
     args = ap.parse_args()
+
+    if args.synthetic_kpi and not args.compile_only:
+        raise SystemExit(
+            'ERROR: --synthetic-kpi is restricted to --compile-only verification '
+            'and cannot patch or emit deployable hardware images.'
+        )
+
+    missing_tools = [t for t in ('clang++', 'ld.lld', 'llvm-objcopy', 'llvm-nm') if shutil.which(t) is None]
+    if missing_tools:
+        raise SystemExit(
+            f'ERROR: missing required toolchain binaries in PATH: {", ".join(missing_tools)}'
+        )
 
     build = args.build_dir
     build.mkdir(parents=True, exist_ok=True)
@@ -130,7 +143,8 @@ SECTIONS {{
 }}
 """)
 
-    elf_path = build / "pi5_kext.elf"
+    elf_name = "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf" if args.synthetic_kpi else "pi5_kext.elf"
+    elf_path = build / elf_name
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "-z", "max-page-size=16384",
          *[str(o) for o in objs], "-o", str(elf_path)],
@@ -138,8 +152,8 @@ SECTIONS {{
     )
 
     # 4. Extract RX and RW payloads and verify symbol & size invariants
-    rx_bin = build / "pi5_kext_rx.bin"
-    rw_bin = build / "pi5_kext_rw.bin"
+    rx_bin = build / ("pi5_kext_rx.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rx.bin")
+    rw_bin = build / ("pi5_kext_rw.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rw.bin")
     subprocess.run(
         ["llvm-objcopy", "-O", "binary", "-j", ".text", "-j", ".rodata", str(elf_path), str(rx_bin)],
         check=True,
@@ -161,6 +175,9 @@ SECTIONS {{
 
     rx_bytes = rx_bin.read_bytes()
     rw_bytes = rw_bin.read_bytes()
+    if args.synthetic_kpi:
+        rx_bin.unlink(missing_ok=True)
+        rw_bin.unlink(missing_ok=True)
     rx_span = syms["_rx_end"] - KEXT_RX_VA
     rw_span = syms["_rw_end"] - KEXT_RW_VA
     entry_va = syms["ravyn_pi5_before_find_bsd_root"]

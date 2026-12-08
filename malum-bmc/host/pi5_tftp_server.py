@@ -11,7 +11,6 @@ Supports:
   - Clean request/transfer logging for autonomous bring-up verification
 """
 import argparse
-import os
 import socket
 import struct
 import threading

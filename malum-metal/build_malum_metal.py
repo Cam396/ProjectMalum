@@ -1,6 +1,6 @@
-import os
 #!/usr/bin/env python3
 """Standalone Universal (arm64 + arm64e USERLAND24) RavynV3DMetal.v3 builder."""
+import os
 import base64
 import bz2
 import hashlib

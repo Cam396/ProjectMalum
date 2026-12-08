@@ -1,8 +1,7 @@
-import os
 #!/usr/bin/env python3
 """Clean-room Universal (arm64 + arm64e chained-fixups) RavynV3DMetal.bundle builder for macOS 27.2.1 on Pi 5."""
+import os
 import hashlib
-import shutil
 import struct
 import subprocess
 from pathlib import Path

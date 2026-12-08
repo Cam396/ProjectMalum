@@ -214,7 +214,7 @@ def main() -> None:
         # Deterministic synthetic KPI addresses & verified macOS 27.2.1 (26B131) vtable slots
         # so CI and contributors can cross-compile all freestanding C++20 drivers with -Werror
         # without requiring any proprietary Apple kernelcache binary.
-        ld_lines = ["/* Auto-generated synthetic KPI stubs for CI/host -Werror verification */"]
+        ld_lines = ["/* MALUM_SYNTHETIC_KPI_DO_NOT_DEPLOY — CI/host -Werror verification only */"]
         base_addr = 0xfffffe0007100000
         for idx, (ld_name, _macho_name) in enumerate(REQUIRED_KPIS):
             ld_lines.append(f"PROVIDE({ld_name} = {base_addr + idx * 0x100:#018x});")
@@ -255,10 +255,11 @@ def main() -> None:
         ]
         hpp_lines = [
             "#pragma once",
-            "/* Auto-generated synthetic vtable slots for CI/host -Werror compile checks. */",
+            "/* MALUM_SYNTHETIC_KPI_DO_NOT_DEPLOY — CI/host -Werror verification only */",
             "#include <stdint.h>",
             "",
             "namespace ravyn::kpi {",
+            "inline constexpr bool kMalumSyntheticKpiBuild = true;",
         ]
         for name, val in synth_slots:
             hpp_lines.append(f"inline constexpr uint32_t {name} = {val}u;")
@@ -372,6 +373,7 @@ def main() -> None:
         "#include <stdint.h>",
         "",
         "namespace ravyn::kpi {",
+        "inline constexpr bool kMalumSyntheticKpiBuild = false;",
     ]
     for cname, val in slot_constants:
         hpp_lines.append(f"inline constexpr uint32_t {cname} = {val}u;")

@@ -24,6 +24,16 @@ _start:
     b 0b
 
 1:
+    /* Zero .bss explicitly on CPU0 before entering C */
+    adrp x0, __bss_start
+    add  x0, x0, :lo12:__bss_start
+    adrp x1, __bss_end
+    add  x1, x1, :lo12:__bss_end
+3:  cmp  x0, x1
+    b.hs 4f
+    stp  xzr, xzr, [x0], #16
+    b    3b
+4:
     bl el2_main
 2:  wfe
     b 2b

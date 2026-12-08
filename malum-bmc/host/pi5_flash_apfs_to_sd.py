@@ -4,7 +4,7 @@
 (/dev/mmcblk0) over 1 Gbps direct Ethernet, AFTER verifying 100% SHA-256 backup
 completion of the user's Nintendo 3DS SD card!
 """
-import argparse, base64, hashlib, json, os, socket, struct, subprocess, sys, time
+import argparse, base64, hashlib, json, socket, struct, time
 from pathlib import Path
 
 PI5_HOST = "192.168.77.2"

@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""Repository hygiene and portability audit for Project Malum.
+"""Repository hygiene, secret, binary, and portability audit for Project Malum.
 
-Checks active source modules and governance files for:
-  1. Hardcoded private workstation or scratch paths.
-  2. Accidental private keys or tokens.
-  3. Proprietary Apple binaries (Mach-O, IPSW, DMG, metallib, kernelcache).
-  4. Stale pre-rename EL2 source references in active scripts.
-  5. NDEBUG-elided assert() calls inside C++ test suites.
+Checks:
+  1. All tracked files: no proprietary Apple binaries (Mach-O, IPSW, DMG, metallib, kernelcache).
+  2. All tracked text files: no private keys or credentials.
+  3. Active modules and governance files: no hardcoded workstation/scratch paths,
+     no misplaced Python shebangs, no stale pre-rename vma2_el2 references,
+     and no NDEBUG-elided assert() calls inside malum-air2v3d/tests/.
 """
 from __future__ import annotations
 
+import argparse
 import re
 import subprocess
 import sys
 from pathlib import Path
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 ACTIVE_DIRS = (
     "malum-kext",
@@ -45,10 +44,10 @@ SELF_EXEMPT_PATH_CHECK = {
 }
 
 PRIVATE_PATH_PATTERNS = (
-    (re.compile(r"/mnt/c/Users/"), "hardcoded Windows/WSL user path"),
-    (re.compile(r"C:\\Users\\"), "hardcoded Windows user path"),
+    (re.compile(r"/mnt/[a-zA-Z]/Users/"), "hardcoded Windows/WSL user path"),
+    (re.compile(r"[A-Za-z]:\\Users\\"), "hardcoded Windows user path"),
+    (re.compile(r"/home/[A-Za-z0-9._-]+/"), "hardcoded Linux home directory path"),
     (re.compile(r"/mnt/build/"), "hardcoded /mnt/build scratch path"),
-    (re.compile(r"/home/cam\b"), "hardcoded personal home path"),
     (re.compile(r"Snapintosh-latest"), "hardcoded private scratch directory"),
     (re.compile(r"\.gemini/antigravity/"), "hardcoded agent scratch path"),
 )
@@ -73,24 +72,23 @@ MACHO_MAGICS = (
     b"\xfe\xed\xfa\xcf",  # MH_CIGAM_64
     b"\xce\xfa\xed\xfe",  # MH_MAGIC
     b"\xfe\xed\xfa\xce",  # MH_CIGAM
-    b"\xca\xfe\xba\xbe",  # FAT_MAGIC (note: also Java class, none expected in repo)
+    b"\xca\xfe\xba\xbe",  # FAT_MAGIC
     b"\xbe\xba\xfe\xca",  # FAT_CIGAM
 )
 
 
-def list_tracked_files() -> list[str]:
-    try:
-        out = subprocess.check_output(
-            ["git", "ls-files", "-z"],
-            cwd=REPO_ROOT,
-        )
-        return [p for p in out.decode("utf-8", errors="surrogateescape").split("\0") if p]
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        files: list[str] = []
-        for p in REPO_ROOT.rglob("*"):
-            if p.is_file() and ".git" not in p.parts:
-                files.append(p.relative_to(REPO_ROOT).as_posix())
-        return sorted(files)
+def list_files(scan_root: Path, use_git: bool) -> list[str]:
+    if use_git:
+        try:
+            out = subprocess.check_output(["git", "ls-files", "-z"], cwd=scan_root)
+            return [p for p in out.decode("utf-8", errors="surrogateescape").split("\0") if p]
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            pass
+    files: list[str] = []
+    for p in scan_root.rglob("*"):
+        if p.is_file() and ".git" not in p.parts:
+            files.append(p.relative_to(scan_root).as_posix())
+    return sorted(files)
 
 
 def is_active_file(rel: str) -> bool:
@@ -100,16 +98,15 @@ def is_active_file(rel: str) -> bool:
     return first in ACTIVE_DIRS
 
 
-def main() -> int:
+def audit_tree(scan_root: Path, use_git: bool = True) -> tuple[list[str], int, int]:
     violations: list[str] = []
-    tracked = list_tracked_files()
+    tracked = list_files(scan_root, use_git=use_git)
 
     for rel in tracked:
-        path = REPO_ROOT / rel
+        path = scan_root / rel
         if not path.is_file():
             continue
 
-        # 1. Proprietary binary / forbidden artifact check across entire tracked tree
         suffix = path.suffix.lower()
         name_lower = path.name.lower()
         if suffix in FORBIDDEN_EXTENSIONS or name_lower.startswith("kernelcache"):
@@ -126,44 +123,75 @@ def main() -> int:
             violations.append(f"{rel}: tracked Mach-O binary detected")
             continue
 
-        # Only run text scans on active modules + governance files
-        if not is_active_file(rel):
-            continue
         if b"\x00" in raw[:4096]:
             continue
 
         text = raw.decode("utf-8", errors="replace")
         lines = text.splitlines()
 
+        # Secret scan runs across ALL tracked text files (not just active modules)
+        if rel not in SELF_EXEMPT_PATH_CHECK:
+            for lineno, line in enumerate(lines, 1):
+                for rx, desc in SECRET_PATTERNS:
+                    if rx.search(line):
+                        violations.append(f"{rel}:{lineno}: {desc}")
+
+        if not is_active_file(rel):
+            continue
+
         if rel not in SELF_EXEMPT_PATH_CHECK:
             for lineno, line in enumerate(lines, 1):
                 for rx, desc in PRIVATE_PATH_PATTERNS:
                     if rx.search(line):
                         violations.append(f"{rel}:{lineno}: {desc}")
-                for rx, desc in SECRET_PATTERNS:
-                    if rx.search(line):
-                        violations.append(f"{rel}:{lineno}: {desc}")
 
-        # Active Python scripts must not invoke pre-rename vma2_el2.{S,c}
         if rel.endswith(".py") and rel not in SELF_EXEMPT_PATH_CHECK:
+            for lineno, line in enumerate(lines[:5], 1):
+                if lineno > 1 and line.startswith("#!"):
+                    violations.append(f"{rel}:{lineno}: misplaced shebang (must be on line 1)")
             for lineno, line in enumerate(lines, 1):
                 if re.search(r"""["']vma2_el2\.[Sc]["']""", line):
                     violations.append(f"{rel}:{lineno}: stale vma2_el2 source reference (use malum_el2)")
 
-        # C++ tests must not rely on NDEBUG-elided assert()
         if rel.startswith("malum-air2v3d/tests/") and rel.endswith((".cpp", ".cc", ".c", ".h", ".hpp")):
             for lineno, line in enumerate(lines, 1):
                 if re.search(r"\bassert\s*\(", line):
-                    violations.append(f"{rel}:{lineno}: bare assert() is stripped in Release (-DNDEBUG) builds; use MALUM_CHECK()")
+                    violations.append(
+                        f"{rel}:{lineno}: bare assert() is stripped in Release (-DNDEBUG) builds; use MALUM_CHECK()"
+                    )
 
+    active_count = sum(1 for r in tracked if is_active_file(r))
+    return violations, len(tracked), active_count
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Project Malum repository hygiene and portability audit")
+    ap.add_argument(
+        "--scan-root",
+        type=Path,
+        default=None,
+        help="Optional directory to audit without git ls-files (used by negative/mutation tests)",
+    )
+    args = ap.parse_args()
+
+    if args.scan_root is not None:
+        scan_root = args.scan_root.resolve()
+        use_git = False
+    else:
+        scan_root = Path(__file__).resolve().parent.parent
+        use_git = True
+
+    violations, total_count, active_count = audit_tree(scan_root, use_git=use_git)
     if violations:
         print(f"[AUDIT] FAILED with {len(violations)} violation(s):", file=sys.stderr)
         for v in violations:
             print(f"  - {v}", file=sys.stderr)
         return 1
 
-    active_count = sum(1 for r in tracked if is_active_file(r))
-    print(f"[AUDIT] PASS ({len(tracked)} tracked files checked for binaries; {active_count} active files scanned)")
+    print(
+        f"[AUDIT] PASS ({total_count} files checked for binaries/secrets; "
+        f"{active_count} active files scanned for paths/hygiene)"
+    )
     return 0
 
 

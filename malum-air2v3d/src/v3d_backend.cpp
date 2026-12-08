@@ -1,12 +1,14 @@
 #include "v3d_backend.hpp"
 
-extern "C" {
-#include "broadcom/common/v3d_device_info.h"
-#include "broadcom/compiler/v3d_compiler.h"
-#include "broadcom/qpu/qpu_disasm.h"
 #include "compiler/glsl_types.h"
 #include "compiler/nir/nir.h"
 #include "util/ralloc.h"
+#include "broadcom/common/v3d_device_info.h"
+#include "broadcom/common/v3d_debug.h"
+#include "broadcom/qpu/qpu_instr.h"
+extern "C" {
+#include "broadcom/compiler/v3d_compiler.h"
+#include "broadcom/qpu/qpu_disasm.h"
 }
 
 #include <cstdio>
@@ -18,7 +20,7 @@ namespace air2v3d {
 
 namespace {
 
-int type_size_vec4(const struct glsl_type *type, bool /*bindless*/) {
+unsigned type_size_vec4(const struct glsl_type *type, bool /*bindless*/) {
     return glsl_count_attribute_slots(type, false);
 }
 
@@ -47,12 +49,12 @@ V3DBackend::V3DBackend(const Air2V3DDeviceTarget &target) {
     devinfo_->ver = target.ver ? target.ver : 71;
     devinfo_->rev = target.rev ? target.rev : 7;
     devinfo_->compat_rev = target.compat_rev ? target.compat_rev : 7;
-    devinfo_->qpu_count = target.qpu_count ? target.qpu_count : 16;
+    devinfo_->qpu_count = target.qpu_count ? target.qpu_count : 12;
     devinfo_->vpm_size = 16384;
     devinfo_->has_accumulators = (devinfo_->ver < 71);
     devinfo_->has_reset_counter = true;
-    devinfo_->clipper_xy_granularity = (devinfo_->ver >= 71) ? 64.0f : 256.0f;
-    devinfo_->cle_readahead = (devinfo_->ver >= 71) ? 1024u : 256u;
+    devinfo_->clipper_xy_granularity = 256.0f;
+    devinfo_->cle_readahead = 256;
     devinfo_->page_size = target.page_size ? target.page_size : 16384;
     devinfo_->max_framebuffer_size = 4096;
     devinfo_->max_render_targets = 4;
@@ -124,10 +126,8 @@ const nir_shader_compiler_options *V3DBackend::nir_options() const {
     return &kV3D71Options;
 }
 
-Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry,
-                                  TranslatedNir &translated,
-                                  const Air2V3DCompileOptions &opts,
-                                  Air2V3DProgram **out_program,
+Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry, TranslatedNir &translated,
+                                  const Air2V3DCompileOptions &opts, Air2V3DProgram **out_program,
                                   std::string &error_out) {
     if (!compiler_ || !translated.shader) {
         error_out = "V3D backend or translated NIR shader is null";
@@ -136,15 +136,14 @@ Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry,
 
     nir_shader *nir = translated.shader;
 
-    /* Run canonical NIR cleanup & lowering passes before V3D backend.
-     * IMPORTANT: Mesa's V3D vir.c lowers VS IO internally after ntq_setup_vs_inputs();
-     * calling nir_lower_io on a Vertex Shader beforehand breaks VPM attribute numbering! */
+    /* Run canonical NIR cleanup & lowering passes before V3D backend */
     NIR_PASS(_, nir, nir_lower_vars_to_ssa);
     NIR_PASS(_, nir, nir_lower_system_values);
-    if (entry.stage == AIR2V3D_STAGE_FRAGMENT) {
-        NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
-                 type_size_vec4, static_cast<nir_lower_io_options>(0));
-    }
+    nir_assign_io_var_locations(nir, nir_var_shader_in);
+    nir_assign_io_var_locations(nir, nir_var_shader_out);
+    NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_vec4,
+             static_cast<nir_lower_io_options>(0));
+    NIR_PASS(_, nir, nir_opt_algebraic);
     NIR_PASS(_, nir, nir_opt_copy_prop);
     NIR_PASS(_, nir, nir_opt_dce);
     nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
@@ -177,11 +176,11 @@ Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry,
         vs_key.num_used_outputs = n_used;
         key_ptr = &vs_key.base;
     } else if (entry.stage == AIR2V3D_STAGE_FRAGMENT) {
-        fs_key.logicop_func = PIPE_LOGICOP_COPY;
         fs_key.base.sampler_is_32b = translated.sampler_32b_mask;
         fs_key.cbufs = opts.color_rt_mask ? opts.color_rt_mask : 0x1u;
         fs_key.swap_color_rb = opts.swap_color_rb ? fs_key.cbufs : 0u;
         fs_key.f32_color_rb = opts.f32_color_rt ? fs_key.cbufs : 0u;
+        fs_key.logicop_func = PIPE_LOGICOP_COPY;
         key_ptr = &fs_key.base;
     } else {
         cs_key.sampler_is_32b = translated.sampler_32b_mask;
@@ -192,16 +191,9 @@ Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry,
     uint32_t final_asm_bytes = 0;
     std::string debug_log;
 
-    uint64_t *qpu_code = v3d_compile(
-        compiler_,
-        key_ptr,
-        &prog_data,
-        nir,
-        v3d_debug_sink,
-        &debug_log,
-        /*program_id=*/1,
-        /*variant_id=*/0,
-        &final_asm_bytes);
+    uint64_t *qpu_code = v3d_compile(compiler_, key_ptr, &prog_data, nir, v3d_debug_sink, &debug_log,
+                                     /*program_id=*/1,
+                                     /*variant_id=*/0, &final_asm_bytes);
 
     /* v3d_compile takes ownership of or frees NIR? No, caller frees nir after v3d_compile. */
     ralloc_free(nir);
@@ -244,8 +236,8 @@ Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry,
     /* Copy uniform stream table */
     out->uniform_count = prog_data->uniforms.count;
     if (out->uniform_count > 0) {
-        out->uniforms = static_cast<Air2V3DUniformEntry *>(
-            std::calloc(out->uniform_count, sizeof(Air2V3DUniformEntry)));
+        out->uniforms =
+            static_cast<Air2V3DUniformEntry *>(std::calloc(out->uniform_count, sizeof(Air2V3DUniformEntry)));
         for (uint32_t i = 0; i < out->uniform_count; ++i) {
             out->uniforms[i].contents = static_cast<uint32_t>(prog_data->uniforms.contents[i]);
             out->uniforms[i].data = prog_data->uniforms.data[i];
@@ -255,27 +247,26 @@ Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry,
     /* Copy Metal <-> V3D binding reflection table */
     out->binding_count = static_cast<uint32_t>(translated.bindings.size());
     if (out->binding_count > 0) {
-        out->bindings = static_cast<Air2V3DBinding *>(
-            std::calloc(out->binding_count, sizeof(Air2V3DBinding)));
-        std::memcpy(out->bindings, translated.bindings.data(),
-                    out->binding_count * sizeof(Air2V3DBinding));
+        out->bindings =
+            static_cast<Air2V3DBinding *>(std::calloc(out->binding_count, sizeof(Air2V3DBinding)));
+        std::memcpy(out->bindings, translated.bindings.data(), out->binding_count * sizeof(Air2V3DBinding));
     }
 
     /* Optional V3D 7.1.7 QPU disassembly */
     if (opts.emit_disassembly) {
         std::ostringstream oss;
         char hdr[128];
-        std::snprintf(hdr, sizeof(hdr),
-                      "; Broadcom V3D %u.%u.%u QPU Disassembly — %s (%u insns, %u bytes, %ux threads, %u uniforms)\n",
-                      devinfo_->ver / 10, devinfo_->ver % 10, devinfo_->rev,
-                      entry.name.c_str(), inst_count, final_asm_bytes,
-                      out->threads, out->uniform_count);
+        std::snprintf(
+            hdr, sizeof(hdr),
+            "; Broadcom V3D %u.%u.%u QPU Disassembly — %s (%u insns, %u bytes, %ux threads, %u uniforms)\n",
+            devinfo_->ver / 10, devinfo_->ver % 10, devinfo_->rev, entry.name.c_str(), inst_count,
+            final_asm_bytes, out->threads, out->uniform_count);
         oss << hdr;
         for (uint32_t i = 0; i < inst_count; ++i) {
             const char *line = v3d_qpu_disasm(devinfo_, out->qpu_code[i]);
             char prefix[40];
-            std::snprintf(prefix, sizeof(prefix), "  %04u: %016llx  ",
-                          i, static_cast<unsigned long long>(out->qpu_code[i]));
+            std::snprintf(prefix, sizeof(prefix), "  %04u: %016llx  ", i,
+                          static_cast<unsigned long long>(out->qpu_code[i]));
             oss << prefix << (line ? line : "<invalid>") << '\n';
             if (line) ralloc_free(const_cast<char *>(line));
         }

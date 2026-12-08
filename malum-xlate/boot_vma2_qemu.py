@@ -16,17 +16,7 @@ TC_IMG = WORK / "ramdisk.trustcache"
 KC_IMG = WORK / "vma2_arm64.img"
 
 # 1. Compile & link vma2_el2.bin at 0x40080000
-ld_script = WORK / "el2.ld"
-ld_script.write_text("""
-ENTRY(_start)
-SECTIONS {
-  . = 0x40080000;
-  .text : { *(.text.boot) *(.text*) }
-  .rodata : { *(.rodata*) }
-  .data : { *(.data*) }
-  .bss : { *(.bss*) *(COMMON) }
-}
-""")
+ld_script = SRC / "malum_el2.ld"
 subprocess.run([
     "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2", "-mcpu=cortex-a76",
     "-Wl,-T," + str(ld_script),

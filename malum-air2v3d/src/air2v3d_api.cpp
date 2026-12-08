@@ -31,8 +31,8 @@ extern "C" {
 
 Air2V3DDeviceTarget air2v3d_default_pi5_target(void) {
     Air2V3DDeviceTarget t{};
-    t.ver = 71;          /* Broadcom VideoCore VII V3D 7.1 */
-    t.rev = 7;           /* BCM2712 C1/D0 stepping (V3D 7.1.7) */
+    t.ver = 71; /* Broadcom VideoCore VII V3D 7.1 */
+    t.rev = 7;  /* BCM2712 C1/D0 stepping (V3D 7.1.7) */
     t.compat_rev = 7;
     t.qpu_count = 12;    /* 3 slices x 4 QPUs */
     t.page_size = 16384; /* macOS ARM64 16 KiB pages */
@@ -69,12 +69,8 @@ void air2v3d_context_destroy(Air2V3DContext *ctx) {
     delete ctx;
 }
 
-Air2V3DStatus air2v3d_compile(Air2V3DContext *ctx,
-                              const void *air_bytes,
-                              size_t air_size,
-                              const Air2V3DCompileOptions *opts,
-                              Air2V3DProgram **out_program,
-                              char *err_buf,
+Air2V3DStatus air2v3d_compile(Air2V3DContext *ctx, const void *air_bytes, size_t air_size,
+                              const Air2V3DCompileOptions *opts, Air2V3DProgram **out_program, char *err_buf,
                               size_t err_buf_size) {
     if (!ctx || !air_bytes || air_size == 0 || !out_program) {
         write_error(err_buf, err_buf_size, "Invalid null argument passed to air2v3d_compile");
@@ -87,7 +83,7 @@ Air2V3DStatus air2v3d_compile(Air2V3DContext *ctx,
     std::string err;
 
     air2v3d::ParsedAirModule parsed;
-    Air2V3DStatus st = air2v3d::parse_air_module(air_bytes, air_size, parsed, err);
+    Air2V3DStatus st = air2v3d::parse_air_module(air_bytes, air_size, resolved_opts.entry_name, parsed, err);
     if (st != AIR2V3D_OK) {
         write_error(err_buf, err_buf_size, err);
         return st;
@@ -99,6 +95,8 @@ Air2V3DStatus air2v3d_compile(Air2V3DContext *ctx,
         write_error(err_buf, err_buf_size, "No matching Metal AIR entry point found in module");
         return AIR2V3D_ERR_ENTRY_NOT_FOUND;
     }
+
+    air2v3d::specialize_air_module(*parsed.module, *entry->function, resolved_opts);
 
     air2v3d::TranslatedNir translated;
     st = air2v3d::translate_air_to_nir(*entry, resolved_opts, ctx->backend->nir_options(), translated, err);
@@ -129,15 +127,24 @@ void air2v3d_program_destroy(Air2V3DProgram *program) {
 
 const char *air2v3d_status_string(Air2V3DStatus status) {
     switch (status) {
-        case AIR2V3D_OK:                  return "OK";
-        case AIR2V3D_ERR_INVALID_ARG:     return "INVALID_ARG";
-        case AIR2V3D_ERR_PARSE_FAILED:    return "PARSE_FAILED";
-        case AIR2V3D_ERR_ENTRY_NOT_FOUND: return "ENTRY_NOT_FOUND";
-        case AIR2V3D_ERR_UNSUPPORTED_IR:  return "UNSUPPORTED_IR";
-        case AIR2V3D_ERR_NIR_VALIDATION:  return "NIR_VALIDATION";
-        case AIR2V3D_ERR_V3D_COMPILE:     return "V3D_COMPILE";
-        case AIR2V3D_ERR_OUT_OF_MEMORY:   return "OUT_OF_MEMORY";
-        default:                          return "UNKNOWN";
+    case AIR2V3D_OK:
+        return "OK";
+    case AIR2V3D_ERR_INVALID_ARG:
+        return "INVALID_ARG";
+    case AIR2V3D_ERR_PARSE_FAILED:
+        return "PARSE_FAILED";
+    case AIR2V3D_ERR_ENTRY_NOT_FOUND:
+        return "ENTRY_NOT_FOUND";
+    case AIR2V3D_ERR_UNSUPPORTED_IR:
+        return "UNSUPPORTED_IR";
+    case AIR2V3D_ERR_NIR_VALIDATION:
+        return "NIR_VALIDATION";
+    case AIR2V3D_ERR_V3D_COMPILE:
+        return "V3D_COMPILE";
+    case AIR2V3D_ERR_OUT_OF_MEMORY:
+        return "OUT_OF_MEMORY";
+    default:
+        return "UNKNOWN";
     }
 }
 

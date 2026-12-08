@@ -1,4 +1,3 @@
-import os
 #!/usr/bin/env python3
 """Package Apple macOS 27.2.1 (26B131) vma2 + Pure-EL1 (e)/GICv2 shim + 4-Core EL2 Stub
 into a bare-metal Raspberry Pi 5 (BCM2712) netbootable kernel_2712.img!
@@ -67,17 +66,7 @@ def main():
     managed_mem = mem_size - fb_reserve
 
     # 1. Compile vma2_el2_pi5.bin with -DTARGET_PI5 (RP1 UART0 @ 0x1c00030000 + Aff1 PSCI)
-    ld_script = WORK / "el2_pi5.ld"
-    ld_script.write_text("""
-ENTRY(_start)
-SECTIONS {
-  . = 0x40080000;
-  .text : { *(.text.boot) *(.text*) }
-  .rodata : { *(.rodata*) }
-  .data : { *(.data*) }
-  .bss : { *(.bss*) *(COMMON) }
-}
-""")
+    ld_script = SRC / "malum_el2.ld"
     subprocess.run([
         "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror", "-mcpu=cortex-a76",
         "-DTARGET_PI5", "-Wl,-T," + str(ld_script),
@@ -100,10 +89,10 @@ SECTIONS {
             return raw_tc
         if raw_tc[:1] == b"\x30":
             def _tlv(b, o):
-                t = b[o]; o += 1; l = b[o]; o += 1
-                if l & 0x80:
-                    nb = l & 0x7f; l = int.from_bytes(b[o:o+nb], "big"); o += nb
-                return t, o, o + l
+                t = b[o]; o += 1; length = b[o]; o += 1
+                if length & 0x80:
+                    nb = length & 0x7f; length = int.from_bytes(b[o:o+nb], "big"); o += nb
+                return t, o, o + length
             _, pos, end = _tlv(raw_tc, 0)
             elems = []
             while pos < end:

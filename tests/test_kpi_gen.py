@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for malum-kext/gen_vma2_kpi.py synthetic mode and error handling."""
+"""Unit tests for malum-kext/gen_vma2_kpi.py and synthetic-KPI safety guards."""
 from __future__ import annotations
 
 import re
@@ -39,11 +39,13 @@ class TestGenVma2Kpi(unittest.TestCase):
             self.assertTrue(hpp_path.is_file())
 
             ld_text = ld_path.read_text()
+            self.assertIn("MALUM_SYNTHETIC_KPI_DO_NOT_DEPLOY", ld_text)
             for alias, _sym in gen_vma2_kpi.REQUIRED_KPIS:
                 pattern = rf"PROVIDE\({re.escape(alias)}\s*=\s*0x[0-9a-fA-F]+\);"
                 self.assertRegex(ld_text, pattern, f"Missing synthetic KPI symbol {alias}")
 
             hpp_text = hpp_path.read_text()
+            self.assertIn("inline constexpr bool kMalumSyntheticKpiBuild = true;", hpp_text)
             for slot_name in (
                 "kSlotMetaClassAlloc",
                 "kSlotStart",
@@ -72,6 +74,23 @@ class TestGenVma2Kpi(unittest.TestCase):
                 check=False,
             )
             self.assertNotEqual(proc.returncode, 0)
+
+    def test_build_malum_kext_rejects_deployable_synthetic_build(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "malum-kext" / "build_malum_kext.py"),
+                    "--synthetic-kpi",
+                    "--build-dir",
+                    td,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("--compile-only", proc.stderr)
 
 
 if __name__ == "__main__":
