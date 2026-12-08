@@ -14,6 +14,7 @@
 #include "eth_rp1_macb.hpp"
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
+#include "nvme_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
@@ -60,6 +61,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             ravyn::mbox::init();
             ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
             const bool sd_ok = ravyn::sdhci::register_service();
+            ravyn::klog("[RAVYN-PI5] Stage 2b: BCM2712 PCIe1 NVMe 1.4+...\n");
+            const bool nvme_ok = ravyn::nvme::register_nvme();
             ravyn::klog("[RAVYN-PI5] Stage 3: Broadcom VideoCore VII V3D 7.1.7...\n");
             if (ravyn::v3d::init()) {
                 ravyn::v3d_svc::register_service();
@@ -72,9 +75,9 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
 
     ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB 3.0 xHCI Host & Native HID...\n");
     ravyn::xhci::register_usb();
-            if (sd_ok) {
-                ravyn::udelay(300000u);
-            }
+    if (sd_ok || nvme_ok) {
+        ravyn::udelay(300000u);
+    }
             ravyn::klog("[RAVYN-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot\n");
         }
     }

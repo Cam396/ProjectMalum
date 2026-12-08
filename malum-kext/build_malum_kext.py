@@ -30,6 +30,7 @@ HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
 SOURCES = [
     "vc_mailbox.cpp",
     "sdhci_bcm2712.cpp",
+    "nvme_bcm2712.cpp",
     "v3d71_hw.cpp",
     "malum_v3d_service.cpp",
     "display_bcm2712.cpp",

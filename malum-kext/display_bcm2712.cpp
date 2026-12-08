@@ -37,6 +37,13 @@ IOLock *g_fb_lock = nullptr;
 bool g_fb_double_buffered = false;
 uint32_t g_fb_back_idx = 0u;
 uint32_t g_fb_frame_bytes = 0u;
+uint64_t g_vsync_flips = 0ULL;
+uint64_t g_last_flip_us = 0ULL;
+uint64_t g_frame_dt_accum_us = 0ULL;
+uint32_t g_display_count = 1u;
+uint8_t g_edid_block0[128]{};
+bool g_has_edid = false;
+mbox::EdidMode g_edid_mode{};
 
 /* IOMobileFramebuffer + UserClient state */
 CustomMetaClass g_mfb_meta{};
@@ -334,8 +341,21 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
         if (drew_any) {
             cpu_cache_clean_inv(dst_fb, g_fb_frame_bytes);
             if (g_fb_double_buffered) {
-                /* Tear-free 60 Hz hardware HDMI page-flip via VideoCore virtual offset */
+                /* Tear-free hardware HDMI page-flip via VideoCore virtual offset + VSync pacing */
                 mbox::set_virtual_offset(0u, target_idx * g_fb.height);
+                const uint64_t flip_now = now_usec();
+                if (g_last_flip_us != 0ULL && flip_now > g_last_flip_us) {
+                    const uint64_t dt = flip_now - g_last_flip_us;
+                    if (dt < 1000000ULL) g_frame_dt_accum_us += dt;
+                }
+                g_last_flip_us = flip_now;
+                ++g_vsync_flips;
+                if ((g_vsync_flips % 300ULL) == 0ULL && g_vsync_flips > 0ULL) {
+                    const uint64_t avg_us = g_frame_dt_accum_us / g_vsync_flips;
+                    klog("[PI5-DISP] VSync telemetry: flips=%llu avg_frame=%llu us\n",
+                         static_cast<unsigned long long>(g_vsync_flips),
+                         static_cast<unsigned long long>(avg_us));
+                }
                 g_fb_back_idx = target_idx ^ 1u;
             }
         }
@@ -435,6 +455,7 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
                 ret = kIOReturnBadArgument;
             } else {
                 st->powered = (args->scalarInput[0] != 0ULL);
+                mbox::blank_screen(!st->powered);
                 ret = kIOReturnSuccess;
             }
             break;
@@ -672,6 +693,17 @@ void register_mobile_framebuffer(IOService *prov) noexcept {
     kpi_IORegistryEntry_setPropU64(mfb, "DisplayHeight", g_fb.height, 32u);
     kpi_IORegistryEntry_setPropU64(mfb, "canvas-width", g_fb.width, 32u);
     kpi_IORegistryEntry_setPropU64(mfb, "canvas-height", g_fb.height, 32u);
+    kpi_IORegistryEntry_setPropU64(mfb, "DisplayCount", g_display_count, 32u);
+    kpi_IORegistryEntry_setPropBool(mfb, "MalumDoubleBuffered", g_fb_double_buffered);
+    if (g_has_edid) {
+        kpi_IORegistryEntry_setPropU64(mfb, "DisplayNativeWidth", g_edid_mode.width, 32u);
+        kpi_IORegistryEntry_setPropU64(mfb, "DisplayNativeHeight", g_edid_mode.height, 32u);
+        kpi_IORegistryEntry_setPropU64(mfb, "DisplayRefreshMHz", g_edid_mode.refresh_mhz, 32u);
+        if (OSData *edid_data = kpi_OSData_withBytes(g_edid_block0, sizeof(g_edid_block0))) {
+            kpi_IORegistryEntry_setPropObj(mfb, "IODisplayEDID", reinterpret_cast<OSObject *>(edid_data));
+            kpi_OSObject_release(reinterpret_cast<const OSObject *>(edid_data));
+        }
+    }
 
     if (!kpi_IOService_attach(mfb, prov)) return;
     kpi_IOService_start(mfb, prov);
@@ -689,6 +721,17 @@ bool register_display() noexcept {
 
     IOService *resources = kpi_IOService_getResourceService();
     register_timesync_ethernet_stub(resources);
+    g_display_count = mbox::get_num_displays();
+    if (mbox::get_edid_block(0u, g_edid_block0) &&
+        mbox::parse_edid_preferred_mode(g_edid_block0, g_edid_mode)) {
+        g_has_edid = true;
+        klog("[PI5-DISP] EDID block 0: mfg=%s name='%s' native=%ux%u@%u.%03uHz (%ux%u cm) displays=%u\n",
+             g_edid_mode.manufacturer, g_edid_mode.monitor_name[0] ? g_edid_mode.monitor_name : "HDMI",
+             g_edid_mode.width, g_edid_mode.height, g_edid_mode.refresh_mhz / 1000u,
+             g_edid_mode.refresh_mhz % 1000u, g_edid_mode.width_cm, g_edid_mode.height_cm, g_display_count);
+    } else {
+        klog("[PI5-DISP] EDID unavailable (headless or no monitor), displays=%u\n", g_display_count);
+    }
 
     IOService *platform = kpi_IOService_getPlatform();
     if (!platform) {
