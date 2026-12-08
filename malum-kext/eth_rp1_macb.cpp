@@ -204,7 +204,8 @@ struct DriverState {
     uint64_t tx_ring_pa;
     uint64_t dummy_pa;
     uint64_t tx_lin_pa;
-    uint64_t dma_hi_mask;  /* Learned from hardware/DT (0x0ULL for RP1 inbound window) */
+    uint64_t dma_hi_mask;  /* 0x10_0000_0000ULL (64 GiB hole-free RC_BAR4) */
+    uint64_t rp1_bar1_pa;  /* Live RP1 BAR1 CPU physical base (0x1c_0000_0000 or 0x1f_0000_0000) */
 
     mbuf_t rx_mbufs[kRxRingSize];
     TxSlotMeta tx_meta[kTxRingSize];
@@ -955,6 +956,7 @@ bool register_ethernet() noexcept {
 
     const uint64_t gem_phys = discover_rp1_gem_phys();
     if (!gem_phys) return false;
+    g_drv->rp1_bar1_pa = gem_phys - 0x100000ULL;
 
     if (!g_drv->mmio.map(gem_phys, 0x4000u)) {
         klog("[RAVYN-ETH] failed to map RP1 GEM MMIO @ 0x%llx\n",
@@ -1143,6 +1145,14 @@ void get_mac_address(uint8_t out_mac[6]) noexcept {
         static constexpr uint8_t kFallback[6] = {0x2cu, 0xcfu, 0x67u, 0x6eu, 0x16u, 0xc1u};
         mem_copy(out_mac, kFallback, 6u);
     }
+}
+
+void *get_ifnet() noexcept {
+    return (g_drv && g_drv->online) ? static_cast<void *>(g_drv->ifp) : nullptr;
+}
+
+uint64_t rp1_bar1_phys() noexcept {
+    return (g_drv && g_drv->rp1_bar1_pa) ? g_drv->rp1_bar1_pa : 0x1c00000000ULL;
 }
 
 }  // namespace ravyn::eth

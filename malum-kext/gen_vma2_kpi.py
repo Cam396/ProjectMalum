@@ -135,6 +135,13 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_bpfattach", "_bpfattach"),
     ("kpi_bpf_tap_in", "_bpf_tap_in"),
     ("kpi_bpf_tap_out", "_bpf_tap_out"),
+    # IOHIDDevice & OSString/OSNumber KPIs (RP1 USB 3.0 xHCI HID keyboard/mouse)
+    ("kpi_OSString_withCString", "__ZN8OSString11withCStringEPKc"),
+    ("kpi_OSNumber_withNumber", "__ZN8OSNumber10withNumberEyj"),
+    ("kpi_IOHIDDevice_ctor", "__ZN11IOHIDDeviceC2EPK11OSMetaClass"),
+    ("kpi_IOHIDDevice_init", "__ZN11IOHIDDevice4initEP12OSDictionary"),
+    ("kpi_IOHIDDevice_start", "__ZN11IOHIDDevice5startEP9IOService"),
+    ("kpi_IOHIDDevice_handleReport", "__ZN11IOHIDDevice12handleReportEP18IOMemoryDescriptor15IOHIDReportTypej"),
     # Kernel base vtables & gMetaClass singletons
     ("kpi_vtable_OSMetaClass", "__ZTV11OSMetaClass"),
     ("kpi_vtable_IOService", "__ZTV9IOService"),
@@ -145,6 +152,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_vtable_IOMobileFramebuffer", "__ZTV19IOMobileFramebuffer"),
     ("kpi_vtable_IOMobileFramebufferLegacy", "__ZTV25IOMobileFramebufferLegacy"),
     ("kpi_vtable_IOEthernetInterface", "__ZTV19IOEthernetInterface"),
+    ("kpi_vtable_IOHIDDevice", "__ZTV11IOHIDDevice"),
     ("kpi_gMetaClass_IOService", "__ZN9IOService10gMetaClassE"),
     ("kpi_gMetaClass_IOBlockStorageDevice", "__ZN20IOBlockStorageDevice10gMetaClassE"),
     ("kpi_gMetaClass_IOUserClient", "__ZN12IOUserClient10gMetaClassE"),
@@ -154,6 +162,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_gMetaClass_IOMobileFramebuffer", "__ZN19IOMobileFramebuffer10gMetaClassE"),
     ("kpi_gMetaClass_IOMobileFramebufferLegacy", "__ZN25IOMobileFramebufferLegacy10gMetaClassE"),
     ("kpi_gMetaClass_IOEthernetInterface", "__ZN19IOEthernetInterface10gMetaClassE"),
+    ("kpi_gMetaClass_IOHIDDevice", "__ZN11IOHIDDevice10gMetaClassE"),
 ]
 
 
@@ -223,6 +232,7 @@ def main() -> None:
     vt_mfb = vtable_slots(raw, syms["__ZTV19IOMobileFramebuffer"])
     vt_mfbl = vtable_slots(raw, syms["__ZTV25IOMobileFramebufferLegacy"])
     vt_eth = vtable_slots(raw, syms["__ZTV19IOEthernetInterface"])
+    vt_hid = vtable_slots(raw, syms["__ZTV11IOHIDDevice"])
 
     slot_constants: list[tuple[str, int]] = [
         # Vtable slot counts (excluding the 2 header words)
@@ -235,6 +245,7 @@ def main() -> None:
         ("kVtableSlotsIOMobileFramebuffer", len(vt_mfb)),
         ("kVtableSlotsIOMobileFramebufferLegacy", len(vt_mfbl)),
         ("kVtableSlotsIOEthernetInterface", len(vt_eth)),
+        ("kVtableSlotsIOHIDDevice", len(vt_hid)),
         # Common OSObject / IOService slots
         ("kSlotDtorD1", 0),
         ("kSlotDtorD0", 1),
@@ -283,6 +294,15 @@ def main() -> None:
         # IOMobileFramebufferLegacy display geometry & ID
         ("kSlotMfbDisplayWidth", find_slot(vt_mfbl, addr2sym, "13display_widthEv")),
         ("kSlotMfbDisplayHeight", find_slot(vt_mfbl, addr2sym, "14display_heightEv")),
+        # IOHIDDevice metadata & report descriptor slots (RP1 USB 3.0 xHCI HID)
+        ("kSlotHidNewTransportString", find_slot(vt_hid, addr2sym, "18newTransportStringEv")),
+        ("kSlotHidNewManufacturerString", find_slot(vt_hid, addr2sym, "21newManufacturerStringEv")),
+        ("kSlotHidNewProductString", find_slot(vt_hid, addr2sym, "16newProductStringEv")),
+        ("kSlotHidNewVendorIDNumber", find_slot(vt_hid, addr2sym, "17newVendorIDNumberEv")),
+        ("kSlotHidNewProductIDNumber", find_slot(vt_hid, addr2sym, "18newProductIDNumberEv")),
+        ("kSlotHidNewPrimaryUsageNumber", find_slot(vt_hid, addr2sym, "21newPrimaryUsageNumberEv")),
+        ("kSlotHidNewPrimaryUsagePageNumber", find_slot(vt_hid, addr2sym, "25newPrimaryUsagePageNumberEv")),
+        ("kSlotHidNewReportDescriptor", find_slot(vt_hid, addr2sym, "25newPrimaryUsagePageNumberEv") + 1),
         ("kSlotMfbGetDisplaySize", find_slot(vt_mfbl, addr2sym, "16get_display_sizeEPjS0_")),
         ("kSlotMfbGetFramebufferId", find_slot(vt_mfbl, addr2sym, "18get_framebuffer_idEv")),
     ]

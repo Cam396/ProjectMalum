@@ -28,6 +28,7 @@ struct FramebufferInfo {
     uint32_t size;
     uint32_t width;
     uint32_t height;
+    uint32_t virtual_height;
     uint32_t pitch;
     uint32_t depth;
 };
@@ -35,7 +36,9 @@ struct FramebufferInfo {
 bool init() noexcept;
 bool is_ready() noexcept;
 bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
-                       FramebufferInfo &out) noexcept;
+                       FramebufferInfo &out, bool double_buffer = true) noexcept;
+bool set_virtual_offset(uint32_t x, uint32_t y) noexcept;
+bool wait_vsync() noexcept;
 
 bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept;
 bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,

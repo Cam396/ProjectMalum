@@ -32,6 +32,7 @@ SOURCES = [
     "malum_v3d_service.cpp",
     "display_bcm2712.cpp",
     "eth_rp1_macb.cpp",
+    "xhci_rp1.cpp",
     "malum_pi5_entry.cpp",
 ]
 

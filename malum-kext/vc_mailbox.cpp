@@ -226,12 +226,13 @@ bool get_temperature(uint32_t *out_millic) noexcept {
 }
 
 bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
-                       FramebufferInfo &out) noexcept {
+                       FramebufferInfo &out, bool double_buffer) noexcept {
     if (!g.ready) return false;
+    const uint32_t req_vh = double_buffer ? (height * 2u) : height;
     uint32_t req[36] = {
         36u * 4u, 0u,
         0x00048003u, 8u, 8u, width, height,    /* Set physical WH */
-        0x00048004u, 8u, 8u, width, height,    /* Set virtual WH */
+        0x00048004u, 8u, 8u, width, req_vh,    /* Set virtual WH (2x height -> tear-free double buffer) */
         0x00048009u, 8u, 8u, 0u, 0u,           /* Set virtual offset (0,0) */
         0x00048005u, 4u, 4u, depth,            /* Set depth (32 bpp) */
         0x00048006u, 4u, 4u, 0u,               /* Set pixel order (0 = BGR -> BGRA) */
@@ -239,20 +240,43 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
         0x00040008u, 4u, 4u, 0u,               /* Get pitch */
         0u, 0u
     };
-    if (!call_property(req, 36u)) return false;
+    if (!call_property(req, 36u)) {
+        if (double_buffer) {
+            return alloc_framebuffer(width, height, depth, out, false);
+        }
+        return false;
+    }
     const uint32_t bus_addr = req[28];
     const uint32_t fb_size  = req[29];
     const uint32_t pitch    = req[33];
     const uint64_t pa       = static_cast<uint64_t>(bus_addr & 0x3FFFFFFFu);
-    if (pa == 0ULL || fb_size == 0u || pitch == 0u) return false;
+    if (pa == 0ULL || fb_size == 0u || pitch == 0u) {
+        if (double_buffer) {
+            return alloc_framebuffer(width, height, depth, out, false);
+        }
+        return false;
+    }
 
-    out.phys_addr = pa;
-    out.size      = fb_size;
-    out.width     = req[5] ? req[5] : width;
-    out.height    = req[6] ? req[6] : height;
-    out.pitch     = pitch;
-    out.depth     = req[20] ? req[20] : depth;
+    out.phys_addr      = pa;
+    out.size           = fb_size;
+    out.width          = req[5] ? req[5] : width;
+    out.height         = req[6] ? req[6] : height;
+    out.virtual_height = req[11] ? req[11] : out.height;
+    out.pitch          = pitch;
+    out.depth          = req[20] ? req[20] : depth;
     return true;
+}
+
+bool set_virtual_offset(uint32_t x, uint32_t y) noexcept {
+    if (!g.ready) return false;
+    uint32_t req[8] = {32u, 0u, 0x00048009u, 8u, 8u, x, y, 0u};
+    return call_property(req, 8u);
+}
+
+bool wait_vsync() noexcept {
+    if (!g.ready) return false;
+    uint32_t req[7] = {28u, 0u, 0x0004800eu, 4u, 4u, 0u, 0u};
+    return call_property(req, 7u);
 }
 
 uint32_t v3d_target_hz() noexcept { return g.v3d_target_hz; }

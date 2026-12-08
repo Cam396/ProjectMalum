@@ -8,5 +8,7 @@ namespace ravyn::eth {
 bool register_ethernet() noexcept;
 bool is_online() noexcept;
 void get_mac_address(uint8_t out_mac[6]) noexcept;
+void *get_ifnet() noexcept;
+uint64_t rp1_bar1_phys() noexcept;
 
 }  // namespace ravyn::eth

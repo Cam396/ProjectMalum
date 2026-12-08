@@ -17,7 +17,7 @@
 ---
 
 > [!WARNING]
-> **Active Work in Progress (WIP):** Genuine stock Apple **macOS 27.2.1 (`26B131`)** boots bare-metal on a physical **4-core Raspberry Pi 5 (8 GB)** to a full Aqua desktop with **0 crashes**, **0 unimplemented Metal stubs**, and **live hardware VideoCore VII 16-QPU 3D/2D/Compute acceleration**. However, Project Malum is **not yet a daily-driver OS**: native USB keyboard/mouse HID, Wi-Fi, PCIe NVMe boot, HDMI audio, RTC clock sync, and on-device runtime `malum-air2v3d` compilation for arbitrary third-party `.metallib` binaries are still actively in progress. See **[ROADMAP.md](ROADMAP.md)**.
+> **Active Work in Progress (WIP):** Genuine stock Apple **macOS 27.2.1 (`26B131`)** boots bare-metal on a physical **4-core Raspberry Pi 5 (8 GB)** to a full Aqua desktop with **0 crashes**, **0 unimplemented Metal stubs**, and **live hardware VideoCore VII 16-QPU 3D/2D/Compute acceleration**. However, Project Malum is **not yet a daily-driver OS**: Wi-Fi, PCIe NVMe boot, HDMI audio, RTC clock sync, and on-device runtime `malum-air2v3d` compilation for arbitrary third-party `.metallib` binaries are still actively in progress. See **[ROADMAP.md](ROADMAP.md)**.
 
 ---
 
@@ -43,7 +43,7 @@
 
 - **Zero Stage-2 Virtualization (`HCR_EL2.VM = 0`):** Every instruction of XNU and macOS userspace executes natively at **EL1 / EL0** on the Raspberry Pi 5's four Cortex-A76 cores. No KVM, no microvisor, no trap-and-emulate slowdown.
 - **Static `arm64e` → ARMv8.2-A Binary Translation (`malum-xlate`):** Neutralizes Apple-proprietary PAC / APRR / SPRR / GXF / AIC instructions ahead of time and binds Apple's `vma2` kernelcache cleanly onto standard GIC-400, PL011 UART, and ARM Generic Timers.
-- **Clean-Room C++20 BCM2712 + RP1 Kernel Drivers (`malum-kext`):** Freestanding C++20 drivers (`-Werror`) for Raspberry Pi 5's **UHS-I SDR104 200 MHz ADMA2-64 SDHCI** (`82–83 MiB/s` APFS root), **RP1 Cadence GEM Gigabit Ethernet (`en0`)** (`920.5 Mbps` RX / `864.9 Mbps` TX, `127.8 µs` p50 TCP RTT, `0.00%` loss / `0` retransmits, HW TX/RX CSUM), VideoCore Mailbox, `1920×1080` HDMI display, and full **Broadcom VideoCore VII (`V3D 7.1.7`)** GPU hardware (4 GiB MMU, 2,048 BOs, zero-copy `IOSurface` import, CLE/TFU/CSD engines).
+- **Clean-Room C++20 BCM2712 + RP1 Kernel Drivers (`malum-kext`):** Freestanding C++20 drivers (`-Werror`) for Raspberry Pi 5's **UHS-I SDR104 200 MHz ADMA2-64 SDHCI** (`82–83 MiB/s` APFS root), **RP1 Cadence GEM Gigabit Ethernet (`en0`)** (`920.5 Mbps` RX / `864.9 Mbps` TX, `127.8 µs` p50 TCP RTT, `0.00%` loss / `0` retransmits, HW TX/RX CSUM), **RP1 Synopsys DWC3 / USB 3.0 xHCI0 & xHCI1** (native `IOHIDDevice` USB keyboard/mouse HID), **Double-Buffered 60 Hz VSync HDMI Display** (vectorized 64-bit scanout), VideoCore Mailbox, and full **Broadcom VideoCore VII (`V3D 7.1.7`)** GPU hardware (4 GiB MMU, 2,048 BOs, zero-copy `IOSurface` import, CLE/TFU/CSD engines).
 - **Native Hardware Metal Stack (`malum-metal` + `malum-air2v3d`):** Universal `arm64`/`arm64e` `Metal.framework` GPU plugin submitting Mesa-compiled 16-QPU SIMD16 shaders directly to VideoCore VII silicon, alongside our Apple Metal AIR → Mesa NIR → V3D 7.1.7 compiler (`33/33` stock Apple `SkyLight` shaders compiled at 4× occupancy, 0 spills).
 
 ---
@@ -66,7 +66,7 @@
 ├────────────────────────────────────────────────────────────────────────────┤
 │  malum-kext (Clean-Room C++20 BCM2712 Kernel Drivers, -Werror)             │
 │  • V3D 7.1.7 HAL (4 GiB MMU, CLE, TFU 3.4 GB/s, CSD 246 GFLOPS, OOM Pool)  │
-│  • SDHCI SDR104 (83 MiB/s) · RP1 Gigabit Eth en0 (920 Mbps) · HDMI · MBOX  │
+│  • SDHCI SDR104 (83 MiB/s) · RP1 GbE en0 (920 Mbps) · RP1 USB3 xHCI · HDMI │
 ├────────────────────────────────────────────────────────────────────────────┤
 │  Physical Hardware: Raspberry Pi 5 (BCM2712 · 4x Cortex-A76 · V3D 7.1.7)   │
 └────────────────────────────────────────────────────────────────────────────┘

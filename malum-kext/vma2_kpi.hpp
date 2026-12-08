@@ -327,6 +327,15 @@ void kpi_bpfattach(ravyn::ifnet_t ifp, uint32_t dlt, uint32_t hdrlen);
 void kpi_bpf_tap_in(ravyn::ifnet_t ifp, uint32_t dlt, ravyn::mbuf_t packet, void *header, size_t header_len);
 void kpi_bpf_tap_out(ravyn::ifnet_t ifp, uint32_t dlt, ravyn::mbuf_t packet, void *header, size_t header_len);
 
+/* IOHIDDevice & OSString/OSNumber KPIs (RP1 USB 3.0 xHCI HID) */
+ravyn::OSObject *kpi_OSString_withCString(const char *cstr);
+ravyn::OSObject *kpi_OSNumber_withNumber(uint64_t value, uint32_t num_bits);
+void kpi_IOHIDDevice_ctor(void *self, const ravyn::OSMetaClass *meta);
+bool kpi_IOHIDDevice_init(void *self, ravyn::OSDictionary *dict);
+bool kpi_IOHIDDevice_start(void *self, ravyn::IOService *provider);
+ravyn::IOReturn kpi_IOHIDDevice_handleReport(void *self, ravyn::IOMemoryDescriptor *report,
+                                             uint32_t report_type, uint32_t options);
+
 /* Base vtable symbols & gMetaClass singletons */
 extern const uint64_t kpi_vtable_OSMetaClass[];
 extern const uint64_t kpi_vtable_IOService[];
@@ -337,6 +346,7 @@ extern const uint64_t kpi_vtable_IOGPU[];
 extern const uint64_t kpi_vtable_IOMobileFramebuffer[];
 extern const uint64_t kpi_vtable_IOMobileFramebufferLegacy[];
 extern const uint64_t kpi_vtable_IOEthernetInterface[];
+extern const uint64_t kpi_vtable_IOHIDDevice[];
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOService;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOBlockStorageDevice;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOUserClient;
@@ -346,6 +356,7 @@ extern const ravyn::OSMetaClass kpi_gMetaClass_IOBootFramebuffer;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOMobileFramebuffer;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOMobileFramebufferLegacy;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOEthernetInterface;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOHIDDevice;
 
 }  // extern "C"
 
