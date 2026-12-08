@@ -17,7 +17,7 @@
 ---
 
 > [!WARNING]
-> **Active Work in Progress (WIP):** Genuine stock Apple **macOS 27.2.1 (`26B131`)** boots bare-metal on a physical **4-core Raspberry Pi 5 (8 GB)** to a full Aqua desktop with **0 crashes**, **0 unimplemented Metal stubs**, and **live hardware VideoCore VII 16-QPU 3D/2D/Compute acceleration**. However, Project Malum is **not yet a daily-driver OS**: Wi-Fi, PCIe NVMe boot, HDMI audio, RTC clock sync, and on-device runtime `malum-air2v3d` compilation for arbitrary third-party `.metallib` binaries are still actively in progress. See **[ROADMAP.md](ROADMAP.md)**.
+> **Active Work in Progress (WIP):** Stock Apple **macOS 27.2.1 (`26B131`)** boots bare-metal on a physical **4-core Raspberry Pi 5 (8 GB)** to an Aqua desktop (`WindowServer` + `Finder` + `Dock` + `WallpaperAgent`) with **live hardware VideoCore VII 16-QPU 3D/2D/Compute acceleration** (`0` observed crashes and `0` unimplemented Metal selector traps in the captured desktop/benchmark runs). However, Project Malum is **not yet a daily-driver OS** and has **not yet undergone a full security audit** (see [`SECURITY.md`](SECURITY.md)): Wi-Fi, PCIe NVMe boot, HDMI audio, RTC clock sync, and on-device runtime `malum-air2v3d` compilation for arbitrary third-party `.metallib` binaries are still actively in progress. See **[ROADMAP.md](ROADMAP.md)** and **[docs/EXECUTION-LEDGER.md](docs/EXECUTION-LEDGER.md)**.
 
 ---
 
@@ -27,7 +27,7 @@
 
 ![Project Malum — macOS 27.2.1 Aqua Desktop live on bare-metal Raspberry Pi 5](docs/assets/pi5-macos27-desktop.png)
 
-*Captured directly from `WindowServer`'s `1920×1080` Metal swapchain on physical Raspberry Pi 5 (`BCM2712`): native 4K Golden Gate sunset wallpaper rendered by Apple's `WallpaperAgent` + `WallpaperImageExtension`, transparent Menu Bar (` Finder File Edit View Go Window Help … Search ControlCenter Clock`), 20 crisp macOS 27 Dock icons + Trash inside a frosted Liquid Glass pill blurring the live wallpaper, NotificationCenter banner, and Finder volume icons with Plane-1 anti-aliased shadows. **0 crashes · 0 Metal stubs.***
+*Captured directly from `WindowServer`'s `1920×1080` Metal swapchain on physical Raspberry Pi 5 (`BCM2712`): native 4K Golden Gate sunset wallpaper rendered by Apple's `WallpaperAgent` + `WallpaperImageExtension`, transparent Menu Bar (` Finder File Edit View Go Window Help … Search ControlCenter Clock`), 20 crisp macOS 27 Dock icons + Trash inside a frosted Liquid Glass pill blurring the live wallpaper, NotificationCenter banner, and Finder volume icons with Plane-1 anti-aliased shadows. **0 crashes · 0 unimplemented Metal selector traps in capture run.***
 
 ### 2. True Hardware VideoCore VII (`V3D 7.1.7`) 16-QPU Metal 3D Rendering
 
@@ -84,7 +84,30 @@
 | **Hardware CSD Compute** | **`246.4 GFLOPS` FP32 · `472–475 µs` SAXPY (`6.6+ GB/s`)** | Live `MTLComputeCommandEncoder` `cs_saxpy_f32` (`errs=0/262,144 BIT-EXACT PASS!`) |
 | **Hardware 3D Metal (Indexed + TMU 16× Aniso)** | **`226.3 FPS` (`314.5 HW-FPS`) @ `720p` · `115.8 FPS` (`139.0 HW-FPS`) @ `1080p`** | 3,276 tris/f, HW `INDEXED_PRIM_LIST` + VCM cache, TFU 5-level UIF mipmaps + 67-insn TMU trilinear/16× aniso, 32-bit HW Z-buffer, Liquid Glass HUD (`clJobs=+180`, `tfuJobs=+1`, `csdJobs=+1`, `37.8°C`) |
 | **Shader Compiler** | **`33 / 33` (100%) stock `SkyLight` shaders** | `malum-air2v3d` -> V3D 7.1.7 QPU, 4× thread occupancy, 0 spills |
-| **Hardware Aqua Desktop** | **`0` crashes · `0` Metal stubs · `sel=8` + `sel=11` HW** | Live 16-QPU composited 4K Golden Gate wallpaper, 20 `RGBA16F`→sRGB Dock icons, 2-plane `XR10` Finder volumes, `A8` Menu Bar glyphs & Liquid Glass |
+| **Hardware Aqua Desktop** | **`0` crashes · `0` stub traps in capture run (`sel=8` + `sel=11` HW)** | Live 16-QPU composited 4K Golden Gate wallpaper, 20 `RGBA16F`→sRGB Dock icons, 2-plane `XR10` Finder volumes, `A8` Menu Bar glyphs & Liquid Glass (Boot 65) |
+| **SDHCI Storage (SDR104)** | **`82 – 83 MiB/s`** | BCM2712 SDHCI, 200 MHz + `CMD19` tuning + 64-bit ADMA2 `512 KiB` + Auto-`CMD23` APFS root reads (Boots 66–75) |
+| **RP1 Gigabit Ethernet (`en0`)** | **`920.5 Mbps` RX · `864.9 Mbps` TX · `127.8 µs` p50 RTT** | Cadence GEM (`BCM54213PE PHY@1`), 512/512 uncached rings, `RC_BAR4` 64 GiB DMA, HW TX/RX CSUM, `0.000%` loss / `0` retransmits over `134.3 MB` / `117,233` pkts (Boot 74) |
+| **IPC / Spinlock Latency** | **`17.2 µs/rt` pipe ping-pong (`32.6×` faster)** | EL2 `WFE` fast-path (`0 µs` EL0/IRQ-enabled, `5 µs` EL1 IRQ-masked cap) vs `560.8 µs/rt` baseline (Boot 74) |
+| **RP1 USB 3.0 & VSync HDMI** | **`xHCI0` + `xHCI1` online · 60 Hz double-buffered VSync** | Synopsys DWC3 (`ports=3+3`, `slots=16`) + native `IOHIDDevice`; 2× virtual-height `vc_mailbox` VSync scanout (Boot 75) |
+
+*Measurements captured on physical Raspberry Pi 5 (8 GB, `BCM2712` 4× Cortex-A76, `V3D 7.1.7` @ 1.0 GHz) running macOS 27.2.1 (`26B131`). Performance figures reflect the specified workloads and hardware configuration rather than general third-party macOS app parity.*
+
+---
+
+## Host Verification & Engineering Standards
+
+Host and CI verification run cleanly on Linux **without proprietary Apple binaries**:
+
+```bash
+./scripts/check.sh
+```
+
+`scripts/check.sh` runs repository hygiene/binary checks (`scripts/audit_repo.py`), `git diff --check`, 16 deterministic host unit tests (`tests/`), freestanding AArch64 `-Wall -Wextra -Werror` builds of `malum-xlate/malum_el2.{S,c}` (Pi 5 & QEMU), and freestanding C++20 `-Wall -Wextra -Werror` cross-compilation of all 8 drivers in `malum-kext/` via `--synthetic-kpi`. Optional `malum-air2v3d` CTest runs automatically when `MESA_BUILD_DIR` is set.
+
+- **[`AGENTS.md`](AGENTS.md)** — Repository-wide engineering, correctness, safety, and review standards
+- **[`CONTRIBUTING.md`](CONTRIBUTING.md)** — Setup, build checks, coding standards, and pull request workflow
+- **[`SECURITY.md`](SECURITY.md)** — Threat model, trust boundaries, and vulnerability reporting
+- **[`docs/EXECUTION-LEDGER.md`](docs/EXECUTION-LEDGER.md)** — Verified milestones, evidence boundaries, backlog, and ADRs
 
 ---
 
@@ -93,11 +116,12 @@
 | Module | Description |
 |---|---|
 | **[`malum-xlate/`](malum-xlate/README.md)** | Pure-EL1 Apple Silicon (`arm64e`) → ARMv8.2-A static binary translator, EL1/EL2 boot trampoline, TrustCache v2 & `kernel_2712.img` packer |
-| **[`malum-kext/`](malum-kext/README.md)** | Clean-room C++20 BCM2712 + RP1 driver suite (`V3D 7.1.7` HAL, `IOAccelV3DUserClient`, `SDHCI SDR104 ADMA2-64`, `RP1 Gigabit Eth en0`, `HDMI`, `Mailbox`, auto KPI linker) |
+| **[`malum-kext/`](malum-kext/README.md)** | Clean-room C++20 BCM2712 + RP1 driver suite (`V3D 7.1.7` HAL, `IOAccelV3DUserClient`, `SDHCI SDR104 ADMA2-64`, `RP1 Gigabit Eth en0`, `RP1 USB 3.0 xHCI + IOHIDDevice`, `60 Hz VSync HDMI`, `Mailbox`, auto/synthetic KPI linker) |
 | **[`malum-metal/`](malum-metal/README.md)** | Native macOS `Metal.framework` GPU driver, V3D 7.1.7 16-QPU CLE/CSD engine, 29-shader Mesa generator, and native Metal 3D benchmark |
 | **[`malum-air2v3d/`](malum-air2v3d/README.md)** | Apple Metal AIR (LLVM bitcode) → Mesa NIR → Broadcom VideoCore VII (`V3D 7.1.7`) QPU shader compiler & test suite |
 | **[`malum-bmc/`](malum-bmc/README.md)** | RP2040/Pico automated hardware power-cycle, UART console, and Gigabit DHCP/TFTP netboot harness |
-| **[`docs/`](docs/MACOS-27-PI5-PORTING-GUIDE.md)** | End-to-end **[macOS 27 on Pi 5 Porting Guide](docs/MACOS-27-PI5-PORTING-GUIDE.md)**, **[ARM64e Translation Architecture](docs/ARM64E-PI5-TRANSLATION-ARCHITECTURE.md)**, live captures, and historical research archive |
+| **[`scripts/`](scripts/check.sh)** & **[`tests/`](tests/)** | Single-command host/CI verification (`scripts/check.sh`), binary/portability audit (`scripts/audit_repo.py`), and deterministic Python unit tests |
+| **[`docs/`](docs/MACOS-27-PI5-PORTING-GUIDE.md)** | End-to-end **[macOS 27 on Pi 5 Porting Guide](docs/MACOS-27-PI5-PORTING-GUIDE.md)**, **[ARM64e Translation Architecture](docs/ARM64E-PI5-TRANSLATION-ARCHITECTURE.md)**, **[Execution Ledger](docs/EXECUTION-LEDGER.md)**, live captures, and historical research archive |
 
 ---
 

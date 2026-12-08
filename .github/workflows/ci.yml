@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "qa/**", "feat/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-verify:
+    name: Host Audit, Unit Tests & Freestanding AArch64 Cross-Compile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install AArch64 freestanding toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            lld \
+            gcc-aarch64-linux-gnu \
+            binutils-aarch64-linux-gnu
+
+      - name: Print toolchain versions
+        run: |
+          python3 --version
+          clang++ --version | head -n 1
+          ld.lld --version | head -n 1
+          aarch64-linux-gnu-gcc --version | head -n 1
+
+      - name: Run repository verification suite
+        run: ./scripts/check.sh
