@@ -1,0 +1,12 @@
+#pragma once
+/* Clean-room RP1 Cadence GEM Gigabit Ethernet (0x1f00100000) driver for macOS 27.2.1. */
+
+#include <stdint.h>
+
+namespace ravyn::eth {
+
+bool register_ethernet() noexcept;
+bool is_online() noexcept;
+void get_mac_address(uint8_t out_mac[6]) noexcept;
+
+}  // namespace ravyn::eth

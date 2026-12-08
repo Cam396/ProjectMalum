@@ -132,21 +132,20 @@ static inline int el2_gic_needs_relay(void) {
 static volatile uint64_t g_wfx_traps[MAX_CPUS];
 
 static void el2_handle_wfx(TrapFrame *tf, uint32_t iss) {
-    (void)iss;
     tf->elr += 4;
-    /* NOTE: XNU machine_idle() executes WFI/WFE with DAIF.I=1 (IRQs masked) because
-     * architectural WFx wakes on pending IRQ even when PSTATE.I=1, and XNU unmasks
-     * DAIF.I immediately afterwards. Poll up to 2 ms for vtimer, SGI, or physical IRQ. */
     uint64_t cpu = el2_current_cpu();
     g_wfx_traps[cpu]++;
     if (g_relay_active[cpu]) {
         return;
     }
 
+    const int is_wfe = ((iss & 1u) != 0u);
+    const int is_idle_wfe = ((tf->spsr & 0xFu) != 0u) && ((tf->spsr & 0x80u) != 0u);
     uint64_t freq = read_cntfrq();
     if (freq == 0ULL) freq = 54000000ULL;
     uint64_t start = read_cntpct();
-    uint64_t limit = freq / 500ULL; /* 2 ms */
+    /* 0 us for EL0/IRQ-enabled WFE locks, 5 us for EL1 IRQ-masked WFE, 2 ms for WFI */
+    uint64_t limit = !is_wfe ? (freq / 500ULL) : (is_idle_wfe ? (freq / 200000ULL) : 0ULL);
 
     do {
         if ((read_isr_el1() & 0x80ULL) != 0ULL) {
@@ -159,6 +158,7 @@ static void el2_handle_wfx(TrapFrame *tf, uint32_t iss) {
                              :: "r"(g_relay_hcr[cpu] | HCR_IMO | HCR_VI) : "memory");
             return;
         }
+        if (limit == 0ULL) return;
         __asm__ volatile("yield");
     } while ((read_cntpct() - start) < limit);
 }
@@ -169,6 +169,8 @@ static void el2_setup_cpu(uint64_t cpu_id) {
     __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
     uint64_t hcr = HCR_RW | HCR_TIDCP | HCR_TSC;
 #ifdef TARGET_PI5
+    /* Trap WFI & WFE so machine_idle() WFE relays GIC-400 IRQs, while el2_handle_wfx()
+     * fast-paths EL0/IRQ-enabled WFE (0 us) and caps EL1 IRQ-masked WFE to 5 us! */
     hcr |= HCR_TWI | HCR_TWE; /* HCR_EL2.VM remains 0 ALWAYS */
 #endif
     if (cpu_id < MAX_CPUS) {

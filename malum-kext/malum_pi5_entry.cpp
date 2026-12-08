@@ -11,6 +11,7 @@
  */
 
 #include "display_bcm2712.hpp"
+#include "eth_rp1_macb.hpp"
 #include "malum_v3d_service.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "v3d71_hw.hpp"
@@ -64,6 +65,9 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             }
             ravyn::klog("[RAVYN-PI5] Stage 4: BCM2712 HDMI Display (IOBootFramebuffer)...\n");
             ravyn::display::register_display();
+
+    ravyn::klog("[RAVYN-PI5] Stage 5: RP1 Cadence GEM Gigabit Ethernet (en0)...\n");
+    ravyn::eth::register_ethernet();
             if (sd_ok) {
                 ravyn::udelay(300000u);
             }

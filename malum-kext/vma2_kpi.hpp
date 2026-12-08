@@ -43,8 +43,63 @@ inline constexpr IOOptionBits kIOMemoryKernelUserShared = 0x00000100u;
 
 inline constexpr size_t kHostPageSize = 16384u;  /* Apple ARM64 16 KiB pages */
 
-/* Opaque Darwin / IOKit types */
+/* Opaque Darwin / IOKit / BSD Networking types */
 struct IOLock;
+struct ifnet;
+struct mbuf;
+using ifnet_t = ifnet *;
+using mbuf_t = mbuf *;
+using errno_t = int;
+using protocol_family_t = uint32_t;
+using ifnet_family_t = uint32_t;
+using ifnet_offload_t = uint32_t;
+using mbuf_how_t = uint32_t;
+using mbuf_csum_performed_flags_t = uint32_t;
+
+struct sockaddr;
+struct sockaddr_dl {
+    uint8_t sdl_len;
+    uint8_t sdl_family;
+    uint16_t sdl_index;
+    uint8_t sdl_type;
+    uint8_t sdl_nlen;
+    uint8_t sdl_alen;
+    uint8_t sdl_slen;
+    char sdl_data[12];
+};
+
+struct ifnet_stat_increment_param {
+    uint32_t packets_in;
+    uint32_t bytes_in;
+    uint32_t errors_in;
+    uint32_t packets_out;
+    uint32_t bytes_out;
+    uint32_t errors_out;
+    uint32_t collisions;
+    uint32_t dropped;
+};
+
+struct ifnet_init_params {
+    const void *uniqueid;
+    uint32_t uniqueid_len;
+    const char *name;
+    uint32_t unit;
+    ifnet_family_t family;
+    uint32_t type;
+    errno_t (*output)(ifnet_t, mbuf_t);
+    errno_t (*demux)(ifnet_t, mbuf_t, char *, protocol_family_t *);
+    errno_t (*add_proto)(ifnet_t, protocol_family_t, const void *, uint32_t);
+    errno_t (*del_proto)(ifnet_t, protocol_family_t);
+    errno_t (*check_multi)(ifnet_t, const sockaddr *);
+    errno_t (*framer)(ifnet_t, mbuf_t *, const sockaddr *, const char *, const char *, uint32_t *, uint32_t *);
+    void *softc;
+    errno_t (*ioctl)(ifnet_t, unsigned long, void *);
+    errno_t (*set_bpf_tap)(ifnet_t, uint32_t, void *);
+    void (*detach)(ifnet_t);
+    void (*event)(ifnet_t, const void *);
+    const void *broadcast_addr;
+    uint32_t broadcast_len;
+};
 struct OSObject;
 struct OSMetaClass;
 struct OSDictionary;
@@ -222,6 +277,56 @@ ravyn::addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(ravyn::IOMemory
                                                                  ravyn::IOByteCount *length,
                                                                  ravyn::IOOptionBits options);
 
+/* BSD Networking KPI (ifnet, ether, mbuf, bpf) */
+ravyn::errno_t kpi_ifnet_allocate(const ravyn::ifnet_init_params *init, ravyn::ifnet_t *interface);
+ravyn::errno_t kpi_ifnet_attach(ravyn::ifnet_t interface, const ravyn::sockaddr_dl *ll_addr);
+ravyn::errno_t kpi_ifnet_input_extended(ravyn::ifnet_t interface, ravyn::mbuf_t first_packet,
+                                        ravyn::mbuf_t last_packet,
+                                        const ravyn::ifnet_stat_increment_param *stats);
+void *kpi_ifnet_softc(ravyn::ifnet_t interface);
+uint16_t kpi_ifnet_flags(ravyn::ifnet_t interface);
+ravyn::errno_t kpi_ifnet_set_flags(ravyn::ifnet_t interface, uint16_t new_flags, uint16_t mask);
+ravyn::errno_t kpi_ifnet_set_eflags(ravyn::ifnet_t interface, uint32_t new_flags, uint32_t mask);
+ravyn::errno_t kpi_ifnet_set_offload(ravyn::ifnet_t interface, ravyn::ifnet_offload_t offload);
+ravyn::errno_t kpi_ifnet_set_mtu(ravyn::ifnet_t interface, uint32_t mtu);
+ravyn::errno_t kpi_ifnet_set_addrlen(ravyn::ifnet_t interface, uint8_t addrlen);
+ravyn::errno_t kpi_ifnet_set_hdrlen(ravyn::ifnet_t interface, uint8_t hdrlen);
+ravyn::errno_t kpi_ifnet_set_baudrate(ravyn::ifnet_t interface, uint64_t baudrate);
+ravyn::errno_t kpi_ifnet_set_lladdr(ravyn::ifnet_t interface, const void *lladdr, size_t lladdr_len);
+ravyn::errno_t kpi_ifnet_stat_increment_out(ravyn::ifnet_t interface, uint64_t packets_out,
+                                            uint64_t bytes_out, uint64_t errors_out);
+ravyn::errno_t kpi_ifnet_link_status_report(ravyn::ifnet_t interface, const void *buffer, size_t buffer_len);
+ravyn::errno_t kpi_ether_demux(ravyn::ifnet_t interface, ravyn::mbuf_t packet, char *header,
+                               ravyn::protocol_family_t *protocol_family);
+ravyn::errno_t kpi_ether_frameout(ravyn::ifnet_t interface, ravyn::mbuf_t *packet,
+                                  const ravyn::sockaddr *dest, const char *dest_lladdr,
+                                  const char *frame_type, uint32_t *prepend_len, uint32_t *postpend_len);
+ravyn::errno_t kpi_ether_add_proto(ravyn::ifnet_t interface, ravyn::protocol_family_t protocol_family,
+                                   const void *demux_list, uint32_t demux_count);
+ravyn::errno_t kpi_ether_del_proto(ravyn::ifnet_t interface, ravyn::protocol_family_t protocol_family);
+ravyn::errno_t kpi_ether_check_multi(ravyn::ifnet_t interface, const ravyn::sockaddr *multicast);
+ravyn::errno_t kpi_ether_ioctl(ravyn::ifnet_t interface, uint32_t command, void *data);
+ravyn::errno_t kpi_mbuf_allocpacket(ravyn::mbuf_how_t how, size_t packetlen,
+                                    unsigned int *maxchunks, ravyn::mbuf_t *mbuf);
+void kpi_mbuf_freem(ravyn::mbuf_t mbuf);
+void *kpi_mbuf_data(ravyn::mbuf_t mbuf);
+size_t kpi_mbuf_len(const ravyn::mbuf_t mbuf);
+void kpi_mbuf_setlen(ravyn::mbuf_t mbuf, size_t len);
+ravyn::errno_t kpi_mbuf_setdata(ravyn::mbuf_t mbuf, void *data, size_t len);
+ravyn::addr64_t kpi_mbuf_data_to_physical(void *ptr);
+ravyn::mbuf_t kpi_mbuf_next(const ravyn::mbuf_t mbuf);
+ravyn::errno_t kpi_mbuf_setnextpkt(ravyn::mbuf_t mbuf, ravyn::mbuf_t next);
+size_t kpi_mbuf_pkthdr_len(const ravyn::mbuf_t mbuf);
+void kpi_mbuf_pkthdr_setlen(ravyn::mbuf_t mbuf, size_t len);
+ravyn::errno_t kpi_mbuf_pkthdr_setrcvif(ravyn::mbuf_t mbuf, ravyn::ifnet_t ifp);
+void kpi_mbuf_pkthdr_setheader(ravyn::mbuf_t mbuf, void *header);
+ravyn::errno_t kpi_mbuf_set_csum_performed(ravyn::mbuf_t mbuf,
+                                           ravyn::mbuf_csum_performed_flags_t flags, uint32_t value);
+ravyn::errno_t kpi_mbuf_copydata(const ravyn::mbuf_t mbuf, size_t offset, size_t length, void *out_data);
+void kpi_bpfattach(ravyn::ifnet_t ifp, uint32_t dlt, uint32_t hdrlen);
+void kpi_bpf_tap_in(ravyn::ifnet_t ifp, uint32_t dlt, ravyn::mbuf_t packet, void *header, size_t header_len);
+void kpi_bpf_tap_out(ravyn::ifnet_t ifp, uint32_t dlt, ravyn::mbuf_t packet, void *header, size_t header_len);
+
 /* Base vtable symbols & gMetaClass singletons */
 extern const uint64_t kpi_vtable_OSMetaClass[];
 extern const uint64_t kpi_vtable_IOService[];
@@ -338,6 +443,18 @@ public:
 
     bool valid() const noexcept { return base_ != nullptr; }
     volatile uint8_t *raw() const noexcept { return base_; }
+
+    uint16_t rd16(uint32_t off) const noexcept {
+        const uint16_t v = *reinterpret_cast<const volatile uint16_t *>(base_ + off);
+        __asm__ volatile("dmb ld" ::: "memory");
+        return v;
+    }
+
+    void wr16(uint32_t off, uint16_t val) const noexcept {
+        __asm__ volatile("dmb st" ::: "memory");
+        *reinterpret_cast<volatile uint16_t *>(base_ + off) = val;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
 
     uint32_t rd32(uint32_t off) const noexcept {
         const uint32_t v = *reinterpret_cast<const volatile uint32_t *>(base_ + off);
