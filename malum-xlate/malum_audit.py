@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Detailed audit of kernelcache.release.vma2.macho (macOS 27.2.1 / 26B131):
 1. Exact breakdown of all PAC / ARMv8.3+ / non-1:1 instructions in __TEXT_EXEC
@@ -7,7 +8,7 @@
 import struct, subprocess
 from pathlib import Path
 
-KC_PATH = Path("/mnt/build/ravynOS/arm64/downloads/macos27-27.2.1-26B131/kernelcache.release.vma2.macho")
+KC_PATH = Path(os.environ.get("MALUM_KC_MACHO", "build/downloads/macos27-27.2.1-26B131/kernelcache.release.vma2.macho"))
 kc = KC_PATH.read_bytes()
 
 magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, res = struct.unpack_from("<IIIIIIII", kc, 0)

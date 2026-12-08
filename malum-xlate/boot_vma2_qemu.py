@@ -4,13 +4,13 @@ and boot REAL Apple macOS 27.2.1 (26B131) kernelcache.release.vma2 + Restore RAM
 import os, struct, subprocess, sys
 from pathlib import Path
 
-sys.path.insert(0, "/mnt/build/Snapintosh-latest/probes")
+if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
 from appledt import DeviceTree
 from nvram import NVRAMBootSpec, empty_bank
 
-SRC  = Path("/mnt/build/ravynOS/arm64/macos27-pi5")
-WORK = Path("/mnt/build/ravynOS/arm64/build/macos27-vma2")
-DT_IN = Path("/mnt/build/ravynOS/arm64/downloads/macos27-27.2.1-26B131/DeviceTree.vma2macosap.bin")
+SRC  = Path(__file__).resolve().parent
+WORK = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
+DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131")) / "DeviceTree.vma2macosap.bin"
 RD_IMG = WORK / "ramdisk.raw"
 TC_IMG = WORK / "ramdisk.trustcache"
 KC_IMG = WORK / "vma2_arm64.img"
@@ -30,7 +30,7 @@ SECTIONS {
 subprocess.run([
     "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2", "-mcpu=cortex-a76",
     "-Wl,-T," + str(ld_script),
-    str(SRC / "vma2_el2.S"), str(SRC / "vma2_el2.c"),
+    str(SRC / "malum_el2.S"), str(SRC / "malum_el2.c"),
     "-o", str(WORK / "vma2_el2.elf")
 ], check=True)
 subprocess.run([

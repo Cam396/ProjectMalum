@@ -1,11 +1,12 @@
+import os
 #!/usr/bin/env python3
 """Compile pure-EL1 ravyn_arm64e_el1_shim.c (EL0 arm64e (e) shim + universal GICv2/GICv3 helpers)
 and inject into vma2_arm64.img inside FairPlayIOKit's unused permanent-RX body @ 0xfffffe0008d80000."""
 import struct, subprocess
 from pathlib import Path
 
-SRC  = Path("/mnt/build/ravynOS/arm64/macos27-pi5")
-WORK = Path("/mnt/build/ravynOS/arm64/build/macos27-vma2")
+SRC  = Path(__file__).resolve().parent
+WORK = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
 
 VIRT_BASE   = 0xfffffe0007004000
 SHIM_VA     = 0xfffffe0008d80000

@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Test booting macOS 27.2.1 (26B131) BaseSystem / Full OS APFS disk image over
 PCIe ECAM + GICv2m MSI + AppleVirtIOBlockStorageDevice (virtio-blk-pci) on Cortex-A76
@@ -5,13 +6,13 @@ with Pure-EL1 (e) shim (HCR_EL2.VM = 0)!"""
 import argparse, os, struct, subprocess, sys, time
 from pathlib import Path
 
-sys.path.insert(0, "/mnt/build/Snapintosh-latest/probes")
+if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
 from appledt import DeviceTree
 from nvram import NVRAMBootSpec, empty_bank
 
-SRC   = Path("/mnt/build/ravynOS/arm64/macos27-pi5")
-WORK  = Path("/mnt/build/ravynOS/arm64/build/macos27-vma2")
-DT_IN = Path("/mnt/build/ravynOS/arm64/downloads/macos27-27.2.1-26B131/DeviceTree.vma2macosap.bin")
+SRC   = Path(__file__).resolve().parent
+WORK  = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
+DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131")) / "DeviceTree.vma2macosap.bin"
 KC_IMG = WORK / "vma2_arm64_e.img"
 
 ap = argparse.ArgumentParser()

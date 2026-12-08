@@ -1,3 +1,5 @@
+import os
+import os
 #!/usr/bin/env python3
 """Extract macOS 27.2.1 (26B131) BuildManifest, DeviceTrees, and kernelcaches (vma2, M1, J700, M6)
 via HTTP Range requests and inspect their exact platform/SPTM/ISA requirements for Raspberry Pi 5."""
@@ -5,7 +7,7 @@ import plistlib, struct, urllib.request, zlib
 from pathlib import Path
 
 URL = "https://updates.cdn-apple.com/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/UniversalMac_27.2.1_26B131_Restore.ipsw"
-OUT = Path("/mnt/build/ravynOS/arm64/downloads/macos27-27.2.1-26B131")
+OUT = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131"))
 OUT.mkdir(parents=True, exist_ok=True)
 
 req = urllib.request.Request(URL, method="HEAD", headers={"User-Agent": "curl/8.0"})

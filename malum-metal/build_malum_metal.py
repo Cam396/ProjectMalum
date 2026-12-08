@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Standalone Universal (arm64 + arm64e USERLAND24) RavynV3DMetal.v3 builder."""
 import base64
@@ -7,8 +8,8 @@ import struct
 import subprocess
 from pathlib import Path
 
-SRC_M = Path("/mnt/c/Users/Whoever/Documents/ravynOS/pico-pi5-bmc/host/MalumV3DMetal.m")
-SCRATCH = Path("/mnt/c/Users/Whoever/.gemini/antigravity/brain/13af5d95-bcba-4773-b38b-4416877ba545/scratch")
+SRC_M = Path(__file__).resolve().parent / "MalumV3DMetal.m"
+SCRATCH = Path(os.environ.get("MALUM_OUT_DIR", "build/malum-metal"))
 WORK = Path("/tmp/m27_metal_v3")
 INC = WORK / "inc"
 TBD = WORK / "tbd"

@@ -39,8 +39,8 @@ IPSW_URL = (
     "c202a724-db7e-4d56-917b-110aa0226507/"
     "UniversalMac_27.2.1_26B131_Restore.ipsw"
 )
-DEFAULT_OUT = Path("/home/cam/macos27-rootfs")
-LZFSE_SO = Path("/home/cam/lzfse-build/liblzfse.so")
+DEFAULT_OUT = Path(os.environ.get("MALUM_ROOTFS_DIR", "build/macos27-rootfs"))
+LZFSE_SO = Path(os.environ.get("MALUM_LZFSE_SO", "build/lzfse/liblzfse.so"))
 USER_AGENT = "curl/8.0"
 
 TARGETS = {

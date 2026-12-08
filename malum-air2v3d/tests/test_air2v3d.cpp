@@ -1,6 +1,11 @@
 #include "air2v3d/air2v3d.h"
 
-#include <cassert>
+#include <cstdlib>
+
+/* Always-active assertion: never compiled out under Release/-DNDEBUG (AGENTS.md §4). */
+#define MALUM_CHECK(cond) do { if (!(cond)) { \
+    std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << ": " #cond << std::endl; \
+    std::exit(1); } } while (0)
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -157,13 +162,13 @@ void verify_shader(Air2V3DContext *ctx,
         std::exit(1);
     }
 
-    assert(prog != nullptr);
-    assert(prog->stage == expected_stage);
-    assert(prog->qpu_code != nullptr);
-    assert(prog->qpu_inst_count > 0);
-    assert(prog->qpu_code_bytes == prog->qpu_inst_count * sizeof(uint64_t));
-    assert(prog->disassembly != nullptr);
-    assert(prog->threads >= 1 && prog->threads <= 4);
+    MALUM_CHECK(prog != nullptr);
+    MALUM_CHECK(prog->stage == expected_stage);
+    MALUM_CHECK(prog->qpu_code != nullptr);
+    MALUM_CHECK(prog->qpu_inst_count > 0);
+    MALUM_CHECK(prog->qpu_code_bytes == prog->qpu_inst_count * sizeof(uint64_t));
+    MALUM_CHECK(prog->disassembly != nullptr);
+    MALUM_CHECK(prog->threads >= 1 && prog->threads <= 4);
 
     std::cout << "[PASS] " << label << " (" << prog->entry_name << "): "
               << prog->qpu_inst_count << " V3D 7.1.7 QPU insns (" << prog->qpu_code_bytes << " B), "
@@ -184,7 +189,7 @@ void verify_shader(Air2V3DContext *ctx,
 int main() {
     Air2V3DDeviceTarget pi5 = air2v3d_default_pi5_target();
     Air2V3DContext *ctx = air2v3d_context_create(&pi5);
-    assert(ctx != nullptr);
+    MALUM_CHECK(ctx != nullptr);
 
     verify_shader(ctx, "Vertex Quad + UBO", kMetalVertexAIR, AIR2V3D_STAGE_VERTEX, false, false);
     verify_shader(ctx, "Textured WindowServer Compositor (BGRA)", kMetalTexturedFragAIR, AIR2V3D_STAGE_FRAGMENT, true, false);

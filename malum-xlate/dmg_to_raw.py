@@ -19,7 +19,7 @@ import time
 import zlib
 from pathlib import Path
 
-LZFSE_SO = Path("/home/cam/lzfse-build/liblzfse.so")
+LZFSE_SO = Path(os.environ.get("MALUM_LZFSE_SO", "build/lzfse/liblzfse.so"))
 
 
 class LzfseDecoder:

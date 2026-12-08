@@ -13,6 +13,7 @@ Single-instruction hook in bsd_init:
 from __future__ import annotations
 
 import argparse
+import os
 import struct
 import subprocess
 from pathlib import Path
@@ -48,25 +49,26 @@ def main() -> None:
     here = Path(__file__).resolve().parent
     ap = argparse.ArgumentParser()
     ap.add_argument("--kc-ref", type=Path,
-                    default=Path("/mnt/build/ravynOS/arm64/build/macos27-vma2/vma2_arm64.img"))
+                    default=Path(os.environ.get("MALUM_KC_REF", "build/work/vma2_arm64.img")))
     ap.add_argument("--kc-in", type=Path,
-                    default=Path("/mnt/build/ravynOS/arm64/build/macos27-vma2/vma2_arm64_e.img"))
+                    default=Path(os.environ.get("MALUM_KC_IN", "build/work/vma2_arm64_e.img")))
     ap.add_argument("--kc-out", type=Path,
-                    default=Path("/mnt/build/ravynOS/arm64/build/macos27-vma2/vma2_arm64_e.img"))
+                    default=Path(os.environ.get("MALUM_KC_IN", "build/work/vma2_arm64_e.img")))
     ap.add_argument("--build-dir", type=Path,
-                    default=Path("/mnt/build/ravynOS/arm64/build/macos27-vma2/pi5_kext"))
+                    default=Path(os.environ.get("MALUM_BUILD_DIR", "build/malum-kext")))
     ap.add_argument("--compile-only", action="store_true",
                     help="Compile and link ELF without modifying kernelcache")
+    ap.add_argument("--synthetic-kpi", action="store_true",
+                    help="Use synthetic KPI stubs for CI/host -Werror compile checks without Apple kernelcache")
     args = ap.parse_args()
 
     build = args.build_dir
     build.mkdir(parents=True, exist_ok=True)
 
     # 1. Auto-generate KPI linker script and vtable slot header
-    subprocess.run(
-        ["python3", str(here / "gen_vma2_kpi.py"), "--kc", str(args.kc_ref), "--out-dir", str(build)],
-        check=True,
-    )
+    kpi_cmd = ["python3", str(here / "gen_vma2_kpi.py"), "--out-dir", str(build)]
+    kpi_cmd += ["--synthetic"] if args.synthetic_kpi else ["--kc", str(args.kc_ref)]
+    subprocess.run(kpi_cmd, check=True)
 
     # 2. Compile every C++20 translation unit with strict zero-warning flags
     objs: list[Path] = []

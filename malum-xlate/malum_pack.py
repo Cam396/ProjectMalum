@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Package Apple macOS 27.2.1 (26B131) vma2 + Pure-EL1 (e)/GICv2 shim + 4-Core EL2 Stub
 into a bare-metal Raspberry Pi 5 (BCM2712) netbootable kernel_2712.img!
@@ -15,13 +16,13 @@ Memory layout on physical Raspberry Pi 5 (8 GB, clean upper RAM 0x40000000..0x1f
 import argparse, os, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
 
-sys.path.insert(0, "/mnt/build/Snapintosh-latest/probes")
+if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
 from appledt import DeviceTree, Property
 from nvram import NVRAMBootSpec, empty_bank
 
-SRC   = Path("/mnt/build/ravynOS/arm64/macos27-pi5")
-WORK  = Path("/mnt/build/ravynOS/arm64/build/macos27-vma2")
-DT_IN = Path("/mnt/build/ravynOS/arm64/downloads/macos27-27.2.1-26B131/DeviceTree.vma2macosap.bin")
+SRC   = Path(__file__).resolve().parent
+WORK  = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
+DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131")) / "DeviceTree.vma2macosap.bin"
 KC_IMG = WORK / "vma2_arm64_e.img"
 TC_IMG = WORK / "ramdisk.trustcache.ext"
 RD_IMG = WORK / "ramdisk_gpt.raw"
@@ -80,7 +81,7 @@ SECTIONS {
     subprocess.run([
         "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror", "-mcpu=cortex-a76",
         "-DTARGET_PI5", "-Wl,-T," + str(ld_script),
-        str(SRC / "vma2_el2.S"), str(SRC / "vma2_el2.c"),
+        str(SRC / "malum_el2.S"), str(SRC / "malum_el2.c"),
         "-o", str(WORK / "vma2_el2_pi5.elf")
     ], check=True)
     subprocess.run([
@@ -561,7 +562,7 @@ msg_jump:    .asciz "[PI5-SILICON-M27] Flushing caches & jumping to Pure-EL1 EL2
     print(f"[PI5-M27] Packed {args.out} ({len(out) / (1024*1024):.2f} MiB) | MEM={mem_size >> 30} GiB | RD={rd_sz >> 20} MiB")
 
     if args.deploy_tftp:
-        tftp = Path("/mnt/c/Users/Whoever/Documents/ravynOS/pico-pi5-bmc/pi5-tftp")
+        tftp = Path(os.environ.get("MALUM_TFTP_DIR", "build/tftp"))
         bak = tftp / "kernel_2712.bigsur.img"
         if not bak.exists() and (tftp / "kernel_2712.img").exists():
             shutil.copy2(tftp / "kernel_2712.img", bak)

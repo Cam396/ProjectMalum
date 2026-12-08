@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Clean-room Universal (arm64 + arm64e chained-fixups) RavynV3DMetal.bundle builder for macOS 27.2.1 on Pi 5."""
 import hashlib
@@ -6,7 +7,7 @@ import struct
 import subprocess
 from pathlib import Path
 
-ROOT = Path("/mnt/build/ravynOS/arm64")
+ROOT = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
 SRC_M = ROOT / "pi5-gpu" / "RavynV3DMetal.m"
 TBDS = ROOT / "build" / "pi5gpu-tool"
 OUT_DIR = Path("/tmp/macos27_metal")
