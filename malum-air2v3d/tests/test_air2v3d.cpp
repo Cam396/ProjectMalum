@@ -95,12 +95,12 @@ entry:
   %sum1 = fadd <4 x float> %c1, %c2
   %sum2 = fadd <4 x float> %c3, %c4
   %ring = fadd <4 x float> %sum1, %sum2
-  %w_ring = fmul <4 x float> %ring, <float 0.15, float 0.15, float 0.15, float 0.15>
-  %blur = call <4 x float> @air.fast_fma.v4f32(<4 x float> %c0, <4 x float> <float 0.4, float 0.4, float 0.4, float 0.4>, <4 x float> %w_ring)
+  %w_ring = fmul <4 x float> %ring, <float 0.125, float 0.125, float 0.125, float 0.125>
+  %blur = call <4 x float> @air.fast_fma.v4f32(<4 x float> %c0, <4 x float> <float 0.5, float 0.5, float 0.5, float 0.5>, <4 x float> %w_ring)
 
   %tint_ptr = getelementptr <4 x float>, ptr addrspace(2) %params, i32 1
   %tint = load <4 x float>, ptr addrspace(2) %tint_ptr, align 16
-  %glass = call <4 x float> @air.fast_fma.v4f32(<4 x float> %blur, <4 x float> <float 0.85, float 0.85, float 0.85, float 1.0>, <4 x float> %tint)
+  %glass = call <4 x float> @air.fast_fma.v4f32(<4 x float> %blur, <4 x float> <float 0.875, float 0.875, float 0.875, float 1.0>, <4 x float> %tint)
   %clamped = call <4 x float> @air.saturate.v4f32(<4 x float> %glass)
   ret <4 x float> %clamped
 }
@@ -189,7 +189,7 @@ target triple = "air64_v29-apple-macosx27.2.0"
 
 @enable_tint.MTL_FC_INIT_0_b = internal addrspace(2) externally_initialized constant i8 undef, section "air.fc_init"
 @g_enable_tint = internal addrspace(2) global i8 undef, align 1
-@g_weights = internal addrspace(2) constant [2 x float] [float 0.6, float 0.4], align 4
+@g_weights = internal addrspace(2) constant [2 x float] [float 0.625, float 0.5], align 4
 @__air_sampler_state = internal addrspace(2) constant [2 x i64] [i64 0, i64 0], align 8
 
 declare i8 @air.normalize_function_constant_predicate.i8(i8)
