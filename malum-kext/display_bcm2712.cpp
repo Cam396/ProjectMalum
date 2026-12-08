@@ -13,6 +13,7 @@
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
 #include "vc_mailbox.hpp"
+#include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::display {
@@ -214,6 +215,11 @@ void clear_fb_color(uint8_t *dst_fb, uint32_t rgba_bg) noexcept {
  * IOMobileFramebufferRavynUserClient virtual methods
  * ========================================================================= */
 void mfb_uc_dtor_d1(void *self) noexcept {
+    auto *st = uc_state(self);
+    if (st->lock) {
+        kpi_IOLockFree(st->lock);
+        st->lock = nullptr;
+    }
     if (g_mfb_uc_base_dtor) g_mfb_uc_base_dtor(self);
 }
 
@@ -293,7 +299,15 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
                         const uint32_t sw = kpi_IOSurface_getWidth(surf);
                         const uint32_t sh = kpi_IOSurface_getHeight(surf);
                         const uint32_t sp = kpi_IOSurface_getBytesPerRow(surf);
-                        const uint32_t slen = static_cast<uint32_t>(kpi_IOMemoryDescriptor_getLength(md));
+                        const uint64_t slen64 = kpi_IOMemoryDescriptor_getLength(md);
+                        uint64_t min_row_bytes = 0ULL;
+                        uint64_t req_surface_bytes = 0ULL;
+                        const bool surf_valid =
+                            (sw > 0u && sh > 0u && platform::checked_mul_u64(sw, 4ULL, min_row_bytes) &&
+                             sp >= min_row_bytes && platform::checked_mul_u64(sh, sp, req_surface_bytes) &&
+                             req_surface_bytes <= slen64);
+                        const uint32_t slen =
+                            (slen64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : static_cast<uint32_t>(slen64);
                         if (src.width == 0 || src.height == 0) {
                             src = {0, 0, static_cast<int32_t>(sw), static_cast<int32_t>(sh)};
                         }
@@ -306,9 +320,11 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
                         if (!drew_any && !covers_full) {
                             clear_fb_color(dst_fb, st->background);
                         }
-                        composite_bgra_layer(dst_fb, reinterpret_cast<const uint8_t *>(va),
-                                             sw, sh, sp, slen, src, dst, !drew_any);
-                        drew_any = true;
+                        if (surf_valid) {
+                            composite_bgra_layer(dst_fb, reinterpret_cast<const uint8_t *>(va), sw, sh, sp,
+                                                 slen, src, dst, !drew_any);
+                            drew_any = true;
+                        }
                     }
                     kpi_OSObject_release(reinterpret_cast<const OSObject *>(mp));
                 }

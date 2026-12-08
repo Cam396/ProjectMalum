@@ -145,6 +145,7 @@ struct BoEntry {
     uint32_t gpu_va;
     uint32_t num_pages_4k;
     uint32_t va_alloc_pages;
+    uint64_t owner_token; /* 0 = kernel/shared FB BO; non-zero = owning IOAccelV3DUserClient ptr */
     size_t size_bytes;
     IOBufferMemoryDescriptor *mem;
     IOSurface *iosurf;
@@ -152,6 +153,13 @@ struct BoEntry {
     IOMemoryMap *iomap;
     void *kvaddr;
 };
+
+inline bool owner_can_access_bo(const BoEntry *bo, uint64_t owner_token, bool allow_shared_kernel) noexcept {
+    if (!bo || !bo->used) return false;
+    if (owner_token == 0ULL) return true;
+    if (bo->owner_token == owner_token) return true;
+    return allow_shared_kernel && bo->owner_token == 0ULL;
+}
 
 struct State {
     bool online;
@@ -970,12 +978,44 @@ void query_info(DeviceInfo &out) noexcept {
     out.throttled = tel.throttled;
 }
 
-bool create_bo(size_t req_size, BoCreateResult &out) noexcept {
+namespace {
+
+bool validate_gpu_va_range_locked(uint32_t start_va, uint32_t end_va, uint64_t owner_token) noexcept {
+    if (start_va == 0u && end_va == 0u) return true;
+    if (end_va < start_va || start_va < 0x1000u) return false;
+    if (start_va == end_va) return true;
+    for (uint32_t i = 0; i < kMaxBos; ++i) {
+        const BoEntry &bo = g.bos[i];
+        if (!owner_can_access_bo(&bo, owner_token, true)) continue;
+        const uint64_t bo_start = bo.gpu_va;
+        const uint64_t bo_end = bo_start + bo.size_bytes;
+        if (start_va >= bo_start && end_va <= bo_end) return true;
+    }
+    return false;
+}
+
+bool validate_cl_job_locked(const ClJobReq &req, uint64_t owner_token) noexcept {
+    const bool has_bcl = (req.bcl_start != req.bcl_end);
+    const bool has_rcl = (req.rcl_start != req.rcl_end);
+    if (!has_bcl && !has_rcl) return false;
+    if (!validate_gpu_va_range_locked(req.bcl_start, req.bcl_end, owner_token)) return false;
+    if (!validate_gpu_va_range_locked(req.rcl_start, req.rcl_end, owner_token)) return false;
+    if (has_bcl && req.qms > 0u) {
+        if (req.qma > (0xFFFFFFFFu - req.qms)) return false;
+        if (!validate_gpu_va_range_locked(req.qma, req.qma + req.qms, owner_token)) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool create_bo(size_t req_size, BoCreateResult &out, uint64_t owner_token) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = create_bo_locked(req_size);
     const bool ok = (bo != nullptr);
     if (ok) {
+        bo->owner_token = owner_token;
         out.handle = bo->handle;
         out.gpu_va = bo->gpu_va;
         out.aligned_size = bo->size_bytes;
@@ -984,12 +1024,13 @@ bool create_bo(size_t req_size, BoCreateResult &out) noexcept {
     return ok;
 }
 
-bool import_iosurface(uint32_t surface_id, task_t task, BoCreateResult &out) noexcept {
+bool import_iosurface(uint32_t surface_id, task_t task, BoCreateResult &out, uint64_t owner_token) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = import_iosurface_locked(surface_id, task);
     const bool ok = (bo != nullptr);
     if (ok) {
+        bo->owner_token = owner_token;
         out.handle = bo->handle;
         out.gpu_va = bo->gpu_va;
         out.aligned_size = bo->size_bytes;
@@ -1011,6 +1052,7 @@ bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult 
     BoEntry *bo = map_phys_bo_locked(phys_addr, size_bytes);
     const bool ok = (bo != nullptr);
     if (ok) {
+        bo->owner_token = 0ULL; /* Kernel-owned shared framebuffer mapping */
         g.fb_bo_handle = bo->handle;
         g.fb_bo_va = bo->gpu_va;
         g.fb_bo_phys = phys_addr;
@@ -1023,20 +1065,34 @@ bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult 
     return ok;
 }
 
-bool destroy_bo(uint32_t handle) noexcept {
+bool destroy_bo(uint32_t handle, uint64_t owner_token) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
-    const bool ok = destroy_bo_locked(handle);
+    BoEntry *bo = find_bo_locked(handle);
+    const bool ok = owner_can_access_bo(bo, owner_token, false) ? destroy_bo_locked(handle) : false;
     kpi_IOLockUnlock(g.lock);
     return ok;
 }
 
-IOMemoryDescriptor *retain_bo_memory(uint32_t handle) noexcept {
+uint32_t release_client_bos(uint64_t owner_token) noexcept {
+    if (!g.online || owner_token == 0ULL || !g.bos) return 0u;
+    kpi_IOLockLock(g.lock);
+    uint32_t freed = 0u;
+    for (uint32_t i = 0; i < kMaxBos; ++i) {
+        if (g.bos[i].used && g.bos[i].owner_token == owner_token) {
+            if (destroy_bo_locked(g.bos[i].handle)) ++freed;
+        }
+    }
+    kpi_IOLockUnlock(g.lock);
+    return freed;
+}
+
+IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uint64_t owner_token) noexcept {
     if (!g.online) return nullptr;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = find_bo_locked(handle);
     IOMemoryDescriptor *md = nullptr;
-    if (bo) {
+    if (owner_can_access_bo(bo, owner_token, false)) {
         md = (bo->kind == kBoKindAlloc)
                  ? reinterpret_cast<IOMemoryDescriptor *>(bo->mem)
                  : bo->ext_md;
@@ -1046,44 +1102,59 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle) noexcept {
     return md;
 }
 
-bool cache_sync_bo(uint32_t handle) noexcept {
+bool cache_sync_bo(uint32_t handle, uint64_t owner_token) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = find_bo_locked(handle);
-    const bool ok = (bo != nullptr && bo->kvaddr != nullptr);
+    const bool ok = owner_can_access_bo(bo, owner_token, true) && bo->kvaddr != nullptr;
     if (ok) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
     kpi_IOLockUnlock(g.lock);
     return ok;
 }
 
-bool submit_tfu(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
+bool submit_tfu(const TfuJobReq &req, uint64_t *elapsed_us, uint64_t owner_token) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
-    const bool ok = submit_tfu_locked(req, elapsed_us);
+    bool ok = validate_gpu_va_range_locked(req.iia, req.iia + 4u, owner_token) &&
+              validate_gpu_va_range_locked(req.ioa, req.ioa + 4u, owner_token);
+    if (ok) ok = submit_tfu_locked(req, elapsed_us);
     kpi_IOLockUnlock(g.lock);
     return ok;
 }
 
-bool submit_cl(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
+bool submit_cl(const ClJobReq &req, uint64_t *elapsed_us, uint64_t owner_token) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
-    const bool ok = submit_cl_locked(req, elapsed_us);
+    const bool ok = validate_cl_job_locked(req, owner_token) ? submit_cl_locked(req, elapsed_us) : false;
     kpi_IOLockUnlock(g.lock);
     return ok;
 }
 
-bool submit_cl_batch(const ClBatchReq &req, uint64_t *elapsed_us) noexcept {
-    if (!g.online) return false;
+bool submit_cl_batch(const ClBatchReq &req, uint64_t *elapsed_us, uint64_t owner_token) noexcept {
+    if (!g.online || req.pre_sync_count > 32u || req.post_sync_count > 4u) return false;
     kpi_IOLockLock(g.lock);
-    const uint32_t pre_n = req.pre_sync_count < 32u ? req.pre_sync_count : 32u;
-    for (uint32_t i = 0; i < pre_n; ++i) {
+    if (!validate_cl_job_locked(req.cl, owner_token)) {
+        kpi_IOLockUnlock(g.lock);
+        return false;
+    }
+    for (uint32_t i = 0; i < req.pre_sync_count; ++i) {
         BoEntry *bo = find_bo_locked(req.pre_sync_handles[i]);
-        if (bo && bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+        if (!owner_can_access_bo(bo, owner_token, true)) {
+            kpi_IOLockUnlock(g.lock);
+            return false;
+        }
+        if (bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+    }
+    for (uint32_t i = 0; i < req.post_sync_count; ++i) {
+        BoEntry *bo = find_bo_locked(req.post_sync_handles[i]);
+        if (!owner_can_access_bo(bo, owner_token, true)) {
+            kpi_IOLockUnlock(g.lock);
+            return false;
+        }
     }
     const bool ok = submit_cl_locked(req.cl, elapsed_us);
     if (ok) {
-        const uint32_t post_n = req.post_sync_count < 4u ? req.post_sync_count : 4u;
-        for (uint32_t i = 0; i < post_n; ++i) {
+        for (uint32_t i = 0; i < req.post_sync_count; ++i) {
             BoEntry *bo = find_bo_locked(req.post_sync_handles[i]);
             if (bo && bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
         }
@@ -1092,10 +1163,12 @@ bool submit_cl_batch(const ClBatchReq &req, uint64_t *elapsed_us) noexcept {
     return ok;
 }
 
-bool submit_csd(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
+bool submit_csd(const CsdJobReq &req, uint64_t *elapsed_us, uint64_t owner_token) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
-    const bool ok = submit_csd_locked(req, elapsed_us);
+    const uint32_t code_va = req.cfg[5] & ~0x7u;
+    bool ok = validate_gpu_va_range_locked(code_va, code_va + 8u, owner_token);
+    if (ok) ok = submit_csd_locked(req, elapsed_us);
     kpi_IOLockUnlock(g.lock);
     return ok;
 }

@@ -41,7 +41,12 @@ DtorFn g_uc_base_dtor = nullptr;
 const OSMetaClass *uc_getMetaClass(const void *) noexcept { return g_uc_meta.as_meta(); }
 OSObject *uc_alloc(const OSMetaClass *) noexcept { return nullptr; }
 
+inline uint64_t uc_owner_token(const void *self) noexcept {
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(self));
+}
+
 void uc_dtor_d1(void *self) noexcept {
+    v3d::release_client_bos(uc_owner_token(self));
     if (g_uc_base_dtor) g_uc_base_dtor(self);
 }
 
@@ -58,15 +63,19 @@ bool uc_initWithTask4(void *self, task_t task, void *security, uint32_t type,
 }
 
 IOReturn uc_clientClose(void *self) noexcept {
+    const uint32_t freed = v3d::release_client_bos(uc_owner_token(self));
+    if (freed > 0u) {
+        klog("[RAVYN-V3D] clientClose reaped %u orphaned BO(s)\n", freed);
+    }
     kpi_IOService_terminate(static_cast<IOService *>(self), 0u);
     return kIOReturnSuccess;
 }
 
-IOReturn uc_clientMemoryForType(void *, uint32_t type, IOOptionBits *options,
+IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options,
                                 IOMemoryDescriptor **memory) noexcept {
     if (!memory || !v3d::is_online()) return kIOReturnBadArgument;
-    IOMemoryDescriptor *md = (type == 0xFB00u) ? display::retain_fb_memory()
-                                               : v3d::retain_bo_memory(type);
+    IOMemoryDescriptor *md =
+        (type == 0xFB00u) ? display::retain_fb_memory() : v3d::retain_bo_memory(type, uc_owner_token(self));
     if (!md) return kIOReturnNotFound;
     *memory = md;
     /* kIOMapCopybackCache (0x300) maps V3D BOs as Normal Cacheable WB RAM (SIMD memcpy-safe + fast CPU writes,
@@ -98,11 +107,16 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             args->structureOutputSize = sizeof(info);
             return kIOReturnSuccess;
         }
-        case 1u: {  /* SET_CLOCKS */
+        case 1u: { /* SET_CLOCKS (bounded to safe BCM2712 operating envelopes) */
             if (args->scalarInputCount < 2u || !args->scalarInput) return kIOReturnBadArgument;
+            const uint64_t req_arm = args->scalarInput[0];
+            const uint64_t req_v3d = args->scalarInput[1];
+            if ((req_arm != 0ULL && (req_arm < 600ULL || req_arm > 2400ULL)) ||
+                (req_v3d != 0ULL && (req_v3d < 250ULL || req_v3d > 1000ULL))) {
+                return kIOReturnBadArgument;
+            }
             uint32_t actual_arm = 0, actual_v3d = 0;
-            mbox::set_target_clocks(static_cast<uint32_t>(args->scalarInput[0]),
-                                    static_cast<uint32_t>(args->scalarInput[1]),
+            mbox::set_target_clocks(static_cast<uint32_t>(req_arm), static_cast<uint32_t>(req_v3d),
                                     &actual_arm, &actual_v3d);
             if (args->scalarOutput && args->scalarOutputCount >= 2u) {
                 args->scalarOutput[0] = actual_arm;
@@ -117,7 +131,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
                 return kIOReturnBadArgument;
             }
             v3d::BoCreateResult res{};
-            if (!v3d::create_bo(static_cast<size_t>(args->scalarInput[0]), res)) {
+            if (!v3d::create_bo(static_cast<size_t>(args->scalarInput[0]), res, uc_owner_token(self))) {
                 return kIOReturnNoMemory;
             }
             args->scalarOutput[0] = res.handle;
@@ -128,7 +142,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         }
         case 3u: {  /* FREE_BO */
             if (args->scalarInputCount < 1u || !args->scalarInput) return kIOReturnBadArgument;
-            return v3d::destroy_bo(static_cast<uint32_t>(args->scalarInput[0]))
+            return v3d::destroy_bo(static_cast<uint32_t>(args->scalarInput[0]), uc_owner_token(self))
                        ? kIOReturnSuccess
                        : kIOReturnNotFound;
         }
@@ -139,7 +153,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             v3d::TfuJobReq req{};
             mem_copy(&req, args->structureInput, sizeof(req));
             uint64_t dt = 0;
-            if (!v3d::submit_tfu(req, &dt)) return kIOReturnIOError;
+            if (!v3d::submit_tfu(req, &dt, uc_owner_token(self))) return kIOReturnIOError;
             if (args->scalarOutput && args->scalarOutputCount >= 1u) {
                 args->scalarOutput[0] = dt;
                 args->scalarOutputCount = 1u;
@@ -153,7 +167,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             v3d::ClJobReq req{};
             mem_copy(&req, args->structureInput, sizeof(req));
             uint64_t dt = 0;
-            if (!v3d::submit_cl(req, &dt)) return kIOReturnIOError;
+            if (!v3d::submit_cl(req, &dt, uc_owner_token(self))) return kIOReturnIOError;
             if (args->scalarOutput && args->scalarOutputCount >= 1u) {
                 args->scalarOutput[0] = dt;
                 args->scalarOutputCount = 1u;
@@ -167,7 +181,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             v3d::CsdJobReq req{};
             mem_copy(&req, args->structureInput, sizeof(req));
             uint64_t dt = 0;
-            if (!v3d::submit_csd(req, &dt)) return kIOReturnIOError;
+            if (!v3d::submit_csd(req, &dt, uc_owner_token(self))) return kIOReturnIOError;
             if (args->scalarOutput && args->scalarOutputCount >= 1u) {
                 args->scalarOutput[0] = dt;
                 args->scalarOutputCount = 1u;
@@ -176,7 +190,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         }
         case 7u: {  /* CACHE_SYNC */
             if (args->scalarInputCount < 1u || !args->scalarInput) return kIOReturnBadArgument;
-            return v3d::cache_sync_bo(static_cast<uint32_t>(args->scalarInput[0]))
+            return v3d::cache_sync_bo(static_cast<uint32_t>(args->scalarInput[0]), uc_owner_token(self))
                        ? kIOReturnSuccess
                        : kIOReturnNotFound;
         }
@@ -187,7 +201,8 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             }
             const task_t task = *reinterpret_cast<task_t *>(static_cast<uint8_t *>(self) + kUcTaskOffset);
             v3d::BoCreateResult res{};
-            if (!v3d::import_iosurface(static_cast<uint32_t>(args->scalarInput[0]), task, res)) {
+            if (!v3d::import_iosurface(static_cast<uint32_t>(args->scalarInput[0]), task, res,
+                                       uc_owner_token(self))) {
                 return kIOReturnNotFound;
             }
             args->scalarOutput[0] = res.handle;
@@ -199,7 +214,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         case 9u: {  /* GET_FB_INFO */
             if (!args->scalarOutput || args->scalarOutputCount < 5u) return kIOReturnBadArgument;
             const auto &fb = display::active_fb();
-            args->scalarOutput[0] = fb.phys_addr;
+            args->scalarOutput[0] = 0ULL; /* Do not expose raw physical RAM address to userspace */
             args->scalarOutput[1] = fb.width;
             args->scalarOutput[2] = fb.height;
             args->scalarOutput[3] = fb.stride;
@@ -227,7 +242,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             v3d::ClBatchReq req{};
             mem_copy(&req, args->structureInput, sizeof(req));
             uint64_t dt = 0;
-            if (!v3d::submit_cl_batch(req, &dt)) return kIOReturnIOError;
+            if (!v3d::submit_cl_batch(req, &dt, uc_owner_token(self))) return kIOReturnIOError;
             if (args->scalarOutput && args->scalarOutputCount >= 1u) {
                 args->scalarOutput[0] = dt;
                 args->scalarOutputCount = 1u;

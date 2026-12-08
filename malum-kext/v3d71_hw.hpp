@@ -92,16 +92,18 @@ bool init() noexcept;
 bool is_online() noexcept;
 
 void query_info(DeviceInfo &out) noexcept;
-bool create_bo(size_t req_size, BoCreateResult &out) noexcept;
-bool import_iosurface(uint32_t surface_id, task_t task, BoCreateResult &out) noexcept;
+bool create_bo(size_t req_size, BoCreateResult &out, uint64_t owner_token = 0ULL) noexcept;
+bool import_iosurface(uint32_t surface_id, task_t task, BoCreateResult &out,
+                      uint64_t owner_token = 0ULL) noexcept;
 bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult &out) noexcept;
-bool destroy_bo(uint32_t handle) noexcept;
-IOMemoryDescriptor *retain_bo_memory(uint32_t handle) noexcept;
-bool cache_sync_bo(uint32_t handle) noexcept;
+bool destroy_bo(uint32_t handle, uint64_t owner_token = 0ULL) noexcept;
+uint32_t release_client_bos(uint64_t owner_token) noexcept;
+IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uint64_t owner_token = 0ULL) noexcept;
+bool cache_sync_bo(uint32_t handle, uint64_t owner_token = 0ULL) noexcept;
 
-bool submit_tfu(const TfuJobReq &req, uint64_t *elapsed_us) noexcept;
-bool submit_cl(const ClJobReq &req, uint64_t *elapsed_us) noexcept;
-bool submit_cl_batch(const ClBatchReq &req, uint64_t *elapsed_us) noexcept;
-bool submit_csd(const CsdJobReq &req, uint64_t *elapsed_us) noexcept;
+bool submit_tfu(const TfuJobReq &req, uint64_t *elapsed_us, uint64_t owner_token = 0ULL) noexcept;
+bool submit_cl(const ClJobReq &req, uint64_t *elapsed_us, uint64_t owner_token = 0ULL) noexcept;
+bool submit_cl_batch(const ClBatchReq &req, uint64_t *elapsed_us, uint64_t owner_token = 0ULL) noexcept;
+bool submit_csd(const CsdJobReq &req, uint64_t *elapsed_us, uint64_t owner_token = 0ULL) noexcept;
 
 }  // namespace ravyn::v3d
