@@ -106,7 +106,7 @@ target_compile_definitions(air2v3d PRIVATE
 
 target_compile_options(air2v3d PRIVATE
     ${LLVM_CXXFLAGS_LIST}
-    -Wall -Wextra -Wno-unused-parameter -Wno-c99-designator -Wno-c++11-narrowing -Wno-missing-designated-field-initializers
+    -Wall -Wextra -Wno-unused-parameter -Wno-c99-designator -Wno-c++11-narrowing -Wno-missing-field-initializers
     -fno-rtti
 )
 

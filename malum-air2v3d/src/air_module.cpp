@@ -3,6 +3,7 @@
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Metadata.h>
 #include <llvm/IR/PassManager.h>
@@ -496,8 +497,9 @@ void specialize_air_module(llvm::Module &mod, llvm::Function &entry_fn, const Ai
             if (ci->arg_size() >= 1 && ci->getType()->isIntegerTy()) {
                 llvm::Value *arg = ci->getArgOperand(0);
                 llvm::Value *zero = llvm::Constant::getNullValue(arg->getType());
-                auto *cmp = new llvm::ICmpInst(ci->getIterator(), llvm::CmpInst::ICMP_NE, arg, zero);
-                auto *ext = new llvm::ZExtInst(cmp, ci->getType(), "", ci->getIterator());
+                llvm::IRBuilder<> irb(ci);
+                llvm::Value *cmp = irb.CreateICmpNE(arg, zero);
+                llvm::Value *ext = irb.CreateZExt(cmp, ci->getType());
                 ci->replaceAllUsesWith(ext);
                 ci->eraseFromParent();
             }

@@ -7,6 +7,7 @@
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/Function.h>
+#include <llvm/Config/llvm-config.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Operator.h>
 #include <llvm/IR/Intrinsics.h>
@@ -1032,28 +1033,48 @@ class AirToNirTranslator {
                 return true;
             }
 
+            llvm::BasicBlock *uncond_dst = nullptr;
+            llvm::Value *br_cond = nullptr;
+            llvm::BasicBlock *t_bb = nullptr;
+            llvm::BasicBlock *f_bb = nullptr;
+#if LLVM_VERSION_MAJOR >= 23
             if (const auto *ubr = llvm::dyn_cast<llvm::UncondBrInst>(term)) {
-                llvm::BasicBlock *dst = ubr->getSuccessor();
-                if (!emit_phi_copies(bb, dst, err)) return false;
-                if (loop_header && dst == loop_header) {
+                uncond_dst = ubr->getSuccessor();
+            } else if (const auto *cbr = llvm::dyn_cast<llvm::CondBrInst>(term)) {
+                br_cond = cbr->getCondition();
+                t_bb = cbr->getSuccessor(0);
+                f_bb = cbr->getSuccessor(1);
+            }
+#else
+            if (const auto *br = llvm::dyn_cast<llvm::BranchInst>(term)) {
+                if (br->isUnconditional()) {
+                    uncond_dst = br->getSuccessor(0);
+                } else {
+                    br_cond = br->getCondition();
+                    t_bb = br->getSuccessor(0);
+                    f_bb = br->getSuccessor(1);
+                }
+            }
+#endif
+
+            if (uncond_dst) {
+                if (!emit_phi_copies(bb, uncond_dst, err)) return false;
+                if (loop_header && uncond_dst == loop_header) {
                     nir_jump(&b_, nir_jump_continue);
                     return true;
                 }
-                if (loop_exit && dst == loop_exit) {
+                if (loop_exit && uncond_dst == loop_exit) {
                     nir_jump(&b_, nir_jump_break);
                     return true;
                 }
-                bb = dst;
+                bb = uncond_dst;
                 continue;
             }
 
-            if (const auto *cbr = llvm::dyn_cast<llvm::CondBrInst>(term)) {
-                nir_def *cond = get_value(cbr->getCondition(), err);
+            if (br_cond && t_bb && f_bb) {
+                nir_def *cond = get_value(br_cond, err);
                 if (!cond) return false;
                 if (cond->bit_size != 1) cond = nir_i2b(&b_, cond);
-
-                llvm::BasicBlock *t_bb = cbr->getSuccessor(0);
-                llvm::BasicBlock *f_bb = cbr->getSuccessor(1);
 
                 /* Find immediate post-dominator merge point inside this region */
                 llvm::BasicBlock *merge = nullptr;
