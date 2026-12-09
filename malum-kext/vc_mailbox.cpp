@@ -291,6 +291,99 @@ bool wait_vsync() noexcept {
     return call_property(req, 7u);
 }
 
+bool blank_screen(bool blank) noexcept {
+    if (!g.ready) return false;
+    uint32_t req[7] = {28u, 0u, 0x00040002u, 4u, 4u, blank ? 1u : 0u, 0u};
+    return call_property(req, 7u);
+}
+
+uint32_t get_num_displays() noexcept {
+    if (!g.ready) return 1u;
+    uint32_t req[7] = {28u, 0u, 0x00040013u, 4u, 0u, 0u, 0u};
+    if (!call_property(req, 7u) || req[5] == 0u) return 1u;
+    return req[5];
+}
+
+bool set_display_num(uint32_t display_id) noexcept {
+    if (!g.ready) return false;
+    uint32_t req[7] = {28u, 0u, 0x00048013u, 4u, 4u, display_id, 0u};
+    return call_property(req, 7u);
+}
+
+bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
+    if (!g.ready || !out_block) return false;
+    uint32_t req[40]{};
+    req[0] = sizeof(req);
+    req[1] = 0u;
+    req[2] = 0x00030020u;
+    req[3] = 136u;
+    req[4] = 4u;
+    req[5] = block_num;
+    req[6] = 0u;
+    req[39] = 0u;
+    if (!call_property(req, 40u) || req[6] != 0u) return false;
+    mem_copy(out_block, &req[7], 128u);
+    return true;
+}
+
+bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept {
+    mem_zero(&out, sizeof(out));
+    if (!edid) return false;
+    static constexpr uint8_t kHeader[8] = {0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
+    for (uint32_t i = 0; i < 8u; ++i) {
+        if (edid[i] != kHeader[i]) return false;
+    }
+    uint8_t sum = 0u;
+    for (uint32_t i = 0; i < 128u; ++i)
+        sum = static_cast<uint8_t>(sum + edid[i]);
+    if (sum != 0u) return false;
+
+    const uint16_t mfg = static_cast<uint16_t>((static_cast<uint16_t>(edid[8]) << 8) | edid[9]);
+    out.manufacturer[0] = static_cast<char>(((mfg >> 10) & 0x1Fu) + '@');
+    out.manufacturer[1] = static_cast<char>(((mfg >> 5) & 0x1Fu) + '@');
+    out.manufacturer[2] = static_cast<char>((mfg & 0x1Fu) + '@');
+    out.manufacturer[3] = 0;
+    out.width_cm = edid[21];
+    out.height_cm = edid[22];
+
+    for (uint32_t slot = 0; slot < 4u; ++slot) {
+        const uint8_t *d = edid + 54u + slot * 18u;
+        if (d[0] == 0u && d[1] == 0u && d[2] == 0u && d[3] == 0xFCu) {
+            uint32_t n = 0u;
+            for (; n < 13u; ++n) {
+                const uint8_t ch = d[5u + n];
+                if (ch == 0x0Au || ch == 0x00u) break;
+                out.monitor_name[n] = static_cast<char>(ch);
+            }
+            while (n > 0u && out.monitor_name[n - 1u] == ' ')
+                --n;
+            out.monitor_name[n] = 0;
+            break;
+        }
+    }
+
+    const uint8_t *dtd = edid + 54u;
+    const uint32_t pclk_10khz = static_cast<uint32_t>(dtd[0]) | (static_cast<uint32_t>(dtd[1]) << 8);
+    if (pclk_10khz == 0u) return false;
+    const uint32_t h_active = static_cast<uint32_t>(dtd[2]) | ((static_cast<uint32_t>(dtd[4]) & 0xF0u) << 4);
+    const uint32_t h_blank = static_cast<uint32_t>(dtd[3]) | ((static_cast<uint32_t>(dtd[4]) & 0x0Fu) << 8);
+    const uint32_t v_active = static_cast<uint32_t>(dtd[5]) | ((static_cast<uint32_t>(dtd[7]) & 0xF0u) << 4);
+    const uint32_t v_blank = static_cast<uint32_t>(dtd[6]) | ((static_cast<uint32_t>(dtd[7]) & 0x0Fu) << 8);
+    if (h_active == 0u || v_active == 0u) return false;
+
+    const uint64_t total_px =
+        static_cast<uint64_t>(h_active + h_blank) * static_cast<uint64_t>(v_active + v_blank);
+    out.width = h_active;
+    out.height = v_active;
+    out.interlaced = (dtd[17] & 0x80u) != 0u;
+    out.refresh_mhz =
+        (total_px > 0ULL)
+            ? static_cast<uint32_t>((static_cast<uint64_t>(pclk_10khz) * 10000000ULL) / total_px)
+            : 60000u;
+    out.valid = true;
+    return true;
+}
+
 uint32_t v3d_target_hz() noexcept { return g.v3d_target_hz; }
 
 void query_telemetry(Telemetry &out) noexcept {

@@ -13,6 +13,7 @@
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
 #include "vc_mailbox.hpp"
+#include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::display {
@@ -36,6 +37,13 @@ IOLock *g_fb_lock = nullptr;
 bool g_fb_double_buffered = false;
 uint32_t g_fb_back_idx = 0u;
 uint32_t g_fb_frame_bytes = 0u;
+uint64_t g_vsync_flips = 0ULL;
+uint64_t g_last_flip_us = 0ULL;
+uint64_t g_frame_dt_accum_us = 0ULL;
+uint32_t g_display_count = 1u;
+uint8_t g_edid_block0[128]{};
+bool g_has_edid = false;
+mbox::EdidMode g_edid_mode{};
 
 /* IOMobileFramebuffer + UserClient state */
 CustomMetaClass g_mfb_meta{};
@@ -214,6 +222,14 @@ void clear_fb_color(uint8_t *dst_fb, uint32_t rgba_bg) noexcept {
  * IOMobileFramebufferRavynUserClient virtual methods
  * ========================================================================= */
 void mfb_uc_dtor_d1(void *self) noexcept {
+    auto *st = uc_state(self);
+    if (IOLock *lk = st->lock) {
+        kpi_IOLockLock(lk);
+        st->closed = true;
+        st->lock = nullptr;
+        kpi_IOLockUnlock(lk);
+        kpi_IOLockFree(lk);
+    }
     if (g_mfb_uc_base_dtor) g_mfb_uc_base_dtor(self);
 }
 
@@ -293,7 +309,15 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
                         const uint32_t sw = kpi_IOSurface_getWidth(surf);
                         const uint32_t sh = kpi_IOSurface_getHeight(surf);
                         const uint32_t sp = kpi_IOSurface_getBytesPerRow(surf);
-                        const uint32_t slen = static_cast<uint32_t>(kpi_IOMemoryDescriptor_getLength(md));
+                        const uint64_t slen64 = kpi_IOMemoryDescriptor_getLength(md);
+                        uint64_t min_row_bytes = 0ULL;
+                        uint64_t req_surface_bytes = 0ULL;
+                        const bool surf_valid =
+                            (sw > 0u && sh > 0u && platform::checked_mul_u64(sw, 4ULL, min_row_bytes) &&
+                             sp >= min_row_bytes && platform::checked_mul_u64(sh, sp, req_surface_bytes) &&
+                             req_surface_bytes <= slen64);
+                        const uint32_t slen =
+                            (slen64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : static_cast<uint32_t>(slen64);
                         if (src.width == 0 || src.height == 0) {
                             src = {0, 0, static_cast<int32_t>(sw), static_cast<int32_t>(sh)};
                         }
@@ -306,9 +330,11 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
                         if (!drew_any && !covers_full) {
                             clear_fb_color(dst_fb, st->background);
                         }
-                        composite_bgra_layer(dst_fb, reinterpret_cast<const uint8_t *>(va),
-                                             sw, sh, sp, slen, src, dst, !drew_any);
-                        drew_any = true;
+                        if (surf_valid) {
+                            composite_bgra_layer(dst_fb, reinterpret_cast<const uint8_t *>(va), sw, sh, sp,
+                                                 slen, src, dst, !drew_any);
+                            drew_any = true;
+                        }
                     }
                     kpi_OSObject_release(reinterpret_cast<const OSObject *>(mp));
                 }
@@ -318,8 +344,22 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
         if (drew_any) {
             cpu_cache_clean_inv(dst_fb, g_fb_frame_bytes);
             if (g_fb_double_buffered) {
-                /* Tear-free 60 Hz hardware HDMI page-flip via VideoCore virtual offset */
+                /* Tear-free 60 Hz hardware HDMI page-flip synchronized to VideoCore VSync */
+                if (g_has_edid) mbox::wait_vsync();
                 mbox::set_virtual_offset(0u, target_idx * g_fb.height);
+                const uint64_t flip_now = now_usec();
+                if (g_last_flip_us != 0ULL && flip_now > g_last_flip_us) {
+                    const uint64_t dt = flip_now - g_last_flip_us;
+                    if (dt < 1000000ULL) g_frame_dt_accum_us += dt;
+                }
+                g_last_flip_us = flip_now;
+                ++g_vsync_flips;
+                if ((g_vsync_flips % 300ULL) == 0ULL && g_vsync_flips > 0ULL) {
+                    const uint64_t avg_us = g_frame_dt_accum_us / g_vsync_flips;
+                    klog("[PI5-DISP] VSync telemetry: flips=%llu avg_frame=%llu us\n",
+                         static_cast<unsigned long long>(g_vsync_flips),
+                         static_cast<unsigned long long>(avg_us));
+                }
                 g_fb_back_idx = target_idx ^ 1u;
             }
         }
@@ -419,6 +459,7 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
                 ret = kIOReturnBadArgument;
             } else {
                 st->powered = (args->scalarInput[0] != 0ULL);
+                mbox::blank_screen(!st->powered);
                 ret = kIOReturnSuccess;
             }
             break;
@@ -551,6 +592,8 @@ void register_timesync_ethernet_stub(IOService *resources) noexcept {
     kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "RavynPi5EtherCtrl");
     if (mac_data) kpi_IORegistryEntry_setPropObj(ctrl, "IOMACAddress", reinterpret_cast<OSObject *>(mac_data));
     kpi_IORegistryEntry_setPropBool(ctrl, "IOBuiltin", true);
+    kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkStatus", 3ULL, 32u);
+    kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkSpeed", 1000000000ULL, 64u);
     if (!kpi_IOService_attach(ctrl, resources)) return;
     kpi_IOService_start(ctrl, resources);
     kpi_IOService_registerService(ctrl, 0u);
@@ -574,6 +617,8 @@ void register_timesync_ethernet_stub(IOService *resources) noexcept {
     kpi_IORegistryEntry_setPropStr(eth, "IOClass", "RavynPi5EthernetStub");
     kpi_IORegistryEntry_setPropStr(eth, "BSD Name", "en0");
     kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceUnit", 0ULL, 32u);
+    kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceType", 6ULL, 32u);
+    kpi_IORegistryEntry_setPropU64(eth, "IOMaxTransferUnit", 1500ULL, 32u);
     if (mac_data) {
         kpi_IORegistryEntry_setPropObj(eth, "IOMACAddress", reinterpret_cast<OSObject *>(mac_data));
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(mac_data));
@@ -656,6 +701,17 @@ void register_mobile_framebuffer(IOService *prov) noexcept {
     kpi_IORegistryEntry_setPropU64(mfb, "DisplayHeight", g_fb.height, 32u);
     kpi_IORegistryEntry_setPropU64(mfb, "canvas-width", g_fb.width, 32u);
     kpi_IORegistryEntry_setPropU64(mfb, "canvas-height", g_fb.height, 32u);
+    kpi_IORegistryEntry_setPropU64(mfb, "DisplayCount", g_display_count, 32u);
+    kpi_IORegistryEntry_setPropBool(mfb, "MalumDoubleBuffered", g_fb_double_buffered);
+    if (g_has_edid) {
+        kpi_IORegistryEntry_setPropU64(mfb, "DisplayNativeWidth", g_edid_mode.width, 32u);
+        kpi_IORegistryEntry_setPropU64(mfb, "DisplayNativeHeight", g_edid_mode.height, 32u);
+        kpi_IORegistryEntry_setPropU64(mfb, "DisplayRefreshMHz", g_edid_mode.refresh_mhz, 32u);
+        if (OSData *edid_data = kpi_OSData_withBytes(g_edid_block0, sizeof(g_edid_block0))) {
+            kpi_IORegistryEntry_setPropObj(mfb, "IODisplayEDID", reinterpret_cast<OSObject *>(edid_data));
+            kpi_OSObject_release(reinterpret_cast<const OSObject *>(edid_data));
+        }
+    }
 
     if (!kpi_IOService_attach(mfb, prov)) return;
     kpi_IOService_start(mfb, prov);
@@ -673,6 +729,17 @@ bool register_display() noexcept {
 
     IOService *resources = kpi_IOService_getResourceService();
     register_timesync_ethernet_stub(resources);
+    g_display_count = mbox::get_num_displays();
+    if (mbox::get_edid_block(0u, g_edid_block0) &&
+        mbox::parse_edid_preferred_mode(g_edid_block0, g_edid_mode)) {
+        g_has_edid = true;
+        klog("[PI5-DISP] EDID block 0: mfg=%s name='%s' native=%ux%u@%u.%03uHz (%ux%u cm) displays=%u\n",
+             g_edid_mode.manufacturer, g_edid_mode.monitor_name[0] ? g_edid_mode.monitor_name : "HDMI",
+             g_edid_mode.width, g_edid_mode.height, g_edid_mode.refresh_mhz / 1000u,
+             g_edid_mode.refresh_mhz % 1000u, g_edid_mode.width_cm, g_edid_mode.height_cm, g_display_count);
+    } else {
+        klog("[PI5-DISP] EDID unavailable (headless or no monitor), displays=%u\n", g_display_count);
+    }
 
     IOService *platform = kpi_IOService_getPlatform();
     if (!platform) {
