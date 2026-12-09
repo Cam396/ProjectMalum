@@ -435,18 +435,30 @@ inline void ring_db(const XhciController &hc, uint32_t slot, uint32_t target) no
     hc.mmio.wr32(hc.db_off + slot * 4u, target);
 }
 
+/* Writes a Link TRB back to the ring start and wraps. Its Chain bit is clear, so it must never fall
+ * inside a multi-TRB TD (xHCI 1.1 §4.11.5.1): callers building chained TDs use ring_reserve. */
+void ring_wrap(Trb *ring, uint64_t ring_dma, uint32_t &enq, uint8_t &pcs) noexcept {
+    /* The Link TRB goes at the enqueue slot, not the last one: on an early wrap the slots after
+     * enq still hold last lap's TRBs, whose stale cycle bit would stop the controller. */
+    Trb &lnk = ring[enq];
+    lnk.p0 = static_cast<uint32_t>(ring_dma & 0xFFFFFFFFULL);
+    lnk.p1 = static_cast<uint32_t>(ring_dma >> 32);
+    lnk.status = 0u;
+    __asm__ volatile("dsb st" ::: "memory");
+    lnk.ctrl = (kTrbLink << 10) | (1u << 1) /* Toggle Cycle */ | (pcs & 1u);
+    enq = 0u;
+    pcs ^= 1u;
+}
+
+/* Wraps early when the next `trbs` TRBs would not fit before the Link TRB, so a chained TD is
+ * always contiguous. */
+void ring_reserve(Trb *ring, uint64_t ring_dma, uint32_t &enq, uint8_t &pcs, uint32_t trbs) noexcept {
+    if (enq + trbs > kRingTrbs - 1u) ring_wrap(ring, ring_dma, enq, pcs);
+}
+
 uint64_t ring_push(Trb *ring, uint64_t ring_dma, uint32_t &enq, uint8_t &pcs, uint32_t p0, uint32_t p1,
                    uint32_t status, uint32_t ctrl) noexcept {
-    if (enq >= kRingTrbs - 1u) {
-        Trb &lnk = ring[kRingTrbs - 1u];
-        lnk.p0 = static_cast<uint32_t>(ring_dma & 0xFFFFFFFFULL);
-        lnk.p1 = static_cast<uint32_t>(ring_dma >> 32);
-        lnk.status = 0u;
-        __asm__ volatile("dsb st" ::: "memory");
-        lnk.ctrl = (kTrbLink << 10) | (1u << 1) /* Toggle Cycle */ | (pcs & 1u);
-        enq = 0u;
-        pcs ^= 1u;
-    }
+    if (enq >= kRingTrbs - 1u) ring_wrap(ring, ring_dma, enq, pcs);
     const uint32_t idx = enq++;
     Trb &t = ring[idx];
     t.p0 = p0;
@@ -658,6 +670,14 @@ bool xhci_bulk_xfer(void *raw_ctx, bool dir_in, void *buf, uint32_t len, uint32_
         trb_len[0] = 0u;
         trb_cnt = 1u;
     } else {
+        uint32_t need = 0u;
+        for (uint32_t o = 0u; o < len; ++need) {
+            const uint32_t to_64k =
+                kXhciTrbBoundary - static_cast<uint32_t>((base_dma + o) & (kXhciTrbBoundary - 1u));
+            o += (len - o < to_64k) ? (len - o) : to_64k;
+        }
+        if (need > kMaxTdTrbs) return false;
+        ring_reserve(ring, ring_dma, enq, pcs, need);
         uint32_t off = 0u;
         while (off < len && trb_cnt < kMaxTdTrbs) {
             const uint64_t cur_dma = base_dma + off;
