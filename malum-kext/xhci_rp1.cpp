@@ -153,6 +153,15 @@ struct XhciController {
 };
 
 inline constexpr uint32_t kMaxBulkDevs = 4u;
+inline constexpr uint32_t kMaxBulkXferBytes = 262144u; /* 256 KiB cacheable contiguous DMA buffer */
+inline constexpr uint32_t kXhciTrbBoundary = 65536u;   /* xHCI 1.1 §4.11.2.1 64 KiB TRB boundary */
+
+struct DmaBuffer {
+    IOBufferMemoryDescriptor *md;
+    uint8_t *va;
+    uint64_t pa;
+    uint32_t size;
+};
 
 struct BulkTransportCtx {
     bool active;
@@ -164,11 +173,13 @@ struct BulkTransportCtx {
     uint8_t out_ep_addr;
     uint8_t in_pcs;
     uint8_t out_pcs;
+    uint16_t in_mps;
+    uint16_t out_mps;
     uint32_t in_enq;
     uint32_t out_enq;
     DmaPage in_ring;
     DmaPage out_ring;
-    DmaPage xfer_buf;
+    DmaBuffer xfer_buf;
 };
 
 struct UsbDriverState {
@@ -217,6 +228,51 @@ void free_dma_page(DmaPage &pg) noexcept {
     }
     pg.pa = 0ULL;
     pg.nc_va = nullptr;
+}
+
+void free_dma_buffer(DmaBuffer &buf) noexcept {
+    if (buf.md) {
+        auto *md = reinterpret_cast<IOMemoryDescriptor *>(buf.md);
+        kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(buf.md));
+        buf.md = nullptr;
+    }
+    buf.va = nullptr;
+    buf.pa = 0ULL;
+    buf.size = 0u;
+}
+
+bool alloc_dma_buffer(DmaBuffer &buf, uint32_t want_bytes) noexcept {
+    free_dma_buffer(buf);
+    static constexpr uint32_t kTrySizes[] = {262144u, 131072u, 65536u, 16384u};
+    for (uint32_t sz : kTrySizes) {
+        if (sz > want_bytes) continue;
+        const size_t align = (sz >= kXhciTrbBoundary) ? kXhciTrbBoundary : kHostPageSize;
+        IOBufferMemoryDescriptor *bmd = kpi_IOBufferMemoryDescriptor_withOptions(
+            kIODirectionInOut | 0x00000010u /* kIOMemoryPhysicallyContiguous */, sz, align);
+        if (!bmd) continue;
+        auto *md = reinterpret_cast<IOMemoryDescriptor *>(bmd);
+        if (kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) != kIOReturnSuccess) {
+            kpi_OSObject_release(reinterpret_cast<const OSObject *>(bmd));
+            continue;
+        }
+        IOByteCount seg_len = 0;
+        const uint64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, 0u, &seg_len, 0u);
+        void *va = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(bmd);
+        if (!pa || seg_len < sz || !va) {
+            kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
+            kpi_OSObject_release(reinterpret_cast<const OSObject *>(bmd));
+            continue;
+        }
+        mem_zero(va, sz);
+        cpu_cache_clean_inv(va, sz);
+        buf.md = bmd;
+        buf.va = static_cast<uint8_t *>(va);
+        buf.pa = pa;
+        buf.size = sz;
+        return true;
+    }
+    return false;
 }
 
 /* =========================================================================
@@ -379,8 +435,8 @@ inline void ring_db(const XhciController &hc, uint32_t slot, uint32_t target) no
     hc.mmio.wr32(hc.db_off + slot * 4u, target);
 }
 
-void ring_push(Trb *ring, uint64_t ring_dma, uint32_t &enq, uint8_t &pcs,
-               uint32_t p0, uint32_t p1, uint32_t status, uint32_t ctrl) noexcept {
+uint64_t ring_push(Trb *ring, uint64_t ring_dma, uint32_t &enq, uint8_t &pcs, uint32_t p0, uint32_t p1,
+                   uint32_t status, uint32_t ctrl) noexcept {
     if (enq >= kRingTrbs - 1u) {
         Trb &lnk = ring[kRingTrbs - 1u];
         lnk.p0 = static_cast<uint32_t>(ring_dma & 0xFFFFFFFFULL);
@@ -391,13 +447,15 @@ void ring_push(Trb *ring, uint64_t ring_dma, uint32_t &enq, uint8_t &pcs,
         enq = 0u;
         pcs ^= 1u;
     }
-    Trb &t = ring[enq++];
+    const uint32_t idx = enq++;
+    Trb &t = ring[idx];
     t.p0 = p0;
     t.p1 = p1;
     t.status = status;
     __asm__ volatile("dsb st" ::: "memory");
     t.ctrl = (ctrl & ~1u) | (pcs & 1u);
     __asm__ volatile("dsb st" ::: "memory");
+    return ring_dma + static_cast<uint64_t>(idx) * sizeof(Trb);
 }
 
 bool poll_event(XhciController &hc, Trb &out_evt) noexcept {
@@ -444,8 +502,11 @@ void dispatch_hid_xfer_event_locked(XhciController &hc, const Trb &ev) noexcept 
 
 bool wait_event_type(XhciController &hc, uint32_t want_type, uint32_t timeout_ms, Trb &out_evt,
                      uint8_t match_slot = 0u, uint8_t match_ep = 0u) noexcept {
-    const uint64_t deadline = now_usec() + static_cast<uint64_t>(timeout_ms) * 1000ULL;
-    while (now_usec() < deadline) {
+    const uint64_t start = now_usec();
+    const uint64_t deadline = start + static_cast<uint64_t>(timeout_ms) * 1000ULL;
+    for (;;) {
+        const uint64_t now = now_usec();
+        if (now >= deadline) break;
         Trb ev{};
         if (poll_event(hc, ev)) {
             const uint32_t etype = (ev.ctrl >> 10) & 0x3Fu;
@@ -459,7 +520,14 @@ bool wait_event_type(XhciController &hc, uint32_t want_type, uint32_t timeout_ms
             }
             if (etype == kTrbXferEvt) dispatch_hid_xfer_event_locked(hc, ev);
         } else {
-            udelay(50u);
+            const uint64_t elapsed = now - start;
+            if (elapsed < 250ULL) {
+                __asm__ volatile("yield" ::: "memory");
+            } else if (elapsed < 2000ULL) {
+                udelay(5u);
+            } else {
+                udelay(50u);
+            }
         }
     }
     return false;
@@ -556,29 +624,75 @@ bool resync_bulk_ep_locked(XhciController &hc, BulkTransportCtx &b, bool dir_in)
 
 bool xhci_bulk_xfer(void *raw_ctx, bool dir_in, void *buf, uint32_t len, uint32_t *got_out) noexcept {
     auto *b = static_cast<BulkTransportCtx *>(raw_ctx);
-    if (!b || !b->active || !g_usb || len > kHostPageSize) return false;
+    if (!b || !b->active || !g_usb || !b->xfer_buf.va || len > b->xfer_buf.size) return false;
     XhciController &hc = g_usb->hc[b->hc_idx];
     if (!hc.online) return false;
     platform::ScopedIoLock guard(hc.lock);
+    if (!b->active || !b->xfer_buf.va) return false;
 
     DmaPage &ring_pg = dir_in ? b->in_ring : b->out_ring;
     uint32_t &enq = dir_in ? b->in_enq : b->out_enq;
     uint8_t &pcs = dir_in ? b->in_pcs : b->out_pcs;
     const uint8_t dci = dir_in ? b->in_dci : b->out_dci;
+    const uint32_t mps = dir_in ? (b->in_mps ? b->in_mps : 512u) : (b->out_mps ? b->out_mps : 512u);
 
-    if (!dir_in && len > 0u && buf) {
-        mem_copy(b->xfer_buf.nc_va, buf, len);
-        __asm__ volatile("dsb st" ::: "memory");
+    if (len > 0u) {
+        if (!dir_in && buf) mem_copy(b->xfer_buf.va, buf, len);
+        /* Clean (TX) or clean+invalidate (RX, preventing dirty writeback over incoming DMA). */
+        cpu_cache_clean_inv(b->xfer_buf.va, len);
     }
-    const uint64_t dma = to_rp1_dma(b->xfer_buf.pa);
-    ring_push(reinterpret_cast<Trb *>(ring_pg.nc_va), to_rp1_dma(ring_pg.pa), enq, pcs,
-              static_cast<uint32_t>(dma & 0xFFFFFFFFULL), static_cast<uint32_t>(dma >> 32), len,
-              (kTrbNormal << 10) | (1u << 5) | (1u << 2));
+
+    /* Build a multi-TRB chained TD honoring xHCI 1.1 §4.11.2.1 (never cross a 64 KiB boundary). */
+    static constexpr uint32_t kMaxTdTrbs = 8u;
+    uint64_t trb_dma[kMaxTdTrbs]{};
+    uint32_t trb_len[kMaxTdTrbs]{};
+    uint32_t trb_cnt = 0u;
+    auto *ring = reinterpret_cast<Trb *>(ring_pg.nc_va);
+    const uint64_t ring_dma = to_rp1_dma(ring_pg.pa);
+    const uint64_t base_dma = to_rp1_dma(b->xfer_buf.pa);
+
+    if (len == 0u) {
+        trb_dma[0] = ring_push(ring, ring_dma, enq, pcs, static_cast<uint32_t>(base_dma & 0xFFFFFFFFULL),
+                               static_cast<uint32_t>(base_dma >> 32), 0u,
+                               (kTrbNormal << 10) | (1u << 5) /* IOC */ | (1u << 2) /* ISP */);
+        trb_len[0] = 0u;
+        trb_cnt = 1u;
+    } else {
+        uint32_t off = 0u;
+        while (off < len && trb_cnt < kMaxTdTrbs) {
+            const uint64_t cur_dma = base_dma + off;
+            const uint32_t to_64k =
+                kXhciTrbBoundary - static_cast<uint32_t>(cur_dma & (kXhciTrbBoundary - 1u));
+            const uint32_t rem_all = len - off;
+            const uint32_t chunk = (rem_all < to_64k) ? rem_all : to_64k;
+            const bool is_last = (off + chunk >= len);
+            uint32_t td_size = 0u;
+            if (!is_last) {
+                const uint32_t rem_after = len - (off + chunk);
+                const uint32_t rem_pkts = (rem_after + mps - 1u) / mps;
+                td_size = (rem_pkts > 31u) ? 31u : rem_pkts;
+            }
+            const uint32_t status = (td_size << 17) | chunk;
+            const uint32_t ctrl = (kTrbNormal << 10) | (1u << 2) /* ISP */ |
+                                  (is_last ? (1u << 5) /* IOC */ : (1u << 4) /* CH */);
+            trb_dma[trb_cnt] =
+                ring_push(ring, ring_dma, enq, pcs, static_cast<uint32_t>(cur_dma & 0xFFFFFFFFULL),
+                          static_cast<uint32_t>(cur_dma >> 32), status, ctrl);
+            trb_len[trb_cnt] = chunk;
+            ++trb_cnt;
+            off += chunk;
+        }
+        if (off < len) {
+            (void)resync_bulk_ep_locked(hc, *b, dir_in);
+            return false;
+        }
+    }
+
     ring_db(hc, b->slot_id, dci);
 
     Trb ev{};
-    if (!wait_event_type(hc, kTrbXferEvt, 2000u, ev, b->slot_id, dci)) {
-        /* Timed out: the TRB is still owned by the controller. Stop the endpoint and move the
+    if (!wait_event_type(hc, kTrbXferEvt, 5000u, ev, b->slot_id, dci)) {
+        /* Timed out: the TD is still owned by the controller. Stop the endpoint and move the
          * dequeue pointer past it before xfer_buf is reused for the next transfer. */
         (void)resync_bulk_ep_locked(hc, *b, dir_in);
         return false;
@@ -586,11 +700,37 @@ bool xhci_bulk_xfer(void *raw_ctx, bool dir_in, void *buf, uint32_t len, uint32_
     const uint32_t cc = (ev.status >> 24) & 0xFFu;
     if (cc != usb::kCompSuccess && cc != usb::kCompShortPkt) return false;
 
+    const uint64_t ev_dma = (static_cast<uint64_t>(ev.p1) << 32) | ev.p0;
     const uint32_t rem = ev.status & 0xFFFFFFu;
-    const uint32_t got = (rem <= len) ? (len - rem) : len;
+    uint32_t got = 0u;
+    uint32_t match_idx = trb_cnt - 1u;
+    bool matched = false;
+    for (uint32_t i = 0u; i < trb_cnt; ++i) {
+        if (trb_dma[i] == ev_dma) {
+            match_idx = i;
+            matched = true;
+            break;
+        }
+        got += trb_len[i];
+    }
+    if (matched) {
+        got += (rem <= trb_len[match_idx]) ? (trb_len[match_idx] - rem) : 0u;
+    } else {
+        got = (rem <= len) ? (len - rem) : len;
+    }
+
+    /* Per xHCI 1.1 §4.10.1.1: a mid-TD Short Packet with ISP=1 emits a second Transfer Event when
+     * the controller skips to the final IOC=1 TRB. Drain it so no stale event remains on the ring. */
+    if (cc == usb::kCompShortPkt && matched && match_idx + 1u < trb_cnt) {
+        Trb ev_tail{};
+        if (!wait_event_type(hc, kTrbXferEvt, 500u, ev_tail, b->slot_id, dci)) {
+            (void)resync_bulk_ep_locked(hc, *b, dir_in);
+        }
+    }
+
     if (dir_in && got > 0u && buf) {
-        __asm__ volatile("dsb ld" ::: "memory");
-        mem_copy(buf, b->xfer_buf.nc_va, got);
+        cpu_cache_clean_inv(b->xfer_buf.va, got);
+        mem_copy(buf, b->xfer_buf.va, got);
     }
     if (got_out) *got_out = got;
     return true;
@@ -708,7 +848,7 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
             b.active = false;
             free_dma_page(b.in_ring);
             free_dma_page(b.out_ring);
-            free_dma_page(b.xfer_buf);
+            free_dma_buffer(b.xfer_buf);
         }
     }
     Trb comp{};
@@ -838,6 +978,8 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     uint16_t cur_rep_len = 0u;
     uint8_t msc_in_ep = 0u, msc_out_ep = 0u;
     uint16_t msc_in_mps = 512u, msc_out_mps = 512u;
+    uint8_t msc_in_burst = 0u, msc_out_burst = 0u;
+    uint8_t last_msc_dir = 0u; /* 1=IN, 2=OUT (for following SuperSpeed Endpoint Companion 0x30) */
     uint8_t msc_proto = 0u;
     while (pos + 2u <= got) {
         const uint8_t dlen = cfg[pos];
@@ -928,15 +1070,25 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             const uint8_t ep_addr = cfg[pos + 2u];
             const uint8_t ep_attr = cfg[pos + 3u] & 0x3u;
             const uint16_t ep_mps = static_cast<uint16_t>(cfg[pos + 4u] | (cfg[pos + 5u] << 8)) & 0x7FFu;
+            last_msc_dir = 0u;
             if (ep_attr == 2u) {
                 if ((ep_addr & 0x80u) != 0u) {
                     msc_in_ep = ep_addr;
                     msc_in_mps = ep_mps ? ep_mps : 512u;
+                    last_msc_dir = 1u;
                 } else {
                     msc_out_ep = ep_addr;
                     msc_out_mps = ep_mps ? ep_mps : 512u;
+                    last_msc_dir = 2u;
                 }
             }
+        } else if (dtype == 0x30u && in_msc_if && dlen >= 6u && last_msc_dir != 0u) {
+            const uint8_t burst = cfg[pos + 2u] & 0x0Fu;
+            if (last_msc_dir == 1u)
+                msc_in_burst = burst;
+            else if (last_msc_dir == 2u)
+                msc_out_burst = burst;
+            last_msc_dir = 0u;
         }
         pos += dlen;
     }
@@ -949,13 +1101,16 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                 break;
             }
         }
-        if (b && alloc_dma_page(b->in_ring) && alloc_dma_page(b->out_ring) && alloc_dma_page(b->xfer_buf)) {
+        if (b && alloc_dma_page(b->in_ring) && alloc_dma_page(b->out_ring) &&
+            alloc_dma_buffer(b->xfer_buf, kMaxBulkXferBytes)) {
             b->hc_idx = hc.idx;
             b->slot_id = slot_id;
             b->in_ep_addr = msc_in_ep;
             b->out_ep_addr = msc_out_ep;
             b->in_dci = static_cast<uint8_t>(((msc_in_ep & 0x0Fu) * 2u) + 1u);
             b->out_dci = static_cast<uint8_t>((msc_out_ep & 0x0Fu) * 2u);
+            b->in_mps = msc_in_mps;
+            b->out_mps = msc_out_mps;
             b->in_enq = 0u;
             b->out_enq = 0u;
             b->in_pcs = 1u;
@@ -973,14 +1128,16 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             c_slot[2] = tt_word;
             const uint64_t in_r = to_rp1_dma(b->in_ring.pa);
             const uint64_t out_r = to_rp1_dma(b->out_ring.pa);
-            c_in[1] = (3u << 1) | (6u << 3) | (static_cast<uint32_t>(msc_in_mps) << 16);
+            c_in[1] = (3u << 1) | (6u << 3) | (static_cast<uint32_t>(msc_in_burst) << 8) |
+                      (static_cast<uint32_t>(msc_in_mps) << 16);
             c_in[2] = static_cast<uint32_t>(in_r & 0xFFFFFFFFULL) | 1u;
             c_in[3] = static_cast<uint32_t>(in_r >> 32);
-            c_in[4] = 1024u;
-            c_out[1] = (3u << 1) | (2u << 3) | (static_cast<uint32_t>(msc_out_mps) << 16);
+            c_in[4] = 3072u; /* xHCI 1.1 §4.14.1.1 recommended Bulk Average TRB Length */
+            c_out[1] = (3u << 1) | (2u << 3) | (static_cast<uint32_t>(msc_out_burst) << 8) |
+                       (static_cast<uint32_t>(msc_out_mps) << 16);
             c_out[2] = static_cast<uint32_t>(out_r & 0xFFFFFFFFULL) | 1u;
             c_out[3] = static_cast<uint32_t>(out_r >> 32);
-            c_out[4] = 1024u;
+            c_out[4] = 3072u;
             __asm__ volatile("dsb st" ::: "memory");
 
             if (submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL),
@@ -993,9 +1150,11 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                 scfg.recover_stall = xhci_recover_bulk_stall;
                 scfg.vid = vid;
                 scfg.pid = pid;
+                scfg.max_xfer_bytes = b->xfer_buf.size;
                 scfg.hc_idx = hc.idx;
                 scfg.slot_id = slot_id;
                 scfg.proto = msc_proto;
+                scfg.is_superspeed = (speed >= 4u);
                 /* Unlock hc.lock across attach_bot_device because SCSI INQUIRY calls xhci_bulk_xfer() */
                 kpi_IOLockUnlock(hc.lock);
                 const bool attached = usb_stor::attach_bot_device(scfg);
@@ -1004,13 +1163,17 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                     b->active = false;
                     free_dma_page(b->in_ring);
                     free_dma_page(b->out_ring);
-                    free_dma_page(b->xfer_buf);
+                    free_dma_buffer(b->xfer_buf);
                 }
             } else {
                 free_dma_page(b->in_ring);
                 free_dma_page(b->out_ring);
-                free_dma_page(b->xfer_buf);
+                free_dma_buffer(b->xfer_buf);
             }
+        } else if (b) {
+            free_dma_page(b->in_ring);
+            free_dma_page(b->out_ring);
+            free_dma_buffer(b->xfer_buf);
         }
     }
 }

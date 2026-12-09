@@ -17,9 +17,11 @@ struct BulkDeviceConfig {
     RecoverFn recover_stall;
     uint16_t vid;
     uint16_t pid;
+    uint32_t max_xfer_bytes;
     uint8_t hc_idx;
     uint8_t slot_id;
     uint8_t proto;
+    bool is_superspeed;
 };
 
 bool attach_bot_device(const BulkDeviceConfig &cfg) noexcept;

@@ -15,7 +15,8 @@ namespace {
 inline constexpr uint32_t kMaxUsbDisks = 4u;
 inline constexpr uint32_t kBlkInstanceSize = 0x400u;
 inline constexpr uint32_t kDiskCtxOffset = 0x380u;
-inline constexpr uint32_t kMaxBotChunkBytes = 16384u;
+inline constexpr uint32_t kMaxBotBufBytes = 262144u;  /* 256 KiB max SuperSpeed BOT transfer */
+inline constexpr uint32_t kHsBotChunkBytes = 122880u; /* 120 KiB (240 sectors): Linux USB 2.0 safe cap */
 
 struct UsbDiskCtx {
     bool active;
@@ -25,11 +26,12 @@ struct UsbDiskCtx {
     IOLock *lock;
     uint32_t next_tag;
     uint32_t block_size;
+    uint32_t max_chunk_bytes;
     uint64_t total_blocks;
     char vendor[9];
     char product[17];
     char revision[5];
-    uint8_t bounce[kMaxBotChunkBytes];
+    uint8_t *bounce; /* persistent per-slot buffer (same lifetime as lock, avoids UAF on detach) */
     void *blk_obj;
 };
 
@@ -269,7 +271,10 @@ IOReturn usb_blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64
     if (block >= d->total_blocks || nblks > (d->total_blocks - block)) return kIOReturnBadArgument;
 
     const bool is_write = (kpi_IOMemoryDescriptor_getDirection(buffer) == kIODirectionOut);
-    const uint32_t max_chunk_blks = kMaxBotChunkBytes / d->block_size;
+    if (!d->bounce) return kIOReturnNoMemory;
+    const uint32_t chunk_cap = d->max_chunk_bytes ? d->max_chunk_bytes : 16384u;
+    const uint32_t max_chunk_blks = chunk_cap / d->block_size;
+    if (max_chunk_blks == 0u) return kIOReturnBadArgument;
     uint64_t done_blks = 0ULL;
     bool ok = true;
 
@@ -387,19 +392,37 @@ bool attach_bot_device(const BulkDeviceConfig &cfg) noexcept {
         }
     }
     if (!slot || !ensure_meta()) return false;
-    /* A slot's lock lives as long as the driver: an I/O thread from a detached disk may still be
-     * blocked on it, so it is reused rather than freed. */
+    /* A slot's lock and bounce buffer live as long as the driver: an I/O thread from a detached
+     * disk may still be unwinding, so both are reused rather than freed. */
     IOLock *lk = slot->lock ? slot->lock : kpi_IOLockAlloc();
     if (!lk) return false;
+    uint8_t *bounce = slot->bounce ? slot->bounce : static_cast<uint8_t *>(kpi_IOMallocData(kMaxBotBufBytes));
+    if (!bounce) {
+        if (!slot->lock) kpi_IOLockFree(lk);
+        return false;
+    }
+
+    uint32_t chunk_cap = cfg.is_superspeed ? kMaxBotBufBytes : kHsBotChunkBytes;
+    if (cfg.max_xfer_bytes > 0u && cfg.max_xfer_bytes < chunk_cap) chunk_cap = cfg.max_xfer_bytes;
+    if (chunk_cap < 16384u) chunk_cap = 16384u;
 
     bool ok = false;
     {
         platform::ScopedIoLock guard(lk);
         mem_zero(slot, sizeof(*slot));
         slot->lock = lk;
+        slot->bounce = bounce;
         slot->cfg = cfg;
         ok = probe_scsi_lun_locked(*slot);
-        if (!ok) slot->online = false;
+        if (ok) {
+            /* Clamp chunk_cap to whole blocks and to READ_10 16-bit block count when not rw16. */
+            uint32_t blks = chunk_cap / slot->block_size;
+            if (!slot->use_rw16 && blks > 0xFFFFu) blks = 0xFFFFu;
+            if (blks == 0u) blks = 1u;
+            slot->max_chunk_bytes = blks * slot->block_size;
+        } else {
+            slot->online = false;
+        }
     }
     if (!ok) return false;
 
@@ -428,16 +451,22 @@ bool attach_bot_device(const BulkDeviceConfig &cfg) noexcept {
     kpi_IORegistryEntry_setPropStr(blk, "IOClass", "RavynUSBStorage");
     kpi_IORegistryEntry_setPropStr(blk, "Vendor Name", slot->vendor);
     kpi_IORegistryEntry_setPropStr(blk, "Product Name", slot->product);
+    const uint64_t max_blks = slot->max_chunk_bytes / slot->block_size;
     kpi_IORegistryEntry_setPropU64(blk, "idVendor", cfg.vid, 32u);
     kpi_IORegistryEntry_setPropU64(blk, "idProduct", cfg.pid, 32u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumByteCountRead", slot->max_chunk_bytes, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumByteCountWrite", slot->max_chunk_bytes, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumBlockCountRead", max_blks, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumBlockCountWrite", max_blks, 64u);
     kpi_IOService_start(blk, resources);
     kpi_IOService_registerService(blk, 0u);
     slot->blk_obj = obj;
     slot->active = true;
 
-    klog("[RAVYN-USB] Attached Mass Storage '%s %s' (VID=%04x PID=%04x rw16=%u) %llu blks x %uB (%llu MiB)\n",
-         slot->vendor, slot->product, cfg.vid, cfg.pid, slot->use_rw16 ? 1u : 0u, slot->total_blocks,
-         slot->block_size, (slot->total_blocks * slot->block_size) >> 20);
+    klog("[RAVYN-USB] Attached Mass Storage '%s %s' (VID=%04x PID=%04x rw16=%u chunk=%uKiB) %llu blks x %uB "
+         "(%llu MiB)\n",
+         slot->vendor, slot->product, cfg.vid, cfg.pid, slot->use_rw16 ? 1u : 0u, slot->max_chunk_bytes >> 10,
+         slot->total_blocks, slot->block_size, (slot->total_blocks * slot->block_size) >> 20);
     return true;
 }
 
