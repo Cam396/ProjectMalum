@@ -138,6 +138,21 @@ static int query_v3d_info(struct V3dInfo *out) {
     return ok;
 }
 
+static uint32_t saxpy_bit_mismatches(const float *got, const float *x,
+                                     const float *y, uint32_t count)
+{
+    _Static_assert(sizeof(float) == sizeof(uint32_t), "binary32 float required");
+    uint32_t mismatches = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        float expected = 2.5f * x[i] + y[i];
+        uint32_t expected_bits, got_bits;
+        memcpy(&expected_bits, &expected, sizeof expected_bits);
+        memcpy(&got_bits, &got[i], sizeof got_bits);
+        mismatches += got_bits != expected_bits;
+    }
+    return mismatches;
+}
+
 static void mat4_ident(float m[16]) {
     memset(m, 0, 64);
     m[0] = m[5] = m[10] = m[15] = 1.0f;
@@ -472,6 +487,7 @@ int main(void) {
      * HARDWARE VIDEOCORE VII 16-QPU COMPUTE SHADER TEST (MTLComputeCommandEncoder -> CSD!)
      * Computes out[i] = 2.5f * x[i] + y[i] across 262,144 floats (1 MiB) on physical 16 QPUs!
      * ========================================================================= */
+    uint32_t compute_errors = 0;
     {
         const uint32_t N_EL = 262144u;
         const size_t N_BYTES = (size_t)N_EL * sizeof(float);
@@ -506,14 +522,9 @@ int main(void) {
         [ccb waitUntilCompleted];
         uint64_t ct1 = mach_absolute_time();
         double cUs = (double)(ct1 - ct0) * tb.numer / ((double)tb.denom * 1e3);
-        uint32_t errs = 0;
-        for (uint32_t i = 0; i < N_EL; ++i) {
-            float exp = 2.5f * px[i] + py[i];
-            float diff = po[i] - exp;
-            if (diff < -1e-3f || diff > 1e-3f) errs++;
-        }
+        compute_errors = saxpy_bit_mismatches(po, px, py, N_EL);
         printf("[V3D-CSD] MTLComputeCommandEncoder SAXPY (%u floats = 1 MiB): wall=%.0f us | HW=%.0f us | errs=%u/%u %s\n",
-               N_EL, cUs, [ccb GPUEndTime] * 1e6, errs, N_EL, errs == 0 ? "BIT-EXACT PASS!" : "FAIL");
+               N_EL, cUs, [ccb GPUEndTime] * 1e6, compute_errors, N_EL, compute_errors == 0 ? "BIT-EXACT PASS!" : "FAIL");
     }
 
     query_v3d_info(&info1);
@@ -522,5 +533,5 @@ int main(void) {
            (unsigned long long)info1.tfu, (unsigned long long)(info1.tfu - info0.tfu),
            (unsigned long long)info1.csd, (unsigned long long)(info1.csd - info0.csd),
            (double)info1.temp / 1000.0);
-    return 0;
+    return compute_errors != 0;
 }
