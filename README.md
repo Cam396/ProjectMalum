@@ -12,6 +12,8 @@
 [![GPU](https://img.shields.io/badge/GPU-VideoCore%20VII%20V3D%207.1.7%2016--QPU-7c3aed?style=for-the-badge)](malum-metal/README.md)
 [![Hypervisor](https://img.shields.io/badge/Stage--2%20VM-NONE%20(Pure%20EL1)-16a34a?style=for-the-badge)](malum-xlate/README.md)
 
+[Source](https://github.com/Cam396/ProjectMalum) · [Roadmap](ROADMAP.md) · [Sponsor](https://github.com/sponsors/Cam396)
+
 </div>
 
 ---
@@ -130,6 +132,14 @@ Host and CI verification run cleanly on Linux **without proprietary Apple binari
 - **Zero Apple proprietary binaries, IPSWs, kernelcaches, frameworks, or Cryptex images are included in this repository.**
 - Users must supply their own legally obtained macOS 27.2.1 (`26B131`) IPSW / root volume to build and boot on their own hardware.
 - All BCM2712 hardware drivers (`malum-kext`), Metal runtime (`malum-metal`), binary translation tools (`malum-xlate`), and AIR→NIR→V3D compiler (`malum-air2v3d`) are original clean-room implementations (with Mesa V3D compiler/CLE packet headers used under their MIT license — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+
+---
+
+## Supporting Malum
+
+Project Malum is independent research developed in the open. Sponsorships help fund physical test hardware, development infrastructure, and continued research into non-Apple ARM64 platforms.
+
+If you'd like to support the project, consider [sponsoring its development](https://github.com/sponsors/Cam396). Code contributions, hardware testing, documentation, and technical feedback are equally welcome.
 
 ---
 
