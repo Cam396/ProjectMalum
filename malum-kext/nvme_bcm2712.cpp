@@ -810,7 +810,7 @@ bool register_nvme() noexcept {
     kpi_IOBlockStorageDevice_ctor(blk, g_blk_meta.as_meta());
     install_vptr(blk, g_blk_vptr);
     kpi_OSMetaClass_instanceConstructed(g_blk_meta.as_meta());
-    if (!kpi_IOService_init(blk, nullptr)) return false;
+    if (!kpi_IOBlockStorageDevice_init(blk, nullptr)) return false; /* see usb_storage_rp1.cpp */
     kpi_IORegistryEntry_setName(blk, "RavynPi5NVMe", nullptr);
     kpi_IORegistryEntry_setPropStr(blk, "IOMediaIcon", "Internal");
 

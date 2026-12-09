@@ -416,13 +416,16 @@ bool attach_bot_device(const BulkDeviceConfig &cfg) noexcept {
     *reinterpret_cast<UsbDiskCtx **>(static_cast<uint8_t *>(obj) + kDiskCtxOffset) = slot;
 
     IOService *resources = kpi_IOService_getResourceService();
-    if (!kpi_IOService_init(blk, nullptr) || !resources || !kpi_IOService_attach(blk, resources)) {
+    /* IOBlockStorageDevice::init (not IOService::init) allocates the storage expansion data the
+     * IOBlockStorageDriver needs; with plain IOService::init no IOMedia/BSD disk ever appeared. */
+    if (!kpi_IOBlockStorageDevice_init(blk, nullptr) || !resources || !kpi_IOService_attach(blk, resources)) {
         kpi_IOFreeData(obj, kBlkInstanceSize);
         slot->online = false;
         return false;
     }
 
     kpi_IORegistryEntry_setName(blk, "RavynUSBStorage", nullptr);
+    kpi_IORegistryEntry_setPropStr(blk, "IOClass", "RavynUSBStorage");
     kpi_IORegistryEntry_setPropStr(blk, "Vendor Name", slot->vendor);
     kpi_IORegistryEntry_setPropStr(blk, "Product Name", slot->product);
     kpi_IORegistryEntry_setPropU64(blk, "idVendor", cfg.vid, 32u);
