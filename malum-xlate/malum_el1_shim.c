@@ -163,6 +163,106 @@ static inline uint64_t call_phystokv(uint64_t pa) {
     return fn(pa);
 }
 
+/* Shim return codes understood by the sleh_synchronous hook trampoline. */
+#define SHIM_HANDLED 0    /* state updated; return to EL0 */
+#define SHIM_UNHANDLED 1  /* continue normal EC=0 dispatch (SIGILL) */
+#define SHIM_DATA_ABORT 2 /* ss->esr/ss->far now describe an EL0 data abort; dispatch it */
+
+/* AT S1E0R / S1E0W probe. Returns raw PAR_EL1 (bit 0 set = translation failed). */
+static inline uint64_t at_el0(uint64_t va, int write) {
+    uint64_t par = 1;
+    if (write) {
+        __asm__ volatile("at s1e0w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par) : "r"(va) : "memory");
+    } else {
+        __asm__ volatile("at s1e0r, %1\nisb\nmrs %0, par_el1\n" : "=r"(par) : "r"(va) : "memory");
+    }
+    return par;
+}
+
+/* Turn a failed EL0 access into the data abort the hardware would have raised, so XNU's
+ * normal user-abort path runs vm_fault (demand paging, COW) or delivers SIGSEGV/SIGBUS.
+ * After a successful fault the instruction re-executes, traps again and is emulated. */
+static int raise_el0_dabt(arm_saved_state64_t *ss, uint64_t va, uint64_t par, uint32_t wnr) {
+    uint32_t fsc = (uint32_t)((par >> 1) & 0x3fu); /* PAR_EL1.FST == ESR DFSC encoding */
+    ss->far = va;
+    ss->esr = (0x24u << 26) | (1u << 25) | ((wnr & 1u) << 6) | fsc; /* EC=DABT_EL0, IL=1 */
+    return SHIM_DATA_ABORT;
+}
+
+/* Resolve n bytes at EL0 va (may span two pages) to kernel direct-map aliases.
+ * kva[0] covers the first chunk (len0 bytes), kva[1] the rest. Returns 0 on success,
+ * SHIM_DATA_ABORT after filling ss->esr/far, or SHIM_UNHANDLED if phystokv fails. */
+static int el0_resolve(arm_saved_state64_t *ss, uint64_t va, uint32_t n, int write, uint64_t kva[2],
+                       uint32_t *len0) {
+    uint32_t first = 0x1000u - (uint32_t)(va & 0xfffULL);
+    if (first > n) first = n;
+    *len0 = first;
+    kva[1] = 0ULL;
+    for (uint32_t part = 0; part < 2u; ++part) {
+        if (part == 1u && first == n) break;
+        uint64_t a = (part == 0u) ? va : (va + first);
+        uint64_t par = at_el0(a, write);
+        if (par & 1ULL) return raise_el0_dabt(ss, a, par, write ? 1u : 0u);
+        uint64_t k = call_phystokv((par & 0x0000fffffffff000ULL) | (a & 0xfffULL));
+        if (k == 0ULL) return SHIM_UNHANDLED;
+        kva[part] = k;
+    }
+    return 0;
+}
+
+/* Load n (1/2/4/8) bytes little-endian from EL0. Naturally aligned accesses use a single
+ * load (single-copy atomic); unaligned ones go byte by byte and may cross a page. */
+static int el0_load(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t *out) {
+    uint64_t kva[2];
+    uint32_t len0 = 0;
+    int rc = el0_resolve(ss, va, n, 0, kva, &len0);
+    if (rc != 0) return rc;
+    if ((va & (uint64_t)(n - 1u)) == 0ULL) {
+        if (n == 1u)
+            *out = *(const volatile uint8_t *)kva[0];
+        else if (n == 2u)
+            *out = *(const volatile uint16_t *)kva[0];
+        else if (n == 4u)
+            *out = *(const volatile uint32_t *)kva[0];
+        else
+            *out = *(const volatile uint64_t *)kva[0];
+        return 0;
+    }
+    uint64_t v = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const volatile uint8_t *p = (i < len0) ? (const volatile uint8_t *)(kva[0] + i)
+                                               : (const volatile uint8_t *)(kva[1] + (i - len0));
+        v |= (uint64_t)*p << (8u * i);
+    }
+    *out = v;
+    return 0;
+}
+
+/* Store n (1/2/4/8) bytes to EL0. Both pages are translated before anything is written. */
+static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t v) {
+    uint64_t kva[2];
+    uint32_t len0 = 0;
+    int rc = el0_resolve(ss, va, n, 1, kva, &len0);
+    if (rc != 0) return rc;
+    if ((va & (uint64_t)(n - 1u)) == 0ULL) {
+        if (n == 1u)
+            *(volatile uint8_t *)kva[0] = (uint8_t)v;
+        else if (n == 2u)
+            *(volatile uint16_t *)kva[0] = (uint16_t)v;
+        else if (n == 4u)
+            *(volatile uint32_t *)kva[0] = (uint32_t)v;
+        else
+            *(volatile uint64_t *)kva[0] = v;
+        return 0;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        volatile uint8_t *p =
+            (i < len0) ? (volatile uint8_t *)(kva[0] + i) : (volatile uint8_t *)(kva[1] + (i - len0));
+        *p = (uint8_t)(v >> (8u * i));
+    }
+    return 0;
+}
+
 static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
     /* RETAA (0xd65f0bff) / RETAB (0xd65f0fff) -> RET (0xd65f03c0) */
     if (w == 0xd65f0bffu || w == 0xd65f0fffu) {
@@ -219,11 +319,13 @@ static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
         *out = 0xd5033fdfu;
         return 1;
     }
-    /* MSR/MRS DIT, SSBS, TCO (ARMv8.4/8.5) */
+    /* MSR DIT/SSBS/TCO, Xt (register form) and MSR DIT/TCO, #imm (ARMv8.4/8.5).
+     * Immediate forms: DIT = 0xd503405f, TCO = 0xd503409f (imm in CRm, bits 11:8).
+     * SSBS #imm is left alone: Cortex-A76 r4 implements FEAT_SSBS natively. Do NOT
+     * match op2=6 (0xd50340df), that is MSR DAIFSet, a base ARMv8.0 instruction. */
     if ((w & 0xffffffe0u) == 0xd51b42a0u || (w & 0xffffffe0u) == 0xd51b42c0u ||
         (w & 0xffffffe0u) == 0xd51b42e0u || (w & 0xfffff0ffu) == 0xd503405fu ||
-        (w & 0xfffff0ffu) == 0xd503409fu || (w & 0xfffff0ffu) == 0xd50340bfu ||
-        (w & 0xfffff0ffu) == 0xd50340dfu) {
+        (w & 0xfffff0ffu) == 0xd503409fu) {
         *out = 0xd503201fu; /* NOP */
         return 1;
     }
@@ -328,7 +430,8 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
     /* === TIER 3: Non-1:1 ARMv8.3/8.4 instructions === */
 
     /* 1. LDRAA / LDRAB: 1111_1000_0M1S_iiii_iiii_iW10_nnnn_tttt
-     *    mask = 0xff200400, match = 0xf8200400 */
+     *    mask = 0xff200400, match = 0xf8200400. Pointer authentication is not checked
+     *    (Cortex-A76 has no FEAT_PAuth); the PAC field is stripped and the load is done. */
     if ((w & 0xff200400u) == 0xf8200400u) {
         uint32_t rt = w & 31u;
         uint32_t rn = (w >> 5) & 31u;
@@ -341,19 +444,19 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         /* Strip PAC signature bits from user pointer (bit 55 == 0 -> 48-bit VA) */
         if ((base & (1ULL << 55)) == 0ULL) base &= 0x0000ffffffffffffULL;
         uint64_t addr = base + (uint64_t)(simm * 8LL);
-        /* Note: if crossing 4K boundary or unmapped, return 1 -> let normal fault happen */
-        uint64_t dpa = translate_el0_read(addr);
-        if (dpa == 0ULL) return 1;
-        uint64_t dkva = call_phystokv(dpa);
-        if (dkva == 0ULL) return 1;
-        uint64_t val = *(const volatile uint64_t *)dkva;
+        uint64_t val = 0;
+        int rc = el0_load(ss, addr, 8u, &val);
+        if (rc != 0) return rc;
         set_reg(ss, rt, val);
         if (wb) set_reg_sp(ss, rn, addr);
         ss->pc = pc + 4ULL;
-        return 0;
+        return SHIM_HANDLED;
     }
 
-    /* 1b. FEAT_JSCVT: FJCVTZS Wd, Dn (0x1e7e0000 mask 0xfffffc00) */
+    /* 1b. FEAT_JSCVT: FJCVTZS Wd, Dn (0x1e7e0000 mask 0xfffffc00).
+     *    Wd = low 32 bits of the value truncated toward zero (0 for NaN/Inf/|x| >= 2^84);
+     *    NZCV = 0Z00 with Z set only when the conversion is exact and fits in int32
+     *    (no fraction, no overflow, not -0.0, not NaN/Inf). */
     if ((w & 0xfffffc00u) == 0x1e7e0000u) {
         uint64_t cpacr = 0;
         __asm__ volatile("mrs %0, cpacr_el1" : "=r"(cpacr));
@@ -369,36 +472,31 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         int32_t exp = (int32_t)((bits >> 52) & 0x7ffu) - 1023;
         uint64_t frac = bits & 0x000fffffffffffffULL;
         uint32_t res = 0u;
-        uint32_t zflag = 1u; /* Z=1 if exact 32-bit int with no NaN/Inf/frac/overflow */
-        if (exp == 1024) {
-            /* NaN or Inf -> 0, Z=0 */
-            res = 0u; zflag = 0u;
-        } else if (bits == 0x8000000000000000ULL) {
-            /* -0.0 -> 0, Z=0 */
-            res = 0u; zflag = 0u;
+        uint32_t zflag = 0u;
+        if (exp == 1024 || exp >= 84) {
+            res = 0u; /* NaN/Inf, or every integer bit below 2^32 is zero */
         } else if (exp < 0) {
             res = 0u;
-            zflag = (bits == 0ULL) ? 1u : 0u;
-        } else if (exp >= 84) {
-            res = 0u; zflag = 0u;
+            zflag = (bits == 0ULL) ? 1u : 0u; /* +0.0 exact; -0.0 and |x| < 1 are not */
         } else {
             uint64_t mant = (1ULL << 52) | frac;
+            /* Only the low 32 bits of the magnitude matter for Wd; a uint64 shift keeps them. */
             uint64_t mag = (exp >= 52) ? (mant << (exp - 52)) : (mant >> (52 - exp));
             int has_frac = (exp < 52) && ((mant & ((1ULL << (52 - exp)) - 1ULL)) != 0ULL);
-            int64_t sval = sign ? -(int64_t)mag : (int64_t)mag;
-            res = (uint32_t)sval;
-            if (has_frac || sval < -2147483648LL || sval > 2147483647LL) zflag = 0u;
+            res = sign ? (uint32_t)(0u - (uint32_t)mag) : (uint32_t)mag;
+            /* In int32 range iff |x| < 2^31, or x == -2^31 exactly. */
+            int in_range = (exp < 31) || (exp == 31 && sign && frac == 0ULL);
+            zflag = (!has_frac && in_range) ? 1u : 0u;
         }
         set_reg(ss, rd, (uint64_t)res);
-        /* Set NZCV = (0, zflag, 0, 0) */
         ss->cpsr = (ss->cpsr & ~0xf0000000u) | (zflag ? 0x40000000u : 0u);
         ss->pc = pc + 4ULL;
-        return 0;
+        return SHIM_HANDLED;
     }
 
-    /* 2. FEAT_LRCPC2: LDAPUR / STLUR (size 8/16/32/64-bit, unsigned/signed)
-     *    Encoding: ss_011001_oo_0_iiiiiiiii_00_nnnnn_ttttt
-     *    mask = 0x3f200c00, match = 0x19000000 */
+    /* 2. FEAT_LRCPC2: LDAPUR* / STLUR* (8/16/32/64-bit, unscaled signed imm9)
+     *    Encoding: ss_011001_oo_0_iiiiiiiii_00_nnnnn_ttttt, mask 0x3f200c00, match 0x19000000.
+     *    Release/acquire ordering is provided by DMB ISH before the store / after the load. */
     if ((w & 0x3f200c00u) == 0x19000000u) {
         uint32_t sz   = (w >> 30) & 3u;
         uint32_t opc  = (w >> 22) & 3u;
@@ -408,48 +506,31 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         uint32_t rt   = w & 31u;
         uint64_t addr = get_reg_sp(ss, rn) + (uint64_t)simm;
         uint32_t nbytes = 1u << sz;
-        /* Keep simple: handle non-page-crossing accesses */
-        if (((addr & 0xfffULL) + nbytes) <= 0x1000ULL) {
-            if (opc == 0u) {
-                /* STLUR */
-                __asm__ volatile("dmb ish" ::: "memory");
-                uint64_t dpa = translate_el0_write(addr);
-                if (dpa == 0ULL) return 1;
-                uint64_t dkva = call_phystokv(dpa);
-                if (dkva == 0ULL) return 1;
-                uint64_t v = get_reg(ss, rt);
-                if (sz == 0) *(volatile uint8_t *)dkva = (uint8_t)v;
-                else if (sz == 1) *(volatile uint16_t *)dkva = (uint16_t)v;
-                else if (sz == 2) *(volatile uint32_t *)dkva = (uint32_t)v;
-                else *(volatile uint64_t *)dkva = v;
-                __asm__ volatile("dmb ish" ::: "memory");
-                ss->pc = pc + 4ULL;
-                return 0;
-            } else {
-                /* LDAPUR / LDAPURS* */
-                uint64_t dpa = translate_el0_read(addr);
-                if (dpa == 0ULL) return 1;
-                uint64_t dkva = call_phystokv(dpa);
-                if (dkva == 0ULL) return 1;
-                uint64_t v = 0;
-                if (sz == 0) {
-                    uint8_t b = *(const volatile uint8_t *)dkva;
-                    v = (opc == 1u) ? (uint64_t)b : (opc == 2u) ? (uint64_t)(int64_t)(int8_t)b : (uint64_t)(uint32_t)(int32_t)(int8_t)b;
-                } else if (sz == 1) {
-                    uint16_t h = *(const volatile uint16_t *)dkva;
-                    v = (opc == 1u) ? (uint64_t)h : (opc == 2u) ? (uint64_t)(int64_t)(int16_t)h : (uint64_t)(uint32_t)(int32_t)(int16_t)h;
-                } else if (sz == 2) {
-                    uint32_t d = *(const volatile uint32_t *)dkva;
-                    v = (opc == 1u) ? (uint64_t)d : (uint64_t)(int64_t)(int32_t)d;
-                } else {
-                    v = *(const volatile uint64_t *)dkva;
-                }
-                __asm__ volatile("dmb ish" ::: "memory");
-                set_reg(ss, rt, v);
-                ss->pc = pc + 4ULL;
-                return 0;
-            }
+        /* Unallocated: LDAPURSW-style opc=3 at 32 bits, sign-extending opc>=2 at 64 bits. */
+        if ((sz == 2u && opc == 3u) || (sz == 3u && opc >= 2u)) return SHIM_UNHANDLED;
+        if (opc == 0u) {
+            /* STLUR */
+            __asm__ volatile("dmb ish" ::: "memory");
+            int rc = el0_store(ss, addr, nbytes, get_reg(ss, rt));
+            if (rc != 0) return rc;
+            __asm__ volatile("dmb ish" ::: "memory");
+            ss->pc = pc + 4ULL;
+            return SHIM_HANDLED;
         }
+        /* LDAPUR / LDAPURS*: opc=1 zero-extend, opc=2 sign-extend to 64, opc=3 sign-extend to 32 */
+        uint64_t raw = 0;
+        int rc = el0_load(ss, addr, nbytes, &raw);
+        if (rc != 0) return rc;
+        uint64_t v = raw;
+        if (opc != 1u && sz < 3u) {
+            uint32_t bitsz = 8u * nbytes;
+            int64_t sx = (int64_t)(raw << (64u - bitsz)) >> (64u - bitsz);
+            v = (opc == 2u) ? (uint64_t)sx : (uint64_t)(uint32_t)sx;
+        }
+        __asm__ volatile("dmb ish" ::: "memory");
+        set_reg(ss, rt, v);
+        ss->pc = pc + 4ULL;
+        return SHIM_HANDLED;
     }
 
     /* 3. FEAT_SHA3 (ARMv8.2-SHA3, emitted by Apple arm64e clang in SecurityAgent/apsd/etc.):
@@ -699,9 +780,28 @@ uint64_t ravyn_gicv2_sleh_irq_hook(void) {
             }
             ((void (*)(void))VMA2_RTCLOCK_INTR)();
         }
-        if (intid != 0x3ffu) {
+        if (intid < 1020u) {       /* 1020..1023 are special/spurious IDs: never EOI them */
             gicc[0x010 / 4] = iar; /* GICC_EOIR */
             __asm__ volatile("dsb sy\nisb" ::: "memory");
+        }
+        /* HPPIR is only a peek: an interrupt that became pending between the HPPIR read and
+         * the IAR read can be the one IAR acknowledged. Once the controller exists, hand it
+         * back instead of dropping it: re-pend it in the distributor (SGIs keep their source
+         * CPU) and let the normal handleInterrupt path acknowledge it again. */
+        if (intid != 27u && intid < 1020u && ic != 0ULL) {
+            volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
+            if (gicd) {
+                if (intid < 16u) {
+                    volatile uint8_t *spendsgir = (volatile uint8_t *)gicd + 0xf20u + intid;
+                    *spendsgir = (uint8_t)(1u << ((iar >> 10) & 7u));
+                } else {
+                    gicd[(0x200u / 4u) + (intid / 32u)] = 1u << (intid % 32u); /* GICD_ISPENDR */
+                }
+                __asm__ volatile("dsb sy\nisb" ::: "memory");
+            } else {
+                hvc_crumb(0x6400ULL, iar, 0ULL);
+            }
+            return ic;
         }
         return 0ULL;
     }

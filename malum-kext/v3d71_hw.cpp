@@ -151,6 +151,7 @@ struct BoEntry {
     IOMemoryDescriptor *ext_md;
     IOMemoryMap *iomap;
     void *kvaddr;
+    uintptr_t owner; /* opaque user-client id; kKernelOwner for driver-internal BOs */
 };
 
 struct State {
@@ -231,6 +232,42 @@ void clean_gpu_caches() noexcept {
     wait_core_clear(kCtlL2tcaCtl, (1u << 8), 50000u);
     g.core0.wr32(kCtlL2tcaCtl, (1u << 0) | (2u << 1));
     wait_core_clear(kCtlL2tcaCtl, (1u << 0), 50000u);
+}
+
+/* Program the hub/core interrupt state and the GPU MMU. The page table itself lives in RAM
+ * and survives a V3D reset, so this is all that recovery needs to redo. */
+bool program_mmu_and_irqs() noexcept {
+    g.core0.wr32(kCtlL2tFlSta, 0u);
+    g.core0.wr32(kCtlL2tFlEnd, 0xffffffffu);
+    g.hub.wr32(kHubIntMskClr, 0xffffffffu);
+    g.core0.wr32(kCtlIntMskClr, 0xffffffffu);
+    g.hub.wr32(kHubIntClr, 0xffffffffu);
+    g.core0.wr32(kCtlIntClr, 0xffffffffu);
+
+    g.hub.wr32(kMmuPtPaBase, static_cast<uint32_t>(kV3dPtPhys >> 12));
+    g.hub.wr32(kMmuCtl, kMmuCtlEnable | kMmuCtlPtiEnable | kMmuCtlPtiAbort | kMmuCtlPtiInt | kMmuCtlWrvAbort |
+                            kMmuCtlWrvInt | kMmuCtlCapAbort | kMmuCtlCapInt);
+    g.hub.wr32(kMmuIllegalAddr, static_cast<uint32_t>(kV3dScratchPhys >> 12) | kMmuIllegalEnable);
+    g.hub.wr32(kMmucControl, kMmucEnable);
+    return mmu_flush_all();
+}
+
+/* Reset the V3D core through the SMS after a faulted or timed-out job so no control list is
+ * still reading or writing memory that the caller is about to free. */
+bool reset_after_fault_locked() noexcept {
+    g.sms.wr32(kSmsReeCs, 0x4u);
+    bool settled = false;
+    for (uint32_t i = 0; i < 100000u; ++i) {
+        const uint32_t st = g.sms.rd32(kSmsReeCs) & kSmsStateMask;
+        if (st != kSmsIsolatingReset && st != kSmsResetting) {
+            settled = true;
+            break;
+        }
+        udelay(1u);
+    }
+    const bool ok = settled && program_mmu_and_irqs();
+    klog("[RAVYN-V3D] reset after fault: %s\n", ok ? "ok" : "FAILED");
+    return ok;
 }
 
 BoEntry *find_bo_locked(uint32_t handle) noexcept {
@@ -634,12 +671,18 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
                     used_persistent_oom = true;
                     g.core0.wr32(kPtbBpoa, g.oom_bo_va);
                     g.core0.wr32(kPtbBpos, g.oom_bo_size);
-                } else if (oom_count < 4u) {
-                    if (BoEntry *oom_bo = create_bo_locked(512u * 1024u)) {
-                        oom_handles[oom_count++] = oom_bo->handle;
-                        g.core0.wr32(kPtbBpoa, oom_bo->gpu_va);
-                        g.core0.wr32(kPtbBpos, static_cast<uint32_t>(oom_bo->size_bytes));
+                } else {
+                    BoEntry *oom_bo = (oom_count < 4u) ? create_bo_locked(512u * 1024u) : nullptr;
+                    if (!oom_bo) {
+                        /* The binner is stalled until it gets memory; waiting out the
+                         * timeout would only hide that. */
+                        klog("[RAVYN-V3D] BCL out of overflow memory (oom_count=%u)\n", oom_count);
+                        ok = false;
+                        break;
                     }
+                    oom_handles[oom_count++] = oom_bo->handle;
+                    g.core0.wr32(kPtbBpoa, oom_bo->gpu_va);
+                    g.core0.wr32(kPtbBpos, static_cast<uint32_t>(oom_bo->size_bytes));
                 }
             }
             if ((csts & kIntFlDone) != 0u) {
@@ -689,7 +732,15 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
         }
     }
 
-    for (uint32_t k = 0; k < oom_count; ++k) destroy_bo_locked(oom_handles[k]);
+    /* After a fault or timeout the CLE may still be running and using the overflow BOs:
+     * reset the core first, and leak them rather than free memory the GPU may still write. */
+    const bool idle = ok || reset_after_fault_locked();
+    if (idle) {
+        for (uint32_t k = 0; k < oom_count; ++k)
+            destroy_bo_locked(oom_handles[k]);
+    } else if (oom_count) {
+        klog("[RAVYN-V3D] leaking %u overflow BO(s): V3D did not reset\n", oom_count);
+    }
     if (!ok) return false;
 
     const uint64_t dt = now_usec() - t0;
@@ -791,15 +842,26 @@ void run_boot_selftests_locked() noexcept {
             const uint64_t t0 = now_usec();
             for (int r = 0; r < 8; ++r) ok = ok && submit_csd_locked(csd, nullptr);
             const uint64_t dt8 = now_usec() - t0;
+            /* Each instruction is a dual-issue FADD + FMUL (V3D has no FMA): 2 FLOPs per lane.
+             * A 16-lane batch runs on a 4-wide ALU over 4 cycles, so the ceiling is
+             * total_qpus * 4 lanes * 2 FLOPs * clock. A figure above it means the job did
+             * less work than counted (e.g. batches skipped), so it is reported, not trusted. */
             const uint64_t flops = 8ULL * kTotalBatches * 16ULL * kFmaInsns * 2ULL;
             const uint32_t gflops_x10 = (dt8 > 0u) ? static_cast<uint32_t>(flops / (dt8 * 100ULL)) : 0u;
-            g.csd_self_test_pass = ok ? 1u : 0u;
-            g.csd_gflops_x10 = gflops_x10;
-            klog("[RAVYN-V3D] CSD QPU FP32 COMPUTE %s! 1d=%lluus 8d=%lluus (%u.%u GFLOPS)\n",
-                      g.csd_self_test_pass ? "PASS" : "FAIL",
-                      static_cast<unsigned long long>(dt_us),
-                      static_cast<unsigned long long>(dt8),
-                      gflops_x10 / 10u, gflops_x10 % 10u);
+            mbox::Telemetry tel{};
+            mbox::query_telemetry(tel);
+            const uint64_t peak_x10 =
+                static_cast<uint64_t>(g.total_qpus) * 4ULL * 2ULL * (tel.v3d_cur_hz / 1000000ULL) / 100ULL;
+            const bool plausible = peak_x10 == 0u || gflops_x10 <= peak_x10;
+            g.csd_self_test_pass = (ok && plausible) ? 1u : 0u;
+            g.csd_gflops_x10 = plausible ? gflops_x10 : 0u;
+            klog("[RAVYN-V3D] CSD QPU FP32 self-test %s: 1d=%lluus 8d=%lluus %u.%u GFLOPS "
+                 "(peak %llu.%llu @ %u MHz)%s\n",
+                 g.csd_self_test_pass ? "PASS" : "FAIL", static_cast<unsigned long long>(dt_us),
+                 static_cast<unsigned long long>(dt8), gflops_x10 / 10u, gflops_x10 % 10u,
+                 static_cast<unsigned long long>(peak_x10 / 10u),
+                 static_cast<unsigned long long>(peak_x10 % 10u), tel.v3d_cur_hz / 1000000u,
+                 plausible ? "" : " ABOVE PEAK: work accounting wrong, not reporting it");
         }
     }
     if (sh) destroy_bo_locked(sh->handle);
@@ -902,19 +964,7 @@ bool init() noexcept {
     for (uint32_t i = 0; i < kV3dPtEntries; ++i) g.pt[i] = 0u;
     __asm__ volatile("dsb sy" ::: "memory");
 
-    g.core0.wr32(kCtlL2tFlSta, 0u);
-    g.core0.wr32(kCtlL2tFlEnd, 0xffffffffu);
-    g.hub.wr32(kHubIntMskClr, 0xffffffffu);
-    g.core0.wr32(kCtlIntMskClr, 0xffffffffu);
-    g.hub.wr32(kHubIntClr, 0xffffffffu);
-    g.core0.wr32(kCtlIntClr, 0xffffffffu);
-
-    g.hub.wr32(kMmuPtPaBase, static_cast<uint32_t>(kV3dPtPhys >> 12));
-    g.hub.wr32(kMmuCtl, kMmuCtlEnable | kMmuCtlPtiEnable | kMmuCtlPtiAbort | kMmuCtlPtiInt |
-                            kMmuCtlWrvAbort | kMmuCtlWrvInt | kMmuCtlCapAbort | kMmuCtlCapInt);
-    g.hub.wr32(kMmuIllegalAddr, static_cast<uint32_t>(kV3dScratchPhys >> 12) | kMmuIllegalEnable);
-    g.hub.wr32(kMmucControl, kMmucEnable);
-    if (!mmu_flush_all()) return false;
+    if (!program_mmu_and_irqs()) return false;
 
     g.online = true;
     klog("[RAVYN-V3D] 4 MiB MMU active (pt=0x%llx scratch=0x%llx)\n",
@@ -970,12 +1020,13 @@ void query_info(DeviceInfo &out) noexcept {
     out.throttled = tel.throttled;
 }
 
-bool create_bo(size_t req_size, BoCreateResult &out) noexcept {
-    if (!g.online) return false;
+bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept {
+    if (!g.online || owner == kKernelOwner) return false;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = create_bo_locked(req_size);
     const bool ok = (bo != nullptr);
     if (ok) {
+        bo->owner = owner;
         out.handle = bo->handle;
         out.gpu_va = bo->gpu_va;
         out.aligned_size = bo->size_bytes;
@@ -984,12 +1035,13 @@ bool create_bo(size_t req_size, BoCreateResult &out) noexcept {
     return ok;
 }
 
-bool import_iosurface(uint32_t surface_id, task_t task, BoCreateResult &out) noexcept {
-    if (!g.online) return false;
+bool import_iosurface(uint32_t surface_id, task_t task, uintptr_t owner, BoCreateResult &out) noexcept {
+    if (!g.online || owner == kKernelOwner) return false;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = import_iosurface_locked(surface_id, task);
     const bool ok = (bo != nullptr);
     if (ok) {
+        bo->owner = owner;
         out.handle = bo->handle;
         out.gpu_va = bo->gpu_va;
         out.aligned_size = bo->size_bytes;
@@ -1023,18 +1075,32 @@ bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult 
     return ok;
 }
 
-bool destroy_bo(uint32_t handle) noexcept {
-    if (!g.online) return false;
+bool destroy_bo(uint32_t handle, uintptr_t owner) noexcept {
+    if (!g.online || owner == kKernelOwner) return false;
     kpi_IOLockLock(g.lock);
-    const bool ok = destroy_bo_locked(handle);
+    /* Only the creating client may free a BO; kernel BOs (OOM overflow, FB) never. */
+    BoEntry *bo = find_bo_locked(handle);
+    const bool ok = bo && bo->owner == owner && destroy_bo_locked(handle);
     kpi_IOLockUnlock(g.lock);
     return ok;
 }
 
-IOMemoryDescriptor *retain_bo_memory(uint32_t handle) noexcept {
+uint32_t release_owner(uintptr_t owner) noexcept {
+    if (!g.online || owner == kKernelOwner) return 0u;
+    uint32_t freed = 0u;
+    kpi_IOLockLock(g.lock);
+    for (uint32_t i = 0; i < kMaxBos; ++i) {
+        if (g.bos[i].used && g.bos[i].owner == owner && destroy_bo_locked(g.bos[i].handle)) ++freed;
+    }
+    kpi_IOLockUnlock(g.lock);
+    return freed;
+}
+
+IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept {
     if (!g.online) return nullptr;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = find_bo_locked(handle);
+    if (bo && bo->owner != owner) bo = nullptr;
     IOMemoryDescriptor *md = nullptr;
     if (bo) {
         md = (bo->kind == kBoKindAlloc)
@@ -1046,11 +1112,11 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle) noexcept {
     return md;
 }
 
-bool cache_sync_bo(uint32_t handle) noexcept {
+bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = find_bo_locked(handle);
-    const bool ok = (bo != nullptr && bo->kvaddr != nullptr);
+    const bool ok = (bo != nullptr && bo->owner == owner && bo->kvaddr != nullptr);
     if (ok) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
     kpi_IOLockUnlock(g.lock);
     return ok;

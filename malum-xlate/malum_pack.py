@@ -294,6 +294,9 @@ def main():
     elif rd_sz:
         parts.append("rd=disk1s1 -s")
     cmdline = " ".join(parts).encode()
+    # boot_args.CommandLine is char[BOOT_LINE_LENGTH=1024] at 0x6c; 0x470 onward are later fields.
+    if len(cmdline) > 1023:
+        raise SystemExit(f"boot-args are {len(cmdline)} bytes; XNU's CommandLine holds at most 1023 + NUL")
     ba[0x6c:0x6c + len(cmdline)] = cmdline
     struct.pack_into("<Q", ba, 0x470, 0)
     struct.pack_into("<Q", ba, 0x478, managed_mem)

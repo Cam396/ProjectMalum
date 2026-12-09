@@ -180,6 +180,7 @@ struct TxSlotMeta {
     mbuf_t mbuf;
     uint16_t desc_count;
     uint16_t byte_len;
+    bool uses_tx_lin; /* frame was copied into the shared tx_lin bounce buffer */
 };
 
 /* Heap-allocated driver state to keep static .bss tiny */
@@ -204,6 +205,7 @@ struct DriverState {
     uint64_t tx_ring_pa;
     uint64_t dummy_pa;
     uint64_t tx_lin_pa;
+    bool tx_lin_busy;      /* tx_lin holds a frame the GEM has not finished sending */
     uint64_t dma_hi_mask;  /* 0x10_0000_0000ULL (64 GiB hole-free RC_BAR4) */
     uint64_t rp1_bar1_pa;  /* Live RP1 BAR1 CPU physical base (0x1c_0000_0000 or 0x1f_0000_0000) */
 
@@ -439,8 +441,9 @@ bool init_rings() noexcept {
         g_drv->tx_ring[i].addrh = 0u;
         g_drv->tx_ring[i].resvd = 0u;
         g_drv->tx_ring[i].ctrl = kTxCtrlUsed | ((i == kTxRingSize - 1u) ? kTxCtrlWrap : 0u);
-        g_drv->tx_meta[i] = {nullptr, 0u, 0u};
+        g_drv->tx_meta[i] = {nullptr, 0u, 0u, false};
     }
+    g_drv->tx_lin_busy = false;
     __asm__ volatile("dsb sy" ::: "memory");
 
     /* Pre-arm all 512 RX descriptors with fresh zero-copy XNU mbuf clusters */
@@ -470,7 +473,8 @@ uint32_t reclaim_tx_locked() noexcept {
         if ((d0.ctrl & kTxCtrlUsed) == 0u) break;
 
         TxSlotMeta meta = g_drv->tx_meta[idx];
-        g_drv->tx_meta[idx] = {nullptr, 0u, 0u};
+        g_drv->tx_meta[idx] = {nullptr, 0u, 0u, false};
+        if (meta.uses_tx_lin) g_drv->tx_lin_busy = false;
         const uint32_t n = meta.desc_count ? meta.desc_count : 1u;
         for (uint32_t k = 0; k < n; ++k) {
             const uint32_t di = (idx + k) & (kTxRingSize - 1u);
@@ -638,7 +642,9 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
     const uint32_t need_descs = need_linear ? 1u : nsegs;
     const uint32_t used = (g_drv->tx_head - g_drv->tx_tail) & (kTxRingSize - 1u);
     const uint32_t avail = (kTxRingSize - 1u) - used;
-    if (need_descs == 0u || need_descs > avail) {
+    /* One bounce buffer: a second deep-chain frame must wait until the first is sent,
+     * or the copy would overwrite bytes the GEM is still reading. */
+    if (need_descs == 0u || need_descs > avail || (need_linear && g_drv->tx_lin_busy)) {
         g_drv->tx_drops++;
         kpi_IOLockUnlock(g_drv->tx_lock);
         kpi_mbuf_freem(m);
@@ -660,7 +666,8 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
         d.ctrl = (static_cast<uint32_t>(total_len) & 0x3FFFu) | kTxCtrlLast |
                  ((head0 == kTxRingSize - 1u) ? kTxCtrlWrap : 0u);
         __asm__ volatile("dsb st" ::: "memory");
-        g_drv->tx_meta[head0] = {m, 1u, static_cast<uint16_t>(total_len)};
+        g_drv->tx_meta[head0] = {m, 1u, static_cast<uint16_t>(total_len), true};
+        g_drv->tx_lin_busy = true;
         g_drv->tx_head = (head0 + 1u) & (kTxRingSize - 1u);
     } else {
         /* Zero-copy scatter-gather on uncached TX ring: tail descriptors first, head LAST */
@@ -677,7 +684,7 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
             d.ctrl = ctrl; /* bit 31 TX_USED = 0 -> hardware owns descriptor */
         }
         __asm__ volatile("dsb st" ::: "memory");
-        g_drv->tx_meta[head0] = {m, static_cast<uint16_t>(nsegs), static_cast<uint16_t>(total_len)};
+        g_drv->tx_meta[head0] = {m, static_cast<uint16_t>(nsegs), static_cast<uint16_t>(total_len), false};
         g_drv->tx_head = (head0 + nsegs) & (kTxRingSize - 1u);
     }
 

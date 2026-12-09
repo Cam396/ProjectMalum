@@ -67,7 +67,7 @@
 │  • HCR_EL2.VM = 0 (Zero Stage-2 VM) · 4-Core Cortex-A76 SMP · Native APFS  │
 ├────────────────────────────────────────────────────────────────────────────┤
 │  malum-kext (Clean-Room C++20 BCM2712 Kernel Drivers, -Werror)             │
-│  • V3D 7.1.7 HAL (4 GiB MMU, CLE, TFU 3.4 GB/s, CSD 246 GFLOPS, OOM Pool)  │
+│  • V3D 7.1.7 HAL (4 GiB MMU, CLE, TFU 3.4 GB/s, CSD 123 GFLOPS, OOM Pool)  │
 │  • SDHCI SDR104 (83 MiB/s) · RP1 GbE en0 (920 Mbps) · RP1 USB3 xHCI · HDMI │
 ├────────────────────────────────────────────────────────────────────────────┤
 │  Physical Hardware: Raspberry Pi 5 (BCM2712 · 4x Cortex-A76 · V3D 7.1.7)   │
@@ -80,10 +80,10 @@
 
 | Subsystem | Measurement | Notes |
 |---|---|---|
-| **CPU Execution** | **4-Core Cortex-A76 SMP @ Pure EL1** | `HCR_EL2.VM = 0`, zero Stage-2 virtualization, native XNU scheduler |
+| **CPU Execution** | **4-Core Cortex-A76 SMP, XNU at EL1** | `HCR_EL2.VM = 0` (no Stage-2); a ~8 KiB EL2 stub traps WFI/WFE, SMC/HVC (PSCI) and implementation-defined sysregs, and relays vIRQs |
 | **V3D 7.1.7 Hardware** | **`HUB_ID0=0x42554856`, 16 QPUs @ 1.0 GHz** | 4 GiB flat GPU MMU (`2,048` BOs), `2 MiB` persistent OOM tile pool |
 | **Hardware TFU Blit** | **`3,170 – 3,435 MB/s`** | Real hardware DMA blit verified at every boot |
-| **Hardware CSD Compute** | **`246.4 GFLOPS` FP32 · `472–475 µs` SAXPY (`6.6+ GB/s`)** | Live `MTLComputeCommandEncoder` `cs_saxpy_f32` (`errs=0/262,144 BIT-EXACT PASS!`) |
+| **Hardware CSD Compute** | **`123.2 GFLOPS` FP32 (peak `128.0` @ 1.0 GHz) · `472–475 µs` SAXPY (`6.6+ GB/s`)** | Live `MTLComputeCommandEncoder` `cs_saxpy_f32` (`errs=0/262,144 BIT-EXACT PASS!`) |
 | **Hardware 3D Metal (Indexed + TMU 16× Aniso)** | **`226.3 FPS` (`314.5 HW-FPS`) @ `720p` · `115.8 FPS` (`139.0 HW-FPS`) @ `1080p`** | 3,276 tris/f, HW `INDEXED_PRIM_LIST` + VCM cache, TFU 5-level UIF mipmaps + 67-insn TMU trilinear/16× aniso, 32-bit HW Z-buffer, Liquid Glass HUD (`clJobs=+180`, `tfuJobs=+1`, `csdJobs=+1`, `37.8°C`) |
 | **Shader Compiler** | **`33 / 33` (100%) stock `SkyLight` shaders** | `malum-air2v3d` -> V3D 7.1.7 QPU, 4× thread occupancy, 0 spills |
 | **Hardware Aqua Desktop** | **`0` crashes · `0` stub traps in capture run (`sel=8` + `sel=11` HW)** | Live 16-QPU composited 4K Golden Gate wallpaper, 20 `RGBA16F`→sRGB Dock icons, 2-plane `XR10` Finder volumes, `A8` Menu Bar glyphs & Liquid Glass (Boot 65) |
@@ -126,6 +126,22 @@ Host and CI verification run cleanly on Linux **without proprietary Apple binari
 | **[`docs/`](docs/MACOS-27-PI5-PORTING-GUIDE.md)** | End-to-end **[macOS 27 on Pi 5 Porting Guide](docs/MACOS-27-PI5-PORTING-GUIDE.md)**, **[ARM64e Translation Architecture](docs/ARM64E-PI5-TRANSLATION-ARCHITECTURE.md)**, **[Execution Ledger](docs/EXECUTION-LEDGER.md)**, live captures, and historical research archive |
 
 ---
+
+## Security Posture (read before using this for anything real)
+
+This is a bring-up lab, not a hardened system. To boot Apple's kernelcache on hardware it was not
+built for, the build deliberately weakens or removes these protections:
+
+- **Pointer authentication is gone.** Cortex-A76 has no FEAT_PAuth, so `PAC*`/`AUT*` become `NOP`
+  and `RETAA`/`BRAA`/`BLRAA` become plain `RET`/`BR`/`BLR`. Pointer integrity checks do not exist.
+- **corecrypto's FIPS `__TEXT_EXEC` self-test is bypassed**, and FairPlayIOKit's start is stubbed.
+- **SIP is off** (`csr-active-config` 0x1fff), **sealed-system root-hash authentication is off**, the
+  **sealed-snapshot check is skipped**, and the `cs_validate_page` taint result is ignored.
+- **AMFI stays on**; extra binaries run only if their CDHash is added to the boot trust cache.
+- The GPU user client shares one GPU address space across all clients, and the scanout framebuffer
+  (memory type `0xFB00`) can be mapped by any client that can open it.
+
+Run it only on a dedicated device with nothing on it that you need to protect.
 
 ## Legal & Clean-Room Notice
 

@@ -54,7 +54,9 @@ def translate_insn(w: int) -> tuple[int, str | None]:
         return 0xD5033FDF, "sb"
     if (w & 0xFFFFF000) == 0xD5088000 and ((w >> 8) & 0xF) not in (3, 7):
         return 0xD508831F, "sb"  # ARMv8.4 TLBIOS/TLBIRANGE -> ARMv8.2 TLBI VMALLE1IS
-    if (w & 0xFFFFFFE0) in (0xD51B42A0, 0xD51B42C0, 0xD51B42E0) or (w & 0xFFFFF0FF) in (0xD50340BF, 0xD500403F):
+    # MSR DIT/SSBS/TCO, Xt and MSR DIT/TCO, #imm (imm in CRm). Must not match MSR SSBS, #imm
+    # (native on Cortex-A76), XAFLAG (0xD500403F, rewrites NZCV) or MSR DAIFSet (0xD50340DF).
+    if (w & 0xFFFFFFE0) in (0xD51B42A0, 0xD51B42C0, 0xD51B42E0) or (w & 0xFFFFF0FF) in (0xD503405F, 0xD503409F):
         return 0xD503201F, "sb"  # ARMv8.4/8.5 MSR DIT/SSBS/TCO -> NOP
     if (w & 0xFFFFFFE0) in (0xD53B42A0, 0xD53B42C0, 0xD53B42E0):
         return 0xAA1F03E0 | (w & 31), "sb"  # ARMv8.4/8.5 MRS Xt, DIT/SSBS/TCO -> MOV Xt, XZR

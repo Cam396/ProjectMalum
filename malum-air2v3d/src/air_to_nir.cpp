@@ -1120,8 +1120,23 @@ class AirToNirTranslator {
         return true;
     }
 
+    /* NIR ALU vectors here top out at 4 components and the helpers above clamp wider LLVM
+     * vectors to 4; translating one would silently drop lanes, so refuse it instead. */
+    static bool too_wide(const llvm::Type *ty) {
+        const auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(ty);
+        return vt && vt->getNumElements() > 4u;
+    }
+
     bool translate_block(llvm::BasicBlock &bb, std::string &err) {
         for (llvm::Instruction &inst : bb) {
+            bool wide = too_wide(inst.getType());
+            for (const llvm::Use &op : inst.operands())
+                wide = wide || too_wide(op->getType());
+            if (wide) {
+                err = "Vectors wider than 4 components are not supported (in '" +
+                      std::string(inst.getOpcodeName()) + "')";
+                return false;
+            }
             if (const auto *phi = llvm::dyn_cast<llvm::PHINode>(&inst)) {
                 if (phi->getType()->isPointerTy()) continue;
                 auto it = phi_vars_.find(phi);
@@ -1290,12 +1305,24 @@ class AirToNirTranslator {
                     err = "Dynamic extractelement index not yet lowered";
                     return false;
                 }
+                if (ci->getZExtValue() >= vec->num_components) {
+                    err = "extractelement index out of range";
+                    return false;
+                }
                 values_[&inst] = nir_channel(&b_, vec, static_cast<unsigned>(ci->getZExtValue()));
             } else if (const auto *ie = llvm::dyn_cast<llvm::InsertElementInst>(&inst)) {
                 const auto *ci = llvm::dyn_cast<llvm::ConstantInt>(ie->getOperand(2));
                 nir_def *val = get_value(ie->getOperand(1), err);
-                if (!ci || !val) return false;
+                if (!val) return false;
+                if (!ci) {
+                    err = "Dynamic insertelement index not yet lowered";
+                    return false;
+                }
                 unsigned n = llvm_num_components(ie->getType());
+                if (ci->getZExtValue() >= n) {
+                    err = "insertelement index out of range";
+                    return false;
+                }
                 unsigned idx = static_cast<unsigned>(ci->getZExtValue());
                 nir_def *base = llvm::isa<llvm::UndefValue>(ie->getOperand(0))
                                     ? nir_imm_zero(&b_, n, val->bit_size)

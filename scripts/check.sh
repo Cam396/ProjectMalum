@@ -142,7 +142,7 @@ for target in pi5 qemu; do
         extra_defs=(-DTARGET_PI5)
     fi
     aarch64-linux-gnu-gcc -ffreestanding -nostdlib -Os -Wall -Wextra -Werror \
-        -mcpu=cortex-a76 "${extra_defs[@]}" \
+        -mcpu=cortex-a76 ${extra_defs[@]+"${extra_defs[@]}"} \
         -Wl,--build-id=none -Wl,--fatal-warnings -Wl,-T,malum-xlate/malum_el2.ld \
         malum-xlate/malum_el2.S malum-xlate/malum_el2.c \
         -o "$TMP_WORK/malum_el2_${target}.elf"

@@ -222,6 +222,12 @@ Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry, TranslatedNir &tra
     /* Copy QPU instructions plus mandatory V3D_QPU_PREFETCH_PAD trailing guard word */
     const size_t alloc_bytes = final_asm_bytes + V3D_QPU_PREFETCH_PAD;
     out->qpu_code = static_cast<uint64_t *>(std::calloc(1, alloc_bytes));
+    if (!out->qpu_code) {
+        air2v3d_program_destroy(out);
+        std::free(qpu_code);
+        ralloc_free(prog_data);
+        return AIR2V3D_ERR_OUT_OF_MEMORY;
+    }
     std::memcpy(out->qpu_code, qpu_code, final_asm_bytes);
     out->qpu_inst_count = inst_count;
     out->qpu_code_bytes = final_asm_bytes;
@@ -238,6 +244,12 @@ Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry, TranslatedNir &tra
     if (out->uniform_count > 0) {
         out->uniforms =
             static_cast<Air2V3DUniformEntry *>(std::calloc(out->uniform_count, sizeof(Air2V3DUniformEntry)));
+        if (!out->uniforms) {
+            air2v3d_program_destroy(out);
+            std::free(qpu_code);
+            ralloc_free(prog_data);
+            return AIR2V3D_ERR_OUT_OF_MEMORY;
+        }
         for (uint32_t i = 0; i < out->uniform_count; ++i) {
             out->uniforms[i].contents = static_cast<uint32_t>(prog_data->uniforms.contents[i]);
             out->uniforms[i].data = prog_data->uniforms.data[i];
@@ -249,6 +261,12 @@ Air2V3DStatus V3DBackend::compile(const AirEntryPoint &entry, TranslatedNir &tra
     if (out->binding_count > 0) {
         out->bindings =
             static_cast<Air2V3DBinding *>(std::calloc(out->binding_count, sizeof(Air2V3DBinding)));
+        if (!out->bindings) {
+            air2v3d_program_destroy(out);
+            std::free(qpu_code);
+            ralloc_free(prog_data);
+            return AIR2V3D_ERR_OUT_OF_MEMORY;
+        }
         std::memcpy(out->bindings, translated.bindings.data(), out->binding_count * sizeof(Air2V3DBinding));
     }
 

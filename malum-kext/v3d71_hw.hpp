@@ -92,12 +92,19 @@ bool init() noexcept;
 bool is_online() noexcept;
 
 void query_info(DeviceInfo &out) noexcept;
-bool create_bo(size_t req_size, BoCreateResult &out) noexcept;
-bool import_iosurface(uint32_t surface_id, task_t task, BoCreateResult &out) noexcept;
+/* BO ownership: every user-client BO records an opaque owner id (the user client's address).
+ * Free, map and cache-sync only succeed for the owner; release_owner frees everything a client
+ * left behind when it closes. Driver-internal BOs (OOM overflow, scanout FB) use kKernelOwner
+ * and can never be freed from user space. Note: all clients still share one GPU address space,
+ * so a submitted control list can reach any mapped GPU VA; this is not a security boundary. */
+inline constexpr uintptr_t kKernelOwner = 0u;
+bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept;
+bool import_iosurface(uint32_t surface_id, task_t task, uintptr_t owner, BoCreateResult &out) noexcept;
 bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult &out) noexcept;
-bool destroy_bo(uint32_t handle) noexcept;
-IOMemoryDescriptor *retain_bo_memory(uint32_t handle) noexcept;
-bool cache_sync_bo(uint32_t handle) noexcept;
+bool destroy_bo(uint32_t handle, uintptr_t owner) noexcept;
+uint32_t release_owner(uintptr_t owner) noexcept;
+IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept;
+bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept;
 
 bool submit_tfu(const TfuJobReq &req, uint64_t *elapsed_us) noexcept;
 bool submit_cl(const ClJobReq &req, uint64_t *elapsed_us) noexcept;

@@ -41,7 +41,17 @@ DtorFn g_uc_base_dtor = nullptr;
 const OSMetaClass *uc_getMetaClass(const void *) noexcept { return g_uc_meta.as_meta(); }
 OSObject *uc_alloc(const OSMetaClass *) noexcept { return nullptr; }
 
+inline uintptr_t uc_owner(const void *self) noexcept {
+    return reinterpret_cast<uintptr_t>(self);
+}
+
+void uc_release_bos(void *self, const char *why) noexcept {
+    const uint32_t n = v3d::release_owner(uc_owner(self));
+    if (n) klog("[RAVYN-V3D] %s: freed %u BO(s) left by client %p\n", why, n, self);
+}
+
 void uc_dtor_d1(void *self) noexcept {
+    uc_release_bos(self, "dtor");
     if (g_uc_base_dtor) g_uc_base_dtor(self);
 }
 
@@ -58,15 +68,19 @@ bool uc_initWithTask4(void *self, task_t task, void *security, uint32_t type,
 }
 
 IOReturn uc_clientClose(void *self) noexcept {
+    uc_release_bos(self, "clientClose");
     kpi_IOService_terminate(static_cast<IOService *>(self), 0u);
     return kIOReturnSuccess;
 }
 
-IOReturn uc_clientMemoryForType(void *, uint32_t type, IOOptionBits *options,
+/* Memory type 0xFB00 maps the live scanout framebuffer. WindowServer (uid _windowserver, not
+ * root) presents through it, so it is open to any client that can open this user client;
+ * on this single-user bring-up system that is a documented policy, not an oversight. */
+IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options,
                                 IOMemoryDescriptor **memory) noexcept {
     if (!memory || !v3d::is_online()) return kIOReturnBadArgument;
-    IOMemoryDescriptor *md = (type == 0xFB00u) ? display::retain_fb_memory()
-                                               : v3d::retain_bo_memory(type);
+    IOMemoryDescriptor *md =
+        (type == 0xFB00u) ? display::retain_fb_memory() : v3d::retain_bo_memory(type, uc_owner(self));
     if (!md) return kIOReturnNotFound;
     *memory = md;
     /* kIOMapCopybackCache (0x300) maps V3D BOs as Normal Cacheable WB RAM (SIMD memcpy-safe + fast CPU writes,
@@ -117,7 +131,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
                 return kIOReturnBadArgument;
             }
             v3d::BoCreateResult res{};
-            if (!v3d::create_bo(static_cast<size_t>(args->scalarInput[0]), res)) {
+            if (!v3d::create_bo(static_cast<size_t>(args->scalarInput[0]), uc_owner(self), res)) {
                 return kIOReturnNoMemory;
             }
             args->scalarOutput[0] = res.handle;
@@ -128,7 +142,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         }
         case 3u: {  /* FREE_BO */
             if (args->scalarInputCount < 1u || !args->scalarInput) return kIOReturnBadArgument;
-            return v3d::destroy_bo(static_cast<uint32_t>(args->scalarInput[0]))
+            return v3d::destroy_bo(static_cast<uint32_t>(args->scalarInput[0]), uc_owner(self))
                        ? kIOReturnSuccess
                        : kIOReturnNotFound;
         }
@@ -176,7 +190,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         }
         case 7u: {  /* CACHE_SYNC */
             if (args->scalarInputCount < 1u || !args->scalarInput) return kIOReturnBadArgument;
-            return v3d::cache_sync_bo(static_cast<uint32_t>(args->scalarInput[0]))
+            return v3d::cache_sync_bo(static_cast<uint32_t>(args->scalarInput[0]), uc_owner(self))
                        ? kIOReturnSuccess
                        : kIOReturnNotFound;
         }
@@ -187,7 +201,8 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             }
             const task_t task = *reinterpret_cast<task_t *>(static_cast<uint8_t *>(self) + kUcTaskOffset);
             v3d::BoCreateResult res{};
-            if (!v3d::import_iosurface(static_cast<uint32_t>(args->scalarInput[0]), task, res)) {
+            if (!v3d::import_iosurface(static_cast<uint32_t>(args->scalarInput[0]), task, uc_owner(self),
+                                       res)) {
                 return kIOReturnNotFound;
             }
             args->scalarOutput[0] = res.handle;

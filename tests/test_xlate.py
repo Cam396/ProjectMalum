@@ -70,9 +70,12 @@ class TestTranslateInsn(unittest.TestCase):
         # ARMv8.2 TLBI VMALLE1IS (CRm=3) and TLBI VMALLE1 (CRm=7) remain untouched
         self.assertEqual(malum_xlate.translate_insn(0xD508831F), (0xD508831F, None))
         self.assertEqual(malum_xlate.translate_insn(0xD508871F), (0xD508871F, None))
-        # MSR DIT/SSBS/TCO -> NOP
-        for msr in (0xD51B42A0, 0xD51B42C1, 0xD51B42E2, 0xD50341BF, 0xD500413F):
+        # MSR DIT/SSBS/TCO, Xt and MSR DIT/TCO, #imm -> NOP (encodings from llvm-mc)
+        for msr in (0xD51B42A0, 0xD51B42C1, 0xD51B42E2, 0xD503415F, 0xD503405F, 0xD503419F):
             self.assertEqual(malum_xlate.translate_insn(msr), (0xD503201F, "sb"))
+        # Untouched: MSR SSBS, #1 (native on A76), XAFLAG, AXFLAG, MSR DAIFSet, #2
+        for keep in (0xD503413F, 0xD500403F, 0xD500405F, 0xD50342DF):
+            self.assertEqual(malum_xlate.translate_insn(keep), (keep, None))
         # MRS Xt, DIT/SSBS/TCO -> MOV Xt, XZR
         for mrs, rd in ((0xD53B42A5, 5), (0xD53B42CA, 10), (0xD53B42EF, 15)):
             self.assertEqual(malum_xlate.translate_insn(mrs), (0xAA1F03E0 | rd, "sb"))

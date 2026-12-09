@@ -73,12 +73,26 @@ def main():
     print(out, flush=True)
 
     # 3. Start sparse_writer listener on Pi 5 port 2326 (backgrounded via ctrl port)
-    print("[2/4] Starting sparse_writer (with BLKDISCARD) on Pi 5 :2326...", flush=True)
+    print("[2/4] Starting sparse_writer (BLKDISCARD + BLKZEROOUT) on Pi 5 :2326...", flush=True)
     pi5_exec(
+        "rm -f /tmp/sw.log\n"
         "nohup sh -c 'nc -l -p 2326 | /tmp/sparse_writer /dev/mmcblk0 --discard > /tmp/sw.log 2>&1' </dev/null >/dev/null 2>&1 &\n"
         "sleep 1",
         timeout=30,
     )
+    # Zero chunks are skipped below, which is only correct once the whole card reads as zero.
+    # sparse_writer prints READY after BLKZEROOUT succeeds (can take a while without
+    # hardware write-zeroes) and exits before reading anything if it fails.
+    zero_deadline = time.time() + 3 * 3600
+    while True:
+        log = pi5_exec("cat /tmp/sw.log 2>/dev/null; pidof sparse_writer >/dev/null && echo SW_RUNNING", timeout=30)
+        if "READY" in log:
+            break
+        if "SW_RUNNING" not in log:
+            raise RuntimeError(f"sparse_writer could not zero the card, nothing was written:\n{log}")
+        if time.time() > zero_deadline:
+            raise RuntimeError("Timed out waiting for BLKZEROOUT on the Pi 5")
+        time.sleep(10)
 
     # 4. Stream non-zero 1 MiB chunks + explicit zero headers/tail from apfs-root-desktop.raw
     img_size = args.image.stat().st_size
@@ -108,7 +122,7 @@ def main():
                 break
             n = len(buf)
             # Explicitly zero first 16 MiB and last 16 MiB of 64 GiB image even if sparse;
-            # skip middle zero holes because BLKDISCARD already erased flash to 0!
+            # skip middle zero holes: sparse_writer zeroed the whole card (BLKZEROOUT) first.
             is_edge = (off < 16 * 1024 * 1024) or (off >= img_size - 16 * 1024 * 1024)
             if buf == zero_1m[:n]:
                 if is_edge:

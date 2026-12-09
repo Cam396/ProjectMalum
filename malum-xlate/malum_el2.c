@@ -356,6 +356,11 @@ void el2_handle_sync(TrapFrame *tf) {
             tf->x[0] = 0ULL;
         } else if ((fid & 0xffff0000ULL) == 0xc1000000ULL) {
             tf->x[0] = 0ULL;
+        } else if (fid == 0x84000008ULL || fid == 0x84000009ULL) {
+            /* PSCI SYSTEM_OFF / SYSTEM_RESET: advertised by PSCI_FEATURES below, so they
+             * must actually reach firmware. On success neither call returns. */
+            uart_puts(fid == 0x84000008ULL ? "[EL2] PSCI SYSTEM_OFF\n" : "[EL2] PSCI SYSTEM_RESET\n");
+            tf->x[0] = psci_smc4(fid, 0ULL, 0ULL, 0ULL);
         } else if (fid == 0x84000000ULL) {
             tf->x[0] = 0x00010001ULL; /* PSCI 1.1 */
         } else if (fid == 0x8400000aULL) {

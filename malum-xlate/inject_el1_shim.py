@@ -1,220 +1,292 @@
 #!/usr/bin/env python3
-"""Compile pure-EL1 ravyn_arm64e_el1_shim.c (EL0 arm64e (e) shim + universal GICv2/GICv3 helpers)
-and inject into vma2_arm64.img inside FairPlayIOKit's unused permanent-RX body @ 0xfffffe0008d80000."""
+"""Compile the pure-EL1 shim (malum_el1_shim.c: EL0 arm64e emulation + GICv2/GICv3 helpers) and
+inject it into a macOS 27.2.1 (26B131) vma2 kernelcache inside FairPlayIOKit's unused RX body
+at 0xfffffe0008d80000.
+
+Fresh mode (default) patches a translated but not yet injected kernelcache: it checks every
+original instruction, installs the shim, its hooks and the one-time boot patches.
+
+--reinject replaces the shim in a kernelcache that already carries an injected shim (for example
+one extracted from a booted kernel_2712 image). It checks that every hook site still branches into
+the shim region, relocates the shim and its trampolines, and leaves the one-time patches alone.
+Output is written atomically; the input is never modified in place unless --kc-out equals --kc-in.
+"""
+from __future__ import annotations
+
+import argparse
 import os
-import struct, subprocess
+import struct
+import subprocess
 from pathlib import Path
 
-SRC  = Path(__file__).resolve().parent
-WORK = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
+SRC = Path(__file__).resolve().parent
 
-VIRT_BASE   = 0xfffffe0007004000
-SHIM_VA     = 0xfffffe0008d80000
-SHIM_MAX_SZ = 0x8000  # 32 KiB inside FairPlayIOKit dead cipher body (0x8d80000..0x8df7000)
-HOOK_VA     = 0xfffffe000a0a450c
-RET_OK_VA   = 0xfffffe000a0a4c7c
-FALL_VA     = 0xfffffe000a0a4534
+VIRT_BASE = 0xFFFFFE0007004000
+SHIM_VA = 0xFFFFFE0008D80000
+SHIM_REGION = 0x8000  # 32 KiB inside FairPlayIOKit dead cipher body; pi5 kext RX starts right after
+HOOK_VA = 0xFFFFFE000A0A450C  # sleh_synchronous, ESR_EC == 0 callout (10 instruction slots)
+HOOK_SLOTS = 10
+RET_OK_VA = 0xFFFFFE000A0A4C7C
+FALL_VA = 0xFFFFFE000A0A4534
+TRAMP_STRIDE = 32
+TRAMP_COUNT = 4  # pe_fiq_init, sleh_fiq IAR0, sleh_fiq EOIR0, sleh_irq
 
-ld_script = WORK / "el1_shim.ld"
-ld_script.write_text(f"""
+# arm_saved_state64 offsets (flavor/count header + x[29], fp, lr, sp, pc, cpsr, aspsr, far, esr)
+SS_FAR_OFF = 0x118
+SS_ESR_OFF = 0x120
+
+# Hook sites: (site VA, original instruction, kind)
+PE_VA, PE_ORIG = 0xFFFFFE000A7F7B24, 0xD53800A8  # pe_fiq_init: mrs x8, mpidr_el1
+IAR_VA, IAR_ORIG = 0xFFFFFE000A0A81B0, 0xD538C814  # sleh_fiq: mrs x20, icc_iar0_el1
+EOIR_VA, EOIR_ORIG = 0xFFFFFE000A0A81D0, 0xD518C834  # sleh_fiq: msr icc_eoir0_el1, x20
+IRQ_VA, IRQ_ORIG = 0xFFFFFE000A0A7E38, 0xD0005EA8  # sleh_irq
+INIT_DIST_VA = 0xFFFFFE0007FB06CC  # AppleARMGICv2::initDistributor + 4
+INIT_CPU_VA = 0xFFFFFE0007FB0730  # AppleARMGICv2::initCPU + 4
+
+
+def off(va: int) -> int:
+    return va - VIRT_BASE
+
+
+def rd32(kc: bytearray, va: int) -> int:
+    return struct.unpack_from("<I", kc, off(va))[0]
+
+
+def wr32(kc: bytearray, va: int, insn: int) -> None:
+    struct.pack_into("<I", kc, off(va), insn)
+
+
+def enc_bl(pc: int, tgt: int) -> int:
+    d = (tgt - pc) >> 2
+    assert -(1 << 25) <= d < (1 << 25)
+    return 0x94000000 | (d & 0x3FFFFFF)
+
+
+def enc_b(pc: int, tgt: int) -> int:
+    d = (tgt - pc) >> 2
+    assert -(1 << 25) <= d < (1 << 25)
+    return 0x14000000 | (d & 0x3FFFFFF)
+
+
+def enc_cbz_w0(pc: int, tgt: int) -> int:
+    d = (tgt - pc) >> 2
+    assert -(1 << 18) <= d < (1 << 18)
+    return 0x34000000 | ((d & 0x7FFFF) << 5)
+
+
+def enc_bne(pc: int, tgt: int) -> int:
+    d = (tgt - pc) >> 2
+    assert -(1 << 18) <= d < (1 << 18)
+    return 0x54000000 | ((d & 0x7FFFF) << 5) | 0x1
+
+
+def branch_target(pc: int, insn: int) -> int | None:
+    """Target of an unconditional B/BL, else None."""
+    if (insn & 0x7C000000) != 0x14000000:
+        return None
+    imm = insn & 0x3FFFFFF
+    if imm & (1 << 25):
+        imm -= 1 << 26
+    return pc + imm * 4
+
+
+def compile_shim(work: Path) -> tuple[bytes, dict[str, int]]:
+    work.mkdir(parents=True, exist_ok=True)
+    ld_script = work / "el1_shim.ld"
+    ld_script.write_text(
+        f"""
 ENTRY(ravyn_arm64e_el1_shim)
 SECTIONS {{
   . = {SHIM_VA:#x};
   .text : {{ *(.text.entry) *(.text.gicv2) *(.text*) *(.rodata*) }}
   /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) }}
 }}
-""")
+"""
+    )
+    elf = work / "malum_el1_shim.elf"
+    subprocess.run(
+        [
+            "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2", "-Wall", "-Wextra",
+            "-mcpu=cortex-a76", "-mgeneral-regs-only", "-fno-pic", "-fno-stack-protector", "-static", "-no-pie",
+            "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-Wl,-T," + str(ld_script),
+            str(SRC / "malum_el1_shim.c"), "-o", str(elf),
+        ],
+        check=True,
+    )
+    sec_out = subprocess.run(
+        ["aarch64-linux-gnu-objdump", "-h", str(elf)], capture_output=True, text=True, check=True
+    ).stdout
+    for line in sec_out.splitlines():
+        if any(x in line for x in (".data ", ".bss ", ".got", ".dynamic", ".rela")):
+            raise RuntimeError("EL1 shim must be pure .text/.rodata (RX-only); found: " + line)
+    syms: dict[str, int] = {}
+    nm_out = subprocess.run(
+        ["aarch64-linux-gnu-nm", str(elf)], capture_output=True, text=True, check=True
+    ).stdout
+    for line in nm_out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            syms[parts[2]] = int(parts[0], 16)
+    binf = work / "malum_el1_shim.bin"
+    subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binf)], check=True)
+    shim = binf.read_bytes()
+    tramp_end = ((SHIM_VA + len(shim) + 63) & ~63) + TRAMP_COUNT * TRAMP_STRIDE
+    if not shim or tramp_end > SHIM_VA + SHIM_REGION:
+        raise RuntimeError(f"shim ({len(shim)} B) plus trampolines does not fit in {SHIM_REGION:#x} B")
+    return shim, syms
 
-subprocess.run([
-    "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2",
-    "-mcpu=cortex-a76", "-mgeneral-regs-only", "-fno-pic", "-fno-stack-protector",
-    "-Wl,-T," + str(ld_script),
-    str(SRC / "ravyn_arm64e_el1_shim.c"),
-    "-o", str(WORK / "ravyn_el1_shim.elf")
-], check=True)
 
-# Verify no writable data/bss sections were emitted
-sec_out = subprocess.run(["aarch64-linux-gnu-objdump", "-h", str(WORK / "ravyn_el1_shim.elf")],
-                         capture_output=True, text=True, check=True).stdout
-for line in sec_out.splitlines():
-    if any(x in line for x in (".data ", ".bss ")):
-        raise RuntimeError("EL1 shim must be pure .text/.rodata (RX-only)! Found: " + line)
+def hook_block(syms: dict[str, int]) -> list[int]:
+    """sleh_synchronous EC=0 callout: 0 -> return to EL0, 2 -> dispatch the data abort that the
+    shim wrote into the saved state (reload esr/far into w20/x21, which the FALL_VA path uses),
+    anything else -> normal EC=0 handling."""
+    va = HOOK_VA
+    return [
+        0xAA1303E0,  # mov x0, x19            (saved state)
+        0x2A1403E1,  # mov w1, w20            (esr)
+        enc_bl(va + 8, syms["ravyn_arm64e_el1_shim"]),
+        enc_cbz_w0(va + 12, RET_OK_VA),
+        0x7100081F,  # cmp w0, #2
+        enc_bne(va + 20, FALL_VA),
+        0xB9400000 | ((SS_ESR_OFF // 4) << 10) | (19 << 5) | 20,  # ldr w20, [x19, #esr]
+        0xF9400000 | ((SS_FAR_OFF // 8) << 10) | (19 << 5) | 21,  # ldr x21, [x19, #far]
+        enc_b(va + 32, FALL_VA),
+        0xD503201F,  # nop (unused slot)
+    ]
 
-# Resolve symbol addresses from ELF
-syms = {}
-nm_out = subprocess.run(["aarch64-linux-gnu-nm", str(WORK / "ravyn_el1_shim.elf")],
-                        capture_output=True, text=True, check=True).stdout
-for line in nm_out.splitlines():
-    parts = line.split()
-    if len(parts) >= 3:
-        syms[parts[2]] = int(parts[0], 16)
 
-subprocess.run([
-    "aarch64-linux-gnu-objcopy", "-O", "binary",
-    str(WORK / "ravyn_el1_shim.elf"), str(WORK / "ravyn_el1_shim.bin")
-], check=True)
+def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
+    """Write shim, trampolines and the seven redirections. Callers verify site state first."""
+    kc[off(SHIM_VA):off(SHIM_VA) + len(shim)] = shim
+    tramp = (SHIM_VA + len(shim) + 63) & ~63
+    pe_t, iar_t, eoir_t, irq_t = (tramp + i * TRAMP_STRIDE for i in range(TRAMP_COUNT))
+    trampolines = {
+        pe_t: [
+            enc_bl(pe_t, syms["ravyn_gicv2_pe_fiq_init"]),
+            enc_cbz_w0(pe_t + 4, pe_t + 12),  # GICv3 (0): run original instruction
+            enc_b(pe_t + 8, 0xFFFFFE000A7F7C88),  # GICv2: pe_fiq_init epilogue
+            PE_ORIG,
+            enc_b(pe_t + 16, PE_VA + 4),
+        ],
+        iar_t: [
+            0xF81F0FFE,  # str x30, [sp, #-16]!
+            enc_bl(iar_t + 4, syms["ravyn_gic_read_iar0"]),
+            0xAA0003F4,  # mov x20, x0
+            0xF84107FE,  # ldr x30, [sp], #16
+            0xD65F03C0,  # ret
+        ],
+        eoir_t: [
+            0xF81F0FFE,  # str x30, [sp, #-16]!
+            0xAA1403E0,  # mov x0, x20
+            enc_bl(eoir_t + 8, syms["ravyn_gic_write_eoir0"]),
+            0xF84107FE,  # ldr x30, [sp], #16
+            0xD65F03C0,  # ret
+        ],
+        irq_t: [
+            enc_bl(irq_t, syms["ravyn_gicv2_sleh_irq_hook"]),
+            0xB4000040,  # cbz x0, +8 -> already handled
+            enc_b(irq_t + 8, 0xFFFFFE000A0A7E40),  # handleInterrupt (x0 = interrupt controller)
+            enc_b(irq_t + 12, 0xFFFFFE000A0A7E64),  # handled in the hook
+        ],
+    }
+    for base, code in trampolines.items():
+        kc[off(base):off(base) + TRAMP_STRIDE] = b"\0" * TRAMP_STRIDE
+        for i, insn in enumerate(code):
+            wr32(kc, base + i * 4, insn)
+    wr32(kc, PE_VA, enc_b(PE_VA, pe_t))
+    wr32(kc, IAR_VA, enc_bl(IAR_VA, iar_t))
+    wr32(kc, EOIR_VA, enc_bl(EOIR_VA, eoir_t))
+    wr32(kc, IRQ_VA, enc_b(IRQ_VA, irq_t))
+    wr32(kc, INIT_DIST_VA, enc_b(INIT_DIST_VA, syms["ravyn_gicv2_init_dist"]))
+    wr32(kc, INIT_CPU_VA, enc_b(INIT_CPU_VA, syms["ravyn_gicv2_init_cpu"]))
+    for i, insn in enumerate(hook_block(syms)):
+        wr32(kc, HOOK_VA + i * 4, insn)
 
-shim_bytes = (WORK / "ravyn_el1_shim.bin").read_bytes()
-print(f"[EL1-SHIM] Compiled pure-EL1 arm64e+GICv2 shim: {len(shim_bytes)} bytes @ {SHIM_VA:#x}")
-assert 0 < len(shim_bytes) <= SHIM_MAX_SZ
 
-kc = bytearray((WORK / "vma2_arm64.img").read_bytes())
+def check_fresh(kc: bytearray) -> None:
+    for va, exp in ((PE_VA, PE_ORIG), (IAR_VA, IAR_ORIG), (EOIR_VA, EOIR_ORIG), (IRQ_VA, IRQ_ORIG)):
+        got = rd32(kc, va)
+        if got != exp:
+            raise RuntimeError(f"unexpected original instruction at {va:#x}: {got:#010x} != {exp:#010x}")
 
-def enc_bl(pc, tgt):
-    d = (tgt - pc) >> 2
-    assert -(1 << 25) <= d < (1 << 25)
-    return 0x94000000 | (d & 0x3ffffff)
 
-def enc_b(pc, tgt):
-    d = (tgt - pc) >> 2
-    assert -(1 << 25) <= d < (1 << 25)
-    return 0x14000000 | (d & 0x3ffffff)
+def check_injected(kc: bytearray) -> int:
+    """Verify every site branches into the shim region; return the end of the old trampolines."""
+    lo, hi = SHIM_VA, SHIM_VA + SHIM_REGION
+    for va in (PE_VA, IAR_VA, EOIR_VA, IRQ_VA, INIT_DIST_VA, INIT_CPU_VA, HOOK_VA + 8):
+        tgt = branch_target(va, rd32(kc, va))
+        if tgt is None or not lo <= tgt < hi:
+            raise RuntimeError(f"site {va:#x} does not branch into the shim region; refusing --reinject")
+    old_hook = [rd32(kc, HOOK_VA + i * 4) for i in range(HOOK_SLOTS)]
+    if old_hook[0:2] != [0xAA1303E0, 0x2A1403E1]:
+        raise RuntimeError("sleh_synchronous hook block is not a shim hook; refusing --reinject")
+    old_tramps = [branch_target(va, rd32(kc, va)) for va in (PE_VA, IAR_VA, EOIR_VA, IRQ_VA)]
+    if old_tramps != [old_tramps[0] + i * TRAMP_STRIDE for i in range(TRAMP_COUNT)]:
+        raise RuntimeError(f"unexpected old trampoline layout {[hex(t) for t in old_tramps]}")
+    return old_tramps[-1] + TRAMP_STRIDE
 
-def enc_cbz_w0(pc, tgt):
-    d = (tgt - pc) >> 2
-    assert -(1 << 18) <= d < (1 << 18)
-    return 0x34000000 | ((d & 0x7ffff) << 5) | 0
 
-def enc_cbnz_w0(pc, tgt):
-    d = (tgt - pc) >> 2
-    assert -(1 << 18) <= d < (1 << 18)
-    return 0x35000000 | ((d & 0x7ffff) << 5) | 0
+def one_time_patches(kc: bytearray) -> None:
+    """Boot patches applied once to a fresh kernelcache (not shim relocation)."""
+    def patch(va: int, expect: int, new_words: tuple[int, ...]) -> None:
+        got = rd32(kc, va)
+        if got != expect:
+            raise RuntimeError(f"unexpected instruction at {va:#x}: {got:#010x} != {expect:#010x}")
+        struct.pack_into(f"<{len(new_words)}I", kc, off(va), *new_words)
 
-# 1. Inject compiled C shim at SHIM_VA
-shim_off = SHIM_VA - VIRT_BASE
-kc[shim_off:shim_off + len(shim_bytes)] = shim_bytes
+    # Deferred IPIs on AppleARMGICv2: cbnz w2, panic -> nop (immediate SGI #1); cancelDeferredIPI -> ret
+    patch(0xFFFFFE0007FB0574, 0x35000242, (0xD503201F,))
+    wr32(kc, 0xFFFFFE0007FB1408, 0xD65F03C0)
+    # Standard ARM GICv2m MSI_TYPER (bit 31 clear) accepted by AppleVirtualPlatformPCIEMSIController
+    patch(0xFFFFFE0008AACA64, 0x36F80468, (0xD503201F,))
+    # IOPCIDevice::extendedFindPCICapability: always walk the real capability list
+    patch(0xFFFFFE000952D1B8, 0xB40002C9, (0x14000016,))
+    # SECURITY: SIP off (csr_active_config = 0x1fff), sealed-root hash authentication off, and the
+    # mandatory sealed root snapshot lookup skipped. These remove integrity guarantees of a stock boot.
+    struct.pack_into("<I", kc, off(0xFFFFFE000794A3F8), 0x1FFF)
+    patch(0xFFFFFE0009BCC3EC, 0xD503237F, (0x52800000, 0xD65F03C0))
+    patch(0xFFFFFE0009BD431C, 0x360016C0, (0xD503201F,))
+    # __darwin_trap_ignition_get_blob: return ENOENT instead of waiting forever for an AVP/SEP blob
+    patch(0xFFFFFE000844C74C, 0xD503237F, (0x52800040, 0xD65F03C0))
+    # SECURITY: cs_validate_page accepts pages the shim rewrote in place (it would otherwise mark them
+    # tainted and fail with EBADMACHO). This also hides any other modification of those pages.
+    patch(0xFFFFFE000A52FE20, 0x340003C0, (0x1400001E,))
+    # waitQuiet timeouts shortened (di_root_ramfile_init -1 -> ~1 s, post-mountroot 30 s -> ~1 s)
+    patch(0xFFFFFE000A7BD7C0, 0x92800001, (0xD2A80001,))
+    patch(0xFFFFFE000A7E811C, 0xD2958001, (0xD2A80001, 0xD503201F, 0xD503201F))
+    # Skip blocking SecureRootName/xART callback and ARV rootvp check (ephemeral RestoreRamDisk)
+    patch(0xFFFFFE000A474EDC, 0x940D1D9F, (0xD503201F,))
+    patch(0xFFFFFE000A475128, 0x35004168, (0xD503201F,))
 
-# 2. Hook sleh_synchronous ESR_EC == 0 @ 0xfffffe000a0a450c
-hook_insns = [
-    0xaa1303e0,                                      # mov x0, x19
-    0x2a1403e1,                                      # mov w1, w20
-    enc_bl(HOOK_VA + 8, syms["ravyn_arm64e_el1_shim"]),
-    enc_cbz_w0(HOOK_VA + 12, RET_OK_VA),             # cbz w0, sleh_return_el0
-    enc_b(HOOK_VA + 16, FALL_VA),                    # b sleh_normal_dispatch
-]
-for i, insn in enumerate(hook_insns):
-    struct.pack_into("<I", kc, (HOOK_VA - VIRT_BASE) + i * 4, insn)
 
-# 3. Universal GICv2/GICv3 trampolines right after the C shim
-tramp_va = (SHIM_VA + len(shim_bytes) + 63) & ~63
+def main() -> None:
+    work_default = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--kc-in", type=Path, default=work_default / "vma2_arm64.img")
+    ap.add_argument("--kc-out", type=Path, default=work_default / "vma2_arm64_e.img")
+    ap.add_argument("--work-dir", type=Path, default=work_default)
+    ap.add_argument("--reinject", action="store_true",
+                    help="replace the shim in a kernelcache that already has one injected")
+    args = ap.parse_args()
 
-# 3a. pe_fiq_init @ 0xfffffe000a7f7b24 (`mrs x8, mpidr_el1` = 0xd53800a8)
-pe_va = 0xfffffe000a7f7b24
-assert struct.unpack_from("<I", kc, pe_va - VIRT_BASE)[0] == 0xd53800a8
-pe_tramp = tramp_va
-pe_code = [
-    enc_bl(pe_tramp + 0, syms["ravyn_gicv2_pe_fiq_init"]),
-    enc_cbz_w0(pe_tramp + 4, pe_tramp + 12),         # if GICv3 (0), skip next insn
-    enc_b(pe_tramp + 8, 0xfffffe000a7f7c88),          # if GICv2 -> jump to pe_fiq_init epilogue!
-    0xd53800a8,                                      # mrs x8, mpidr_el1 (GICv3 original insn)
-    enc_b(pe_tramp + 16, pe_va + 4),                 # back to pe_fiq_init GICv3 path
-]
-for i, insn in enumerate(pe_code):
-    struct.pack_into("<I", kc, (pe_tramp - VIRT_BASE) + i * 4, insn)
-struct.pack_into("<I", kc, pe_va - VIRT_BASE, enc_b(pe_va, pe_tramp))
-tramp_va += 32
+    shim, syms = compile_shim(args.work_dir)
+    kc = bytearray(args.kc_in.read_bytes())
+    if args.reinject:
+        old_end = check_injected(kc)
+        kc[off(SHIM_VA):off(old_end)] = b"\0" * (old_end - SHIM_VA)
+        install(kc, shim, syms)
+    else:
+        check_fresh(kc)
+        install(kc, shim, syms)
+        one_time_patches(kc)
 
-# 3b. sleh_fiq read IAR0 @ 0xfffffe000a0a81b0 (`mrs x20, icc_iar0_el1` = 0xd538c814)
-iar_va = 0xfffffe000a0a81b0
-assert struct.unpack_from("<I", kc, iar_va - VIRT_BASE)[0] == 0xd538c814
-iar_tramp = tramp_va
-iar_code = [
-    0xf81f0ffe,                                      # str x30, [sp, #-16]!
-    enc_bl(iar_tramp + 4, syms["ravyn_gic_read_iar0"]),
-    0xaa0003f4,                                      # mov x20, x0
-    0xf84107fe,                                      # ldr x30, [sp], #16
-    0xd65f03c0,                                      # ret
-]
-for i, insn in enumerate(iar_code):
-    struct.pack_into("<I", kc, (iar_tramp - VIRT_BASE) + i * 4, insn)
-struct.pack_into("<I", kc, iar_va - VIRT_BASE, enc_bl(iar_va, iar_tramp))
-tramp_va += 32
+    tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
+    tmp.write_bytes(kc)
+    os.replace(tmp, args.kc_out)
+    tramp = (SHIM_VA + len(shim) + 63) & ~63
+    print(f"[EL1-SHIM] {len(shim)} B @ {SHIM_VA:#x}, trampolines @ {tramp:#x}, "
+          f"{'reinjected' if args.reinject else 'injected'} -> {args.kc_out}")
 
-# 3c. sleh_fiq write EOIR0 @ 0xfffffe000a0a81d0 (`msr icc_eoir0_el1, x20` = 0xd518c834)
-eoir_va = 0xfffffe000a0a81d0
-assert struct.unpack_from("<I", kc, eoir_va - VIRT_BASE)[0] == 0xd518c834
-eoir_tramp = tramp_va
-eoir_code = [
-    0xf81f0ffe,                                      # str x30, [sp, #-16]!
-    0xaa1403e0,                                      # mov x0, x20
-    enc_bl(eoir_tramp + 8, syms["ravyn_gic_write_eoir0"]),
-    0xf84107fe,                                      # ldr x30, [sp], #16
-    0xd65f03c0,                                      # ret
-]
-for i, insn in enumerate(eoir_code):
-    struct.pack_into("<I", kc, (eoir_tramp - VIRT_BASE) + i * 4, insn)
-struct.pack_into("<I", kc, eoir_va - VIRT_BASE, enc_bl(eoir_va, eoir_tramp))
 
-# 3d. Fix AppleARMGICv2::initDistributor (0x7fb06c8) & initCPU (0x7fb072c) missing gicd_base + bug!
-struct.pack_into("<I", kc, 0xfffffe0007fb06cc - VIRT_BASE, enc_b(0xfffffe0007fb06cc, syms["ravyn_gicv2_init_dist"]))
-struct.pack_into("<I", kc, 0xfffffe0007fb0730 - VIRT_BASE, enc_b(0xfffffe0007fb0730, syms["ravyn_gicv2_init_cpu"]))
-# 3e. Hook sleh_irq (0xfffffe000a0a7e38) for GICv2 PPI 27 timer + early IRQ dispatch
-tramp_va += 32
-irq_va = 0xfffffe000a0a7e38
-assert struct.unpack_from("<I", kc, irq_va - VIRT_BASE)[0] == 0xd0005ea8
-irq_tramp = tramp_va
-irq_code = [
-    enc_bl(irq_tramp + 0, syms["ravyn_gicv2_sleh_irq_hook"]),
-    0xb4000040,                                      # cbz x0, +8 -> skip handleInterrupt
-    enc_b(irq_tramp + 8, 0xfffffe000a0a7e40),        # normal handleInterrupt (x0 = ic)
-    enc_b(irq_tramp + 12, 0xfffffe000a0a7e64),       # already handled PPI 27 / early IRQ
-]
-for i, insn in enumerate(irq_code):
-    struct.pack_into("<I", kc, (irq_tramp - VIRT_BASE) + i * 4, insn)
-struct.pack_into("<I", kc, irq_va - VIRT_BASE, enc_b(irq_va, irq_tramp))
-# 3f. Allow Deferred IPIs on AppleARMGICv2 (0xfffffe0007fb0574: cbnz w2, panic -> NOP = immediate SGI #1)
-assert struct.unpack_from("<I", kc, 0xfffffe0007fb0574 - VIRT_BASE)[0] == 0x35000242
-struct.pack_into("<I", kc, 0xfffffe0007fb0574 - VIRT_BASE, 0xd503201f)
-# 3g. Allow cancelDeferredIPI on AppleARMGICv2 (0xfffffe0007fb1408 -> ret)
-struct.pack_into("<I", kc, 0xfffffe0007fb1408 - VIRT_BASE, 0xd65f03c0)
-# 3h. Standard ARM GICv2m compatibility in AppleVirtualPlatformPCIEMSIController (0xfffffe0008aaca64):
-#     Apple vmapple1 checks custom bit 31 (kTypeRegisterValidMask) on MSI_TYPER (+0x08);
-#     standard ARM GICv2m (QEMU v2m@8020000) keeps bit 31 = 0 with identical [28:16]=base, [12:0]=count!
-assert struct.unpack_from("<I", kc, 0xfffffe0008aaca64 - VIRT_BASE)[0] == 0x36f80468
-struct.pack_into("<I", kc, 0xfffffe0008aaca64 - VIRT_BASE, 0xd503201f)
-# 3i. Bypass IOPCIDevice::extendedFindPCICapability ascending-only capability cache
-#     (QEMU virtio-pci chains Vendor-Specific 0x9 caps descending: 0xc4->0xb4->0xa4...,
-#      causing an infinite 0xc4<->0xb4 livelock between cache lookup and IOPCIBridge).
-#     Always walk the true PCI capability linked list via IOPCIBridge::extendedFindPCICapability.
-assert struct.unpack_from("<I", kc, 0xfffffe000952d1b8 - VIRT_BASE)[0] == 0xb40002c9
-struct.pack_into("<I", kc, 0xfffffe000952d1b8 - VIRT_BASE, 0x14000016)
-# 3j. Disable SIP/ARV cleanly (CSR_ALLOW_ALL = 0x1fff) & allow mounting sealed APFS roots without iBoot ARV blob
-#     - g_csr_active_config (0xfffffe000794a3f8) = 0x1fff (CSR_ALLOW_UNAUTHENTICATED_ROOT | UNTRUSTED_KEXTS | ...)
-#     - _is_root_hash_authentication_required (0xfffffe0009bcc3ec): return 0 (keep bti c at +0)
-#     - _apfs_vfsop_mount (0xfffffe0009bd431c): skip mandatory sealed root snapshot lookup (NOP)
-struct.pack_into("<I", kc, 0xfffffe000794a3f8 - VIRT_BASE, 0x1fff)
-assert struct.unpack_from("<I", kc, 0xfffffe0009bcc3ec - VIRT_BASE)[0] == 0xd503237f
-struct.pack_into("<II", kc, 0xfffffe0009bcc3ec - VIRT_BASE, 0x52800000, 0xd65f03c0)
-assert struct.unpack_from("<I", kc, 0xfffffe0009bd431c - VIRT_BASE)[0] == 0x360016c0
-struct.pack_into("<I", kc, 0xfffffe0009bd431c - VIRT_BASE, 0xd503201f)
-# 3k. Prevent __darwin_trap_ignition_get_blob (sysctl security.mac.img4.ignition_blob) from
-#     sleeping forever waiting for Apple AVP/SEP ignition blob delivery -> return ENOENT (2)
-#     so libignition logs "no ignition blob" and proceeds cleanly to launchd!
-assert struct.unpack_from("<I", kc, 0xfffffe000844c74c - VIRT_BASE)[0] == 0xd503237f
-struct.pack_into("<II", kc, 0xfffffe000844c74c - VIRT_BASE, 0x52800040, 0xd65f03c0)
-# 3l. Accept Pure-EL1 (e)-rewritten shared executable pages in cs_validate_page (0xfffffe000a52fe20):
-#     PID 1 validates /usr/lib/dyld and shared-cache pages on first fault, then our EL1 (e) shim
-#     rewrites arm64e instructions in-place to ARMv8.2-A; when PID 2+ maps the same shared page,
-#     cs_validate_page re-hashes it and would otherwise mark *tainted |= 1 -> EBADMACHO (errno 85).
-#     Patch cbz w0, 0xfffffe000a52fe98 (0x340003c0) -> b 0xfffffe000a52fe98 (0x1400001e).
-assert struct.unpack_from("<I", kc, 0xfffffe000a52fe20 - VIRT_BASE)[0] == 0x340003c0
-struct.pack_into("<I", kc, 0xfffffe000a52fe20 - VIRT_BASE, 0x1400001e)
-
-# 4. Shorten di_root_ramfile_init waitQuiet(-1 -> 1.07s) & post-mountroot waitQuiet(30s -> 1.07s)
-wq_off = 0xfffffe000a7bd7c0 - VIRT_BASE
-assert struct.unpack_from("<I", kc, wq_off)[0] == 0x92800001
-struct.pack_into("<I", kc, wq_off, 0xd2a80001)
-
-wq2 = 0xfffffe000a7e811c - VIRT_BASE
-assert struct.unpack_from("<I", kc, wq2)[0] == 0xd2958001
-struct.pack_into("<III", kc, wq2, 0xd2a80001, 0xd503201f, 0xd503201f)
-
-# 5. Skip blocking SecureRootName/xART callback (void) & ARV rootvp check for ephemeral RestoreRamDisk
-for va_p, exp in [(0xfffffe000a474edc, 0x940d1d9f), (0xfffffe000a475128, 0x35004168)]:
-    po = va_p - VIRT_BASE
-    assert struct.unpack_from("<I", kc, po)[0] == exp, hex(struct.unpack_from("<I", kc, po)[0])
-    struct.pack_into("<I", kc, po, 0xd503201f)
-
-out_path = WORK / "vma2_arm64_e.img"
-out_path.write_bytes(kc)
-print(f"[EL1-SHIM] Wrote {out_path} ({len(kc)} bytes) | EL0-(e) @ {SHIM_VA:#x} | GICv2/v3 universal!")
+if __name__ == "__main__":
+    main()

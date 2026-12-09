@@ -4337,11 +4337,30 @@ RAVYN_RESOLVE_FALLBACK
     lib->_device = self;
     return lib;
 }
+/* KNOWN LIMITATION: there is no MSL/metallib compiler in this plugin yet. Every library is
+ * the built-in one, whatever source or data the caller passes, and compute pipelines made
+ * from it run the built-in kernels selected by function name. WindowServer depends on this
+ * returning a library, so it still does, but it says so in the log instead of pretending. */
+static void ravyn_warn_stub_library(void) {
+    static int warned = 0;
+    if (!warned) {
+        warned = 1;
+        ravyn_public_log(
+            "newLibraryWith*: caller's shader code ignored; using the built-in RavynV3D library");
+    }
+}
 - (id)newLibraryWithSource:(NSString *)src options:(id)opts error:(NSError **)err {
-    (void)src; (void)opts; if (err) *err = nil; return [self newDefaultLibrary];
+    (void)src;
+    (void)opts;
+    if (err) *err = nil;
+    ravyn_warn_stub_library();
+    return [self newDefaultLibrary];
 }
 - (id)newLibraryWithData:(id)data error:(NSError **)err {
-    (void)data; if (err) *err = nil; return [self newDefaultLibrary];
+    (void)data;
+    if (err) *err = nil;
+    ravyn_warn_stub_library();
+    return [self newDefaultLibrary];
 }
 - (id)newComputePipelineStateWithFunction:(id)fn error:(NSError **)err {
     if (err) *err = nil;

@@ -105,6 +105,18 @@ bool query_no_id(uint32_t tag, uint32_t *out) noexcept {
     return true;
 }
 
+/* MHz request -> Hz clamped to the firmware's [min, max]. Done in 64 bits: a 32-bit
+ * mhz * 1000000 wraps above 4294 MHz and could turn a huge request into a tiny clock. */
+uint32_t clamp_mhz_to_hz(uint32_t mhz, uint32_t min_hz, uint32_t max_hz) noexcept {
+    uint64_t hz = static_cast<uint64_t>(mhz) * 1000000ull;
+    if (max_hz && hz > max_hz) hz = max_hz;
+    if (min_hz && hz < min_hz) hz = min_hz;
+    return hz > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(hz);
+}
+
+constexpr uint32_t kThermalSafeArmHz = 2400000000u;
+constexpr uint32_t kThermalSafeV3dHz = 800000000u;
+
 void apply_target_clocks(bool log_result) noexcept {
     /* Only adjust ARM and V3D clocks; never push BCM2712 CORE fabric clock. */
     uint32_t arm_actual = 0;
@@ -128,8 +140,10 @@ void thermal_watchdog_thread(void *) {
         if (!get_temperature(&temp)) continue;
         if (!g.thermal_throttled && temp >= kHighMilliC) {
             g.thermal_throttled = true;
-            const uint32_t safe_arm = (g.arm_target_hz > 2400000000u) ? 2400000000u : g.arm_target_hz;
-            const uint32_t safe_v3d = (g.v3d_target_hz > 800000000u) ? 800000000u : g.v3d_target_hz;
+            const uint32_t safe_arm =
+                (g.arm_target_hz > kThermalSafeArmHz) ? kThermalSafeArmHz : g.arm_target_hz;
+            const uint32_t safe_v3d =
+                (g.v3d_target_hz > kThermalSafeV3dHz) ? kThermalSafeV3dHz : g.v3d_target_hz;
             if (safe_arm) set_clock_rate(kClkArm, safe_arm, 0u, nullptr);
             if (safe_v3d) set_clock_rate(kClkV3d, safe_v3d, 0u, nullptr);
             klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clocks (%u/%u MHz)\n",
@@ -186,10 +200,8 @@ bool init() noexcept {
     kpi_PE_parse_boot_argn("pi5_arm_mhz", &req_arm_mhz, sizeof(req_arm_mhz));
     kpi_PE_parse_boot_argn("pi5_v3d_mhz", &req_v3d_mhz, sizeof(req_v3d_mhz));
 
-    g.arm_target_hz = req_arm_mhz ? (req_arm_mhz * 1000000u) : g.arm_max_hz;
-    if (g.arm_max_hz && g.arm_target_hz > g.arm_max_hz) g.arm_target_hz = g.arm_max_hz;
-    g.v3d_target_hz = req_v3d_mhz ? (req_v3d_mhz * 1000000u) : g.v3d_max_hz;
-    if (g.v3d_max_hz && g.v3d_target_hz > g.v3d_max_hz) g.v3d_target_hz = g.v3d_max_hz;
+    g.arm_target_hz = req_arm_mhz ? clamp_mhz_to_hz(req_arm_mhz, g.arm_min_hz, g.arm_max_hz) : g.arm_max_hz;
+    g.v3d_target_hz = req_v3d_mhz ? clamp_mhz_to_hz(req_v3d_mhz, g.v3d_min_hz, g.v3d_max_hz) : g.v3d_max_hz;
 
     apply_target_clocks(true);
     klog("[RAVYN-MBOX] Starting thermal watchdog thread...\n");
@@ -298,18 +310,20 @@ void query_telemetry(Telemetry &out) noexcept {
 void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
                        uint32_t *actual_arm_mhz, uint32_t *actual_v3d_mhz) noexcept {
     uint32_t a_hz = 0, v_hz = 0;
+    /* The new target is remembered either way; while the thermal watchdog is holding the
+     * chip at safe clocks, the applied rate stays capped until it restores the targets. */
     if (arm_mhz > 0u) {
-        uint32_t req = arm_mhz * 1000000u;
-        if (g.arm_max_hz && req > g.arm_max_hz) req = g.arm_max_hz;
-        g.arm_target_hz = req;
+        g.arm_target_hz = clamp_mhz_to_hz(arm_mhz, g.arm_min_hz, g.arm_max_hz);
+        uint32_t req = g.arm_target_hz;
+        if (g.thermal_throttled && req > kThermalSafeArmHz) req = kThermalSafeArmHz;
         set_clock_rate(kClkArm, req, 0u, &a_hz);
     } else {
         get_clock_rate(kClkArm, &a_hz);
     }
     if (v3d_mhz > 0u) {
-        uint32_t req = v3d_mhz * 1000000u;
-        if (g.v3d_max_hz && req > g.v3d_max_hz) req = g.v3d_max_hz;
-        g.v3d_target_hz = req;
+        g.v3d_target_hz = clamp_mhz_to_hz(v3d_mhz, g.v3d_min_hz, g.v3d_max_hz);
+        uint32_t req = g.v3d_target_hz;
+        if (g.thermal_throttled && req > kThermalSafeV3dHz) req = kThermalSafeV3dHz;
         set_clock_rate(kClkV3d, req, 0u, &v_hz);
     } else {
         get_clock_rate(kClkV3d, &v_hz);

@@ -51,16 +51,30 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (argc >= 3 && strcmp(argv[2], "--discard") == 0) {
+        /* The host skips all-zero chunks, so every byte it skips must already read as zero.
+         * BLKDISCARD alone does not promise that (SD cards may erase to 0xFF or keep old
+         * data), so it is only a wear hint; BLKZEROOUT is the guarantee. If zeroing fails
+         * we stop before reading any data: a partly stale filesystem image is worse than none. */
         uint64_t dev_size = 0;
-        if (ioctl(fd, BLKGETSIZE64, &dev_size) == 0 && dev_size > 0) {
-            uint64_t range[2] = { 0, dev_size };
-            if (ioctl(fd, BLKDISCARD, range) == 0) {
-                fprintf(stderr, "BLKDISCARD OK (%llu bytes)\n", (unsigned long long)dev_size);
-            } else {
-                fprintf(stderr, "BLKDISCARD skipped (errno=%d)\n", errno);
-            }
+        if (ioctl(fd, BLKGETSIZE64, &dev_size) != 0 || dev_size == 0) {
+            fprintf(stderr, "BLKGETSIZE64 failed (errno=%d)\n", errno);
+            return 1;
         }
+        uint64_t range[2] = { 0, dev_size };
+        if (ioctl(fd, BLKDISCARD, range) == 0) {
+            fprintf(stderr, "BLKDISCARD OK (%llu bytes)\n", (unsigned long long)dev_size);
+        } else {
+            fprintf(stderr, "BLKDISCARD skipped (errno=%d)\n", errno);
+        }
+        range[0] = 0;
+        range[1] = dev_size;
+        if (ioctl(fd, BLKZEROOUT, range) != 0) {
+            fprintf(stderr, "BLKZEROOUT failed (errno=%d): refusing sparse write\n", errno);
+            return 1;
+        }
+        fprintf(stderr, "BLKZEROOUT OK (%llu bytes)\n", (unsigned long long)dev_size);
     }
+    fprintf(stderr, "READY\n");
 
     const size_t BUFSZ = 2 * 1024 * 1024;
     uint8_t *buf = (uint8_t *)malloc(BUFSZ);
