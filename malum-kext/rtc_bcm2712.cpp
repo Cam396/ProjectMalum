@@ -15,7 +15,9 @@ namespace ravyn::rtc {
 namespace {
 
 inline constexpr uint32_t kRtcInstanceSize = 0x200u;
-inline constexpr IOOptionBits kTerminateSyncRequired = 0x21u; // kIOServiceRequired | kIOServiceSynchronous
+/* kIOServiceRequired: terminate even if the virtual RTC is held open. Asynchronous on purpose: a
+ * synchronous terminate could block early boot until every client of the old RTC closes it. */
+inline constexpr IOOptionBits kTerminateRequired = 0x1u;
 
 CustomMetaClass g_rtc_meta{};
 uint64_t *g_rtc_vptr = nullptr;
@@ -84,7 +86,7 @@ void retire_virtual_rtcs() noexcept {
             break;
         }
         klog("[PI5-RTC] Retiring preexisting virtual IORTC %p\n", existing);
-        const bool ok = kpi_IOService_terminate(existing, kTerminateSyncRequired);
+        const bool ok = kpi_IOService_terminate(existing, kTerminateRequired);
         // Intentionally retain the terminated virtual RTC (ApplePL031RTC does not
         // unregister its kern.monotonicclock_{secs,usecs} sysctls in stop(), so
         // freeing the object causes a UAF when clock_initialize_calendar or sysctl runs).
