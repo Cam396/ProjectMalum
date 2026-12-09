@@ -58,6 +58,10 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOService_attach", "__ZN9IOService6attachEPS_"),
     ("kpi_IOService_start", "__ZN9IOService5startEPS_"),
     ("kpi_IOService_registerService", "__ZN9IOService15registerServiceEj"),
+    ("kpi_IOService_publishResource", "__ZN9IOService15publishResourceEPKcP8OSObject"),
+    ("kpi_IORTC_ctor", "__ZN5IORTCC2EPK11OSMetaClass"),
+    ("kpi_gMetaClass_IORTC", "__ZN5IORTC10gMetaClassE"),
+    ("kpi_vtable_IORTC", "__ZTV5IORTC"),
     ("kpi_IOService_terminate", "__ZN9IOService9terminateEj"),
     ("kpi_IORegistryEntry_setName", "__ZN15IORegistryEntry7setNameEPKcPK15IORegistryPlane"),
     ("kpi_IORegistryEntry_setPropStr", "__ZN15IORegistryEntry11setPropertyEPKcS1_"),
@@ -203,6 +207,72 @@ def find_slot(slots: list[int], addr2sym: dict[int, list[str]], substr: str) -> 
     raise RuntimeError(f"Could not find vtable slot matching {substr!r}")
 
 
+
+def find_clock_initialize_calendar(raw: bytes) -> int:
+    """Resolve XNU's unexported void clock_initialize_calendar(void) by locating
+    the unique ADRP+ADD reference to the string "clock_initialize_calendar" and
+    walking back to its PACIBSP prologue."""
+    magic, _, _, _, ncmds, _, _, _ = struct.unpack_from("<8I", raw, 0)
+    if magic != 0xFEEDFACF:
+        raise RuntimeError("Invalid Mach-O magic while resolving clock_initialize_calendar")
+    segs = []
+    p = 32
+    for _ in range(ncmds):
+        cmd, csz = struct.unpack_from("<2I", raw, p)
+        if cmd == 0x19:
+            sn, va, vs, fo, fs = struct.unpack_from("<16s4Q", raw, p + 8)
+            segs.append((va, vs, fo, fs, sn.rstrip(b"\0").decode("latin1")))
+        p += csz
+
+    needle = b"clock_initialize_calendar\x00"
+    str_off = raw.find(needle)
+    if str_off < 0:
+        raise RuntimeError("String 'clock_initialize_calendar' not found in kernelcache")
+    str_va = None
+    for va0, vs, fo, fs, _ in segs:
+        if fo <= str_off < fo + fs:
+            str_va = va0 + (str_off - fo)
+            break
+    if str_va is None:
+        raise RuntimeError("Failed to map 'clock_initialize_calendar' string offset to VA")
+
+    str_page = str_va & ~0xFFF
+    str_pageoff = str_va & 0xFFF
+    matches = []
+    for va0, vs, fo, fs, sn in segs:
+        if "TEXT_EXEC" not in sn:
+            continue
+        chunk = raw[fo : fo + fs]
+        for off in range(0, len(chunk) - 4, 4):
+            i0 = struct.unpack_from("<I", chunk, off)[0]
+            if (i0 & 0x9F000000) != 0x90000000:
+                continue
+            rd = i0 & 0x1F
+            immhi = (i0 >> 5) & 0x7FFFF
+            immlo = (i0 >> 29) & 0x3
+            imm = (immhi << 2) | immlo
+            if imm & (1 << 20):
+                imm -= 1 << 21
+            pc = va0 + off
+            if ((pc & ~0xFFF) + (imm << 12)) != str_page:
+                continue
+            i1 = struct.unpack_from("<I", chunk, off + 4)[0]
+            if (i1 & 0xFFC00000) == 0x91000000:
+                rn = (i1 >> 5) & 0x1F
+                imm12 = (i1 >> 10) & 0xFFF
+                if rn == rd and imm12 == str_pageoff:
+                    for back in range(4, 0x140, 4):
+                        if off - back < 0:
+                            break
+                        w = struct.unpack_from("<I", chunk, off - back)[0]
+                        if w == 0xD503237F:
+                            matches.append(pc - back)
+                            break
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected 1 clock_initialize_calendar match, found {len(matches)}: {[hex(m) for m in matches]}")
+    return matches[0]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kc", type=Path, default=Path(os.environ.get("MALUM_KC_REF", "build/work/vma2_arm64.img")))
@@ -219,6 +289,7 @@ def main() -> None:
         base_addr = 0xfffffe0007100000
         for idx, (ld_name, _macho_name) in enumerate(REQUIRED_KPIS):
             ld_lines.append(f"PROVIDE({ld_name} = {base_addr + idx * 0x100:#018x});")
+        ld_lines.append("PROVIDE(kpi_clock_initialize_calendar = 0xfffffe00071f0000);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -253,6 +324,10 @@ def main() -> None:
             ("kSlotHidNewProductString", 277), ("kSlotHidNewVendorIDNumber", 278),
             ("kSlotHidNewProductIDNumber", 279), ("kSlotHidNewPrimaryUsageNumber", 282),
             ("kSlotHidNewPrimaryUsagePageNumber", 283), ("kSlotHidNewReportDescriptor", 284),
+            ("kVtableSlotsIORTC", 288),
+            ("kSlotRtcGetGMTTimeOfDay", 272), ("kSlotRtcSetGMTTimeOfDay", 273),
+            ("kSlotRtcGetUTCTimeOfDay", 274), ("kSlotRtcSetUTCTimeOfDay", 275),
+            ("kSlotRtcSetAlarmEnable", 276),
         ]
         hpp_lines = [
             "#pragma once",
@@ -280,6 +355,8 @@ def main() -> None:
         if macho_name not in syms:
             raise RuntimeError(f"Missing required KPI symbol in {args.kc}: {macho_name}")
         ld_lines.append(f"PROVIDE({ld_name} = {syms[macho_name]:#018x});")
+    clk_init_cal = find_clock_initialize_calendar(raw)
+    ld_lines.append(f"PROVIDE(kpi_clock_initialize_calendar = {clk_init_cal:#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices
@@ -294,6 +371,8 @@ def main() -> None:
     vt_mfbl = vtable_slots(raw, syms["__ZTV25IOMobileFramebufferLegacy"])
     vt_eth = vtable_slots(raw, syms["__ZTV19IOEthernetInterface"])
     vt_hid = vtable_slots(raw, syms["__ZTV11IOHIDDevice"])
+    vt_rtc = vtable_slots(raw, syms["__ZTV5IORTC"])
+    vt_vrtc = vtable_slots(raw, syms["__ZTV23AppleVirtualPlatformRTC"])
 
     slot_constants: list[tuple[str, int]] = [
         # Vtable slot counts (excluding the 2 header words)
@@ -366,6 +445,13 @@ def main() -> None:
         ("kSlotHidNewReportDescriptor", find_slot(vt_hid, addr2sym, "25newPrimaryUsagePageNumberEv") + 1),
         ("kSlotMfbGetDisplaySize", find_slot(vt_mfbl, addr2sym, "16get_display_sizeEPjS0_")),
         ("kSlotMfbGetFramebufferId", find_slot(vt_mfbl, addr2sym, "18get_framebuffer_idEv")),
+        # IORTC (Raspberry Pi 5 DA9091 PMIC hardware RTC)
+        ("kVtableSlotsIORTC", len(vt_rtc)),
+        ("kSlotRtcGetGMTTimeOfDay", find_slot(vt_vrtc, addr2sym, "15getGMTTimeOfDayEv")),
+        ("kSlotRtcSetGMTTimeOfDay", find_slot(vt_vrtc, addr2sym, "15setGMTTimeOfDayEl")),
+        ("kSlotRtcGetUTCTimeOfDay", find_slot(vt_rtc, addr2sym, "15getUTCTimeOfDayEPmPj")),
+        ("kSlotRtcSetUTCTimeOfDay", find_slot(vt_rtc, addr2sym, "15setUTCTimeOfDayEmj")),
+        ("kSlotRtcSetAlarmEnable", find_slot(vt_vrtc, addr2sym, "14setAlarmEnableEj")),
     ]
 
     hpp_lines = [

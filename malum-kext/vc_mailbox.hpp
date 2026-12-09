@@ -11,6 +11,16 @@ inline constexpr uint32_t kClkCore  = 4u;
 inline constexpr uint32_t kClkV3d   = 5u;
 inline constexpr uint32_t kClkEmmc2 = 12u;
 
+/* Raspberry Pi 5 DA9091 PMIC RTC register IDs (drivers/rtc/rtc-rpi.c) */
+inline constexpr uint32_t kRtcRegTime = 0u;
+inline constexpr uint32_t kRtcRegAlarm = 1u;
+inline constexpr uint32_t kRtcRegAlarmPending = 2u;
+inline constexpr uint32_t kRtcRegAlarmEnable = 3u;
+inline constexpr uint32_t kRtcRegBbatChgVolts = 4u;
+inline constexpr uint32_t kRtcRegBbatChgVoltsMin = 5u;
+inline constexpr uint32_t kRtcRegBbatChgVoltsMax = 6u;
+inline constexpr uint32_t kRtcRegBbatVolts = 7u;
+
 struct Telemetry {
     uint32_t board_rev;
     uint32_t arm_cur_hz;
@@ -63,6 +73,8 @@ bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,
 bool get_clock_rate(uint32_t clk_id, uint32_t *out_hz) noexcept;
 bool get_clock_measured(uint32_t clk_id, uint32_t *out_hz) noexcept;
 bool get_temperature(uint32_t *out_millic) noexcept;
+bool get_rtc_reg(uint32_t reg_id, uint32_t *out_val) noexcept;
+bool set_rtc_reg(uint32_t reg_id, uint32_t val) noexcept;
 
 uint32_t v3d_target_hz() noexcept;
 void query_telemetry(Telemetry &out) noexcept;

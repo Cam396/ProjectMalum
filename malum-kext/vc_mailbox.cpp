@@ -28,6 +28,8 @@ inline constexpr uint32_t kTagGetMinClockRate  = 0x00030007u;
 inline constexpr uint32_t kTagGetMaxTemp       = 0x0003000au;
 inline constexpr uint32_t kTagGetThrottled     = 0x00030046u;
 inline constexpr uint32_t kTagGetClockMeasured = 0x00030047u;
+inline constexpr uint32_t kTagGetRtcReg = 0x00030087u;
+inline constexpr uint32_t kTagSetRtcReg = 0x00038087u;
 inline constexpr uint32_t kTagSetClockState    = 0x00038001u;
 inline constexpr uint32_t kTagSetClockRate     = 0x00038002u;
 
@@ -382,6 +384,20 @@ bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept 
             : 60000u;
     out.valid = true;
     return true;
+}
+
+bool get_rtc_reg(uint32_t reg_id, uint32_t *out_val) noexcept {
+    if (!g.ready || !out_val) return false;
+    uint32_t req[8] = {32u, 0u, kTagGetRtcReg, 8u, 8u, reg_id, 0u, 0u};
+    if (!call_property(req, 8u) || (req[4] & 0x80000000u) == 0u) return false;
+    *out_val = req[6];
+    return true;
+}
+
+bool set_rtc_reg(uint32_t reg_id, uint32_t val) noexcept {
+    if (!g.ready) return false;
+    uint32_t req[8] = {32u, 0u, kTagSetRtcReg, 8u, 8u, reg_id, val, 0u};
+    return call_property(req, 8u) && ((req[4] & 0x80000000u) != 0u);
 }
 
 uint32_t v3d_target_hz() noexcept { return g.v3d_target_hz; }

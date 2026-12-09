@@ -222,6 +222,10 @@ bool kpi_IOService_init(ravyn::IOService *self, ravyn::OSDictionary *props);
 bool kpi_IOService_attach(ravyn::IOService *self, ravyn::IOService *provider);
 bool kpi_IOService_start(ravyn::IOService *self, ravyn::IOService *provider);
 void kpi_IOService_registerService(ravyn::IOService *self, ravyn::IOOptionBits options);
+void kpi_IOService_publishResource(const char *key, ravyn::OSObject *value);
+void kpi_IORTC_ctor(ravyn::IOService *self, const ravyn::OSMetaClass *mc);
+bool kpi_IOService_terminate(ravyn::IOService *self, ravyn::IOOptionBits options);
+void kpi_clock_initialize_calendar(void);
 bool kpi_IOService_terminate(ravyn::IOService *self, ravyn::IOOptionBits options);
 void kpi_IORegistryEntry_setName(void *self, const char *name, const ravyn::IORegistryPlane *plane);
 bool kpi_IORegistryEntry_setPropStr(void *self, const char *key, const char *val);
@@ -348,6 +352,7 @@ extern const uint64_t kpi_vtable_IOMobileFramebuffer[];
 extern const uint64_t kpi_vtable_IOMobileFramebufferLegacy[];
 extern const uint64_t kpi_vtable_IOEthernetInterface[];
 extern const uint64_t kpi_vtable_IOHIDDevice[];
+extern const uint64_t kpi_vtable_IORTC[];
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOService;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOBlockStorageDevice;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOUserClient;
@@ -358,6 +363,7 @@ extern const ravyn::OSMetaClass kpi_gMetaClass_IOMobileFramebuffer;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOMobileFramebufferLegacy;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOEthernetInterface;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOHIDDevice;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IORTC;
 
 }  // extern "C"
 

@@ -15,6 +15,7 @@
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "nvme_bcm2712.hpp"
+#include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
@@ -59,6 +60,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             ravyn::klog("[RAVYN-PI5] macOS 27.2.1 BCM2712 native driver suite starting...\n");
             ravyn::klog("[RAVYN-PI5] Stage 1: VideoCore Property Mailbox...\n");
             ravyn::mbox::init();
+            ravyn::klog("[RAVYN-PI5] Stage 1b: DA9091 PMIC Hardware RTC (IORTC)...\n");
+            ravyn::rtc::register_rtc();
             ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
             const bool sd_ok = ravyn::sdhci::register_service();
             ravyn::klog("[RAVYN-PI5] Stage 2b: BCM2712 PCIe1 NVMe 1.4+...\n");
