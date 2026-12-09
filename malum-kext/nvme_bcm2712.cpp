@@ -99,6 +99,7 @@ struct QueuePair {
 
 struct NvmeDriver {
     bool online;
+    bool needs_reset; /* a command timed out or completed out of order: queues are out of sync */
     IOLock *lock;
     MmioRegion rc;
     MmioRegion bar0;
@@ -242,7 +243,10 @@ bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_
         return (cq[q.cq_head].status & 1u) == q.cq_phase;
     });
     if (!got_cqe) {
+        /* The command is still outstanding: its late CQE would be consumed by the next command,
+         * leaving every later completion off by one. Only a controller reset resynchronizes. */
         ++d.io_errors;
+        d.needs_reset = true;
         return false;
     }
 
@@ -258,6 +262,7 @@ bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_
     ring_cq_doorbell(d, q);
 
     if (dw0_out) *dw0_out = dw0;
+    if (cqe_cid != cid) d.needs_reset = true;
     if (cqe_cid != cid || status_code != 0u) {
         ++d.io_errors;
         return false;
@@ -310,7 +315,9 @@ bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     mk_sq.prp1 = platform::phys_to_bcm2712_dma(d.io_q.sq_dma.phys);
     mk_sq.cdw10 = 1u | ((kIoQDepth - 1u) << 16);
     mk_sq.cdw11 = 1u | (1u << 16);
-    return submit_sync_cmd(d, d.admin_q, mk_sq, 1000000ULL);
+    if (!submit_sync_cmd(d, d.admin_q, mk_sq, 1000000ULL)) return false;
+    d.needs_reset = false;
+    return true;
 }
 
 bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
@@ -321,6 +328,18 @@ bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
         d.online = false;
         d.info.online = false;
         klog("[PI5-NVME] Controller reset recovery failed; marking offline\n");
+    }
+    return ok;
+}
+
+/* Run one I/O-queue command; if it leaves the queues out of sync (timeout, stray CQE, CFS),
+ * reset the controller so later commands work. The failed command itself is never replayed. */
+bool submit_io_cmd_locked(NvmeDriver &d, const NvmeSqe &cmd, uint64_t timeout_us) noexcept {
+    if (!d.online) return false;
+    if (d.needs_reset && !nvme_recover_controller_locked(d)) return false;
+    const bool ok = submit_sync_cmd(d, d.io_q, cmd, timeout_us);
+    if (!ok && (d.needs_reset || (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u)) {
+        (void)nvme_recover_controller_locked(d);
     }
     return ok;
 }
@@ -427,6 +446,9 @@ bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_off
             uint64_t chunk = kPrpPageSize - page_off;
             if (chunk > rem_seg) chunk = rem_seg;
             if (chunk > (total_bytes - done)) chunk = total_bytes - done;
+            /* PRP entries describe whole pages: every chunk but the last must end on a page
+             * boundary, or the controller would read/write past it into the wrong memory. */
+            if (done + chunk < total_bytes && ((cur_pa + chunk) & (kPrpPageSize - 1u)) != 0ULL) return false;
 
             const uint64_t dma_addr = platform::phys_to_bcm2712_dma(cur_pa);
             if (done == 0ULL) {
@@ -458,12 +480,10 @@ bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_off
     io.cdw11 = static_cast<uint32_t>(lba >> 32);
     io.cdw12 = nblocks - 1u;
 
-    bool ok = submit_sync_cmd(d, d.io_q, io, 5000000ULL);
-    if (!ok && ((d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u || !is_write)) {
-        /* Safe retry for read-only / controller-reset recovery; never blindly replay failed writes */
-        if (nvme_recover_controller_locked(d) && !is_write) {
-            ok = submit_sync_cmd(d, d.io_q, io, 5000000ULL);
-        }
+    bool ok = submit_io_cmd_locked(d, io, 5000000ULL);
+    if (!ok && !is_write && d.online) {
+        /* Reads are idempotent: retry once (after any reset above). Failed writes are never replayed. */
+        ok = submit_io_cmd_locked(d, io, 5000000ULL);
     }
     if (!is_write) {
         cache_sync_md_slice(md, md_offset, total_bytes);
@@ -514,7 +534,7 @@ IOReturn blk_doSynchronizeCache(void *) noexcept {
     NvmeSqe fl{};
     fl.opc = kIoFlush;
     fl.nsid = 1u;
-    return submit_sync_cmd(*g_nvme, g_nvme->io_q, fl, 5000000ULL) ? kIOReturnSuccess : kIOReturnIOError;
+    return submit_io_cmd_locked(*g_nvme, fl, 5000000ULL) ? kIOReturnSuccess : kIOReturnIOError;
 }
 const char *blk_getVendor(void *) noexcept {
     return "NVMe";
@@ -640,7 +660,7 @@ bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept {
     dsm.prp1 = platform::phys_to_bcm2712_dma(g_nvme->scratch_dma.phys);
     dsm.cdw10 = 0u;
     dsm.cdw11 = (1u << 2);
-    const bool ok = submit_sync_cmd(*g_nvme, g_nvme->io_q, dsm, 5000000ULL);
+    const bool ok = submit_io_cmd_locked(*g_nvme, dsm, 5000000ULL);
     if (ok) ++g_nvme->trim_ops;
     return ok;
 }

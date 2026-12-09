@@ -139,6 +139,9 @@ static int query_v3d_info(struct V3dInfo *out) {
 }
 
 static uint32_t saxpy_bit_mismatches(const float *got, const float *x, const float *y, uint32_t count) {
+    /* V3D has no fused multiply-add (Mesa lowers ffma to fmul + fadd), so the reference must round
+     * twice as well: stop clang contracting 2.5f * x + y into an AArch64 fmadd. */
+#pragma clang fp contract(off)
     _Static_assert(sizeof(float) == sizeof(uint32_t), "binary32 float required");
     uint32_t mismatches = 0;
     for (uint32_t i = 0; i < count; ++i) {

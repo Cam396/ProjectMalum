@@ -226,6 +226,10 @@ void mfb_uc_dtor_d1(void *self) noexcept {
     if (IOLock *lk = st->lock) {
         kpi_IOLockLock(lk);
         st->closed = true;
+        if (!st->powered) {
+            st->powered = true;
+            mbox::blank_screen(false);
+        }
         st->lock = nullptr;
         kpi_IOLockUnlock(lk);
         kpi_IOLockFree(lk);
@@ -256,6 +260,12 @@ IOReturn mfb_uc_clientClose(void *self) noexcept {
         kpi_IOLockLock(st->lock);
         st->closed = true;
         st->swapping = false;
+        /* A client that powered the display off and then exited (or crashed) must not leave
+         * HDMI blanked for everyone else. */
+        if (!st->powered) {
+            st->powered = true;
+            mbox::blank_screen(false);
+        }
         kpi_IOLockUnlock(st->lock);
     }
     kpi_IOService_terminate(static_cast<IOService *>(self), 0u);

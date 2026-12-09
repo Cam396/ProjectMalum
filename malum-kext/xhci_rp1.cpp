@@ -135,6 +135,8 @@ struct XhciController {
     IOLock *lock;
     uint8_t port_enumerated[16];
     uint8_t port_slot[16];
+    uint8_t slot_parent[kMaxSlotsPerHc + 1u]; /* hub slot a device hangs off (0 = root port) */
+    uint8_t slot_live[kMaxSlotsPerHc + 1u];
 
     DmaPage dcbaa;
     DmaPage cmd_ring;
@@ -531,6 +533,27 @@ void arm_hid_intr_in(XhciController &hc, HidDeviceCtx &h) noexcept {
     ring_db(hc, h.slot_id, h.ep_dci);
 }
 
+/* Bring a bulk endpoint back to a known state and skip any abandoned TRBs:
+ *   Stop Endpoint  - Running -> Stopped (fails harmlessly if the endpoint is Halted/Stopped)
+ *   Reset Endpoint - Halted  -> Stopped (fails harmlessly if it was not Halted)
+ *   Set TR Dequeue - point the controller at our enqueue pointer.
+ * Returns true if the endpoint had been Halted, i.e. the device-side halt must be cleared too
+ * (only then, since Reset Endpoint is what resets the host-side data toggle). */
+bool resync_bulk_ep_locked(XhciController &hc, BulkTransportCtx &b, bool dir_in) noexcept {
+    const uint8_t dci = dir_in ? b.in_dci : b.out_dci;
+    DmaPage &ring_pg = dir_in ? b.in_ring : b.out_ring;
+    const uint32_t enq = dir_in ? b.in_enq : b.out_enq;
+    const uint8_t pcs = dir_in ? b.in_pcs : b.out_pcs;
+    const uint32_t ep_slot = (static_cast<uint32_t>(dci) << 16) | (static_cast<uint32_t>(b.slot_id) << 24);
+    Trb comp{};
+    (void)submit_cmd(hc, 0u, 0u, 0u, (usb::kTrbStopEp << 10) | ep_slot, comp);
+    const bool was_halted = submit_cmd(hc, 0u, 0u, 0u, (usb::kTrbResetEp << 10) | ep_slot, comp);
+    const uint64_t deq = (to_rp1_dma(ring_pg.pa) + static_cast<uint64_t>(enq) * 16u) | (pcs ? 1ULL : 0ULL);
+    (void)submit_cmd(hc, static_cast<uint32_t>(deq & 0xFFFFFFFFULL), static_cast<uint32_t>(deq >> 32), 0u,
+                     (usb::kTrbSetTrDeq << 10) | ep_slot, comp);
+    return was_halted;
+}
+
 bool xhci_bulk_xfer(void *raw_ctx, bool dir_in, void *buf, uint32_t len, uint32_t *got_out) noexcept {
     auto *b = static_cast<BulkTransportCtx *>(raw_ctx);
     if (!b || !b->active || !g_usb || len > kHostPageSize) return false;
@@ -554,7 +577,12 @@ bool xhci_bulk_xfer(void *raw_ctx, bool dir_in, void *buf, uint32_t len, uint32_
     ring_db(hc, b->slot_id, dci);
 
     Trb ev{};
-    if (!wait_event_type(hc, kTrbXferEvt, 2000u, ev, b->slot_id, dci)) return false;
+    if (!wait_event_type(hc, kTrbXferEvt, 2000u, ev, b->slot_id, dci)) {
+        /* Timed out: the TRB is still owned by the controller. Stop the endpoint and move the
+         * dequeue pointer past it before xfer_buf is reused for the next transfer. */
+        (void)resync_bulk_ep_locked(hc, *b, dir_in);
+        return false;
+    }
     const uint32_t cc = (ev.status >> 24) & 0xFFu;
     if (cc != usb::kCompSuccess && cc != usb::kCompShortPkt) return false;
 
@@ -573,22 +601,10 @@ bool xhci_recover_bulk_stall(void *raw_ctx, bool dir_in) noexcept {
     if (!b || !b->active || !g_usb) return false;
     XhciController &hc = g_usb->hc[b->hc_idx];
     platform::ScopedIoLock guard(hc.lock);
-    const uint8_t dci = dir_in ? b->in_dci : b->out_dci;
+    if (!b->active) return false;
     const uint8_t ep_addr = dir_in ? b->in_ep_addr : b->out_ep_addr;
-    DmaPage &ring_pg = dir_in ? b->in_ring : b->out_ring;
-    const uint32_t enq = dir_in ? b->in_enq : b->out_enq;
-    const uint8_t pcs = dir_in ? b->in_pcs : b->out_pcs;
-
-    Trb comp{};
-    (void)submit_cmd(hc, 0u, 0u, 0u,
-                     (usb::kTrbResetEp << 10) | (static_cast<uint32_t>(dci) << 16) |
-                         (static_cast<uint32_t>(b->slot_id) << 24),
-                     comp);
-    const uint64_t deq = (to_rp1_dma(ring_pg.pa) + static_cast<uint64_t>(enq) * 16u) | (pcs ? 1ULL : 0ULL);
-    (void)submit_cmd(hc, static_cast<uint32_t>(deq & 0xFFFFFFFFULL), static_cast<uint32_t>(deq >> 32), 0u,
-                     (usb::kTrbSetTrDeq << 10) | (static_cast<uint32_t>(dci) << 16) |
-                         (static_cast<uint32_t>(b->slot_id) << 24),
-                     comp);
+    if (!resync_bulk_ep_locked(hc, *b, dir_in)) return true; /* not halted: nothing to clear */
+    /* CLEAR_FEATURE(ENDPOINT_HALT) */
     return usb_control_xfer(hc, b->slot_id, 0x02u, 0x01u, 0u, ep_addr, 0u, nullptr, nullptr);
 }
 
@@ -656,10 +672,18 @@ void configure_and_scan_hub_locked(XhciController &hc, uint8_t hub_slot, uint32_
          nports, enumerated);
 }
 
-void teardown_port_slot_locked(XhciController &hc, uint32_t port_idx) noexcept {
-    const uint8_t slot_id = hc.port_slot[port_idx];
-    hc.port_slot[port_idx] = 0u;
-    if (slot_id == 0u || slot_id > kMaxSlotsPerHc) return;
+void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 0u) noexcept {
+    if (slot_id == 0u || slot_id > kMaxSlotsPerHc || !hc.slot_live[slot_id]) return;
+    hc.slot_live[slot_id] = 0u;
+    /* Devices behind a hub have their own slots: tear those down first (max 5 hub tiers). */
+    if (depth < 5u) {
+        for (uint32_t s = 1u; s <= kMaxSlotsPerHc; ++s) {
+            if (hc.slot_live[s] && hc.slot_parent[s] == slot_id) {
+                teardown_slot_locked(hc, static_cast<uint8_t>(s), depth + 1u);
+            }
+        }
+    }
+    hc.slot_parent[slot_id] = 0u;
 
     usb_stor::detach_slot(hc.idx, slot_id);
     for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
@@ -697,6 +721,12 @@ void teardown_port_slot_locked(XhciController &hc, uint32_t port_idx) noexcept {
     free_dma_page(hc.ep0_ring[slot_id]);
 }
 
+void teardown_port_slot_locked(XhciController &hc, uint32_t port_idx) noexcept {
+    const uint8_t slot_id = hc.port_slot[port_idx];
+    hc.port_slot[port_idx] = 0u;
+    teardown_slot_locked(hc, slot_id);
+}
+
 void enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
     const uint32_t p_off = kOpPortScBase + port_idx * 0x10u;
     uint32_t psc = op_rd32(hc, p_off);
@@ -728,6 +758,15 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     if (!submit_cmd(hc, 0u, 0u, 0u, (kTrbEnableSlot << 10), comp)) return;
     const uint8_t slot_id = static_cast<uint8_t>((comp.ctrl >> 24) & 0xFFu);
     if (slot_id == 0u || slot_id > kMaxSlotsPerHc) return;
+    /* Track the slot now, so unplug tears it down (Disable Slot + free pages) even if
+     * enumeration fails part-way. */
+    hc.slot_live[slot_id] = 1u;
+    hc.slot_parent[slot_id] = parent_hub_slot;
+    if (route_str == 0u) hc.port_slot[port_idx] = slot_id;
+    const uint32_t tt_word =
+        (parent_hub_slot != 0u && speed < 3u)
+            ? (static_cast<uint32_t>(parent_hub_slot) | (static_cast<uint32_t>(parent_hub_port) << 8))
+            : 0u;
 
     if (!alloc_dma_page(hc.dev_ctx[slot_id]) || !alloc_dma_page(hc.ep0_ring[slot_id])) return;
     hc.ep0_enq[slot_id] = 0u;
@@ -747,10 +786,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     icc[1]  = 0x03u; /* Add Slot + EP0 */
     slot[0] = (1u << 27) /* Context Entries=1 */ | (speed << 20) | (route_str & 0xFFFFFu);
     slot[1] = ((port_idx + 1u) << 16); /* Root Hub Port Number */
-    if (parent_hub_slot != 0u && speed < 3u) {
-        /* USB 2.0 HS hub Transaction Translator for LS/FS downstream device */
-        slot[2] = static_cast<uint32_t>(parent_hub_slot) | (static_cast<uint32_t>(parent_hub_port) << 8);
-    }
+    slot[2] = tt_word; /* USB 2.0 HS hub Transaction Translator for an LS/FS device behind a hub */
     const uint64_t ep0_dma = to_rp1_dma(hc.ep0_ring[slot_id].pa);
     ep0[1]  = (3u << 1) /* CErr=3 */ | (4u << 3) /* Control EP */ | (ep0_mps << 16);
     ep0[2]  = static_cast<uint32_t>(ep0_dma & 0xFFFFFFFFULL) | 1u /* DCS */;
@@ -785,8 +821,6 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     if (total_cfg > sizeof(cfg)) total_cfg = sizeof(cfg);
     if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0200u, 0u, total_cfg, cfg, &got)) return;
     const uint8_t cfg_val = cfg[5];
-
-    if (route_str == 0u) hc.port_slot[port_idx] = slot_id;
 
     /* 5. SET_CONFIGURATION */
     if (!usb_control_xfer(hc, slot_id, 0x00u, 9u, cfg_val, 0u, 0u, nullptr, nullptr)) return;
@@ -866,6 +900,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                         c_slot[0] =
                             (static_cast<uint32_t>(h->ep_dci) << 27) | (speed << 20) | (route_str & 0xFFFFFu);
                         c_slot[1] = ((port_idx + 1u) << 16);
+                        c_slot[2] = tt_word;
                         const uint32_t xhci_ival = (speed >= 3u) ? (ep_ival ? (ep_ival - 1u) : 6u) : 6u;
                         const uint64_t tr_dma = to_rp1_dma(h->ep_ring.pa);
                         c_ep[0] = (xhci_ival << 16);
@@ -935,6 +970,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             c_icc[1] = 1u | (1u << b->in_dci) | (1u << b->out_dci);
             c_slot[0] = (static_cast<uint32_t>(max_dci) << 27) | (speed << 20) | (route_str & 0xFFFFFu);
             c_slot[1] = ((port_idx + 1u) << 16);
+            c_slot[2] = tt_word;
             const uint64_t in_r = to_rp1_dma(b->in_ring.pa);
             const uint64_t out_r = to_rp1_dma(b->out_ring.pa);
             c_in[1] = (3u << 1) | (6u << 3) | (static_cast<uint32_t>(msc_in_mps) << 16);
