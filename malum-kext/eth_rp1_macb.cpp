@@ -14,6 +14,7 @@
  */
 
 #include "eth_rp1_macb.hpp"
+#include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::eth {
@@ -850,36 +851,8 @@ uint64_t discover_rp1_gem_phys() noexcept {
         return 0ULL;
     }
 
-    /* Ensure RC MEM + BUS_MASTER are enabled */
-    if ((rc_cmd & 0x06u) != 0x06u) pcie2.wr32(0x0004u, rc_cmd | 0x06u);
-
-    /* Open hole-free 64 GiB inbound DMA via RC_BAR4 @ PCIe 0x10_0000_0000 -> Host 0x0 (exact
-     * Linux bcm2712.dtsi layout), plus fallback BAR2/BAR5/BAR6 for 0x0..0x1_FFFF_FFFF! */
-    uint32_t mc = misc_ctrl | (1u << 12); /* SCB_ACCESS_EN */
-    if (((mc >> 27) & 0x1Fu) < 19u) {
-        mc = (mc & ~(0x1Fu << 27)) | (19u << 27);
-    }
-    pcie2.wr32(0x4008u, mc);
-    /* RC_BAR2: PCIe 0x00_0000_0000, size=2 GiB (0x10) -> Host 0x0 */
-    pcie2.wr32(0x4034u, 0x00000010u);
-    pcie2.wr32(0x4038u, 0x00000000u);
-    pcie2.wr32(0x40B4u, 0x00000001u);
-    /* RC_BAR4: PCIe 0x10_0000_0000, size=64 GiB (0x15) -> Host 0x00_0000_0000 (hole-free!) */
-    pcie2.wr32(0x40D4u, 0x00000015u);
-    pcie2.wr32(0x40D8u, 0x00000010u);
-    pcie2.wr32(0x4110u, 0x00000000u);
-    pcie2.wr32(0x410Cu, 0x00000001u);
-    /* RC_BAR5: PCIe 0x01_0000_0000, size=4 GiB (0x11) -> Host 0x01_0000_0000 */
-    pcie2.wr32(0x40DCu, 0x00000011u);
-    pcie2.wr32(0x40E0u, 0x00000001u);
-    pcie2.wr32(0x4118u, 0x00000001u);
-    pcie2.wr32(0x4114u, 0x00000001u);
-    /* RC_BAR6: PCIe 0x00_C000_0000, size=1 GiB (0x0F) -> Host 0x00_C000_0000 */
-    pcie2.wr32(0x40E4u, 0xC000000Fu);
-    pcie2.wr32(0x40E8u, 0x00000000u);
-    pcie2.wr32(0x4120u, 0x00000000u);
-    pcie2.wr32(0x411Cu, 0xC0000001u);
-    __asm__ volatile("dsb sy" ::: "memory");
+    (void)rc_cmd;
+    platform::configure_bcm2712_inbound_dma(pcie2);
     klog("[RAVYN-ETH] Configured 64GiB hole-free inbound DMA (RC_BAR4=64G@0x10_0000_0000 -> Host 0x0)\n");
 
     /* Fast path: probe firmware's active WIN0 directly (Pi 5 EEPROM maps RP1 BAR1 @ WIN0 CPU base,

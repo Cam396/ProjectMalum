@@ -153,7 +153,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             v3d::TfuJobReq req{};
             mem_copy(&req, args->structureInput, sizeof(req));
             uint64_t dt = 0;
-            if (!v3d::submit_tfu(req, &dt)) return kIOReturnIOError;
+            if (!v3d::submit_tfu(req, uc_owner(self), &dt)) return kIOReturnIOError;
             if (args->scalarOutput && args->scalarOutputCount >= 1u) {
                 args->scalarOutput[0] = dt;
                 args->scalarOutputCount = 1u;
@@ -167,7 +167,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             v3d::ClJobReq req{};
             mem_copy(&req, args->structureInput, sizeof(req));
             uint64_t dt = 0;
-            if (!v3d::submit_cl(req, &dt)) return kIOReturnIOError;
+            if (!v3d::submit_cl(req, uc_owner(self), &dt)) return kIOReturnIOError;
             if (args->scalarOutput && args->scalarOutputCount >= 1u) {
                 args->scalarOutput[0] = dt;
                 args->scalarOutputCount = 1u;
@@ -181,7 +181,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             v3d::CsdJobReq req{};
             mem_copy(&req, args->structureInput, sizeof(req));
             uint64_t dt = 0;
-            if (!v3d::submit_csd(req, &dt)) return kIOReturnIOError;
+            if (!v3d::submit_csd(req, uc_owner(self), &dt)) return kIOReturnIOError;
             if (args->scalarOutput && args->scalarOutputCount >= 1u) {
                 args->scalarOutput[0] = dt;
                 args->scalarOutputCount = 1u;
@@ -214,7 +214,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         case 9u: {  /* GET_FB_INFO */
             if (!args->scalarOutput || args->scalarOutputCount < 5u) return kIOReturnBadArgument;
             const auto &fb = display::active_fb();
-            args->scalarOutput[0] = fb.phys_addr;
+            args->scalarOutput[0] = 0ULL; /* Do not expose raw physical RAM address to userspace */
             args->scalarOutput[1] = fb.width;
             args->scalarOutput[2] = fb.height;
             args->scalarOutput[3] = fb.stride;
@@ -242,7 +242,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             v3d::ClBatchReq req{};
             mem_copy(&req, args->structureInput, sizeof(req));
             uint64_t dt = 0;
-            if (!v3d::submit_cl_batch(req, &dt)) return kIOReturnIOError;
+            if (!v3d::submit_cl_batch(req, uc_owner(self), &dt)) return kIOReturnIOError;
             if (args->scalarOutput && args->scalarOutputCount >= 1u) {
                 args->scalarOutput[0] = dt;
                 args->scalarOutputCount = 1u;

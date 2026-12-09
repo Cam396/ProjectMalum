@@ -1,6 +1,7 @@
 /* Clean-room Broadcom VideoCore VII (V3D 7.1.7) hardware driver implementation. */
 
 #include "v3d71_hw.hpp"
+#include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
 
 namespace ravyn::v3d {
@@ -1122,34 +1123,103 @@ bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept {
     return ok;
 }
 
-bool submit_tfu(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
+namespace {
+
+bool owner_can_reference_bo_locked(const BoEntry &bo, uintptr_t owner, bool allow_fb) noexcept {
+    if (!bo.used) return false;
+    if (owner == kKernelOwner) return true;
+    if (bo.owner == owner) return true;
+    /* Only the shared scanout FB BO (never internal OOM overflow pool BOs!) may be referenced. */
+    return allow_fb && g.fb_bo_handle != 0u && bo.handle == g.fb_bo_handle;
+}
+
+bool validate_gpu_va_span_locked(uint64_t start_va, uint64_t len_bytes, uintptr_t owner,
+                                 bool allow_fb) noexcept {
+    uint64_t end_va = 0ULL;
+    if (start_va < 0x1000ULL || len_bytes == 0ULL ||
+        !platform::checked_add_u64(start_va, len_bytes, end_va) || end_va > 0x100000000ULL) {
+        return false;
+    }
+    for (uint32_t i = 0; i < kMaxBos; ++i) {
+        const BoEntry &bo = g.bos[i];
+        if (!owner_can_reference_bo_locked(bo, owner, allow_fb)) continue;
+        const uint64_t bo_start = bo.gpu_va;
+        uint64_t bo_end = 0ULL;
+        if (!platform::checked_add_u64(bo_start, bo.size_bytes, bo_end)) continue;
+        if (start_va >= bo_start && end_va <= bo_end) return true;
+    }
+    return false;
+}
+
+bool validate_cl_job_locked(const ClJobReq &req, uintptr_t owner) noexcept {
+    const bool has_bcl = (req.bcl_start != req.bcl_end);
+    const bool has_rcl = (req.rcl_start != req.rcl_end);
+    if (!has_bcl && !has_rcl) return false;
+    if (has_bcl) {
+        if (req.bcl_end < req.bcl_start) return false;
+        if (!validate_gpu_va_span_locked(req.bcl_start, static_cast<uint64_t>(req.bcl_end) - req.bcl_start,
+                                         owner, false)) {
+            return false;
+        }
+        if (req.qms > 0u && !validate_gpu_va_span_locked(req.qma, req.qms, owner, false)) {
+            return false;
+        }
+    }
+    if (has_rcl) {
+        if (req.rcl_end < req.rcl_start) return false;
+        if (!validate_gpu_va_span_locked(req.rcl_start, static_cast<uint64_t>(req.rcl_end) - req.rcl_start,
+                                         owner, false)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool submit_tfu(const TfuJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
-    const bool ok = submit_tfu_locked(req, elapsed_us);
+    const bool ok = validate_gpu_va_span_locked(req.iia, 16ULL, owner, true) &&
+                    validate_gpu_va_span_locked(req.ioa, 16ULL, owner, true) &&
+                    submit_tfu_locked(req, elapsed_us);
     kpi_IOLockUnlock(g.lock);
     return ok;
 }
 
-bool submit_cl(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
+bool submit_cl(const ClJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
-    const bool ok = submit_cl_locked(req, elapsed_us);
+    const bool ok = validate_cl_job_locked(req, owner) && submit_cl_locked(req, elapsed_us);
     kpi_IOLockUnlock(g.lock);
     return ok;
 }
 
-bool submit_cl_batch(const ClBatchReq &req, uint64_t *elapsed_us) noexcept {
-    if (!g.online) return false;
+bool submit_cl_batch(const ClBatchReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept {
+    if (!g.online || req.pre_sync_count > 32u || req.post_sync_count > 4u) return false;
     kpi_IOLockLock(g.lock);
-    const uint32_t pre_n = req.pre_sync_count < 32u ? req.pre_sync_count : 32u;
-    for (uint32_t i = 0; i < pre_n; ++i) {
+    if (!validate_cl_job_locked(req.cl, owner)) {
+        kpi_IOLockUnlock(g.lock);
+        return false;
+    }
+    for (uint32_t i = 0; i < req.pre_sync_count; ++i) {
         BoEntry *bo = find_bo_locked(req.pre_sync_handles[i]);
-        if (bo && bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+        if (!bo || !owner_can_reference_bo_locked(*bo, owner, true)) {
+            kpi_IOLockUnlock(g.lock);
+            return false;
+        }
+        if (bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+    }
+    for (uint32_t i = 0; i < req.post_sync_count; ++i) {
+        BoEntry *bo = find_bo_locked(req.post_sync_handles[i]);
+        if (!bo || !owner_can_reference_bo_locked(*bo, owner, true)) {
+            kpi_IOLockUnlock(g.lock);
+            return false;
+        }
     }
     const bool ok = submit_cl_locked(req.cl, elapsed_us);
     if (ok) {
-        const uint32_t post_n = req.post_sync_count < 4u ? req.post_sync_count : 4u;
-        for (uint32_t i = 0; i < post_n; ++i) {
+        for (uint32_t i = 0; i < req.post_sync_count; ++i) {
             BoEntry *bo = find_bo_locked(req.post_sync_handles[i]);
             if (bo && bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
         }
@@ -1158,10 +1228,14 @@ bool submit_cl_batch(const ClBatchReq &req, uint64_t *elapsed_us) noexcept {
     return ok;
 }
 
-bool submit_csd(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
+bool submit_csd(const CsdJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
-    const bool ok = submit_csd_locked(req, elapsed_us);
+    const uint64_t code_va = static_cast<uint64_t>(req.cfg[5]) & ~0x7ULL;
+    const uint64_t unif_va = static_cast<uint64_t>(req.cfg[6]);
+    bool ok = validate_gpu_va_span_locked(code_va, 8ULL, owner, false);
+    if (ok && unif_va != 0ULL) ok = validate_gpu_va_span_locked(unif_va, 4ULL, owner, false);
+    if (ok) ok = submit_csd_locked(req, elapsed_us);
     kpi_IOLockUnlock(g.lock);
     return ok;
 }

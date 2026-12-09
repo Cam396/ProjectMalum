@@ -138,9 +138,7 @@ static int query_v3d_info(struct V3dInfo *out) {
     return ok;
 }
 
-static uint32_t saxpy_bit_mismatches(const float *got, const float *x,
-                                     const float *y, uint32_t count)
-{
+static uint32_t saxpy_bit_mismatches(const float *got, const float *x, const float *y, uint32_t count) {
     _Static_assert(sizeof(float) == sizeof(uint32_t), "binary32 float required");
     uint32_t mismatches = 0;
     for (uint32_t i = 0; i < count; ++i) {
@@ -523,8 +521,10 @@ int main(void) {
         uint64_t ct1 = mach_absolute_time();
         double cUs = (double)(ct1 - ct0) * tb.numer / ((double)tb.denom * 1e3);
         compute_errors = saxpy_bit_mismatches(po, px, py, N_EL);
-        printf("[V3D-CSD] MTLComputeCommandEncoder SAXPY (%u floats = 1 MiB): wall=%.0f us | HW=%.0f us | errs=%u/%u %s\n",
-               N_EL, cUs, [ccb GPUEndTime] * 1e6, compute_errors, N_EL, compute_errors == 0 ? "BIT-EXACT PASS!" : "FAIL");
+        printf("[V3D-CSD] MTLComputeCommandEncoder SAXPY (%u floats = 1 MiB): wall=%.0f us | HW=%.0f us | "
+               "errs=%u/%u %s\n",
+               N_EL, cUs, [ccb GPUEndTime] * 1e6, compute_errors, N_EL,
+               compute_errors == 0 ? "BIT-EXACT PASS!" : "FAIL");
     }
 
     query_v3d_info(&info1);

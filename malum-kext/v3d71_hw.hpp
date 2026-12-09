@@ -106,9 +106,9 @@ uint32_t release_owner(uintptr_t owner) noexcept;
 IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept;
 bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept;
 
-bool submit_tfu(const TfuJobReq &req, uint64_t *elapsed_us) noexcept;
-bool submit_cl(const ClJobReq &req, uint64_t *elapsed_us) noexcept;
-bool submit_cl_batch(const ClBatchReq &req, uint64_t *elapsed_us) noexcept;
-bool submit_csd(const CsdJobReq &req, uint64_t *elapsed_us) noexcept;
+bool submit_tfu(const TfuJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
+bool submit_cl(const ClJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
+bool submit_cl_batch(const ClBatchReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
+bool submit_csd(const CsdJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
 
 }  // namespace ravyn::v3d
