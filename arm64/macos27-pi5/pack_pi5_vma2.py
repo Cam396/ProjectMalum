@@ -16,7 +16,7 @@ import argparse, os, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, "/mnt/build/Snapintosh-latest/probes")
-from appledt import DeviceTree
+from appledt import DeviceTree, Property
 from nvram import NVRAMBootSpec, empty_bank
 
 SRC   = Path("/mnt/build/ravynOS/arm64/macos27-pi5")
@@ -55,6 +55,7 @@ def main():
     ap.add_argument("--trustcache", type=Path, default=None, help="Single raw or IM4P TrustCache file (default: WORK/ramdisk.trustcache.ext)")
     ap.add_argument("--trustcaches", default="", help="Comma-separated list of raw/IM4P TrustCache files to combine into a multi-module External TrustCache")
     ap.add_argument("--extra-bins", default="", help="Comma-separated list of ad-hoc signed Mach-O binaries whose CDHashes are injected into TrustCache v2 Module 0")
+    ap.add_argument("--extra-cdhashes", default="", help="Comma-separated list of raw 40-hex-char SHA-256 CDHashes to inject into TrustCache v2 Module 0")
     ap.add_argument("--root-dev", default="", help="Optional BSD root device, e.g. disk0s3")
     ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
     args = ap.parse_args()
@@ -176,6 +177,12 @@ SECTIONS {
                         # TrustCache v2 entry: 20B cdhash + hash_type(2=SHA256) + flags(0) + constraint(0) + pad(0)
                         by_hash[cdh] = cdh + bytes([2, 0, 0, 0])
                         print(f"[PI5-M27] Added TrustCache CDHash for {bp.name}: {cdh.hex()}")
+            if args.extra_cdhashes:
+                for hx in [x.strip() for x in args.extra_cdhashes.split(",") if x.strip()]:
+                    cdh = bytes.fromhex(hx)
+                    assert len(cdh) == 20, f"Invalid 20-byte CDHash hex: {hx}"
+                    by_hash[cdh] = cdh + bytes([2, 0, 0, 0])
+                    print(f"[PI5-M27] Added raw TrustCache CDHash: {cdh.hex()}")
             sorted_entries = [by_hash[k] for k in sorted(by_hash.keys())]
             merged = struct.pack("<I", 2) + base_uuid + struct.pack("<I", len(sorted_entries)) + b"".join(sorted_entries)
             tc_blob = struct.pack("<II", 1, 8) + merged
@@ -209,6 +216,12 @@ SECTIONS {
     dt.put("/device-tree/chosen", "random-seed", os.urandom(256))
     dt.put("/device-tree/chosen", "protected-data-access", bytes(4))
     dt.put("/device-tree/chosen", "sepfw-load-at-boot", bytes(4))
+    # Pi 5 has no Apple SEP / iBoot System Container (iSC): DELETE has-xart completely
+    # (IOKit deserializes 4-byte DT props as non-NULL OSData even if 0x00000000!) so
+    # apfs_boot_util (mount-phase-1) cleanly skips the iSC xART volume mount!
+    dt.nodes.get("/device-tree/defaults", {}).pop("has-xart", None)
+    dt.nodes.get("/device-tree/defaults", {}).pop("force-sep-nonce", None)
+    dt.nodes.get("/device-tree/filesystems-props", {}).pop("isc_size", None)
     nv_spec = NVRAMBootSpec(format="chrp-v2", bank_size=0x4000, bank_count=1, common_end=0x2000)
     dt.put("/device-tree/chosen", "nvram-proxy-data", empty_bank(nv_spec))
     dt.put("/device-tree/chosen", "nvram-bank-size", struct.pack("<I", 0x4000))
@@ -257,6 +270,17 @@ SECTIONS {
     if "/device-tree/port-virtual-1" in dt.children.get("/device-tree", []):
         dt.children["/device-tree"].remove("/device-tree/port-virtual-1")
         del dt.nodes["/device-tree/port-virtual-1"]
+
+    # Register display-subsystem node under /arm-io so IOMobileFramebuffer.framework's
+    # getDisplayListNumber() counts Ref_FB = 1 and matches RavynPi5MobileFramebuffer!
+    disp_path = "/device-tree/arm-io/disp0"
+    dt.nodes[disp_path] = {
+        "name": Property("name", b"disp0\x00"),
+        "device_type": Property("device_type", b"display-subsystem\x00"),
+        "compatible": Property("compatible", b"ravyn,pi5-display\x00"),
+    }
+    dt.children.setdefault("/device-tree/arm-io", []).append(disp_path)
+    dt.children[disp_path] = []
 
     dt_blob = dt.serialize()
     (WORK / "vma2_pi5.dt").write_bytes(dt_blob)

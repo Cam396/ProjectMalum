@@ -29,6 +29,8 @@ inline constexpr IOReturn kIOReturnIOError     = static_cast<IOReturn>(0xe00002c
 inline constexpr IOReturn kIOReturnLockedWrite = static_cast<IOReturn>(0xe00002d3U);
 inline constexpr IOReturn kIOReturnNotReady    = static_cast<IOReturn>(0xe00002d8U);
 inline constexpr IOReturn kIOReturnOffline     = static_cast<IOReturn>(0xe00002d9U);
+inline constexpr IOReturn kIOReturnNotOpen     = static_cast<IOReturn>(0xe00002cdU);
+inline constexpr IOReturn kIOReturnBusy        = static_cast<IOReturn>(0xe00002d5U);
 inline constexpr IOReturn kIOReturnNotFound    = static_cast<IOReturn>(0xe00002f0U);
 
 /* IOMemoryDescriptor / IOBufferMemoryDescriptor flags (Darwin IOMemoryDescriptor.h):
@@ -50,7 +52,11 @@ struct IORegistryPlane;
 struct IOService;
 struct IOUserClient;
 struct IOMemoryDescriptor;
+struct IOMemoryMap;
 struct IOBufferMemoryDescriptor;
+struct OSData;
+struct IOSurface;
+struct IOSurfaceRoot;
 
 struct IOStorageAttributes {
     uint32_t options;
@@ -117,6 +123,7 @@ void kpi_clock_get_uptime(uint64_t *result);
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 void *kpi_IOCreateThread(ravyn::IOThreadFunc fn, void *arg);
 int kpi_IOFindBSDRoot(char *rootName, unsigned int rootNameSize, uint32_t *rootDev, uint32_t *flags);
+int kpi_OSKextLoadKextWithIdentifier(const char *kext_id);
 
 /* OSMetaClass / OSObject */
 void *kpi_OSMetaClass_preModLoad(const char *kmodName);
@@ -126,6 +133,7 @@ void kpi_OSMetaClass_ctor(ravyn::OSMetaClass *self, const char *className,
 void kpi_OSMetaClass_instanceConstructed(const ravyn::OSMetaClass *self);
 void kpi_OSObject_retain(const ravyn::OSObject *self);
 void kpi_OSObject_release(const ravyn::OSObject *self);
+ravyn::OSData *kpi_OSData_withBytes(const void *bytes, unsigned int numBytes);
 
 /* IORegistryEntry / IOService / Display */
 struct PE_Video {
@@ -146,6 +154,8 @@ struct PE_Video {
 
 ravyn::IOService *kpi_IOService_getResourceService(void);
 ravyn::IOService *kpi_IOService_getPlatform(void);
+ravyn::OSDictionary *kpi_IOService_serviceMatching(const char *name, ravyn::OSDictionary *table);
+ravyn::IOService *kpi_IOService_copyMatchingService(ravyn::OSDictionary *matching);
 ravyn::IOReturn kpi_IOPlatformExpert_getConsoleInfo(ravyn::IOService *platform, PE_Video *displayInfo);
 ravyn::IOReturn kpi_IOPlatformExpert_setConsoleInfo(ravyn::IOService *platform, PE_Video *displayInfo,
                                                     unsigned int op);
@@ -160,21 +170,38 @@ bool kpi_IOService_terminate(ravyn::IOService *self, ravyn::IOOptionBits options
 void kpi_IORegistryEntry_setName(void *self, const char *name, const ravyn::IORegistryPlane *plane);
 bool kpi_IORegistryEntry_setPropStr(void *self, const char *key, const char *val);
 bool kpi_IORegistryEntry_setPropU64(void *self, const char *key, uint64_t val, unsigned int bits);
+bool kpi_IORegistryEntry_setPropBool(void *self, const char *key, bool val);
+bool kpi_IORegistryEntry_setPropObj(void *self, const char *key, ravyn::OSObject *val);
+uint64_t kpi_IORegistryEntry_getRegistryEntryID(void *self);
 
 /* IOBlockStorageDevice */
 void kpi_IOBlockStorageDevice_ctor(void *self, const ravyn::OSMetaClass *mc);
 bool kpi_IOBlockStorageDevice_init(void *self, ravyn::OSDictionary *props);
 
-/* IOUserClient & IOAccelerator */
+/* IOUserClient, IOAccelerator, IOGPU, IOMobileFramebuffer, IOEthernetInterface */
 void kpi_IOUserClient_ctor(void *self, const ravyn::OSMetaClass *mc);
 bool kpi_IOUserClient_initWithTask4(void *self, ravyn::task_t task, void *securityID,
                                     uint32_t type, ravyn::OSDictionary *properties);
 void kpi_IOAccelerator_ctor(void *self, const ravyn::OSMetaClass *mc);
 void kpi_IOGPU_ctor(void *self, const ravyn::OSMetaClass *mc);
+void kpi_IOMobileFramebuffer_ctor(void *self, const ravyn::OSMetaClass *mc);
+void kpi_IOMobileFramebufferLegacy_ctor(void *self, const ravyn::OSMetaClass *mc);
+void kpi_IOEthernetInterface_ctor(void *self, const ravyn::OSMetaClass *mc);
 
-/* IOMemoryDescriptor / IOBufferMemoryDescriptor */
+/* IOSurface */
+ravyn::IOSurface *kpi_IOSurfaceRoot_lookupSurface(ravyn::IOSurfaceRoot *root, uint32_t surfaceID, ravyn::task_t task);
+ravyn::IOMemoryDescriptor *kpi_IOSurface_getMemoryDescriptor(const ravyn::IOSurface *surf);
+uint32_t kpi_IOSurface_getWidth(const ravyn::IOSurface *surf);
+uint32_t kpi_IOSurface_getHeight(const ravyn::IOSurface *surf);
+uint32_t kpi_IOSurface_getBytesPerRow(const ravyn::IOSurface *surf);
+uint32_t kpi_IOSurface_getBytesPerElement(const ravyn::IOSurface *surf);
+uint32_t kpi_IOSurface_getPixelFormat(const ravyn::IOSurface *surf);
+
+/* IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap */
 ravyn::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withPhysicalAddress(
     ravyn::addr64_t address, ravyn::IOByteCount withLength, ravyn::IODirection withDirection);
+ravyn::IOMemoryMap *kpi_IOMemoryDescriptor_map(ravyn::IOMemoryDescriptor *self, ravyn::IOOptionBits options);
+uintptr_t kpi_IOMemoryMap_getVirtualAddress(ravyn::IOMemoryMap *self);
 ravyn::IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(
     ravyn::IOOptionBits options, size_t capacity, size_t alignment);
 void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(ravyn::IOBufferMemoryDescriptor *self);
@@ -202,12 +229,18 @@ extern const uint64_t kpi_vtable_IOBlockStorageDevice[];
 extern const uint64_t kpi_vtable_IOUserClient[];
 extern const uint64_t kpi_vtable_IOAccelerator[];
 extern const uint64_t kpi_vtable_IOGPU[];
+extern const uint64_t kpi_vtable_IOMobileFramebuffer[];
+extern const uint64_t kpi_vtable_IOMobileFramebufferLegacy[];
+extern const uint64_t kpi_vtable_IOEthernetInterface[];
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOService;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOBlockStorageDevice;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOUserClient;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOAccelerator;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOGPU;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOBootFramebuffer;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOMobileFramebuffer;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOMobileFramebufferLegacy;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOEthernetInterface;
 
 }  // extern "C"
 

@@ -780,6 +780,54 @@ bool register_service() noexcept {
              static_cast<unsigned long long>(bsig));
     }
 
+    int fix_isc = 0;
+    if (!g_ctl.read_only &&
+        kpi_PE_parse_boot_argn("ravyn_fix_isc_gpt", &fix_isc, sizeof(fix_isc)) && fix_isc == 1) {
+        /* One-time idempotent GPT Type GUID upgrade for partition 5 -> Apple_APFS_ISC
+         * (69646961-6700-11AA-AA11-00306543ECAC) so macOS 27 mount-phase-1 mounts xART & Hardware. */
+        auto crc32_fn = [](const uint8_t *p, size_t n) noexcept -> uint32_t {
+            uint32_t c = 0xFFFFFFFFu;
+            for (size_t i = 0; i < n; ++i) {
+                c ^= p[i];
+                for (int b = 0; b < 8; ++b) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+            }
+            return ~c;
+        };
+        static constexpr uint8_t kIscGuid[16] = {
+            0x61, 0x69, 0x64, 0x69, 0x00, 0x67, 0xAA, 0x11,
+            0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC
+        };
+        uint8_t hdr_p[512], hdr_b[512];
+        if (transfer(1ULL, 1u, true, hdr_p) &&
+            transfer(g_ctl.block_count - 1ULL, 1u, true, hdr_b) &&
+            transfer(2ULL, 32u, true, g_ctl.bounce)) {
+            uint8_t *ent4 = g_ctl.bounce + 4u * 128u; /* 0-based index 4 = GPT p5 */
+            bool already = true;
+            for (int i = 0; i < 16; ++i) if (ent4[i] != kIscGuid[i]) already = false;
+            if (!already) {
+                for (int i = 0; i < 16; ++i) ent4[i] = kIscGuid[i];
+                const uint32_t ent_crc = crc32_fn(g_ctl.bounce, 128u * 128u);
+                const uint32_t hdr_sz_p = *reinterpret_cast<const uint32_t *>(hdr_p + 12);
+                const uint32_t hdr_sz_b = *reinterpret_cast<const uint32_t *>(hdr_b + 12);
+                *reinterpret_cast<uint32_t *>(hdr_p + 88) = ent_crc;
+                *reinterpret_cast<uint32_t *>(hdr_p + 16) = 0u;
+                *reinterpret_cast<uint32_t *>(hdr_p + 16) = crc32_fn(hdr_p, hdr_sz_p);
+                *reinterpret_cast<uint32_t *>(hdr_b + 88) = ent_crc;
+                *reinterpret_cast<uint32_t *>(hdr_b + 16) = 0u;
+                *reinterpret_cast<uint32_t *>(hdr_b + 16) = crc32_fn(hdr_b, hdr_sz_b);
+                const uint64_t backup_ents_lba = *reinterpret_cast<const uint64_t *>(hdr_b + 72);
+                const bool w1 = transfer(2ULL, 32u, false, g_ctl.bounce);
+                const bool w2 = transfer(1ULL, 1u, false, hdr_p);
+                const bool w3 = transfer(backup_ents_lba, 32u, false, g_ctl.bounce);
+                const bool w4 = transfer(g_ctl.block_count - 1ULL, 1u, false, hdr_b);
+                klog("[RAVYN-SDHCI] Upgraded GPT p5 -> Apple_APFS_ISC! crc=0x%08x writes=%d%d%d%d\n",
+                     ent_crc, w1, w2, w3, w4);
+            } else {
+                klog("[RAVYN-SDHCI] GPT p5 is already Apple_APFS_ISC!\n");
+            }
+        }
+    }
+
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     if (!g_meta.init("RavynPi5SDHCI", &kpi_gMetaClass_IOBlockStorageDevice, kInstanceSize, mc_alloc)) {
         if (mod) kpi_OSMetaClass_postModLoad(mod);

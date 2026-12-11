@@ -33,6 +33,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_absolutetime_to_nanoseconds", "_absolutetime_to_nanoseconds"),
     ("kpi_IOCreateThread", "_IOCreateThread"),
     ("kpi_IOFindBSDRoot", "_IOFindBSDRoot"),
+    ("kpi_OSKextLoadKextWithIdentifier", "_OSKextLoadKextWithIdentifier"),
     # OSMetaClass & OSObject
     ("kpi_OSMetaClass_preModLoad", "__ZN11OSMetaClass10preModLoadEPKc"),
     ("kpi_OSMetaClass_postModLoad", "__ZN11OSMetaClass11postModLoadEPv"),
@@ -40,9 +41,12 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_OSMetaClass_instanceConstructed", "__ZNK11OSMetaClass19instanceConstructedEv"),
     ("kpi_OSObject_retain", "__ZNK8OSObject6retainEv"),
     ("kpi_OSObject_release", "__ZNK8OSObject7releaseEv"),
+    ("kpi_OSData_withBytes", "__ZN6OSData9withBytesEPKvj"),
     # IORegistryEntry & IOService
     ("kpi_IOService_getResourceService", "__ZN9IOService18getResourceServiceEv"),
     ("kpi_IOService_getPlatform", "__ZN9IOService11getPlatformEv"),
+    ("kpi_IOService_serviceMatching", "__ZN9IOService15serviceMatchingEPKcP12OSDictionary"),
+    ("kpi_IOService_copyMatchingService", "__ZN9IOService19copyMatchingServiceEP12OSDictionary"),
     ("kpi_IOPlatformExpert_getConsoleInfo", "__ZN16IOPlatformExpert14getConsoleInfoEP8PE_Video"),
     ("kpi_IOPlatformExpert_setConsoleInfo", "__ZN16IOPlatformExpert14setConsoleInfoEP8PE_Videoj"),
     ("kpi_IOBootFramebuffer_alloc", "__ZNK17IOBootFramebuffer9MetaClass5allocEv"),
@@ -56,16 +60,32 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IORegistryEntry_setName", "__ZN15IORegistryEntry7setNameEPKcPK15IORegistryPlane"),
     ("kpi_IORegistryEntry_setPropStr", "__ZN15IORegistryEntry11setPropertyEPKcS1_"),
     ("kpi_IORegistryEntry_setPropU64", "__ZN15IORegistryEntry11setPropertyEPKcyj"),
+    ("kpi_IORegistryEntry_setPropBool", "__ZN15IORegistryEntry11setPropertyEPKcb"),
+    ("kpi_IORegistryEntry_setPropObj", "__ZN15IORegistryEntry11setPropertyEPKcP8OSObject"),
+    ("kpi_IORegistryEntry_getRegistryEntryID", "__ZN15IORegistryEntry18getRegistryEntryIDEv"),
     # IOBlockStorageDevice
     ("kpi_IOBlockStorageDevice_ctor", "__ZN20IOBlockStorageDeviceC2EPK11OSMetaClass"),
     ("kpi_IOBlockStorageDevice_init", "__ZN20IOBlockStorageDevice4initEP12OSDictionary"),
-    # IOUserClient & IOAccelerator
+    # IOUserClient, IOAccelerator, IOGPU, IOMobileFramebuffer, IOEthernetInterface
     ("kpi_IOUserClient_ctor", "__ZN12IOUserClientC2EPK11OSMetaClass"),
     ("kpi_IOUserClient_initWithTask4", "__ZN12IOUserClient12initWithTaskEP4taskPvjP12OSDictionary"),
     ("kpi_IOAccelerator_ctor", "__ZN13IOAcceleratorC2EPK11OSMetaClass"),
     ("kpi_IOGPU_ctor", "__ZN5IOGPUC2EPK11OSMetaClass"),
-    # IOMemoryDescriptor / IOBufferMemoryDescriptor
+    ("kpi_IOMobileFramebuffer_ctor", "__ZN19IOMobileFramebufferC2EPK11OSMetaClass"),
+    ("kpi_IOMobileFramebufferLegacy_ctor", "__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass"),
+    ("kpi_IOEthernetInterface_ctor", "__ZN19IOEthernetInterfaceC2EPK11OSMetaClass"),
+    # IOSurface
+    ("kpi_IOSurfaceRoot_lookupSurface", "__ZN13IOSurfaceRoot13lookupSurfaceEjP4task"),
+    ("kpi_IOSurface_getMemoryDescriptor", "__ZNK9IOSurface19getMemoryDescriptorEv"),
+    ("kpi_IOSurface_getWidth", "__ZNK9IOSurface8getWidthEv"),
+    ("kpi_IOSurface_getHeight", "__ZNK9IOSurface9getHeightEv"),
+    ("kpi_IOSurface_getBytesPerRow", "__ZNK9IOSurface14getBytesPerRowEv"),
+    ("kpi_IOSurface_getBytesPerElement", "__ZNK9IOSurface18getBytesPerElementEv"),
+    ("kpi_IOSurface_getPixelFormat", "__ZNK9IOSurface14getPixelFormatEv"),
+    # IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap
     ("kpi_IOMemoryDescriptor_withPhysicalAddress", "__ZN18IOMemoryDescriptor19withPhysicalAddressEyyj"),
+    ("kpi_IOMemoryDescriptor_map", "__ZN18IOMemoryDescriptor3mapEj"),
+    ("kpi_IOMemoryMap_getVirtualAddress", "__ZN11IOMemoryMap17getVirtualAddressEv"),
     ("kpi_IOBufferMemoryDescriptor_withOptions", "__ZN24IOBufferMemoryDescriptor11withOptionsEjmm"),
     ("kpi_IOBufferMemoryDescriptor_getBytesNoCopy", "__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv"),
     ("kpi_IOMemoryDescriptor_getDirection", "__ZNK18IOMemoryDescriptor12getDirectionEv"),
@@ -82,12 +102,18 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_vtable_IOUserClient", "__ZTV12IOUserClient"),
     ("kpi_vtable_IOAccelerator", "__ZTV13IOAccelerator"),
     ("kpi_vtable_IOGPU", "__ZTV5IOGPU"),
+    ("kpi_vtable_IOMobileFramebuffer", "__ZTV19IOMobileFramebuffer"),
+    ("kpi_vtable_IOMobileFramebufferLegacy", "__ZTV25IOMobileFramebufferLegacy"),
+    ("kpi_vtable_IOEthernetInterface", "__ZTV19IOEthernetInterface"),
     ("kpi_gMetaClass_IOService", "__ZN9IOService10gMetaClassE"),
     ("kpi_gMetaClass_IOBlockStorageDevice", "__ZN20IOBlockStorageDevice10gMetaClassE"),
     ("kpi_gMetaClass_IOUserClient", "__ZN12IOUserClient10gMetaClassE"),
     ("kpi_gMetaClass_IOAccelerator", "__ZN13IOAccelerator10gMetaClassE"),
     ("kpi_gMetaClass_IOGPU", "__ZN5IOGPU10gMetaClassE"),
     ("kpi_gMetaClass_IOBootFramebuffer", "__ZN17IOBootFramebuffer10gMetaClassE"),
+    ("kpi_gMetaClass_IOMobileFramebuffer", "__ZN19IOMobileFramebuffer10gMetaClassE"),
+    ("kpi_gMetaClass_IOMobileFramebufferLegacy", "__ZN25IOMobileFramebufferLegacy10gMetaClassE"),
+    ("kpi_gMetaClass_IOEthernetInterface", "__ZN19IOEthernetInterface10gMetaClassE"),
 ]
 
 
@@ -107,7 +133,7 @@ def load_symbols(kc_path: Path) -> tuple[dict[str, int], dict[int, list[str]]]:
     return syms, addr2sym
 
 
-def vtable_slots(raw: bytes, base_addr: int, max_slots: int = 360) -> list[int]:
+def vtable_slots(raw: bytes, base_addr: int, max_slots: int = 560) -> list[int]:
     off = base_addr - VIRT_BASE + 16  # skip offset-to-top + RTTI
     slots: list[int] = []
     for i in range(max_slots):
@@ -154,6 +180,9 @@ def main() -> None:
     vt_uc = vtable_slots(raw, syms["__ZTV12IOUserClient"])
     vt_acc = vtable_slots(raw, syms["__ZTV13IOAccelerator"])
     vt_gpu = vtable_slots(raw, syms["__ZTV5IOGPU"])
+    vt_mfb = vtable_slots(raw, syms["__ZTV19IOMobileFramebuffer"])
+    vt_mfbl = vtable_slots(raw, syms["__ZTV25IOMobileFramebufferLegacy"])
+    vt_eth = vtable_slots(raw, syms["__ZTV19IOEthernetInterface"])
 
     slot_constants: list[tuple[str, int]] = [
         # Vtable slot counts (excluding the 2 header words)
@@ -163,6 +192,9 @@ def main() -> None:
         ("kVtableSlotsIOUserClient", len(vt_uc)),
         ("kVtableSlotsIOAccelerator", len(vt_acc)),
         ("kVtableSlotsIOGPU", len(vt_gpu)),
+        ("kVtableSlotsIOMobileFramebuffer", len(vt_mfb)),
+        ("kVtableSlotsIOMobileFramebufferLegacy", len(vt_mfbl)),
+        ("kVtableSlotsIOEthernetInterface", len(vt_eth)),
         # Common OSObject / IOService slots
         ("kSlotDtorD1", 0),
         ("kSlotDtorD0", 1),
@@ -201,6 +233,18 @@ def main() -> None:
         ("kSlotBlkSetWriteCacheState", find_slot(vt_vblk, addr2sym, "18setWriteCacheStateEb")),
         ("kSlotBlkDoAsyncReadWrite", find_slot(vt_vblk, addr2sym, "16doAsyncReadWriteE")),
         ("kSlotBlkDoSynchronize", find_slot(vt_vblk, addr2sym, "13doSynchronizeEyyj")),
+        # IOEthernetInterface (for IOTimeSyncClockManager PTP ClockID derivation)
+        ("kSlotEthIsPrimary", find_slot(vt_eth, addr2sym, "18isPrimaryInterfaceEv")),
+        ("kSlotEthIsRegistered", find_slot(vt_eth, addr2sym, "12isRegisteredEv")),
+        ("kSlotEthGetController", find_slot(vt_eth, addr2sym, "13getControllerEv")),
+        ("kSlotEthGetNamePrefix", find_slot(vt_eth, addr2sym, "13getNamePrefixEv")),
+        ("kSlotEthGetUnitNumber", find_slot(vt_eth, addr2sym, "13getUnitNumberEv")),
+        ("kSlotEthGetIfnet", find_slot(vt_eth, addr2sym, "8getIfnetEv")),
+        # IOMobileFramebufferLegacy display geometry & ID
+        ("kSlotMfbDisplayWidth", find_slot(vt_mfbl, addr2sym, "13display_widthEv")),
+        ("kSlotMfbDisplayHeight", find_slot(vt_mfbl, addr2sym, "14display_heightEv")),
+        ("kSlotMfbGetDisplaySize", find_slot(vt_mfbl, addr2sym, "16get_display_sizeEPjS0_")),
+        ("kSlotMfbGetFramebufferId", find_slot(vt_mfbl, addr2sym, "18get_framebuffer_idEv")),
     ]
 
     hpp_lines = [

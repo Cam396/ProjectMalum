@@ -73,9 +73,17 @@ IOReturn uc_clientMemoryForType(void *, uint32_t type, IOOptionBits *options,
     return kIOReturnSuccess;
 }
 
+uint64_t g_uc_logged_mask = 0ULL;
+
 IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments *args,
                            IOExternalMethodDispatch *, OSObject *, void *) noexcept {
     if (!args) return kIOReturnBadArgument;
+    if (selector < 64u && !(g_uc_logged_mask & (1ULL << selector))) {
+        g_uc_logged_mask |= (1ULL << selector);
+        klog("[RAVYN-V3D] uc_externalMethod sel=%u sIn=%u sOut=%u stIn=0x%x stOut=0x%x\n",
+             selector, args->scalarInputCount, args->scalarOutputCount,
+             args->structureInputSize, args->structureOutputSize);
+    }
 
     switch (selector) {
         case 0u: {  /* GET_INFO */
@@ -196,6 +204,7 @@ void svc_dtor_noop(void *) noexcept {}
 IOReturn svc_newUserClient5(void *self, task_t owning_task, void *security_id, uint32_t type,
                             OSDictionary *properties, IOUserClient **handler) noexcept {
     if (!handler) return kIOReturnBadArgument;
+    klog("[RAVYN-V3D] newUserClient(type=%u) opening!\n", type);
     void *mem = kpi_IOMallocData(kUcInstanceSize);
     if (!mem) return kIOReturnNoMemory;
     mem_zero(mem, kUcInstanceSize);
@@ -226,9 +235,19 @@ bool register_service() noexcept {
     if (!v3d::is_online()) return false;
     if (g_svc_instance) return true;
 
+    const int kext_rc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
+    const bool has_iogpu = (kext_rc == 0) &&
+                           (*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOGPU) != 0ULL);
+    klog("[RAVYN-V3D] OSKextLoadKextWithIdentifier(IOGPUFamily) rc=0x%x has_iogpu=%u\n",
+         kext_rc, has_iogpu ? 1u : 0u);
+
+    const OSMetaClass *base_meta = has_iogpu ? &kpi_gMetaClass_IOGPU : &kpi_gMetaClass_IOAccelerator;
+    const uint64_t *base_vtable  = has_iogpu ? kpi_vtable_IOGPU : kpi_vtable_IOAccelerator;
+    const uint32_t base_vslots   = has_iogpu ? kpi::kVtableSlotsIOGPU : kpi::kVtableSlotsIOAccelerator;
+
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     if (!g_uc_meta.init("IOAccelV3DUserClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize, uc_alloc) ||
-        !g_svc_meta.init("RavynV3DAccelerator", &kpi_gMetaClass_IOGPU, kSvcInstanceSize, svc_alloc)) {
+        !g_svc_meta.init("RavynV3DAccelerator", base_meta, kSvcInstanceSize, svc_alloc)) {
         if (mod) kpi_OSMetaClass_postModLoad(mod);
         klog("[RAVYN-V3D] failed to init OSMetaClass\n");
         return false;
@@ -236,7 +255,7 @@ bool register_service() noexcept {
     if (mod) kpi_OSMetaClass_postModLoad(mod);
 
     g_uc_vptr = clone_vtable(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient);
-    g_svc_vptr = clone_vtable(kpi_vtable_IOGPU, kpi::kVtableSlotsIOGPU);
+    g_svc_vptr = clone_vtable(base_vtable, base_vslots);
     g_svc_instance = kpi_IOMallocData(kSvcInstanceSize);
     if (!g_uc_vptr || !g_svc_vptr || !g_svc_instance) return false;
 
@@ -257,7 +276,11 @@ bool register_service() noexcept {
     set_vslot(g_svc_vptr, kpi::kSlotNewUserClient4, svc_newUserClient4);
 
     auto *svc = static_cast<IOService *>(g_svc_instance);
-    kpi_IOGPU_ctor(svc, g_svc_meta.as_meta());
+    if (has_iogpu) {
+        kpi_IOGPU_ctor(svc, g_svc_meta.as_meta());
+    } else {
+        kpi_IOAccelerator_ctor(svc, g_svc_meta.as_meta());
+    }
     install_vptr(svc, g_svc_vptr);
     kpi_OSMetaClass_instanceConstructed(g_svc_meta.as_meta());
 
@@ -271,6 +294,7 @@ bool register_service() noexcept {
     kpi_IORegistryEntry_setPropStr(svc, "IOGLBundleName", "AppleMetalOpenGLRenderer");
     kpi_IORegistryEntry_setPropStr(svc, "IOGLESBundleName", "AppleMetalGLRenderer");
     kpi_IORegistryEntry_setPropStr(svc, "model", "Broadcom VideoCore VII (V3D 7.1.7)");
+    kpi_IORegistryEntry_setPropU64(svc, "IOAccelRevision", 2ULL, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "IOAcceleratorTypes", 1ULL, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "GPUCoreCount", 16ULL, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "V3DMaxClockHz", 1000000000ULL, 32u);
@@ -279,7 +303,8 @@ bool register_service() noexcept {
     if (!resources || !kpi_IOService_attach(svc, resources)) return false;
     kpi_IOService_start(svc, resources);
     kpi_IOService_registerService(svc, 0u);
-    klog("[RAVYN-V3D] Registered RavynV3DAccelerator + IOAccelV3DUserClient!\n");
+    klog("[RAVYN-V3D] Registered RavynV3DAccelerator (%s) + IOAccelV3DUserClient!\n",
+         has_iogpu ? "IOGPU" : "IOAccelerator");
     return true;
 }
 
