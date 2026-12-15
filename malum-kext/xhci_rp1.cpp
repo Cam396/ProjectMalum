@@ -111,6 +111,11 @@ struct HidDeviceCtx {
     uint8_t proto; /* 1=keyboard, 2=mouse, 0=generic HID */
     uint8_t tr_pcs;
     uint8_t ep_addr;
+    uint8_t if_num;
+    uint8_t out_report_id;
+    uint8_t out_len;
+    uint8_t out_report[8];
+    volatile bool out_pending; /* set by setReport, sent by the worker loop (SET_REPORT on EP0) */
     uint8_t err_logs;
     uint8_t reset_cc;   /* completion code that halted the endpoint */
     uint8_t fail_count; /* consecutive recoveries without a good report */
@@ -360,6 +365,35 @@ IOReturn hid_newReportDescriptor(const void *self, IOMemoryDescriptor **out_desc
     return kIOReturnSuccess;
 }
 
+/* Output reports (keyboard LEDs): latch the newest one; the worker loop sends it, so this never takes hc.lock. */
+IOReturn hid_setReport(void *self, IOMemoryDescriptor *report, uint32_t type, uint32_t options) noexcept {
+    HidDeviceCtx *ctx = hid_ctx_of(self);
+    if (!ctx || !report) return kIOReturnBadArgument;
+    if (type != 1u /* kIOHIDReportTypeOutput */) return kIOReturnUnsupported;
+    const IOByteCount len = kpi_IOMemoryDescriptor_getLength(report);
+    if (len == 0u || len > sizeof(ctx->out_report)) return kIOReturnBadArgument;
+    ctx->out_len = static_cast<uint8_t>(kpi_IOMemoryDescriptor_readBytes(report, 0u, ctx->out_report, len));
+    ctx->out_report_id = static_cast<uint8_t>(options & 0xFFu);
+    __asm__ volatile("dmb ish" ::: "memory");
+    ctx->out_pending = true;
+    return kIOReturnSuccess;
+}
+
+struct IOHIDCompletion {
+    void *target;
+    void (*action)(void *target, void *parameter, IOReturn status, uint32_t buffer_size_remaining);
+    void *parameter;
+};
+
+IOReturn hid_setReportAsync(void *self, IOMemoryDescriptor *report, uint32_t type, uint32_t options, uint32_t,
+                            IOHIDCompletion *completion) noexcept {
+    const IOReturn ret = hid_setReport(self, report, type, options);
+    if (completion && completion->action) {
+        completion->action(completion->target, completion->parameter, ret, 0u);
+    }
+    return ret;
+}
+
 bool ensure_hid_classes() noexcept {
     if (g_usb->hid_class_ready) return true;
     IOService *resources = kpi_IOService_getResourceService();
@@ -404,6 +438,8 @@ bool ensure_hid_classes() noexcept {
     set_vslot(g_usb->hid_vptr, kpi::kSlotHidNewPrimaryUsageNumber, hid_newPrimaryUsageNumber);
     set_vslot(g_usb->hid_vptr, kpi::kSlotHidNewPrimaryUsagePageNumber, hid_newPrimaryUsagePageNumber);
     set_vslot(g_usb->hid_vptr, kpi::kSlotHidNewReportDescriptor, hid_newReportDescriptor);
+    set_vslot(g_usb->hid_vptr, kpi::kSlotHidSetReport, hid_setReport);
+    set_vslot(g_usb->hid_vptr, kpi::kSlotHidSetReportAsync, hid_setReportAsync);
 
     g_usb->hid_class_ready = true;
     return true;
@@ -574,6 +610,20 @@ void recover_hid_eps_locked(XhciController &hc) noexcept {
                                    h.ep_addr, 0u, nullptr, nullptr);
         }
         arm_hid_intr_in(hc, h);
+    }
+}
+
+/* SET_REPORT(Output) for reports latched by hid_setReport. */
+void send_hid_output_reports_locked(XhciController &hc) noexcept {
+    for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
+        HidDeviceCtx &h = g_usb->hid[i];
+        if (!h.active || h.hc_idx != hc.idx || !h.out_pending) continue;
+        h.out_pending = false;
+        __asm__ volatile("dmb ish" ::: "memory");
+        uint8_t buf[sizeof(h.out_report)];
+        mem_copy(buf, h.out_report, h.out_len);
+        (void)usb_control_xfer(hc, h.slot_id, 0x21u, 0x09u, static_cast<uint16_t>(0x0200u | h.out_report_id),
+                               h.if_num, h.out_len, buf, nullptr);
     }
 }
 
@@ -1176,6 +1226,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                 h->slot_id = slot_id;
                 h->ep_dci = static_cast<uint8_t>(((ep_addr & 0x0Fu) * 2u) + 1u);
                 h->ep_addr = ep_addr;
+                h->if_num = cur_if_num;
                 h->vid = vid;
                 h->pid = pid;
                 h->ep_mps = ep_mps ? ep_mps : 8u;
@@ -1369,6 +1420,7 @@ void xhci_worker_thread(void *) {
                 }
             }
             recover_hid_eps_locked(hc);
+            send_hid_output_reports_locked(hc);
 
             /* 2. Periodic hot-plug port scan (~250ms) */
             if ((tick & 63u) == 0u) {
