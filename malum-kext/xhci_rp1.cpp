@@ -206,7 +206,18 @@ inline uint64_t to_rp1_dma(uint64_t host_pa) noexcept {
     return host_pa | kRp1DmaHiMask;
 }
 
+/* Pages handed back by free_dma_page. They stay allocated and mapped: the uncached alias comes from ml_io_map,
+ * which has no exported unmap, and releasing a page while that mapping exists panics in pmap_recycle_page. */
+DmaPage g_page_pool[32];
+uint32_t g_page_pool_n = 0u;
+
 bool alloc_dma_page(DmaPage &pg) noexcept {
+    if (g_page_pool_n > 0u) {
+        pg = g_page_pool[--g_page_pool_n];
+        mem_zero(pg.nc_va, kHostPageSize);
+        __asm__ volatile("dsb st" ::: "memory");
+        return true;
+    }
     pg.md = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
     if (!pg.md) return false;
     auto *md = reinterpret_cast<IOMemoryDescriptor *>(pg.md);
@@ -226,12 +237,15 @@ bool alloc_dma_page(DmaPage &pg) noexcept {
 }
 
 void free_dma_page(DmaPage &pg) noexcept {
-    if (pg.md) {
+    if (pg.md && pg.nc_va && g_page_pool_n < sizeof(g_page_pool) / sizeof(g_page_pool[0])) {
+        g_page_pool[g_page_pool_n++] = pg;
+    } else if (pg.md && !pg.nc_va) {
+        /* never aliased: safe to release */
         auto *md = reinterpret_cast<IOMemoryDescriptor *>(pg.md);
         kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(pg.md));
-        pg.md = nullptr;
-    }
+    } /* else: pool full, leak the mapped page rather than free it */
+    pg.md = nullptr;
     pg.pa = 0ULL;
     pg.nc_va = nullptr;
 }
@@ -922,6 +936,15 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
     }
     hc.slot_parent[slot_id] = 0u;
 
+    /* Stop the controller using this slot's rings before any of them is freed: until Disable Slot completes it
+     * may still DMA into the endpoint rings and report buffers. */
+    Trb comp{};
+    (void)submit_cmd(hc, 0u, 0u, 0u, (usb::kTrbDisableSlot << 10) | (static_cast<uint32_t>(slot_id) << 24),
+                     comp);
+    auto *dcbaa = reinterpret_cast<volatile uint64_t *>(hc.dcbaa.nc_va);
+    dcbaa[slot_id] = 0ULL;
+    __asm__ volatile("dsb st" ::: "memory");
+
     usb_stor::detach_slot(hc.idx, slot_id);
     for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
         HidDeviceCtx &h = g_usb->hid[i];
@@ -948,12 +971,6 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
             free_dma_buffer(b.xfer_buf);
         }
     }
-    Trb comp{};
-    (void)submit_cmd(hc, 0u, 0u, 0u, (usb::kTrbDisableSlot << 10) | (static_cast<uint32_t>(slot_id) << 24),
-                     comp);
-    auto *dcbaa = reinterpret_cast<volatile uint64_t *>(hc.dcbaa.nc_va);
-    dcbaa[slot_id] = 0ULL;
-    __asm__ volatile("dsb st" ::: "memory");
     free_dma_page(hc.dev_ctx[slot_id]);
     free_dma_page(hc.ep0_ring[slot_id]);
 }
