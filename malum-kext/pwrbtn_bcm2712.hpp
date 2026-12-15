@@ -5,4 +5,4 @@ namespace ravyn::pwrbtn {
 
 bool register_power_button() noexcept;
 
-}  // namespace ravyn::pwrbtn
+} // namespace ravyn::pwrbtn

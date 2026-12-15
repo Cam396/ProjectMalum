@@ -39,8 +39,8 @@ inline constexpr uint32_t kProviderSz = 0x180u;
 
 /* Consumer Control application collection with one bit: Power (0x0C/0x30), 7 bits padding */
 inline constexpr uint8_t kReportDesc[] = {
-    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01,
-    0x09, 0x30, 0x81, 0x02, 0x75, 0x07, 0x95, 0x01, 0x81, 0x01, 0xC0,
+    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95,
+    0x01, 0x09, 0x30, 0x81, 0x02, 0x75, 0x07, 0x95, 0x01, 0x81, 0x01, 0xC0,
 };
 
 struct State {
@@ -54,18 +54,38 @@ struct State {
 
 State *g_st = nullptr;
 
-const OSMetaClass *prov_getMetaClass(const void *) noexcept { return g_st->prov_meta.as_meta(); }
-const OSMetaClass *hid_getMetaClass(const void *) noexcept { return g_st->hid_meta.as_meta(); }
-OSObject *alloc_null(const OSMetaClass *) noexcept { return nullptr; }
+const OSMetaClass *prov_getMetaClass(const void *) noexcept {
+    return g_st->prov_meta.as_meta();
+}
+const OSMetaClass *hid_getMetaClass(const void *) noexcept {
+    return g_st->hid_meta.as_meta();
+}
+OSObject *alloc_null(const OSMetaClass *) noexcept {
+    return nullptr;
+}
 void dtor_noop(void *) noexcept {}
 
-OSObject *hid_newTransportString(const void *) noexcept { return kpi_OSString_withCString("Built-In"); }
-OSObject *hid_newManufacturerString(const void *) noexcept { return kpi_OSString_withCString("Raspberry Pi"); }
-OSObject *hid_newProductString(const void *) noexcept { return kpi_OSString_withCString("Pi 5 Power Button"); }
-OSObject *hid_newVendorIDNumber(const void *) noexcept { return kpi_OSNumber_withNumber(0u, 32u); }
-OSObject *hid_newProductIDNumber(const void *) noexcept { return kpi_OSNumber_withNumber(0u, 32u); }
-OSObject *hid_newPrimaryUsagePageNumber(const void *) noexcept { return kpi_OSNumber_withNumber(0x0Cu, 32u); }
-OSObject *hid_newPrimaryUsageNumber(const void *) noexcept { return kpi_OSNumber_withNumber(0x01u, 32u); }
+OSObject *hid_newTransportString(const void *) noexcept {
+    return kpi_OSString_withCString("Built-In");
+}
+OSObject *hid_newManufacturerString(const void *) noexcept {
+    return kpi_OSString_withCString("Raspberry Pi");
+}
+OSObject *hid_newProductString(const void *) noexcept {
+    return kpi_OSString_withCString("Pi 5 Power Button");
+}
+OSObject *hid_newVendorIDNumber(const void *) noexcept {
+    return kpi_OSNumber_withNumber(0u, 32u);
+}
+OSObject *hid_newProductIDNumber(const void *) noexcept {
+    return kpi_OSNumber_withNumber(0u, 32u);
+}
+OSObject *hid_newPrimaryUsagePageNumber(const void *) noexcept {
+    return kpi_OSNumber_withNumber(0x0Cu, 32u);
+}
+OSObject *hid_newPrimaryUsageNumber(const void *) noexcept {
+    return kpi_OSNumber_withNumber(0x01u, 32u);
+}
 
 IOReturn hid_newReportDescriptor(const void *, IOMemoryDescriptor **out_desc) noexcept {
     if (!out_desc) return kIOReturnBadArgument;
@@ -105,8 +125,10 @@ bool publish_hid() noexcept {
     if (!resources) return false;
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool ok1 = g_st->prov_meta.init("RavynPi5PowerButtonHost", &kpi_gMetaClass_IOService, kProviderSz, alloc_null);
-    const bool ok2 = g_st->hid_meta.init("RavynPi5PowerButton", &kpi_gMetaClass_IOHIDDevice, kInstanceSz, alloc_null);
+    const bool ok1 =
+        g_st->prov_meta.init("RavynPi5PowerButtonHost", &kpi_gMetaClass_IOService, kProviderSz, alloc_null);
+    const bool ok2 =
+        g_st->hid_meta.init("RavynPi5PowerButton", &kpi_gMetaClass_IOHIDDevice, kInstanceSz, alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok1 || !ok2) return false;
 
@@ -165,8 +187,8 @@ bool publish_hid() noexcept {
 void send(bool pressed) noexcept {
     *g_st->report = pressed ? 1u : 0u;
     __asm__ volatile("dmb ish" ::: "memory");
-    const IOReturn ret = kpi_IOHIDDevice_handleReport(g_st->hid_obj,
-                                                      reinterpret_cast<IOMemoryDescriptor *>(g_st->report_md), 0u, 0u);
+    const IOReturn ret = kpi_IOHIDDevice_handleReport(
+        g_st->hid_obj, reinterpret_cast<IOMemoryDescriptor *>(g_st->report_md), 0u, 0u);
     klog("[RAVYN-PWRBTN] %s (handleReport=0x%x)\n", pressed ? "pressed" : "released", ret);
 }
 
@@ -187,7 +209,7 @@ void poll_thread(void *) noexcept {
     }
 }
 
-}  // namespace
+} // namespace
 
 bool register_power_button() noexcept {
     g_st = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
@@ -216,4 +238,4 @@ bool register_power_button() noexcept {
     return true;
 }
 
-}  // namespace ravyn::pwrbtn
+} // namespace ravyn::pwrbtn
