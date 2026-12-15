@@ -86,6 +86,9 @@ so the firmware loads it where the packed loader expects it:
 initramfs ramdisk_gpt.raw 0x08000000
 ```
 
+If the ramdisk doesn't mount, add `--el2-ramdisk-check`: the EL2 stub then checks the APFS superblock's
+Fletcher-64 at the firmware's load address and after its copy, and prints where they first differ.
+
 ## Architectural Guarantees
 
 - **Pure EL1 execution:** `HCR_EL2.VM = 0` — macOS owns the MMU, page tables, exceptions, and physical RAM directly at native Cortex-A76 clock speed.

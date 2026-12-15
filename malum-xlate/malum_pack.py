@@ -52,6 +52,8 @@ def main():
     ap.add_argument("--out", type=Path, default=WORK / "kernel_2712_macos27.img")
     ap.add_argument("--deploy-tftp", action="store_true", help="Backup Big Sur & deploy to pi5-tftp/kernel_2712.img")
     ap.add_argument("--with-ramdisk", action="store_true", help="Stage 358 MiB APFS ramdisk via initramfs @ 0x10000000")
+    ap.add_argument("--el2-ramdisk-check", action="store_true",
+                    help="EL2 verifies the staged ramdisk copy at boot (diagnostic; off by default)")
     ap.add_argument("--cpus", type=int, default=4)
     ap.add_argument("--keep-rtc", action="store_true", default=True, help="Keep pl031-rtc mapped to BCM2712 SYS_TIMER (required by bsd_init)")
     ap.add_argument("--mem-gb", type=int, default=7, choices=[3, 7], help="3 GiB (safe) or 7 GiB (Pi 5 8 GB full RAM)")
@@ -77,6 +79,7 @@ def main():
     subprocess.run([
         "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror", "-mcpu=cortex-a76",
         "-DTARGET_PI5", f"-DMALUM_UART_BASE={uart_pa:#x}ULL", "-Wl,-T," + str(ld_script),
+        *(["-DMALUM_EL2_RAMDISK_CHECK"] if args.el2_ramdisk_check else []),
         str(SRC / "malum_el2.S"), str(SRC / "malum_el2.c"),
         "-o", str(WORK / "vma2_el2_pi5.elf")
     ], check=True)
