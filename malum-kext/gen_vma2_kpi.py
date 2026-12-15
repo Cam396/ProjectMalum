@@ -237,11 +237,50 @@ def load_symbols(kc_path: Path) -> tuple[dict[str, int], dict[int, list[str]]]:
     return syms, addr2sym
 
 
+LC_DYLD_CHAINED_FIXUPS = 0x80000034
+DYLD_CHAINED_PTR_ARM64E_KERNEL = 7
+DYLD_CHAINED_PTR_64_KERNEL_CACHE = 8
+
+
+def chained_pointer_format(raw: bytes) -> int | None:
+    """Pointer format from LC_DYLD_CHAINED_FIXUPS, or None if the image has no chained fixups."""
+    ncmds = struct.unpack_from("<I", raw, 16)[0]
+    p = 32
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from("<2I", raw, p)
+        if cmd == LC_DYLD_CHAINED_FIXUPS:
+            fixups_off = struct.unpack_from("<I", raw, p + 8)[0]
+            starts = fixups_off + struct.unpack_from("<I", raw, fixups_off + 4)[0]
+            seg_count = struct.unpack_from("<I", raw, starts)[0]
+            formats = {struct.unpack_from("<H", raw, starts + so + 6)[0]
+                       for so in struct.unpack_from(f"<{seg_count}I", raw, starts + 4) if so}
+            if len(formats) != 1:
+                raise RuntimeError(f"Expected one chained pointer format, found {sorted(formats)}")
+            fmt = formats.pop()
+            if fmt not in (DYLD_CHAINED_PTR_ARM64E_KERNEL, DYLD_CHAINED_PTR_64_KERNEL_CACHE):
+                raise RuntimeError(f"Unsupported chained pointer format {fmt}")
+            return fmt
+        p += size
+    return None
+
+
+def decode_chained_ptr(val: int, fmt: int | None) -> int:
+    """VA of a chained-fixup rebase (targets are offsets from the kernelcache base); 0 stays 0."""
+    if fmt is None or val == 0 or (val >> 40) == 0xFFFFFE:
+        return val
+    if fmt == DYLD_CHAINED_PTR_64_KERNEL_CACHE:
+        return VIRT_BASE + (val & 0x3FFFFFFF)
+    if val >> 63:  # ARM64E_KERNEL auth rebase
+        return VIRT_BASE + (val & 0xFFFFFFFF)
+    return VIRT_BASE + (val & ((1 << 43) - 1))
+
+
 def vtable_slots(raw: bytes, base_addr: int, max_slots: int = 560) -> list[int]:
+    fmt = chained_pointer_format(raw)
     off = base_addr - VIRT_BASE + 16  # skip offset-to-top + RTTI
     slots: list[int] = []
     for i in range(max_slots):
-        val = struct.unpack_from("<Q", raw, off + i * 8)[0]
+        val = decode_chained_ptr(struct.unpack_from("<Q", raw, off + i * 8)[0], fmt)
         if i > 5 and (val == 0 or val < 0xfffffe0007000000):
             break
         slots.append(val)
@@ -255,6 +294,13 @@ def find_slot(slots: list[int], addr2sym: dict[int, list[str]], substr: str) -> 
                 return idx
     raise RuntimeError(f"Could not find vtable slot matching {substr!r}")
 
+
+
+def find_slot_exact(slots: list[int], addr2sym: dict[int, list[str]], name: str) -> int:
+    for idx, val in enumerate(slots):
+        if name in addr2sym.get(val, ()):
+            return idx
+    raise RuntimeError(f"Could not find vtable slot {name!r}")
 
 
 def find_clock_initialize_calendar(raw: bytes) -> int:
@@ -403,6 +449,7 @@ def main() -> None:
             ("kSlotHidNewProductString", 277), ("kSlotHidNewVendorIDNumber", 278),
             ("kSlotHidNewProductIDNumber", 279), ("kSlotHidNewPrimaryUsageNumber", 282),
             ("kSlotHidNewPrimaryUsagePageNumber", 283), ("kSlotHidNewReportDescriptor", 284),
+            ("kSlotHidSetReport", 287), ("kSlotHidSetReportAsync", 298),
             ("kVtableSlotsIORTC", 288),
             ("kSlotRtcGetGMTTimeOfDay", 272), ("kSlotRtcSetGMTTimeOfDay", 273),
             ("kSlotRtcGetUTCTimeOfDay", 274), ("kSlotRtcSetUTCTimeOfDay", 275),
@@ -563,6 +610,11 @@ def main() -> None:
         ("kSlotHidNewPrimaryUsageNumber", find_slot(vt_hid, addr2sym, "21newPrimaryUsageNumberEv")),
         ("kSlotHidNewPrimaryUsagePageNumber", find_slot(vt_hid, addr2sym, "25newPrimaryUsagePageNumberEv")),
         ("kSlotHidNewReportDescriptor", find_slot(vt_hid, addr2sym, "25newPrimaryUsagePageNumberEv") + 1),
+        ("kSlotHidSetReport", find_slot_exact(vt_hid, addr2sym,
+                                              "__ZN11IOHIDDevice9setReportEP18IOMemoryDescriptor15IOHIDReportTypej")),
+        ("kSlotHidSetReportAsync", find_slot_exact(
+            vt_hid, addr2sym,
+            "__ZN11IOHIDDevice9setReportEP18IOMemoryDescriptor15IOHIDReportTypejjP15IOHIDCompletion")),
         ("kSlotMfbGetDisplaySize", find_slot(vt_mfbl, addr2sym, "16get_display_sizeEPjS0_")),
         ("kSlotMfbGetFramebufferId", find_slot(vt_mfbl, addr2sym, "18get_framebuffer_idEv")),
         # IORTC (Raspberry Pi 5 DA9091 PMIC hardware RTC)
