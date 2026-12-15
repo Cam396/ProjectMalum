@@ -227,10 +227,10 @@ def main():
         dt.put("/device-tree/chosen", "boot-ramdmg-extents", struct.pack("<QQ", RD_PA, rd_sz))
         dt.put("/device-tree/chosen", "apfs-preboot-uuid", b"D10C5F4D-49C2-499F-96A2-16C7463AC473\x00")
 
-    # About This Mac's name and Chip; hw.model stays VirtualMac2,1 for driver matching
+    # About This Mac name and Chip; put: the stock /product node has no product-soc-name
     dt.set("/device-tree/product", "product-name", b"Raspberry Pi 5\x00")
     dt.set("/device-tree/product", "product-description", b"Raspberry Pi 5 running Project Malum\x00")
-    dt.set("/device-tree/product", "product-soc-name", b"Broadcom BCM2712\x00")
+    dt.put("/device-tree/product", "product-soc-name", b"Broadcom BCM2712\x00")
 
     # 4 Cortex-A76 cores (vmpidr_el2 virtualizes MPIDR=0..3 so cpuN/reg stays 0..3!)
     for i in range(4, 32):
