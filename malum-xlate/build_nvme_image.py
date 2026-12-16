@@ -34,10 +34,12 @@ DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True
 # flood the serial console with AppleVPKeyStore failures (no device keybag).
 IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd",
                 "com.apple.dasd")
-# The same for per-user agents, disabled for the first account (uid 501) before it's created.
+# The same for per-user agents, disabled for the first account (uid 501) before it's created. WallpaperAgent's
+# extensions time out without a user keybag, so it only ever shows the fallback still.
 IDLE_AGENTS = ("com.apple.rapportd", "com.apple.duetexpertd", "com.apple.parsecd",
                "com.apple.accessibility.axassetsd", "com.apple.intelligenceflowd", "com.apple.imagent",
-               "com.apple.ap.promotedcontentd", "com.apple.ap.adprivacyd")
+               "com.apple.ap.promotedcontentd", "com.apple.ap.adprivacyd",
+               "com.apple.wallpaper.agent")
 
 
 def run(*cmd: str) -> str:
