@@ -111,7 +111,12 @@ void init() noexcept {
 }
 uint64_t root_resolved(const char *name) noexcept {
     record("bootdev::root_resolved");
-    return (name && name[0]) ? 0x100000777ULL : 0ULL;
+    if (!name || !name[0]) return 0ULL;
+    if (std::strcmp(name, "disk2s1") == 0) return 0x100000201ULL;
+    if (std::strcmp(name, "disk3s5") == 0) return 0x100000305ULL;
+    uint64_t h = 0x100000000ULL;
+    for (const char *p = name; *p; ++p) h = (h * 33ULL) ^ static_cast<uint8_t>(*p);
+    return h ? h : 1ULL;
 }
 void publish_boot_uuid(uint64_t id) noexcept {
     ++g_publish_boot_uuid_calls;
@@ -259,7 +264,7 @@ int main(int argc, char **argv) {
         assert(index_of("xhci::register_usb") < index_of("IOFindBSDRoot"));
         assert(index_of("IOFindBSDRoot") < index_of("bootdev::root_resolved"));
         assert(index_of("bootdev::root_resolved") < index_of("nvstore::verify_root"));
-        assert(g_verified_root_id == 0x100000777ULL);
+        assert(g_verified_root_id == 0x100000201ULL);
         assert(g_verified_root_name == "disk2s1");
         assert(g_publish_boot_uuid_calls == 0); /* not published while status != 0 */
         assert(g_usb_resolved_calls == 1 && g_sd_resolved_calls == 1 && g_nvme_resolved_calls == 1);
@@ -272,7 +277,8 @@ int main(int argc, char **argv) {
         assert(g_bringup_calls == 1);
         assert(g_verified_root_name == "disk3s5");
         assert(g_publish_boot_uuid_calls == 1);
-        assert(g_published_boot_uuid_id == 0x100000777ULL);
+        assert(g_verified_root_id == 0x100000305ULL);
+        assert(g_published_boot_uuid_id == 0x100000305ULL);
         assert(g_usb_resolved_calls == 2 && g_sd_resolved_calls == 2 && g_nvme_resolved_calls == 2);
     } else {
         std::fprintf(stderr, "unknown mode: %s\n", argv[1]);

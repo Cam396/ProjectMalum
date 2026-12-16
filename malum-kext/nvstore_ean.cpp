@@ -131,12 +131,16 @@ struct State {
     bool is_nvme;
     uint64_t part_lba;
     uint32_t blocks_per_page;
-    uint64_t page_gen[2];   /* 0 = copy invalid */
-    uint64_t gen_floor;     /* highest generation ever seen on the disk */
-    uint32_t page_slots[2]; /* bitmask of data slots each metadata copy references */
-    bool bound;             /* key_check already on disk */
-    uint64_t root_media_id; /* registry ID of the startup IOMedia the store was verified on */
-    char root_label[64];    /* how that IOMedia was selected (rd= name or PARTUUID=...) */
+    uint64_t page_gen[2];      /* 0 = copy invalid */
+    uint64_t gen_floor;        /* highest generation ever seen on the disk */
+    uint32_t page_slots[2];    /* bitmask of data slots each metadata copy references */
+    bool bound;                /* key_check already on disk */
+    uint64_t root_media_id;    /* registry ID of the startup IOMedia the store was verified on */
+    char root_label[64];       /* how that IOMedia was selected (rd= name or PARTUUID=...) */
+    bool root_seen;            /* verify_root() has been called */
+    bool root_verified;        /* verify_root() matched root_media_id */
+    uint64_t verified_root_id; /* registry ID reported by verify_root() */
+    char verified_root_name[64];
     ImageSet images;
 };
 
@@ -329,12 +333,51 @@ inline Mode mode_now() noexcept {
     return static_cast<Mode>(__atomic_load_n(&g_st.mode, __ATOMIC_ACQUIRE));
 }
 
+void decide_volatile_nolock(const char *why) noexcept {
+    uint32_t expected = static_cast<uint32_t>(Mode::Undecided);
+    if (__atomic_compare_exchange_n(&g_st.mode, &expected, static_cast<uint32_t>(Mode::Volatile), false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        klog("[RAVYN-NV] store mode: VOLATILE (RAM only) (%s)\n", why);
+    }
+}
+
 /* Caller holds the store lock. Only the first decision counts. */
 void decide_locked(Mode m, const char *why) noexcept {
-    if (mode_now() != Mode::Undecided) return;
-    __atomic_store_n(&g_st.mode, static_cast<uint32_t>(m), __ATOMIC_RELEASE);
+    uint32_t expected = static_cast<uint32_t>(Mode::Undecided);
+    if (!__atomic_compare_exchange_n(&g_st.mode, &expected, static_cast<uint32_t>(m), false, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        return;
+    }
     klog("[RAVYN-NV] store mode: %s (%s)\n", m == Mode::Persistent ? "PERSISTENT" : "VOLATILE (RAM only)",
          why);
+}
+
+void copy_cstr(char *dst, size_t dst_len, const char *src) noexcept {
+    if (!dst || dst_len == 0u) return;
+    size_t i = 0u;
+    if (src) {
+        while (i + 1u < dst_len && src[i] != '\0') {
+            dst[i] = src[i];
+            ++i;
+        }
+    }
+    dst[i] = '\0';
+}
+
+/* Caller holds the store lock. Evaluates BSD root match once both probe and verify_root have run. */
+void apply_root_verification_locked() noexcept {
+    if (!g_st.root_seen || mode_now() != Mode::Persistent) return;
+    const char *rname = g_st.verified_root_name[0] ? g_st.verified_root_name : "<unknown>";
+    if (g_st.verified_root_id != 0u && g_st.verified_root_id == g_st.root_media_id) {
+        g_st.root_verified = true;
+        klog("[RAVYN-NV] keystore is on the startup disk of BSD root %s (%s)\n", rname, g_st.root_label);
+    } else {
+        g_st.root_verified = false;
+        g_st.failed = true;
+        klog("[RAVYN-NV] ERROR: keystore was bound to the IOMedia selected by %s, but BSD root %s "
+             "is a different IOMedia; disabling persistent writes\n",
+             g_st.root_label, rname);
+    }
 }
 
 void free_images(ImageSet &set) noexcept {
@@ -440,7 +483,12 @@ bool meta_valid(const MetaPage &m) noexcept {
  * updated; the caller then swaps the RAM image set. */
 IOReturn commit_locked(const ImageSet &next, int new_data_index) noexcept {
     if (mode_now() == Mode::Volatile) return kIOReturnSuccess;
-    if (mode_now() != Mode::Persistent || g_st.failed) return kIOReturnIOError;
+    if (mode_now() != Mode::Persistent || g_st.failed || !g_st.root_verified) {
+        if (mode_now() == Mode::Persistent && !g_st.failed && !g_st.root_verified) {
+            klog("[RAVYN-NV] refusing persistent write before matching BSD root verification\n");
+        }
+        return kIOReturnIOError;
+    }
 
     if (new_data_index >= 0) {
         const Image &im = next.img[new_data_index];
@@ -591,7 +639,14 @@ const char *open_store_locked(bool &persistent) noexcept {
             }
         }
     } else if (!why) {
-        klog("[RAVYN-NV] empty store (first use)\n");
+        const bool blank = all_zero(&meta[0], sizeof(MetaPage)) && all_zero(&meta[1], sizeof(MetaPage));
+        if (blank) {
+            klog("[RAVYN-NV] empty store (first use)\n");
+        } else if (g_st.rebind) {
+            klog("[RAVYN-NV] corrupt or unrecognized store reset via malum_nv_rebind=1\n");
+        } else {
+            why = "both metadata copies are corrupt or unrecognized; store left untouched";
+        }
     }
     if (!why) persistent = true;
     kpi_IOFreeData(meta, 2u * sizeof(MetaPage));
@@ -603,6 +658,17 @@ const char *open_store_locked(bool &persistent) noexcept {
 
 void release_registry_object(const void *obj) noexcept {
     if (obj) kpi_OSObject_release(static_cast<const OSObject *>(obj));
+}
+
+bool is_ramdisk_arg(const char *name) noexcept {
+    if (!name) return false;
+    if (*name == '*') ++name;
+    if (name[0] != 'm' || name[1] != 'd') return false;
+    const char *p = name + 2;
+    if (*p < '0' || *p > '9') return false;
+    while (*p >= '0' && *p <= '9')
+        ++p;
+    return *p == '\0';
 }
 
 bool is_disk_partition(const char *name) noexcept {
@@ -625,6 +691,11 @@ bool is_disk_partition(const char *name) noexcept {
  * precedence over rd= in IOFindBSDRoot and is not followed here. */
 const char *resolve_root_disk(RawDiskRef &ref, bool &is_nvme, uint8_t (&uuid)[16]) noexcept {
     is_nvme = false;
+    char rd_arg[128]{};
+    if (kpi_PE_parse_boot_argn("rd", rd_arg, sizeof(rd_arg)) && !rd_arg[sizeof(rd_arg) - 1] &&
+        is_ramdisk_arg(rd_arg)) {
+        return "startup root is a RAM disk";
+    }
     char name[128]{};
     OSDictionary *matching = bootdev::copy_root_media_matching(name, sizeof(name));
     if (!matching) {
@@ -830,7 +901,10 @@ void probe_thread(void *) noexcept {
     const char *why = resolve_root_disk(ref, is_nvme, root_uuid);
     if (!why) why = find_store_partition(ref, is_nvme, root_uuid, nv_first, nv_last);
     IOLock *lk = store_lock();
-    if (!lk) return;
+    if (!lk) {
+        decide_volatile_nolock("lock allocation failed");
+        return;
+    }
     platform::ScopedIoLock guard(lk);
     if (mode_now() != Mode::Undecided) return;
     if (why || !g_st.identity_ok) {
@@ -847,6 +921,7 @@ void probe_thread(void *) noexcept {
     klog("[RAVYN-NV] startup keystore @ LBA %llu..%llu on %s %04x:%04x\n", nv_first, nv_last,
          is_nvme ? "NVMe" : "USB", ref.vid, ref.pid);
     decide_locked(persistent ? Mode::Persistent : Mode::Volatile, why);
+    if (persistent) apply_root_verification_locked();
 }
 
 void start_probe_once() noexcept {
@@ -866,6 +941,10 @@ void on_attach(const RawDiskRef &) noexcept {
 void wait_decided() noexcept {
     if (mode_now() != Mode::Undecided) return;
     IOLock *lk = store_lock();
+    if (!lk) {
+        decide_volatile_nolock("lock allocation failed");
+        return;
+    }
     const uint64_t start = now_usec();
     bool logged = false;
     for (;;) {
@@ -917,12 +996,21 @@ bool g_ean_meta_ready = false;
 bool ensure_ean_meta() noexcept {
     if (g_ean_meta_ready) return true;
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
+    if (!mod) {
+        klog("[RAVYN-NV] ERROR: OSMetaClass::preModLoad failed\n");
+        return false;
+    }
     const bool ok = g_ean_meta.init("RavynNVStoreEAN",
                                     reinterpret_cast<const OSMetaClass *>(kpi_nv_gMetaClass_AppleNVMeEAN),
                                     kEanInstanceSize, ean_alloc);
-    if (mod) kpi_OSMetaClass_postModLoad(mod);
-    g_ean_meta_ready = ok;
-    return ok;
+    const int post_rc = kpi_OSMetaClass_postModLoad(mod);
+    if (!ok || post_rc != 0) {
+        klog("[RAVYN-NV] ERROR: RavynNVStoreEAN metaclass registration failed (init=%d post_rc=0x%x)\n",
+             ok ? 1 : 0, post_rc);
+        return false;
+    }
+    g_ean_meta_ready = true;
+    return true;
 }
 
 bool register_ean_service_locked() noexcept {
@@ -1061,6 +1149,7 @@ bool parse_nv_arg(const char *malum_name, const char *pectin_name, int &out) noe
 void init() noexcept {
     IOLock *lk = store_lock();
     if (!lk) {
+        decide_volatile_nolock("lock allocation failed");
         klog("[RAVYN-NV] no lock; store disabled\n");
         return;
     }
@@ -1124,14 +1213,16 @@ void on_nvme_disk_attached() noexcept {
 }
 
 void verify_root(uint64_t root_media_id, const char *root_name) noexcept {
-    if (mode_now() != Mode::Persistent) return;
-    if (root_media_id != 0u && root_media_id == g_st.root_media_id) {
-        klog("[RAVYN-NV] keystore is on the startup disk of BSD root %s (%s)\n", root_name, g_st.root_label);
-    } else {
-        klog("[RAVYN-NV] ERROR: keystore was bound to the IOMedia selected by %s, but BSD root %s "
-             "is a different IOMedia\n",
-             g_st.root_label, root_name);
+    IOLock *lk = store_lock();
+    if (!lk) {
+        decide_volatile_nolock("lock allocation failed");
+        return;
     }
+    platform::ScopedIoLock guard(lk);
+    g_st.root_seen = true;
+    g_st.verified_root_id = root_media_id;
+    copy_cstr(g_st.verified_root_name, sizeof(g_st.verified_root_name), root_name);
+    apply_root_verification_locked();
 }
 
 } // namespace ravyn::nvstore

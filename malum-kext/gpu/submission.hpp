@@ -16,6 +16,22 @@ inline IOReturn completion(bool finished) noexcept {
     return finished ? kIOReturnSuccess : kIOReturnIOError;
 }
 
+inline IOReturn completion(v3d::JobOutcome outcome) noexcept {
+    switch (outcome) {
+    case v3d::JobOutcome::Succeeded:
+        return kIOReturnSuccess;
+    case v3d::JobOutcome::Pending:
+        return static_cast<IOReturn>(0xe00002d6U); // kIOReturnTimeout
+    case v3d::JobOutcome::Failed:
+        return kIOReturnIOError;
+    case v3d::JobOutcome::Cancelled:
+        return kIOReturnAborted;
+    case v3d::JobOutcome::Expired:
+        return kIOReturnNotFound;
+    }
+    return kIOReturnError;
+}
+
 inline IOReturn completion(v3d::V2Result result) noexcept {
     using Status = v3d::V2Result;
     switch (result) {

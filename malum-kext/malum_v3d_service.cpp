@@ -225,9 +225,9 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             (args->scalarInputCount >= 3u && (args->scalarInput[2] & PECTIN_WAIT_RELEASE)) ? uc_owner(self)
                                                                                            : 0u;
         v3d::QueueStatus st{};
-        const bool done = v3d::wait_seqno(args->scalarInput[0], args->scalarInput[1], st, release_owner);
+        (void)v3d::wait_seqno(args->scalarInput[0], args->scalarInput[1], st, release_owner);
         write_queue_reply(*args, st);
-        return done ? kIOReturnSuccess : static_cast<IOReturn>(0xe00002d6U);
+        return completion(st.outcome);
     }
     case PECTIN_QUERY_QUEUE: { /* QUERY_QUEUE */
         if (!args->scalarOutput || args->scalarOutputCount < 5u) return kIOReturnBadArgument;
@@ -281,14 +281,20 @@ bool register_service() noexcept {
         const uint32_t base_vslots = has_iogpu ? kpi::kVtableSlotsIOGPU : kpi::kVtableSlotsIOAccelerator;
 
         void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-        if (!clients.type.init("IOAccelV3DUserClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize,
-                               uc_alloc) ||
-            !accelerator.type.init("RavynV3DAccelerator", base_meta, kSvcInstanceSize, svc_alloc)) {
-            if (mod) kpi_OSMetaClass_postModLoad(mod);
-            klog("[RAVYN-V3D] failed to init OSMetaClass\n");
+        if (!mod) {
+            klog("[RAVYN-V3D] OSMetaClass::preModLoad failed\n");
             return nullptr;
         }
-        if (mod) kpi_OSMetaClass_postModLoad(mod);
+        const bool meta_ok =
+            clients.type.init("IOAccelV3DUserClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize,
+                              uc_alloc) &&
+            accelerator.type.init("RavynV3DAccelerator", base_meta, kSvcInstanceSize, svc_alloc);
+        const int post_rc = kpi_OSMetaClass_postModLoad(mod);
+        if (!meta_ok || post_rc != 0) {
+            klog("[RAVYN-V3D] failed to register OSMetaClass (init=%d post_rc=0x%x)\n", meta_ok ? 1 : 0,
+                 post_rc);
+            return nullptr;
+        }
 
         if (!clients.prepare(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient, [](uint64_t *vt) {
                 g_uc_base_dtor = reinterpret_cast<DtorFn>(vt[kpi::kSlotDtorD1]);

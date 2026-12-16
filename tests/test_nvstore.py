@@ -267,13 +267,31 @@ class TestNvstoreEan(unittest.TestCase):
             out_b = self.boot(disk, "read:xrtC")
             self.assertIn("READ xrtC: rc=0 size=8192", out_b)
 
-            # 3. Corrupt BOTH metadata pages -> never prevents booting; falls back cleanly
+            # 3. Corrupt BOTH metadata pages -> boots volatile, RAM works, disk untouched!
             raw = bytearray(disk.read_bytes())
             raw[part_off : part_off + 2 * PAGE] = b"\xFF" * (2 * PAGE)
             disk.write_bytes(raw)
+            before_both = disk.read_bytes()
             out_both = self.boot(disk, "read:xrtC", "save:1:77", "read:xrtC")
             self.assertIn("READ xrtC: absent", out_both)
             self.assertIn("READ xrtC: rc=0 size=4096 fill=0x77", out_both)
+            self.assertEqual(disk.read_bytes(), before_both)
+
+            # 3b. Unsupported format version in metadata -> volatile fallback, disk untouched!
+            raw = bytearray(disk.read_bytes())
+            raw[part_off : part_off + 2 * PAGE] = b"\x00" * (2 * PAGE)
+            raw[part_off : part_off + 8] = b"MLMNVST1"
+            struct.pack_into("<I", raw, part_off + 8, 99)  # unsupported future version
+            disk.write_bytes(raw)
+            before_ver = disk.read_bytes()
+            out_ver = self.boot(disk, "read:xrtC", "save:1:65", "read:xrtC")
+            self.assertIn("READ xrtC: absent", out_ver)
+            self.assertIn("READ xrtC: rc=0 size=4096 fill=0x65", out_ver)
+            self.assertEqual(disk.read_bytes(), before_ver)
+
+            # 3c. Explicit recovery with malum_nv_rebind=1 reinitializes corrupt store
+            out_rec = self.boot(disk, "save:2:88", "read:xrtC", env_extra={"BA_malum_nv_rebind": "1"})
+            self.assertIn("READ xrtC: rc=0 size=8192 fill=0x88", out_rec)
 
             # 4. Corrupt data slot payload -> CRC mismatch rejects corrupt entry, boots cleanly
             self.boot(disk, "save:2:88")
@@ -362,6 +380,77 @@ class TestNvstoreEan(unittest.TestCase):
             out_off = self.boot(disk, "read:xrtC", env_extra={"BA_malum_nv": "0"})
             self.assertIn("READ xrtC: absent", out_off)
 
+
+    def test_ramdisk_root_verify_gating_lock_and_metaclass(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1. RAM-disk override (rd=md0) takes precedence over recorded PARTUUID; disk untouched
+            disk = _make_gpt_disk(Path(td) / "ramdisk.img")
+            before = disk.read_bytes()
+            out_md = self.boot(
+                disk,
+                "save:1:44",
+                "read:xrtC",
+                env_extra={"ROOT_PARTUUID": DEFAULT_ROOT_UUID, "BA_rd": "md0"},
+            )
+            self.assertIn("VOLATILE", out_md)
+            self.assertIn("READ xrtC: rc=0 size=4096 fill=0x44", out_md)
+            self.assertEqual(disk.read_bytes(), before)
+
+            # 2. verify_root mismatch AFTER probe disables persistent writes; disk untouched
+            disk_mm = _make_gpt_disk(Path(td) / "mismatch_late.img")
+            before_mm = disk_mm.read_bytes()
+            out_mm = self.boot(
+                disk_mm,
+                "save:1:51",
+                env_extra={"ROOT_RESOLVED": "disk9s1:999999"},
+            )
+            self.assertIn("disabling persistent writes", out_mm)
+            self.assertIn("write P=e00002ca", out_mm)
+            self.assertEqual(disk_mm.read_bytes(), before_mm)
+
+            # 3. verify_root mismatch BEFORE probe also disables persistent writes; disk untouched
+            disk_early = _make_gpt_disk(Path(td) / "mismatch_early.img")
+            before_early = disk_early.read_bytes()
+            out_early = self.boot(
+                disk_early,
+                "save:1:52",
+                env_extra={"ROOT_VERIFY_EARLY": "1", "ROOT_RESOLVED": "disk9s1:999999"},
+            )
+            self.assertIn("disabling persistent writes", out_early)
+            self.assertIn("write P=e00002ca", out_early)
+            self.assertEqual(disk_early.read_bytes(), before_early)
+
+            # 4. verify_root MATCH BEFORE probe allows persistent writes across reboots
+            disk_ok = _make_gpt_disk(Path(td) / "match_early.img")
+            out_ok = self.boot(
+                disk_ok,
+                "save:1:53",
+                "read:xrtC",
+                env_extra={"ROOT_VERIFY_EARLY": "1", "ROOT_RESOLVED": "disk37s7:100000123"},
+            )
+            self.assertIn("READ xrtC: rc=0 size=4096 fill=0x53", out_ok)
+            out_ok2 = self.boot(disk_ok, "read:xrtC")
+            self.assertIn("READ xrtC: rc=0 size=4096 fill=0x53", out_ok2)
+
+            # 5. Persistent write before verify_root is refused; disk untouched
+            disk_unv = _make_gpt_disk(Path(td) / "unverified.img")
+            before_unv = disk_unv.read_bytes()
+            out_unv = self.boot(disk_unv, "save:1:54", env_extra={"NO_ROOT_VERIFY": "1"})
+            self.assertIn("refusing persistent write", out_unv)
+            self.assertIn("write P=e00002ca", out_unv)
+            self.assertEqual(disk_unv.read_bytes(), before_unv)
+
+            # 6. Lock allocation failure returns defined error immediately without hanging
+            disk_lk = _make_gpt_disk(Path(td) / "nolock.img")
+            out_lk = self.boot(disk_lk, "save:1:55", env_extra={"FAIL_LOCK_ALLOC": "1"})
+            self.assertIn("write P=e00002be", out_lk)
+
+            # 7. preModLoad / postModLoad failure prevents EAN service publication
+            disk_mc = _make_gpt_disk(Path(td) / "meta.img")
+            out_pre = self.boot(disk_mc, "read:xrtC", env_extra={"FAIL_PREMODLOAD": "1"})
+            self.assertNotIn("EAN service registered", out_pre)
+            out_post = self.boot(disk_mc, "read:xrtC", env_extra={"FAIL_POSTMODLOAD": "1"})
+            self.assertNotIn("EAN service registered", out_post)
 
 if __name__ == "__main__":
     unittest.main()

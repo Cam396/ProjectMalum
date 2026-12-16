@@ -72,11 +72,18 @@ struct DisplaySettings {
     uint32_t display_num;
     uint32_t width;
     uint32_t height;
-    uint32_t pitch;
     uint32_t depth;
+    uint32_t pitch;
     uint32_t virtual_width;
     uint32_t virtual_height;
+    uint32_t virtual_offset_x;
+    uint32_t virtual_offset_y;
+    uint32_t overscan_top;
+    uint32_t overscan_bottom;
+    uint32_t overscan_left;
+    uint32_t overscan_right;
     uint32_t pixel_order;
+    uint32_t alpha_mode;
 };
 
 struct EdidMode {
@@ -104,6 +111,7 @@ bool set_virtual_offset_for_display(uint32_t display_num, uint32_t x, uint32_t y
 bool wait_vsync() noexcept;
 bool wait_vsync_for_display(uint32_t display_num) noexcept;
 bool blank_screen(bool blank) noexcept;
+bool blank_screen_for_display(uint32_t display_num, bool blank) noexcept;
 uint32_t get_num_displays() noexcept;
 bool get_display_id(uint32_t index, uint32_t &id) noexcept;
 bool get_display_settings(uint32_t display_num, DisplaySettings &out) noexcept;

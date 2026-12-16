@@ -528,18 +528,10 @@ bool raw_sync_cache(const RawDiskRef &ref) noexcept {
     UsbDiskCtx *d = raw_disk_locked_check(ref);
     if (!d) return false;
     if (command_locked(*d, bot::flush, false)) return true;
-    /* Some bridges answer SYNCHRONIZE CACHE with CHECK CONDITION (not supported): the command
-     * reached the device, which then has no volatile cache to flush. Only a transport failure
-     * means the preceding writes may not have landed. */
-    if (d->last.failure == bot::Failure::device && d->last.status == 1) {
-        static bool s_logged = false;
-        if (!s_logged) {
-            s_logged = true;
-            klog("[RAVYN-USB] SYNCHRONIZE CACHE rejected by %04x:%04x (treated as write-through)\n",
-                 d->cfg.vid, d->cfg.pid);
-        }
-        return true;
-    }
+    /* USB BOT Table 5.3 defines bCSWStatus=1 as Command Failed; never treat a failed
+     * SYNCHRONIZE CACHE as write-through unless write-through is independently established. */
+    klog("[RAVYN-USB] SYNCHRONIZE CACHE failed on %04x:%04x (failure=%u status=%u)\n", d->cfg.vid, d->cfg.pid,
+         static_cast<unsigned>(d->last.failure), static_cast<unsigned>(d->last.status));
     return false;
 }
 

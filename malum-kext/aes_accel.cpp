@@ -458,9 +458,8 @@ IOReturn aes_performAESQuantum(void *self, void *cmd) noexcept {
     Stream st;
     IOReturn rc = setup_stream(cmd, st);
     if (rc == kRetSuccess) {
-        if (field<uint8_t *>(cmd, kCmdIv) == nullptr && st.mode != Mode::Ecb &&
-            field<uint64_t>(cmd, kCmdDone) != 0u) {
-            rc = kRetBadArgument; /* chained multi-quantum request without an IV to carry state */
+        if (field<uint8_t *>(cmd, kCmdIv) == nullptr && st.mode != Mode::Ecb) {
+            rc = kRetBadArgument; /* reject null-IV CBC/CTR upfront before writing any quantum output */
         } else {
             rc = run_range(cmd, st, field<uint64_t>(cmd, kCmdDone), field<uint64_t>(cmd, kCmdQLen));
         }
@@ -496,12 +495,16 @@ bool register_service() noexcept {
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
+    if (!mod) {
+        klog("[RAVYN-AES] OSMetaClass::preModLoad failed\n");
+        return false;
+    }
     const bool meta_ok =
         g_meta.init("RavynPi5AESAccelerator", reinterpret_cast<const OSMetaClass *>(kpi_aes_gMetaClass),
                     kInstanceSize, mc_alloc);
-    if (mod) kpi_OSMetaClass_postModLoad(mod);
-    if (!meta_ok) {
-        klog("[RAVYN-AES] metaclass init failed\n");
+    const int post_rc = kpi_OSMetaClass_postModLoad(mod);
+    if (!meta_ok || post_rc != 0) {
+        klog("[RAVYN-AES] metaclass registration failed (init=%d post_rc=0x%x)\n", meta_ok ? 1 : 0, post_rc);
         return false;
     }
 

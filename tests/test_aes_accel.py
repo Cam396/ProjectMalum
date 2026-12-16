@@ -143,6 +143,9 @@ class TestAesAccel(unittest.TestCase):
     def test_disable_boot_arg(self):
         self.run_case("disable_boot_arg")
 
+    def test_metaclass_failure(self):
+        self.run_case("metaclass_failure")
+
     def test_uid_key_matches_hw_crypt_software_reference(self):
         hw_crypt = (XLATE / "hw_crypt.S").read_text()
         m = re.search(r'uid_key:\s*\n\s*\.ascii\s+"([^"\\]{32})"', hw_crypt)

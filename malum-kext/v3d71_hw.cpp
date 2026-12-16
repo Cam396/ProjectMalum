@@ -257,6 +257,7 @@ bool program_mmu_and_irqs() noexcept {
 /* Reset the V3D core through the SMS after a faulted or timed-out job so no control list is
  * still reading or writing memory that the caller is about to free. */
 bool reset_after_fault_locked() noexcept {
+    if (!g.sms.valid() || !g.hub.valid() || !g.core0.valid()) return false;
     g.sms.wr32(kSmsReeCs, 0x4u);
     bool settled = false;
     for (uint32_t i = 0; i < 100000u; ++i) {
@@ -269,6 +270,22 @@ bool reset_after_fault_locked() noexcept {
     }
     const bool ok = settled && program_mmu_and_irqs();
     klog("[RAVYN-V3D] reset after fault: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
+uint64_t g_recoveries = 0ULL;
+uint64_t g_failed_resets = 0ULL;
+bool g_hw_unrecovered = false;
+
+bool recover_after_fault_locked() noexcept {
+    const bool ok = reset_after_fault_locked();
+    if (ok) {
+        ++g_recoveries;
+        g_hw_unrecovered = false;
+    } else {
+        ++g_failed_resets;
+        g_hw_unrecovered = true;
+    }
     return ok;
 }
 
@@ -389,7 +406,11 @@ BoEntry *create_bo_locked(size_t req_size) noexcept {
         }
         offset += seg_len;
     }
+#if defined(__aarch64__)
     __asm__ volatile("dsb sy" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
     mmu_flush_all();
 
     BoEntry &bo = g.bos[slot];
@@ -473,7 +494,11 @@ BoEntry *import_iosurface_locked(uint32_t surface_id, task_t task) noexcept {
         }
         offset += seg_len;
     }
+#if defined(__aarch64__)
     __asm__ volatile("dsb sy" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
     mmu_flush_all();
 
     IOMemoryMap *iomap = kpi_IOMemoryDescriptor_map(md, 0u);
@@ -511,7 +536,11 @@ BoEntry *map_phys_bo_locked(uint64_t phys_addr, size_t size_bytes) noexcept {
     for (uint32_t k = 0; k < pages_4k; ++k) {
         g.pt[start_page + k] = kPteValid | kPteWriteable | (base_pfn + k);
     }
+#if defined(__aarch64__)
     __asm__ volatile("dsb sy" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
     mmu_flush_all();
 
     BoEntry &bo = g.bos[slot];
@@ -534,7 +563,11 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
     const uint32_t va_alloc = bo->va_alloc_pages ? bo->va_alloc_pages : bo->num_pages_4k;
     for (uint32_t i = 0; i < bo->num_pages_4k; ++i)
         g.pt[start_page + i] = 0u;
+#if defined(__aarch64__)
     __asm__ volatile("dsb sy" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
     mmu_flush_all();
     free_va_pages_locked(start_page, va_alloc);
 
@@ -589,6 +622,7 @@ bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
     if (!done || (sts & kHubIntMmuErr) != 0u) {
         klog("[RAVYN-V3D] TFU FAIL done=%d sts=0x%08x vio=0x%08x cs=0x%08x\n", done ? 1 : 0, sts,
              g.hub.rd32(kMmuVioAddr), g.hub.rd32(kTfuCs));
+        (void)recover_after_fault_locked();
         return false;
     }
     g.tfu_jobs++;
@@ -628,6 +662,7 @@ bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
     if (!done || (csts & kIntCsdDoneV7) == 0u || (hsts & kHubIntMmuErr) != 0u) {
         klog("[RAVYN-V3D] CSD FAIL done=%d csts=0x%08x hsts=0x%08x vio=0x%08x csd=0x%08x\n", done ? 1 : 0,
              csts, hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCsdStatus));
+        (void)recover_after_fault_locked();
         return false;
     }
     g.csd_jobs++;
@@ -739,7 +774,7 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
 
     /* After a fault or timeout the CLE may still be running and using the overflow BOs:
      * reset the core first, and leak them rather than free memory the GPU may still write. */
-    const bool idle = ok || reset_after_fault_locked();
+    const bool idle = ok || recover_after_fault_locked();
     if (idle) {
         for (uint32_t k = 0; k < oom_count; ++k)
             destroy_bo_locked(oom_handles[k]);
@@ -969,7 +1004,11 @@ bool init() noexcept {
     g.pt = reinterpret_cast<volatile uint32_t *>(g.pt_map.raw());
     for (uint32_t i = 0; i < kV3dPtEntries; ++i)
         g.pt[i] = 0u;
+#if defined(__aarch64__)
     __asm__ volatile("dsb sy" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
 
     if (!program_mmu_and_irqs()) return false;
 
@@ -1086,6 +1125,11 @@ bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult 
 bool destroy_bo(uint32_t handle, uintptr_t owner) noexcept {
     if (!g.online || owner == kKernelOwner) return false;
     kpi_IOLockLock(g.lock);
+    if (g_hw_unrecovered && !recover_after_fault_locked()) {
+        klog("[RAVYN-V3D] retaining BO %u: V3D hardware not confirmed idle after fault\n", handle);
+        kpi_IOLockUnlock(g.lock);
+        return false;
+    }
     /* Only the creating client may free a BO; kernel BOs (OOM overflow, FB) never. */
     BoEntry *bo = find_bo_locked(handle);
     const bool ok = bo && bo->owner == owner && destroy_bo_locked(handle);
@@ -1096,7 +1140,21 @@ bool destroy_bo(uint32_t handle, uintptr_t owner) noexcept {
 uint32_t release_owner(uintptr_t owner) noexcept {
     if (!g.online || owner == kKernelOwner) return 0u;
     uint32_t freed = 0u;
+    uint32_t retained = 0u;
     kpi_IOLockLock(g.lock);
+    if (g_hw_unrecovered && !recover_after_fault_locked()) {
+        for (uint32_t i = 0; i < kMaxBos; ++i) {
+            if (g.bos[i].used && g.bos[i].owner == owner) {
+                g.bos[i].owner = kKernelOwner;
+                ++retained;
+            }
+        }
+        if (retained) {
+            klog("[RAVYN-V3D] retaining %u client BO(s): V3D hardware did not reset\n", retained);
+        }
+        kpi_IOLockUnlock(g.lock);
+        return 0u;
+    }
     for (uint32_t i = 0; i < kMaxBos; ++i) {
         if (g.bos[i].used && g.bos[i].owner == owner && destroy_bo_locked(g.bos[i].handle)) ++freed;
     }
@@ -1274,6 +1332,8 @@ void query_perf_stats(PerfStats &out) noexcept {
         if (g.bos[i].used) total_bytes += g.bos[i].size_bytes;
     }
     out.alloc_bytes = total_bytes;
+    out.recoveries = g_recoveries;
+    out.failed_resets = g_failed_resets;
     kpi_IOLockUnlock(g.lock);
 }
 
@@ -1339,7 +1399,10 @@ V2Result submit_tfu_v2(const TfuJobReqV2 &req, uintptr_t owner, uint64_t *seqno)
 
 bool wait_seqno(uint64_t seqno, uint64_t, QueueStatus &st, uintptr_t) noexcept {
     mem_zero(&st, sizeof(st));
-    if (!g.lock) return true;
+    if (!g.lock) {
+        st.outcome = (seqno == 0ULL) ? JobOutcome::Succeeded : JobOutcome::Pending;
+        return st.outcome == JobOutcome::Succeeded;
+    }
     kpi_IOLockLock(g.lock);
     st.submitted = g_seqno_submitted;
     st.completed = g_completion.completed;
@@ -1348,9 +1411,9 @@ bool wait_seqno(uint64_t seqno, uint64_t, QueueStatus &st, uintptr_t) noexcept {
     st.queued = 0u;
     st.paired = 0ULL;
     st.outcome = g_completion.result(seqno);
-    const bool done = (seqno <= st.completed);
+    const bool succeeded = (st.outcome == JobOutcome::Succeeded);
     kpi_IOLockUnlock(g.lock);
-    return done;
+    return succeeded;
 }
 
 void query_queue(QueueStatus &st) noexcept {
@@ -1360,6 +1423,9 @@ void query_queue(QueueStatus &st) noexcept {
 void quiesce_owner(uintptr_t) noexcept {
     if (!g.lock) return;
     kpi_IOLockLock(g.lock);
+    if (g_hw_unrecovered) {
+        (void)recover_after_fault_locked();
+    }
     kpi_IOLockUnlock(g.lock);
 }
 

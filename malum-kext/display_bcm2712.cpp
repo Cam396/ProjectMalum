@@ -288,7 +288,7 @@ void mfb_uc_dtor_d1(void *self) noexcept {
         st->closed = true;
         if (!st->powered) {
             st->powered = true;
-            mbox::blank_screen(false);
+            mbox::blank_screen_for_display(0u, false);
         }
         st->lock = nullptr;
         kpi_IOLockUnlock(lk);
@@ -366,7 +366,7 @@ IOReturn mfb_uc_clientClose(void *self) noexcept {
          * HDMI blanked for everyone else. */
         if (!st->powered) {
             st->powered = true;
-            mbox::blank_screen(false);
+            mbox::blank_screen_for_display(0u, false);
         }
         kpi_IOLockUnlock(st->lock);
     }
@@ -477,8 +477,8 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
             cpu_cache_clean_inv(dst_fb, g_fb_frame_bytes);
             if (g_fb_double_buffered) {
                 /* Tear-free 60 Hz hardware HDMI page-flip synchronized to VideoCore VSync */
-                if (g_has_edid) mbox::wait_vsync();
-                mbox::set_virtual_offset(0u, target_idx * g_fb.height);
+                if (g_has_edid) mbox::wait_vsync_for_display(0u);
+                mbox::set_virtual_offset_for_display(0u, 0u, target_idx * g_fb.height);
                 const uint64_t flip_now = now_usec();
                 if (g_last_flip_us != 0ULL && flip_now > g_last_flip_us) {
                     const uint64_t dt = flip_now - g_last_flip_us;
@@ -590,7 +590,7 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
             ret = kIOReturnBadArgument;
         } else {
             st->powered = (args->scalarInput[0] != 0ULL);
-            mbox::blank_screen(!st->powered);
+            mbox::blank_screen_for_display(0u, !st->powered);
             ret = kIOReturnSuccess;
         }
         break;
@@ -786,7 +786,7 @@ void register_timesync_ethernet_stub(IOService *resources) noexcept {
 }
 
 void fb_flip(uint32_t index) noexcept {
-    (void)mbox::set_virtual_offset(0u, index * g_fb.height);
+    (void)mbox::set_virtual_offset_for_display(0u, 0u, index * g_fb.height);
 }
 
 iomfb::Scanout build_iomfb_scanout(bool connected_at_boot) noexcept {
@@ -1017,8 +1017,8 @@ bool hp_bring_up(const mbox::EdidMode &mode, mbox::FramebufferInfo &fbi) noexcep
     hotplug::Mode cand[4]{};
     const uint32_t n = hotplug::scanout_candidates(boot_w, boot_h, mode.width, mode.height, cand);
     for (uint32_t i = 0u; i < n; ++i) {
-        if (mbox::alloc_framebuffer(cand[i].w, cand[i].h, 32u, fbi, true) && fbi.width == cand[i].w &&
-            fbi.height == cand[i].h) {
+        if (mbox::alloc_framebuffer_for_display(0u, cand[i].w, cand[i].h, 32u, fbi, true) &&
+            fbi.width == cand[i].w && fbi.height == cand[i].h) {
             return true;
         }
     }
@@ -1052,7 +1052,7 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
         kpi_IOSleep(1000u);
     }
     if (realloc) {
-        (void)mbox::blank_screen(false);
+        (void)mbox::blank_screen_for_display(0u, false);
         mbox::FramebufferInfo fbi{};
         if (!hp_bring_up(mode, fbi) || !hp_switch_fb(fbi)) return false;
     }
@@ -1278,10 +1278,11 @@ bool register_display() noexcept {
     // Resolution order: pi5_res=WxH > monitor native EDID > 1080p > 1024x768.
     const bool native_ok = g_has_edid && g_edid_mode.width >= 640u && g_edid_mode.width <= 4096u &&
                            g_edid_mode.height >= 480u && g_edid_mode.height <= 2160u;
-    if ((has_boot_res && mbox::alloc_framebuffer(boot_w, boot_h, 32u, fbi, true)) ||
-        (native_ok && mbox::alloc_framebuffer(g_edid_mode.width, g_edid_mode.height, 32u, fbi, true)) ||
-        mbox::alloc_framebuffer(1920u, 1080u, 32u, fbi, true) ||
-        mbox::alloc_framebuffer(1024u, 768u, 32u, fbi, true)) {
+    if ((has_boot_res && mbox::alloc_framebuffer_for_display(0u, boot_w, boot_h, 32u, fbi, true)) ||
+        (native_ok &&
+         mbox::alloc_framebuffer_for_display(0u, g_edid_mode.width, g_edid_mode.height, 32u, fbi, true)) ||
+        mbox::alloc_framebuffer_for_display(0u, 1920u, 1080u, 32u, fbi, true) ||
+        mbox::alloc_framebuffer_for_display(0u, 1024u, 768u, 32u, fbi, true)) {
         mem_zero(&vid, sizeof(vid));
         vid.v_baseAddr = static_cast<unsigned long>(fbi.phys_addr);
         vid.v_rowBytes = static_cast<unsigned long>(fbi.pitch);
@@ -1390,6 +1391,7 @@ bool register_display() noexcept {
                  static_cast<unsigned long long>(sec_fbi.phys_addr), sec_fbi.width, sec_fbi.height,
                  sec_fbi.pitch, sec_fbi.size);
         }
+        (void)mbox::set_display_num(0u);
     }
 
     const bool connected_boot = g_fb_is_virtual || hotplug::connected_at_boot(g_fb_is_firmware, hotplug_mode);

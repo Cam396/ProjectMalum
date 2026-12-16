@@ -69,5 +69,42 @@ class TestUsbBootAndStorage(unittest.TestCase):
         self.run_case("usb_bot")
 
 
+    def test_usb_raw_sync_cache_propagates_csw_failure(self):
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            self.skipTest("no host C++ compiler")
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "usb_sync_driver"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(KEXT / "gen_vma2_kpi.py"),
+                    "--synthetic",
+                    "--out-dir",
+                    td,
+                ],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    cxx,
+                    "-std=c++20",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-I",
+                    td,
+                    "-I",
+                    str(KEXT),
+                    str(TESTS / "usb_sync_driver.cpp"),
+                    "-o",
+                    str(exe),
+                ],
+                check=True,
+            )
+            subprocess.run([str(exe)], check=True)
+
 if __name__ == "__main__":
     unittest.main()

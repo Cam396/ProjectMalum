@@ -29,6 +29,8 @@ int g_complete_calls = 0;
 int g_start_calls = 0;
 int g_register_calls = 0;
 void *g_registered_svc = nullptr;
+bool g_fail_premodload = false;
+int g_postmodload_rc = 0;
 uint64_t g_alloc_buf[4096];
 size_t g_alloc_pos = 0;
 
@@ -63,6 +65,8 @@ void reset_mocks(const char *boot_args = "") {
     g_start_calls = 0;
     g_register_calls = 0;
     g_registered_svc = nullptr;
+    g_fail_premodload = false;
+    g_postmodload_rc = 0;
     g_alloc_pos = 0;
 }
 
@@ -118,10 +122,11 @@ void *kpi_IOMallocData(uint64_t size) {
 }
 
 void *kpi_OSMetaClass_preModLoad(const char *) {
+    if (g_fail_premodload) return nullptr;
     static uint64_t tok = 1;
     return &tok;
 }
-int kpi_OSMetaClass_postModLoad(void *) { return 0; }
+int kpi_OSMetaClass_postModLoad(void *) { return g_postmodload_rc; }
 void kpi_OSMetaClass_ctor(OSMetaClass *, const char *, const OSMetaClass *, uint32_t) {}
 void kpi_OSMetaClass_instanceConstructed(const OSMetaClass *) {}
 int kpi_OSKextLoadKextWithIdentifier(const char *) { return 0; }
@@ -346,8 +351,36 @@ void test_vtable_dispatch_and_uid_key() {
     cmd_field<uint64_t>(cmd, 0x30) = 15;
     assert(do_imm(g_registered_svc, &cmd) == kIOReturnBadArgument);
     cmd_field<uint64_t>(cmd, 0x30) = 16;
+    /* Bit 31 marks a wrapped key; test both a wrapped UID handle and an unknown handle. */
+    kd_field<uint32_t>(kd, 0x24) = 0x80000000u | 0x7D0u;
+    assert(do_imm(g_registered_svc, &cmd) == static_cast<IOReturn>(0xe00002c7u));
     kd_field<uint32_t>(kd, 0x24) = 0x100u;
     assert(do_imm(g_registered_svc, &cmd) == static_cast<IOReturn>(0xe00002c7u));
+
+    /* Note 3: null-IV CBC and CTR in performAESQuantum must fail upfront at done=0 without writing output. */
+    kd_field<uint32_t>(kd, 0x24) = 0x7D0u;
+    for (uint32_t op : {0u, 1u, 4u, 5u}) {
+        uint8_t sentinel[48];
+        std::memset(sentinel, 0xA5, sizeof(sentinel));
+        uint8_t out_buf[48];
+        std::memcpy(out_buf, sentinel, sizeof(out_buf));
+        FakeMD src_md{pt, sizeof(pt)};
+        FakeMD dst_md{out_buf, sizeof(out_buf)};
+        FakeCmd ncmd{};
+        cmd_field<IOMemoryDescriptor *>(ncmd, 0x18) =
+            reinterpret_cast<IOMemoryDescriptor *>((op & 1u) == 0u ? &src_md : &dst_md);
+        cmd_field<IOMemoryDescriptor *>(ncmd, 0x28) =
+            reinterpret_cast<IOMemoryDescriptor *>((op & 1u) == 0u ? &dst_md : &src_md);
+        cmd_field<uint64_t>(ncmd, 0x30) = sizeof(pt);
+        cmd_field<uint8_t *>(ncmd, 0x38) = nullptr;  // null IV
+        cmd_field<uint32_t>(ncmd, 0x40) = op;
+        cmd_field<const uint8_t *>(ncmd, 0x48) = kd.pad;
+        cmd_field<uint64_t>(ncmd, 0x68) = 0;   // done = 0 (first quantum)
+        cmd_field<uint64_t>(ncmd, 0x70) = 16;  // qlen = 16
+        assert(do_q(g_registered_svc, &ncmd) == kIOReturnSuccess);
+        assert(cmd_field<uint32_t>(ncmd, 0x78) == static_cast<uint32_t>(kIOReturnBadArgument));
+        assert(std::memcmp(out_buf, sentinel, sizeof(out_buf)) == 0);
+    }
 
     /* Disable UID key -> further UID requests rejected with kIOReturnNotPermitted */
     assert(dis_key(g_registered_svc, 0x7D0u) == kIOReturnSuccess);
@@ -372,6 +405,18 @@ void test_disable_boot_arg() {
     assert(g_register_calls == 0);
 }
 
+void test_metaclass_failure() {
+    reset_mocks();
+    g_fail_premodload = true;
+    assert(!ravyn::aes::register_service());
+    assert(g_start_calls == 0 && g_register_calls == 0);
+
+    reset_mocks();
+    g_postmodload_rc = -1;
+    assert(!ravyn::aes::register_service());
+    assert(g_start_calls == 0 && g_register_calls == 0);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -387,6 +432,8 @@ int main(int argc, char **argv) {
         test_dump_uid_cbc_for_python();
     } else if (mode == "disable_boot_arg") {
         test_disable_boot_arg();
+    } else if (mode == "metaclass_failure") {
+        test_metaclass_failure();
     } else {
         std::fprintf(stderr, "unknown mode: %s\n", argv[1]);
         return 2;

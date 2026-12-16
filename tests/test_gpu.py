@@ -150,5 +150,67 @@ class TestGpuKernelAndUserspace(unittest.TestCase):
             self.assertNotIn(p.name, forbidden, f"Excluded file present: {p}")
 
 
+    def test_v3d_hw_timeout_recovery_and_bo_retention(self):
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            self.skipTest("no host C++ compiler")
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "v3d_hw_review_driver"
+            subprocess.run(
+                [sys.executable, str(REPO / "malum-kext" / "gen_vma2_kpi.py"), "--synthetic", "--out-dir", td],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    cxx,
+                    "-std=c++20",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-I",
+                    td,
+                    "-I",
+                    str(REPO / "malum-kext"),
+                    str(TESTS / "v3d_hw_review_driver.cpp"),
+                    "-o",
+                    str(exe),
+                ],
+                check=True,
+            )
+            subprocess.run([str(exe)], check=True)
+
+    def test_v3d_service_metaclass_and_wait_seqno_outcomes(self):
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            self.skipTest("no host C++ compiler")
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "v3d_svc_review_driver"
+            subprocess.run(
+                [sys.executable, str(REPO / "malum-kext" / "gen_vma2_kpi.py"), "--synthetic", "--out-dir", td],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    cxx,
+                    "-std=c++20",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-I",
+                    td,
+                    "-I",
+                    str(REPO / "malum-kext"),
+                    str(TESTS / "v3d_svc_review_driver.cpp"),
+                    "-o",
+                    str(exe),
+                ],
+                check=True,
+            )
+            subprocess.run([str(exe)], check=True)
+
 if __name__ == "__main__":
     unittest.main()

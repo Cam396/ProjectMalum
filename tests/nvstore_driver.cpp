@@ -151,6 +151,7 @@ void kpi_IOSleep(uint32_t ms) { usleep(ms * 1000u); }
 void *kpi_IOMallocData(uint64_t size) { return calloc(1, static_cast<size_t>(size)); }
 void kpi_IOFreeData(void *a, uint64_t) { free(a); }
 IOLock *kpi_IOLockAlloc(void) {
+    if (getenv("FAIL_LOCK_ALLOC")) return nullptr;
     auto *m = static_cast<pthread_mutex_t *>(malloc(sizeof(pthread_mutex_t)));
     pthread_mutex_init(m, nullptr);
     return reinterpret_cast<IOLock *>(m);
@@ -187,10 +188,11 @@ void *kpi_IOCreateThread(void (*fn)(void *), void *arg) {
 void kpi_OSMetaClass_ctor(OSMetaClass *, const char *, const OSMetaClass *, uint32_t) {}
 void kpi_OSMetaClass_instanceConstructed(const OSMetaClass *) {}
 void *kpi_OSMetaClass_preModLoad(const char *) {
+    if (getenv("FAIL_PREMODLOAD")) return nullptr;
     static int h;
     return &h;
 }
-int kpi_OSMetaClass_postModLoad(void *) { return 0; }
+int kpi_OSMetaClass_postModLoad(void *) { return getenv("FAIL_POSTMODLOAD") ? -1 : 0; }
 IOService *kpi_IOService_getResourceService(void) {
     static uint64_t r[8];
     return reinterpret_cast<IOService *>(r);
@@ -362,6 +364,18 @@ int main(int argc, char **argv) {
     }
     memset(kpi_nv_xart_entropy, 0xff, 32);
     nvstore::init();
+    auto do_verify_root = []() {
+        if (getenv("NO_ROOT_VERIFY")) return;
+        if (const char *root = getenv("ROOT_RESOLVED")) {
+            char name[32] = {};
+            unsigned long long id = 0;
+            sscanf(root, "%31[^:]:%llx", name, &id);
+            nvstore::verify_root(id, name);
+        } else {
+            nvstore::verify_root(0x100000123ull, "disk37s7");
+        }
+    };
+    if (getenv("ROOT_VERIFY_EARLY")) do_verify_root();
     if (g_listener && !getenv("NO_DISK")) {
         usb_stor::RawDiskRef ref{};
         ref.index = 1;
@@ -378,12 +392,7 @@ int main(int argc, char **argv) {
         if (g_other_fd >= 0 && !getenv("OTHER_FIRST")) g_listener(other);
     }
     malum_nv_xart_initialize_key(nullptr);
-    if (const char *root = getenv("ROOT_RESOLVED")) {
-        char name[32] = {};
-        unsigned long long id = 0;
-        sscanf(root, "%31[^:]:%llx", name, &id);
-        nvstore::verify_root(id, name);
-    }
+    if (!getenv("ROOT_VERIFY_EARLY")) do_verify_root();
     printf("entropy[0..3]=%02x%02x%02x%02x\n", kpi_nv_xart_entropy[0], kpi_nv_xart_entropy[1],
            kpi_nv_xart_entropy[2], kpi_nv_xart_entropy[3]);
     for (int i = 2; i < argc; ++i) {

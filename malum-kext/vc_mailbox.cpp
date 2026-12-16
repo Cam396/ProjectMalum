@@ -78,9 +78,19 @@ struct HwMboxOps {
     volatile uint32_t *dma_slot(uint32_t slot_offset) noexcept {
         return reinterpret_cast<volatile uint32_t *>(dma.raw() + slot_offset);
     }
-    void barrier() noexcept { __asm__ volatile("dsb sy" ::: "memory"); }
+    void barrier() noexcept {
+#if defined(__aarch64__)
+        __asm__ volatile("dsb sy" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+    }
     uint64_t now_us() noexcept { return now_usec(); }
-    void pause() noexcept { __asm__ volatile("yield" ::: "memory"); }
+    void pause() noexcept {
+#if defined(__aarch64__)
+        __asm__ volatile("yield" ::: "memory");
+#endif
+    }
 };
 
 /* Raspberry Pi firmware wiki, Mailbox property interface: drain any stale RX FIFO entries
@@ -545,6 +555,13 @@ bool blank_screen(bool blank) noexcept {
     return call_property(req, 7u) && board::tag_reply(req[4], 4u, 0x00040002u, req[2], 4u, req[3]);
 }
 
+bool blank_screen_for_display(uint32_t display_num, bool blank) noexcept {
+    if (!g.ready) return false;
+    uint32_t req[11] = {44u, 0u, 0x00048013u, 4u, 4u, display_num, 0x00040002u, 4u, 4u, blank ? 1u : 0u, 0u};
+    return call_property(req, 11u) && board::tag_reply(req[4], 0u, 0x00048013u, req[2], 4u, req[3]) &&
+           board::tag_reply(req[8], 4u, 0x00040002u, req[6], 4u, req[7]);
+}
+
 uint32_t get_num_displays() noexcept {
     if (!g.ready) return 1u;
     /* Linux raspberrypi-firmware.h: FRAMEBUFFER_GET_NUM_DISPLAYS (0x00040013) and
@@ -568,23 +585,31 @@ bool get_display_id(uint32_t index, uint32_t &id) noexcept {
 bool get_display_settings(uint32_t display_num, DisplaySettings &out) noexcept {
     mem_zero(&out, sizeof(out));
     if (!g.ready) return false;
-    /* RPi firmware header: RPI_FIRMWARE_FRAMEBUFFER_GET_DISPLAY_SETTINGS (0x00040014). */
-    uint32_t req[14]{};
+    /* RPi firmware header: RPI_FIRMWARE_FRAMEBUFFER_GET_DISPLAY_SETTINGS (0x00040014) uses a
+     * 64-byte (16 x u32) payload matching bcm2708_fb.c display settings layout. */
+    uint32_t req[22]{};
     req[0] = sizeof(req);
     req[2] = 0x00040014u;
-    req[3] = 32u;
+    req[3] = 64u;
     req[4] = 4u;
     req[5] = display_num;
-    if (!call_property(req, 14u) || !board::tag_reply(req[4], 0u, 0x00040014u, req[2], 32u, req[3]))
+    if (!call_property(req, 22u) || !board::tag_reply(req[4], 64u, 0x00040014u, req[2], 64u, req[3]))
         return false;
     out.display_num = req[5];
     out.width = req[6];
     out.height = req[7];
-    out.pitch = req[8];
-    out.depth = req[9];
+    out.depth = req[8];
+    out.pitch = req[9];
     out.virtual_width = req[10];
     out.virtual_height = req[11];
-    out.pixel_order = req[12];
+    out.virtual_offset_x = req[12];
+    out.virtual_offset_y = req[13];
+    out.overscan_top = req[14];
+    out.overscan_bottom = req[15];
+    out.overscan_left = req[16];
+    out.overscan_right = req[17];
+    out.pixel_order = req[18];
+    out.alpha_mode = req[19];
     return out.width > 0u && out.height > 0u;
 }
 
@@ -1155,15 +1180,23 @@ uint64_t dvfs_now_nsec() noexcept {
 }
 
 inline uint64_t dvfs_cntvct() noexcept {
+#if defined(__aarch64__)
     uint64_t v;
     __asm__ volatile("isb\nmrs %0, cntvct_el0" : "=r"(v)::"memory");
     return v;
+#else
+    return 0ULL;
+#endif
 }
 
 inline uint64_t dvfs_cntfrq() noexcept {
+#if defined(__aarch64__)
     uint64_t f;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
     return f ? f : 54000000ULL;
+#else
+    return 54000000ULL;
+#endif
 }
 
 void dvfs_set_state_text(const char *text) noexcept {
@@ -1266,6 +1299,7 @@ uint64_t dvfs_time_loop_ticks() noexcept {
     for (uint32_t run = 0; run < 6u; ++run) {
         uint64_t iters = 1ull << 20;
         const bool irq = kpi_ml_set_interrupts_enabled(false);
+#if defined(__aarch64__)
         __asm__ volatile("isb" ::: "memory");
         const uint64_t t0 = dvfs_cntvct();
         __asm__ volatile(".p2align 4\n"
@@ -1275,6 +1309,10 @@ uint64_t dvfs_time_loop_ticks() noexcept {
                          : "+r"(iters)
                          :
                          : "cc", "memory");
+#else
+        (void)iters;
+        const uint64_t t0 = dvfs_cntvct();
+#endif
         const uint64_t t1 = dvfs_cntvct();
         kpi_ml_set_interrupts_enabled(irq);
         if (run > 0u && t1 > t0 && (t1 - t0) < best) best = t1 - t0;
