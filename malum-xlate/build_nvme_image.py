@@ -30,9 +30,10 @@ ISC_VOLUMES = (("iSCPreboot", "b"), ("xART", None), ("Hardware", "h"))  # xART r
 XART_ENTITLEMENT = "com.apple.private.apfs.xart"
 XART_ROLE = 256
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
-# Background daemons that keep the Pi's load average high and starve malum_gpud; coreduetd also floods the
-# serial console with AppleVPKeyStore failures (no device keybag).
-IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd")
+# Background daemons that keep the Pi's load average high and starve malum_gpud; coreduetd and dasd also
+# flood the serial console with AppleVPKeyStore failures (no device keybag).
+IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd",
+                "com.apple.dasd")
 # The same for per-user agents, disabled for the first account (uid 501) before it's created.
 IDLE_AGENTS = ("com.apple.rapportd", "com.apple.duetexpertd", "com.apple.parsecd",
                "com.apple.accessibility.axassetsd", "com.apple.intelligenceflowd", "com.apple.imagent",
