@@ -593,7 +593,8 @@ typedef struct {
     id _viewParent;
     uint32_t _gpuRT, _gpuTX;
     uint64_t _gpuTok;
-    uint64_t _writeGen; /* bumped on every CPU or in-plugin write; read on the root texture, see malum_tex_root */
+    uint64_t
+        _writeGen; /* bumped on every CPU or in-plugin write; read on the root texture, see malum_tex_root */
 }
 - (NSUInteger)width;
 - (NSUInteger)height;
@@ -1987,7 +1988,8 @@ static void malum_cap_tex_release(RavynV3DMTLTexture *tex);
 
 /* Views share their parent's memory, so writes are counted on the root of the view chain. */
 static RavynV3DMTLTexture *malum_tex_root(RavynV3DMTLTexture *t) {
-    while (t->_isView && t->_viewParent) t = (RavynV3DMTLTexture *)t->_viewParent;
+    while (t->_isView && t->_viewParent)
+        t = (RavynV3DMTLTexture *)t->_viewParent;
     return t;
 }
 
