@@ -139,8 +139,21 @@ struct ModeTable {
     /* Build mode table from active framebuffer size + optional 128-byte EDID block 0.
      * Index 0 is always the active firmware/virtual framebuffer resolution (preferred=true).
      * When multi_mode is false, only the single active mode is published. */
+    void add_cta_extension_dtds(const uint8_t *edid_ext128, uint32_t max_w, uint32_t max_h) noexcept {
+        if (!edid_ext128 || edid_ext128[0] != 0x02u) return;
+        const uint32_t dtd_off = edid_ext128[2];
+        if (dtd_off < 4u || dtd_off > 109u) return;
+        for (uint32_t pos = dtd_off; pos + 18u <= 127u; pos += 18u) {
+            TimingEntry t{};
+            if (parse_dtd(edid_ext128 + pos, t) && t.width <= max_w && t.height <= max_h) {
+                add(t.width, t.height, t.refresh_mhz, false, &t);
+            }
+        }
+    }
+
     void build(uint32_t fb_w, uint32_t fb_h, uint32_t active_refresh_mhz, const uint8_t *edid128,
-               bool multi_mode, uint32_t base_id = kTimingIdBase) noexcept {
+               bool multi_mode, uint32_t base_id = kTimingIdBase,
+               const uint8_t *edid_ext128 = nullptr) noexcept {
         reset(base_id);
         TimingEntry dtds[4]{};
         uint32_t dtd_count = 0u;
@@ -198,14 +211,13 @@ struct ModeTable {
             if (edid128[36] & 0x01u) add(1280u, 1024u, 75000u, false);
         }
 
+        if (edid_ext128) add_cta_extension_dtds(edid_ext128, fb_w, fb_h);
+
         /* Standard 16:9 / 4:3 scaled/fallback modes within the active scanout dimensions. */
         static constexpr struct {
             uint32_t w, h;
         } kStdModes[] = {
-            {1920u, 1080u},
-            {1600u, 900u},
-            {1280u, 720u},
-            {1024u, 768u},
+            {3840u, 2160u}, {2560u, 1440u}, {1920u, 1080u}, {1600u, 900u}, {1280u, 720u}, {1024u, 768u},
         };
         for (const auto &m : kStdModes) {
             if (m.w <= fb_w && m.h <= fb_h) add(m.w, m.h, 60000u, false);

@@ -19,7 +19,9 @@ struct FramebufferDesc {
 
 bool register_display() noexcept;
 const FramebufferDesc &active_fb() noexcept;
+uint32_t display_count() noexcept;
+const FramebufferDesc *secondary_fb() noexcept;
 IOMemoryDescriptor *retain_fb_memory() noexcept;
 void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept;
 
-}  // namespace ravyn::display
+} // namespace ravyn::display

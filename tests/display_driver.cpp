@@ -411,6 +411,72 @@ void test_display_modes_hidpi() {
     CHECK(td.h.sync_rate > 0);
 }
 
+void test_display_modes_cta_4k_1440p144() {
+    // Base EDID block 0 with 3840x2160@60Hz DTD0 (pclk = 594.00 MHz -> 59400 = 0xe808)
+    uint8_t edid0[128]{};
+    static constexpr uint8_t kHdr[8] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+    for (int i = 0; i < 8; ++i)
+        edid0[i] = kHdr[i];
+    uint8_t *d0 = edid0 + 54;
+    d0[0] = 0x08;
+    d0[1] = 0xe8;
+    d0[2] = 0x00; // h_active = 3840 (0xf00)
+    d0[3] = 0x30; // h_blank = 560 (0x230)
+    d0[4] = 0xf2;
+    d0[5] = 0x70; // v_active = 2160 (0x870)
+    d0[6] = 0x5a; // v_blank = 90 (0x05a)
+    d0[7] = 0x80;
+    d0[8] = 176;              // h_fp = 176
+    d0[9] = 88;               // h_sw = 88
+    d0[10] = (8u << 4) | 10u; // v_fp = 8, v_sw = 10
+    d0[11] = 0x00;
+    d0[17] = 0x1e;
+
+    // CTA-861 extension block 1 with 2560x1440@144Hz DTD at offset 4 (pclk = 580.00 MHz -> 58000 = 0xe290)
+    uint8_t ext1[128]{};
+    ext1[0] = 0x02;
+    ext1[1] = 0x03;
+    ext1[2] = 4; // DTDs begin at byte 4
+    uint8_t *d1 = ext1 + 4;
+    d1[0] = 0x90;
+    d1[1] = 0xe2;
+    d1[2] = 0x00; // h_active = 2560 (0xa00)
+    d1[3] = 0xa0; // h_blank = 160 (0x0a0)
+    d1[4] = 0xa0;
+    d1[5] = 0xa0; // v_active = 1440 (0x5a0)
+    d1[6] = 0x29; // v_blank = 41 (0x029)
+    d1[7] = 0x50;
+    d1[8] = 48; // h_fp = 48
+    d1[9] = 32; // h_sw = 32
+    d1[10] = (3u << 4) | 5u;
+    d1[11] = 0x00;
+    d1[17] = 0x1e;
+
+    modes::ModeTable tbl{};
+    tbl.build(3840u, 2160u, 60000u, edid0, true, modes::kTimingIdBase, ext1);
+    CHECK(tbl.count >= 4u);
+    CHECK(tbl.entries[0].preferred);
+    CHECK(tbl.entries[0].width == 3840u && tbl.entries[0].height == 2160u);
+    CHECK(tbl.entries[0].pclk_hz == 594000000u);
+    CHECK(tbl.entries[0].refresh_mhz == 60000u);
+
+    bool found_1440p144 = false;
+    bool found_2560_60 = false;
+    for (uint32_t i = 0u; i < tbl.count; ++i) {
+        if (tbl.entries[i].width == 2560u && tbl.entries[i].height == 1440u &&
+            tbl.entries[i].refresh_mhz >= 143000u && tbl.entries[i].refresh_mhz <= 145000u) {
+            found_1440p144 = true;
+            CHECK(tbl.entries[i].pclk_hz == 580000000u);
+        }
+        if (tbl.entries[i].width == 2560u && tbl.entries[i].height == 1440u &&
+            tbl.entries[i].refresh_mhz == 60000u) {
+            found_2560_60 = true;
+        }
+    }
+    CHECK(found_1440p144);
+    CHECK(found_2560_60);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -429,6 +495,8 @@ int main(int argc, char **argv) {
         test_scanout_and_cursor();
     } else if (std::strcmp(c, "display_modes_hidpi") == 0) {
         test_display_modes_hidpi();
+    } else if (std::strcmp(c, "display_modes_cta_4k_1440p144") == 0) {
+        test_display_modes_cta_4k_1440p144();
     } else {
         std::fprintf(stderr, "unknown case: %s\n", c);
         return 2;

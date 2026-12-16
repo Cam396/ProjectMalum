@@ -78,6 +78,9 @@ class TestDisplay(unittest.TestCase):
     def test_display_modes_hidpi(self):
         self.run_case("display_modes_hidpi")
 
+    def test_display_modes_cta_4k_1440p144(self):
+        self.run_case("display_modes_cta_4k_1440p144")
+
 
 if __name__ == "__main__":
     unittest.main()

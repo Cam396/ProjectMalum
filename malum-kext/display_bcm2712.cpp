@@ -25,15 +25,17 @@ namespace ravyn::display {
 namespace {
 
 inline constexpr uint32_t kProvInstanceSize = 0x180u;
-inline constexpr uint32_t kMfbInstanceSize  = 0x2000u;
+inline constexpr uint32_t kMfbInstanceSize = 0x2000u;
 inline constexpr uint32_t kUcInstanceSize = 0x300u;
-inline constexpr uint32_t kEthInstanceSize  = 0x200u;
+inline constexpr uint32_t kEthInstanceSize = 0x200u;
 
 CustomMetaClass g_prov_meta{};
 uint64_t *g_prov_vptr = nullptr;
 void *g_prov_instance = nullptr;
 IOService *g_boot_fb = nullptr;
 FramebufferDesc g_fb{};
+FramebufferDesc g_secondary_fb{};
+bool g_has_secondary_fb = false;
 IOMemoryDescriptor *g_fb_md = nullptr;
 IOMemoryMap *g_fb_map = nullptr;
 IOMemoryDescriptor *g_fb_md_retired = nullptr;
@@ -119,29 +121,58 @@ inline MfbUcState *uc_state(void *self) noexcept {
     return reinterpret_cast<MfbUcState *>(static_cast<uint8_t *>(self) + kUcStateOffset);
 }
 
-const OSMetaClass *prov_getMetaClass(const void *) noexcept { return g_prov_meta.as_meta(); }
-const OSMetaClass *mfb_getMetaClass(const void *) noexcept { return g_mfb_meta.as_meta(); }
-const OSMetaClass *mfb_uc_getMetaClass(const void *) noexcept { return g_mfb_uc_meta.as_meta(); }
-const OSMetaClass *eth_ctrl_getMetaClass(const void *) noexcept { return g_eth_ctrl_meta.as_meta(); }
-const OSMetaClass *eth_if_getMetaClass(const void *) noexcept { return g_eth_if_meta.as_meta(); }
-uint32_t mfb_display_width(const void *) noexcept { return g_fb.width; }
-uint32_t mfb_display_height(const void *) noexcept { return g_fb.height; }
+const OSMetaClass *prov_getMetaClass(const void *) noexcept {
+    return g_prov_meta.as_meta();
+}
+const OSMetaClass *mfb_getMetaClass(const void *) noexcept {
+    return g_mfb_meta.as_meta();
+}
+const OSMetaClass *mfb_uc_getMetaClass(const void *) noexcept {
+    return g_mfb_uc_meta.as_meta();
+}
+const OSMetaClass *eth_ctrl_getMetaClass(const void *) noexcept {
+    return g_eth_ctrl_meta.as_meta();
+}
+const OSMetaClass *eth_if_getMetaClass(const void *) noexcept {
+    return g_eth_if_meta.as_meta();
+}
+uint32_t mfb_display_width(const void *) noexcept {
+    return g_fb.width;
+}
+uint32_t mfb_display_height(const void *) noexcept {
+    return g_fb.height;
+}
 void mfb_get_display_size(const void *, uint32_t *w, uint32_t *h) noexcept {
     if (w) *w = g_fb.width;
     if (h) *h = g_fb.height;
 }
-uint32_t mfb_get_framebuffer_id(const void *) noexcept { return g_mfb_display_id; }
-bool eth_if_isPrimary(const void *) noexcept { return true; }
-bool eth_if_isRegistered(const void *) noexcept { return true; }
-void *eth_if_getController(const void *) noexcept { return g_eth_ctrl_instance; }
-const char *eth_if_getNamePrefix(const void *) noexcept { return "en"; }
-uint32_t eth_if_getUnitNumber(const void *) noexcept { return 0u; }
-void *eth_if_getIfnet(const void *) noexcept { return ravyn::eth::get_ifnet(); }
-OSObject *alloc_null(const OSMetaClass *) noexcept { return nullptr; }
+uint32_t mfb_get_framebuffer_id(const void *) noexcept {
+    return g_mfb_display_id;
+}
+bool eth_if_isPrimary(const void *) noexcept {
+    return true;
+}
+bool eth_if_isRegistered(const void *) noexcept {
+    return true;
+}
+void *eth_if_getController(const void *) noexcept {
+    return g_eth_ctrl_instance;
+}
+const char *eth_if_getNamePrefix(const void *) noexcept {
+    return "en";
+}
+uint32_t eth_if_getUnitNumber(const void *) noexcept {
+    return 0u;
+}
+void *eth_if_getIfnet(const void *) noexcept {
+    return ravyn::eth::get_ifnet();
+}
+OSObject *alloc_null(const OSMetaClass *) noexcept {
+    return nullptr;
+}
 void dtor_noop(void *) noexcept {}
 
-template <typename Ret, typename... Args>
-inline Ret vcall(void *obj, uint32_t slot, Args... args) noexcept {
+template <typename Ret, typename... Args> inline Ret vcall(void *obj, uint32_t slot, Args... args) noexcept {
     auto *vt = *reinterpret_cast<uint64_t **>(obj);
     using Fn = Ret (*)(void *, Args...);
     return reinterpret_cast<Fn>(vt[slot])(obj, args...);
@@ -160,16 +191,16 @@ IOSurfaceRoot *get_surface_root() noexcept {
 }
 
 void composite_bgra_layer(uint8_t *dst_fb, const uint8_t *src_bytes, uint32_t src_w, uint32_t src_h,
-                          uint32_t src_pitch, uint32_t src_len,
-                          const ScanoutRect &s, const ScanoutRect &d,
+                          uint32_t src_pitch, uint32_t src_len, const ScanoutRect &s, const ScanoutRect &d,
                           bool first_opaque) noexcept {
     if (!dst_fb || !src_bytes) return;
-    if (s.x < 0 || s.y < 0 || s.width <= 0 || s.height <= 0 ||
-        d.x < 0 || d.y < 0 || d.width <= 0 || d.height <= 0) return;
-    if (static_cast<uint32_t>(s.x + s.width) > src_w ||
-        static_cast<uint32_t>(s.y + s.height) > src_h ||
+    if (s.x < 0 || s.y < 0 || s.width <= 0 || s.height <= 0 || d.x < 0 || d.y < 0 || d.width <= 0 ||
+        d.height <= 0)
+        return;
+    if (static_cast<uint32_t>(s.x + s.width) > src_w || static_cast<uint32_t>(s.y + s.height) > src_h ||
         static_cast<uint32_t>(d.x + d.width) > g_fb.width ||
-        static_cast<uint32_t>(d.y + d.height) > g_fb.height) return;
+        static_cast<uint32_t>(d.y + d.height) > g_fb.height)
+        return;
     if (static_cast<uint64_t>(src_pitch) * src_h > src_len) return;
 
     const bool unscaled = (s.width == d.width && s.height == d.height);
@@ -179,10 +210,11 @@ void composite_bgra_layer(uint8_t *dst_fb, const uint8_t *src_bytes, uint32_t sr
         const uint32_t w = static_cast<uint32_t>(d.width);
         const uint32_t w8 = w & ~7u;
         for (int32_t y = 0; y < d.height; ++y) {
-            const auto *in32 = reinterpret_cast<const uint32_t *>(
-                src_bytes + static_cast<uint64_t>(s.y + y) * src_pitch) + s.x;
-            auto *out32 = reinterpret_cast<uint32_t *>(
-                dst_fb + static_cast<uint64_t>(d.y + y) * g_fb.stride) + d.x;
+            const auto *in32 =
+                reinterpret_cast<const uint32_t *>(src_bytes + static_cast<uint64_t>(s.y + y) * src_pitch) +
+                s.x;
+            auto *out32 =
+                reinterpret_cast<uint32_t *>(dst_fb + static_cast<uint64_t>(d.y + y) * g_fb.stride) + d.x;
             uint32_t x = 0u;
             if (((reinterpret_cast<uintptr_t>(in32) | reinterpret_cast<uintptr_t>(out32)) & 7u) == 0u) {
                 const auto *in64 = reinterpret_cast<const uint64_t *>(in32);
@@ -203,17 +235,19 @@ void composite_bgra_layer(uint8_t *dst_fb, const uint8_t *src_bytes, uint32_t sr
     }
 
     for (int32_t y = 0; y < d.height; ++y) {
-        const uint32_t sy = unscaled
-            ? static_cast<uint32_t>(s.y + y)
-            : static_cast<uint32_t>(s.y + (static_cast<uint64_t>(y) * static_cast<uint32_t>(s.height)) /
-                                          static_cast<uint32_t>(d.height));
-        const auto *in = reinterpret_cast<const uint32_t *>(src_bytes + static_cast<uint64_t>(sy) * src_pitch);
+        const uint32_t sy =
+            unscaled
+                ? static_cast<uint32_t>(s.y + y)
+                : static_cast<uint32_t>(s.y + (static_cast<uint64_t>(y) * static_cast<uint32_t>(s.height)) /
+                                                  static_cast<uint32_t>(d.height));
+        const auto *in =
+            reinterpret_cast<const uint32_t *>(src_bytes + static_cast<uint64_t>(sy) * src_pitch);
         auto *out = reinterpret_cast<uint32_t *>(dst_fb + static_cast<uint64_t>(d.y + y) * g_fb.stride) + d.x;
         for (int32_t x = 0; x < d.width; ++x) {
-            const uint32_t sx = unscaled
-                ? static_cast<uint32_t>(s.x + x)
-                : static_cast<uint32_t>(s.x + (static_cast<uint64_t>(x) * static_cast<uint32_t>(s.width)) /
-                                              static_cast<uint32_t>(d.width));
+            const uint32_t sx = unscaled ? static_cast<uint32_t>(s.x + x)
+                                         : static_cast<uint32_t>(s.x + (static_cast<uint64_t>(x) *
+                                                                        static_cast<uint32_t>(s.width)) /
+                                                                           static_cast<uint32_t>(d.width));
             const uint32_t color = in[sx];
             const uint32_t alpha = color >> 24;
             if (first_opaque || alpha == 255u) {
@@ -223,8 +257,7 @@ void composite_bgra_layer(uint8_t *dst_fb, const uint8_t *src_bytes, uint32_t sr
                 const uint32_t inv = 255u - alpha;
                 uint32_t res = 0xff000000u;
                 for (uint32_t sh = 0; sh < 24u; sh += 8u) {
-                    uint32_t c = ((color >> sh) & 0xffu) +
-                                 ((((old >> sh) & 0xffu) * inv + 127u) / 255u);
+                    uint32_t c = ((color >> sh) & 0xffu) + ((((old >> sh) & 0xffu) * inv + 127u) / 255u);
                     res |= (c > 255u ? 255u : c) << sh;
                 }
                 out[x] = res;
@@ -235,8 +268,7 @@ void composite_bgra_layer(uint8_t *dst_fb, const uint8_t *src_bytes, uint32_t sr
 
 void clear_fb_color(uint8_t *dst_fb, uint32_t rgba_bg) noexcept {
     if (!dst_fb) return;
-    const uint32_t bg = (rgba_bg & 0xff00ff00u) |
-                        ((rgba_bg & 0xffu) << 16) | ((rgba_bg >> 16) & 0xffu);
+    const uint32_t bg = (rgba_bg & 0xff00ff00u) | ((rgba_bg & 0xffu) << 16) | ((rgba_bg >> 16) & 0xffu);
     const uint64_t bg64 = (static_cast<uint64_t>(bg) << 32) | bg;
     for (uint32_t y = 0; y < g_fb.height; ++y) {
         auto *row = reinterpret_cast<volatile uint64_t *>(dst_fb + static_cast<uint64_t>(y) * g_fb.stride);
@@ -361,8 +393,8 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
 
     if (st->presentations < 10u) {
         klog("[RAVYN-IOMFB] swap #%u sz=0x%x ticket=%u/%u upd=0x%x dis=0x%x ids=%u,%u,%u bg=0x%x\n",
-             st->presentations, in_size, req_ticket, st->ticket, updates, disabled,
-             in[0x54u / 4u], in[0x58u / 4u], in[0x5cu / 4u], st->background);
+             st->presentations, in_size, req_ticket, st->ticket, updates, disabled, in[0x54u / 4u],
+             in[0x58u / 4u], in[0x5cu / 4u], st->background);
     }
 
     for (uint32_t i = 0; i < kMfbLayers; ++i) {
@@ -424,9 +456,9 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
                         if (dst.width == 0 || dst.height == 0) {
                             dst = {0, 0, static_cast<int32_t>(g_fb.width), static_cast<int32_t>(g_fb.height)};
                         }
-                        const bool covers_full = (dst.x == 0 && dst.y == 0 &&
-                                                  static_cast<uint32_t>(dst.width) == g_fb.width &&
-                                                  static_cast<uint32_t>(dst.height) == g_fb.height);
+                        const bool covers_full =
+                            (dst.x == 0 && dst.y == 0 && static_cast<uint32_t>(dst.width) == g_fb.width &&
+                             static_cast<uint32_t>(dst.height) == g_fb.height);
                         if (!drew_any && !covers_full) {
                             clear_fb_color(dst_fb, st->background);
                         }
@@ -486,154 +518,153 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
     if (selector < 128u && !(st->logged_mask[selector / 64u] & (1ULL << (selector % 64u)))) {
         st->logged_mask[selector / 64u] |= (1ULL << (selector % 64u));
         klog("[RAVYN-IOMFB] sel=%u sIn=%u sOut=%u stIn=0x%x stOut=0x%x async=%u v0=0x%llx v1=0x%llx\n",
-             selector, args->scalarInputCount, args->scalarOutputCount,
-             args->structureInputSize, args->structureOutputSize,
-             args->asyncWakePort,
+             selector, args->scalarInputCount, args->scalarOutputCount, args->structureInputSize,
+             args->structureOutputSize, args->asyncWakePort,
              (args->scalarInput && args->scalarInputCount > 0u) ? args->scalarInput[0] : 0ULL,
              (args->scalarInput && args->scalarInputCount > 1u) ? args->scalarInput[1] : 0ULL);
     }
 
     IOReturn ret = kIOReturnUnsupported;
     switch (selector) {
-        case 4u: {  /* SwapBegin */
-            if (st->swapping) {
-                ret = kIOReturnBusy;
-            } else if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                if (++st->ticket == 0u) {
-                    mem_zero(st->completed_slots, sizeof(st->completed_slots));
-                    st->completed_ticket = 0u;
-                    ++st->ticket;
-                }
-                st->completed_slots[st->ticket & 15u] = 0u;
-                st->swapping = true;
-                args->scalarOutput[0] = st->ticket;
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
+    case 4u: { /* SwapBegin */
+        if (st->swapping) {
+            ret = kIOReturnBusy;
+        } else if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            if (++st->ticket == 0u) {
+                mem_zero(st->completed_slots, sizeof(st->completed_slots));
+                st->completed_ticket = 0u;
+                ++st->ticket;
             }
-            break;
-        }
-        case 5u: {  /* SwapSubmit */
-            ret = handle_swap_submit(st, static_cast<const uint32_t *>(args->structureInput),
-                                     args->structureInputSize);
-            break;
-        }
-        case 6u: {  /* SwapWait / Poll */
-            if (!args->scalarInput || args->scalarInputCount < 2u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                const uint32_t req = static_cast<uint32_t>(args->scalarInput[0]);
-                const uint64_t mode = args->scalarInput[1];
-                if (mode == 0x80000000ULL || mode == 0x80000001ULL) {
-                    ret = (st->completed_slots[req & 15u] == req) ? kIOReturnSuccess : kIOReturnNotReady;
-                } else {
-                    ret = (req == st->completed_ticket) ? kIOReturnSuccess : kIOReturnNotReady;
-                }
-            }
-            break;
-        }
-        case 7u: {  /* GetID */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = g_mfb_display_id;
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 8u: {  /* GetDisplaySize */
-            if (!args->scalarOutput || args->scalarOutputCount < 2u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = g_fb.width;
-                args->scalarOutput[1] = g_fb.height;
-                args->scalarOutputCount = 2u;
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 12u: {  /* RequestPowerChange */
-            if (!args->scalarInput || args->scalarInputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                st->powered = (args->scalarInput[0] != 0ULL);
-                mbox::blank_screen(!st->powered);
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 13u:  /* EnableStats */
-        case 20u:  /* SwapSignal */
-        case 30u:  /* EnableDisableDithering */
-        case 31u:  /* SetUnderrunColor */
-        case 52u:  /* SwapCancel */
-        case 53u:  /* SetCanvasSize */
-        case 88u:  /* macOS 27 WindowServer display notification/mode hook */
-            if (selector == 52u) st->swapping = false;
+            st->completed_slots[st->ticket & 15u] = 0u;
+            st->swapping = true;
+            args->scalarOutput[0] = st->ticket;
+            args->scalarOutputCount = 1u;
             ret = kIOReturnSuccess;
-            break;
-        case 14u:  /* SetFlags */
-        case 15u:  /* SetDebugFlags */
-        case 57u:  /* GetColorRemapMode */
-            if (args->scalarOutput && args->scalarOutputCount >= 1u) {
-                args->scalarOutput[0] = 0ULL;
-                args->scalarOutputCount = 1u;
+        }
+        break;
+    }
+    case 5u: { /* SwapSubmit */
+        ret = handle_swap_submit(st, static_cast<const uint32_t *>(args->structureInput),
+                                 args->structureInputSize);
+        break;
+    }
+    case 6u: { /* SwapWait / Poll */
+        if (!args->scalarInput || args->scalarInputCount < 2u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            const uint32_t req = static_cast<uint32_t>(args->scalarInput[0]);
+            const uint64_t mode = args->scalarInput[1];
+            if (mode == 0x80000000ULL || mode == 0x80000001ULL) {
+                ret = (st->completed_slots[req & 15u] == req) ? kIOReturnSuccess : kIOReturnNotReady;
+            } else {
+                ret = (req == st->completed_ticket) ? kIOReturnSuccess : kIOReturnNotReady;
             }
+        }
+        break;
+    }
+    case 7u: { /* GetID */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = g_mfb_display_id;
+            args->scalarOutputCount = 1u;
             ret = kIOReturnSuccess;
-            break;
-        case 18u: {  /* IsMainDisplay */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = 1ULL;
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
-            }
-            break;
         }
-        case 28u: {  /* GetDotPitch (16.16 fixed point pixels/mm or DPI) */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = (96ULL << 16);
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
-            }
-            break;
+        break;
+    }
+    case 8u: { /* GetDisplaySize */
+        if (!args->scalarOutput || args->scalarOutputCount < 2u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = g_fb.width;
+            args->scalarOutput[1] = g_fb.height;
+            args->scalarOutputCount = 2u;
+            ret = kIOReturnSuccess;
         }
-        case 72u: { /* SetNotify (IOMobileFramebuffer hot-plug callout) */
-            if (!args->scalarInput || args->scalarInputCount < 3u || !g_notify_lock) {
-                ret = kIOReturnBadArgument;
-            } else {
-                const uint64_t cb = args->scalarInput[0];
-                const uint64_t refcon = args->scalarInput[1];
-                const uint32_t ntype = static_cast<uint32_t>(args->scalarInput[2]);
-                kpi_IOLockLock(g_notify_lock);
-                ret = static_cast<IOReturn>(g_notify.set_notify(
-                    self, cb, refcon, ntype, [&](void *port, uint64_t c, uint64_t r, uint64_t out[8]) {
-                        kpi_IOUserClient_setAsyncReference64(out, port, c, r, st->owner);
-                    }));
-                kpi_IOLockUnlock(g_notify_lock);
-            }
-            break;
+        break;
+    }
+    case 12u: { /* RequestPowerChange */
+        if (!args->scalarInput || args->scalarInputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            st->powered = (args->scalarInput[0] != 0ULL);
+            mbox::blank_screen(!st->powered);
+            ret = kIOReturnSuccess;
         }
-        case 29u: {  /* GetDisplayArea / GetCanvasSize */
-            if (!args->structureOutput || args->structureOutputSize < 8u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                auto *out = static_cast<uint32_t *>(args->structureOutput);
-                out[0] = g_fb.width;
-                out[1] = g_fb.height;
-                args->structureOutputSize = 8u;
-                ret = kIOReturnSuccess;
-            }
-            break;
+        break;
+    }
+    case 13u: /* EnableStats */
+    case 20u: /* SwapSignal */
+    case 30u: /* EnableDisableDithering */
+    case 31u: /* SetUnderrunColor */
+    case 52u: /* SwapCancel */
+    case 53u: /* SetCanvasSize */
+    case 88u: /* macOS 27 WindowServer display notification/mode hook */
+        if (selector == 52u) st->swapping = false;
+        ret = kIOReturnSuccess;
+        break;
+    case 14u: /* SetFlags */
+    case 15u: /* SetDebugFlags */
+    case 57u: /* GetColorRemapMode */
+        if (args->scalarOutput && args->scalarOutputCount >= 1u) {
+            args->scalarOutput[0] = 0ULL;
+            args->scalarOutputCount = 1u;
         }
-        default:
-            ret = kIOReturnUnsupported;
-            break;
+        ret = kIOReturnSuccess;
+        break;
+    case 18u: { /* IsMainDisplay */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = 1ULL;
+            args->scalarOutputCount = 1u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 28u: { /* GetDotPitch (16.16 fixed point pixels/mm or DPI) */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = (96ULL << 16);
+            args->scalarOutputCount = 1u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 72u: { /* SetNotify (IOMobileFramebuffer hot-plug callout) */
+        if (!args->scalarInput || args->scalarInputCount < 3u || !g_notify_lock) {
+            ret = kIOReturnBadArgument;
+        } else {
+            const uint64_t cb = args->scalarInput[0];
+            const uint64_t refcon = args->scalarInput[1];
+            const uint32_t ntype = static_cast<uint32_t>(args->scalarInput[2]);
+            kpi_IOLockLock(g_notify_lock);
+            ret = static_cast<IOReturn>(g_notify.set_notify(
+                self, cb, refcon, ntype, [&](void *port, uint64_t c, uint64_t r, uint64_t out[8]) {
+                    kpi_IOUserClient_setAsyncReference64(out, port, c, r, st->owner);
+                }));
+            kpi_IOLockUnlock(g_notify_lock);
+        }
+        break;
+    }
+    case 29u: { /* GetDisplayArea / GetCanvasSize */
+        if (!args->structureOutput || args->structureOutputSize < 8u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            auto *out = static_cast<uint32_t *>(args->structureOutput);
+            out[0] = g_fb.width;
+            out[1] = g_fb.height;
+            args->structureOutputSize = 8u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    default:
+        ret = kIOReturnUnsupported;
+        break;
     }
 
     kpi_IOLockUnlock(st->lock);
@@ -671,18 +702,19 @@ IOReturn mfb_newUserClient4(void *self, task_t owning_task, void *security_id, u
 void register_timesync_ethernet_stub(IOService *resources) noexcept {
     if (g_eth_if_instance || !resources) return;
     const int krc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IONetworkingFamily");
-    const bool has_eth = (krc == 0) &&
-                         (*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOEthernetInterface) != 0ULL);
+    const bool has_eth =
+        (krc == 0) &&
+        (*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOEthernetInterface) != 0ULL);
     if (!has_eth) {
         klog("[RAVYN-ETH] IONetworkingFamily load rc=0x%x (skipping stub)\n", krc);
         return;
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool ok = g_eth_ctrl_meta.init("RavynPi5EtherCtrl", &kpi_gMetaClass_IOService,
-                                         kProvInstanceSize, alloc_null) &&
-                    g_eth_if_meta.init("RavynPi5EthernetStub", &kpi_gMetaClass_IOEthernetInterface,
-                                       kEthInstanceSize, alloc_null);
+    const bool ok =
+        g_eth_ctrl_meta.init("RavynPi5EtherCtrl", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null) &&
+        g_eth_if_meta.init("RavynPi5EthernetStub", &kpi_gMetaClass_IOEthernetInterface, kEthInstanceSize,
+                           alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok) return;
 
@@ -706,7 +738,8 @@ void register_timesync_ethernet_stub(IOService *resources) noexcept {
     if (!kpi_IOService_init(ctrl, nullptr)) return;
     kpi_IORegistryEntry_setName(ctrl, "ethernet", nullptr);
     kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "RavynPi5EtherCtrl");
-    if (mac_data) kpi_IORegistryEntry_setPropObj(ctrl, "IOMACAddress", reinterpret_cast<OSObject *>(mac_data));
+    if (mac_data)
+        kpi_IORegistryEntry_setPropObj(ctrl, "IOMACAddress", reinterpret_cast<OSObject *>(mac_data));
     kpi_IORegistryEntry_setPropBool(ctrl, "IOBuiltin", true);
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkStatus", 3ULL, 32u);
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkSpeed", 1000000000ULL, 64u);
@@ -783,10 +816,11 @@ iomfb::Scanout build_iomfb_scanout(bool connected_at_boot) noexcept {
 void register_mobile_framebuffer(IOService *prov, bool connected_at_boot) noexcept {
     if (g_mfb_instance || !prov || !g_fb_md) return;
     const int krc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOMobileGraphicsFamily");
-    const bool has_mfb = (krc == 0) &&
-                         (*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOMobileFramebufferLegacy) != 0ULL);
-    klog("[RAVYN-IOMFB] OSKextLoadKextWithIdentifier(IOMobileGraphicsFamily) rc=0x%x has_mfbl=%u\n",
-         krc, has_mfb ? 1u : 0u);
+    const bool has_mfb =
+        (krc == 0) &&
+        (*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOMobileFramebufferLegacy) != 0ULL);
+    klog("[RAVYN-IOMFB] OSKextLoadKextWithIdentifier(IOMobileGraphicsFamily) rc=0x%x has_mfbl=%u\n", krc,
+         has_mfb ? 1u : 0u);
     if (!has_mfb) return;
 
     g_fb_lock = kpi_IOLockAlloc();
@@ -823,7 +857,8 @@ void register_mobile_framebuffer(IOService *prov, bool connected_at_boot) noexce
     if (!ok) return;
 
     g_mfb_uc_vptr = clone_vtable(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient);
-    g_mfb_vptr = clone_vtable(kpi_vtable_IOMobileFramebufferLegacy, kpi::kVtableSlotsIOMobileFramebufferLegacy);
+    g_mfb_vptr =
+        clone_vtable(kpi_vtable_IOMobileFramebufferLegacy, kpi::kVtableSlotsIOMobileFramebufferLegacy);
     g_mfb_instance = kpi_IOMallocData(kMfbInstanceSize);
     if (!g_mfb_uc_vptr || !g_mfb_vptr || !g_mfb_instance) return;
 
@@ -1164,7 +1199,7 @@ bool alloc_virtual_1080p_fb(PE_Video &vid) noexcept {
     return true;
 }
 
-}  // namespace
+} // namespace
 
 bool register_display() noexcept {
     if (g_boot_fb) return true;
@@ -1241,8 +1276,8 @@ bool register_display() noexcept {
     uint32_t boot_w = 0u, boot_h = 0u;
     const bool has_boot_res = parse_boot_res_arg(boot_w, boot_h);
     // Resolution order: pi5_res=WxH > monitor native EDID > 1080p > 1024x768.
-    const bool native_ok = g_has_edid && g_edid_mode.width >= 640u && g_edid_mode.width <= 2560u &&
-                           g_edid_mode.height >= 480u && g_edid_mode.height <= 1600u;
+    const bool native_ok = g_has_edid && g_edid_mode.width >= 640u && g_edid_mode.width <= 4096u &&
+                           g_edid_mode.height >= 480u && g_edid_mode.height <= 2160u;
     if ((has_boot_res && mbox::alloc_framebuffer(boot_w, boot_h, 32u, fbi, true)) ||
         (native_ok && mbox::alloc_framebuffer(g_edid_mode.width, g_edid_mode.height, 32u, fbi, true)) ||
         mbox::alloc_framebuffer(1920u, 1080u, 32u, fbi, true) ||
@@ -1250,15 +1285,14 @@ bool register_display() noexcept {
         mem_zero(&vid, sizeof(vid));
         vid.v_baseAddr = static_cast<unsigned long>(fbi.phys_addr);
         vid.v_rowBytes = static_cast<unsigned long>(fbi.pitch);
-        vid.v_width    = static_cast<unsigned long>(fbi.width);
-        vid.v_height   = static_cast<unsigned long>(fbi.height);
-        vid.v_depth    = static_cast<unsigned long>(fbi.depth);
-        vid.v_display  = 1ul; /* kPEGraphicsMode */
-        vid.v_length   = static_cast<unsigned long>(fbi.size);
+        vid.v_width = static_cast<unsigned long>(fbi.width);
+        vid.v_height = static_cast<unsigned long>(fbi.height);
+        vid.v_depth = static_cast<unsigned long>(fbi.depth);
+        vid.v_display = 1ul; /* kPEGraphicsMode */
+        vid.v_length = static_cast<unsigned long>(fbi.size);
         kpi_IOPlatformExpert_setConsoleInfo(platform, &vid, 1u);
         g_fb_frame_bytes = fbi.pitch * fbi.height;
-        g_fb_double_buffered = (fbi.virtual_height >= fbi.height * 2u) &&
-                               (fbi.size >= g_fb_frame_bytes * 2u);
+        g_fb_double_buffered = (fbi.virtual_height >= fbi.height * 2u) && (fbi.size >= g_fb_frame_bytes * 2u);
         g_fb_back_idx = g_fb_double_buffered ? 1u : 0u;
         g_fb_is_firmware = true;
         g_fb_is_virtual = false;
@@ -1325,6 +1359,39 @@ bool register_display() noexcept {
         g_fb_md = kpi_IOMemoryDescriptor_withPhysicalAddress(g_fb.phys_addr, g_fb.size, kIODirectionInOut);
     }
 
+    /* Firmware-first secondary display bring-up (requires max_framebuffers=2 & 2nd monitor at boot). */
+    if (g_display_count >= 2u) {
+        uint32_t sec_id = 0u;
+        uint32_t sec_w = 0u, sec_h = 0u;
+        uint8_t sec_edid[128]{};
+        mbox::EdidMode sec_mode{};
+        if (mbox::get_display_id(1u, sec_id) && mbox::get_edid_block_for_display(sec_id, 0u, sec_edid) &&
+            mbox::parse_edid_preferred_mode(sec_edid, sec_mode) && sec_mode.width >= 640u &&
+            sec_mode.width <= 4096u && sec_mode.height >= 480u && sec_mode.height <= 2160u) {
+            sec_w = sec_mode.width;
+            sec_h = sec_mode.height;
+        } else {
+            mbox::DisplaySettings sec_cfg{};
+            if (mbox::get_display_settings(1u, sec_cfg)) {
+                sec_w = sec_cfg.width;
+                sec_h = sec_cfg.height;
+            }
+        }
+        mbox::FramebufferInfo sec_fbi{};
+        if ((sec_w > 0u && sec_h > 0u &&
+             mbox::alloc_framebuffer_for_display(1u, sec_w, sec_h, 32u, sec_fbi, true)) ||
+            mbox::alloc_framebuffer_for_display(1u, 1920u, 1080u, 32u, sec_fbi, true)) {
+            g_secondary_fb = {sec_fbi.phys_addr, sec_fbi.width, sec_fbi.height, sec_fbi.pitch, sec_fbi.size};
+            g_has_secondary_fb = true;
+            kpi_IORegistryEntry_setPropU64(prov, "secondary-display-id", sec_id, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "secondary-width", sec_fbi.width, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "secondary-height", sec_fbi.height, 32u);
+            klog("[PI5-DISP] Secondary firmware HDMI FB: id=%u pa=0x%llx %ux%u stride=%u sz=%u\n", sec_id,
+                 static_cast<unsigned long long>(sec_fbi.phys_addr), sec_fbi.width, sec_fbi.height,
+                 sec_fbi.pitch, sec_fbi.size);
+        }
+    }
+
     const bool connected_boot = g_fb_is_virtual || hotplug::connected_at_boot(g_fb_is_firmware, hotplug_mode);
     __atomic_store_n(&g_digital_out_state, connected_boot ? 1u : 0u, __ATOMIC_RELEASE);
 
@@ -1348,7 +1415,17 @@ bool register_display() noexcept {
     return g_mfb_instance != nullptr || g_boot_fb != nullptr;
 }
 
-const FramebufferDesc &active_fb() noexcept { return g_fb; }
+const FramebufferDesc &active_fb() noexcept {
+    return g_fb;
+}
+
+uint32_t display_count() noexcept {
+    return g_display_count;
+}
+
+const FramebufferDesc *secondary_fb() noexcept {
+    return g_has_secondary_fb ? &g_secondary_fb : nullptr;
+}
 
 IOMemoryDescriptor *retain_fb_memory() noexcept {
     if (!g_fb_md) return nullptr;
@@ -1364,4 +1441,4 @@ void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept {
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkSpeed", p.speed_bps, 64u);
 }
 
-}  // namespace ravyn::display
+} // namespace ravyn::display

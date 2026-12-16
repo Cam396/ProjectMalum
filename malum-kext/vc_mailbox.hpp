@@ -68,6 +68,17 @@ struct FramebufferInfo {
     uint32_t depth;
 };
 
+struct DisplaySettings {
+    uint32_t display_num;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t depth;
+    uint32_t virtual_width;
+    uint32_t virtual_height;
+    uint32_t pixel_order;
+};
+
 struct EdidMode {
     bool valid;
     char manufacturer[4];
@@ -86,14 +97,20 @@ uint32_t board_revision() noexcept;
 bool firmware_revision(uint32_t &out) noexcept;
 bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth, FramebufferInfo &out,
                        bool double_buffer = true) noexcept;
+bool alloc_framebuffer_for_display(uint32_t display_num, uint32_t width, uint32_t height, uint32_t depth,
+                                   FramebufferInfo &out, bool double_buffer = true) noexcept;
 bool set_virtual_offset(uint32_t x, uint32_t y) noexcept;
+bool set_virtual_offset_for_display(uint32_t display_num, uint32_t x, uint32_t y) noexcept;
 bool wait_vsync() noexcept;
+bool wait_vsync_for_display(uint32_t display_num) noexcept;
 bool blank_screen(bool blank) noexcept;
 uint32_t get_num_displays() noexcept;
 bool get_display_id(uint32_t index, uint32_t &id) noexcept;
+bool get_display_settings(uint32_t display_num, DisplaySettings &out) noexcept;
 bool get_physical_wh(uint32_t *out_w, uint32_t *out_h) noexcept;
 bool set_display_num(uint32_t display_id) noexcept;
 bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept;
+bool get_edid_block_for_display(uint32_t display_id, uint32_t block_num, uint8_t out_block[128]) noexcept;
 /* Firmware display id the EDID came from via the per-display tag, or 0xffffffff (legacy tag / none). */
 uint32_t edid_display_id() noexcept;
 bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept;
