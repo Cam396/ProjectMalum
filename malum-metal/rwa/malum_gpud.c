@@ -358,7 +358,6 @@ static unsigned fmt_bpp(unsigned fmt) {
 enum { FIN_DROP, FIN_TEX, FIN_PRESENT, FIN_RESET };
 static unsigned n_flush[4], n_pass;
 static uint64_t idle_ns;
-static int lazy_drop; /* /private/tmp/malum_lazydrop: don't flush queued draws when a texture is released */
 
 static void finish(int cause) {
     char why[300] = "";
@@ -369,7 +368,7 @@ static void finish(int cause) {
 
 static void tex_drop(struct tex *e) {
     uint64_t dropped_id = e->id;
-    if (!lazy_drop) finish(FIN_DROP);
+    finish(FIN_DROP);
     rwa_texture_destroy(e->t);
     *e = texs[--ntex];
     /* Drop any child texture views referencing the dropped backing resource. */
@@ -1601,8 +1600,6 @@ int main(int argc, char **argv) {
 
     close(ffd);
     rwa_set_pipe_lock(pipe_enter, pipe_leave);
-    lazy_drop = access("/private/tmp/malum_lazydrop", F_OK) == 0;
-    if (lazy_drop) printf("lazy texture release: queued draws aren't flushed when a texture is released\n");
     if (start_pipeline_worker()) return 1;
     printf("listening on %s / %s\n", MG_REQ, MG_REP);
     for (;;) {
