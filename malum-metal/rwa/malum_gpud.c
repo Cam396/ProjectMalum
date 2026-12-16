@@ -1289,6 +1289,7 @@ static void job_stats(void) {
     for (int i = 0; i < 3; i++)
         sum.jobs[i] += d.jobs[i];
     sum.bos += d.bos;
+    sum.synced += d.synced;
     sum.gpu_us += d.gpu_us;
     sum.call_us += d.call_us;
     sum.sync_us += d.sync_us;
@@ -1296,13 +1297,14 @@ static void job_stats(void) {
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (t0) {
         double n = 20, jobs = sum.jobs[0] + sum.jobs[1] + sum.jobs[2];
-        printf("jobs/present %.1f cl %.1f tfu %.1f csd; bos/job %.1f; per present gpu %.1f ms, call %.1f ms, "
+        printf("jobs/present %.1f cl %.1f tfu %.1f csd; bos/job %.1f, syncs/job %.1f; per present gpu %.1f "
+               "ms, call %.1f ms, "
                "sync %.1f ms, idle %.1f ms; passes %.1f; flushes: release %.1f, tex %.1f, present %.1f; "
                "%.2f presents/s\n",
                sum.jobs[0] / n, sum.jobs[1] / n, sum.jobs[2] / n, jobs ? sum.bos / jobs : 0,
-               sum.gpu_us / n / 1e3, sum.call_us / n / 1e3, sum.sync_us / n / 1e3, idle_ns / n / 1e6,
-               n_pass / n, n_flush[FIN_DROP] / n, n_flush[FIN_TEX] / n, n_flush[FIN_PRESENT] / n,
-               n * 1e9 / (now - t0));
+               jobs ? sum.synced / jobs : 0, sum.gpu_us / n / 1e3, sum.call_us / n / 1e3,
+               sum.sync_us / n / 1e3, idle_ns / n / 1e6, n_pass / n, n_flush[FIN_DROP] / n,
+               n_flush[FIN_TEX] / n, n_flush[FIN_PRESENT] / n, n * 1e9 / (now - t0));
         for (int k = 0; k < 4; k++) {
             unsigned best = 0;
             for (unsigned i = 1; i < sizeof splits / sizeof splits[0]; i++)
