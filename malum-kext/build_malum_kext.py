@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -36,8 +37,64 @@ HOOK_BL_VA = 0xfffffe000a474e8c
 HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
 BRK_DEAD_INSN = 0xd429a980  # brk #0x4d4c
 
+BTI_C = 0xd503245f
+PACIBSP = 0xd503237f
+ARM64_NOP = 0xd503201f
+
+# Persistent EAN/xART key store (nvstore_ean.cpp, ported from Pectin):
+# Redirect AppleNVMeEAN and AppleVirtualPlatformXART::initialize_key to Malum's handlers.
+NVSTORE_REDIRECTS = [
+    ("__ZN12AppleNVMeEAN10eanGetSizeEj", "malum_nv_ean_get_size"),
+    ("__ZN12AppleNVMeEAN17eanGetUpdateCountEj", "malum_nv_ean_get_update_count"),
+    ("__ZN12AppleNVMeEAN7eanReadEjPvj", "malum_nv_ean_read"),
+    ("__ZN12AppleNVMeEAN7eanReadEjP18IOMemoryDescriptorj", "malum_nv_ean_read_md"),
+    ("__ZN12AppleNVMeEAN8eanWriteEjPvj", "malum_nv_ean_write"),
+    ("__ZN12AppleNVMeEAN8eanWriteEjP18IOMemoryDescriptorj", "malum_nv_ean_write_md"),
+    ("__ZN12AppleNVMeEAN7eanSwapEjj", "malum_nv_ean_swap"),
+    ("__ZN12AppleNVMeEAN8eanEraseEj", "malum_nv_ean_erase"),
+    ("__ZN24AppleVirtualPlatformXART14initialize_keyEv", "malum_nv_xart_initialize_key"),
+]
+NVSTORE_DATA = [
+    ("kpi_nv_xart_entropy", "__ZL8_entropy"),
+    ("kpi_nv_gMetaClass_AppleNVMeEAN", "__ZN12AppleNVMeEAN10gMetaClassE"),
+]
+# inject_el1_shim.py previously NOPed three AppleVirtualPlatformXART bl call sites so
+# AppleVirtualPlatformXART::initialize_key would not trap without nvstore. Restore them
+# idempotently here when nvstore_ean is injected so XART calls malum_nv_xart_initialize_key.
+XART_RESTORE_SITES = [
+    (0xfffffe0008aae410, 0x97fffc78),
+    (0xfffffe0008aae428, 0x97fffcd0),
+    (0xfffffe0008aae4c8, 0x97fffd7d),
+]
+
+# Software IOAESAccelerator (aes_accel.cpp, ported from Pectin):
+# IOCryptoAcceleratorFamily symbols the subclass links against, base vtable slots
+# it overrides, AppleS8000AESAccelerator::start seed table, and Malum's UID key.
+AES_SYMS = [
+    ("kpi_aes_ctor", "__ZN16IOAESAcceleratorC2EPK11OSMetaClass"),
+    ("kpi_aes_vtable", "__ZTV16IOAESAccelerator"),
+    ("kpi_aes_gMetaClass", "__ZN16IOAESAccelerator10gMetaClassE"),
+    ("kpi_aes_start", "__ZN16IOAESAccelerator5startEP9IOService"),
+    ("kpi_aes_completeAESQuantum", "__ZN16IOAESAccelerator18completeAESQuantumEP23IOAESAcceleratorCommand"),
+]
+AES_SLOTS = [
+    ("kSlotDtorD1_check", "__ZN16IOAESAcceleratorD1Ev", 0),
+    ("kSlotDtorD0_check", "__ZN16IOAESAcceleratorD0Ev", 1),
+    ("kSlotGetMetaClass_check", "__ZNK16IOAESAccelerator12getMetaClassEv", 7),
+    ("kSlotAesIsKeySupported", "__ZN16IOAESAccelerator14isKeySupportedEj", None),
+    ("kSlotAesGetSupportedOptions", "__ZN16IOAESAccelerator19getSupportedOptionsEv", None),
+    ("kSlotAesPerformAESQuantum", "__ZN16IOAESAccelerator17performAESQuantumEP23IOAESAcceleratorCommand", None),
+    ("kSlotAesPerformImmediateAES", "__ZN16IOAESAccelerator19performImmediateAESEP23IOAESAcceleratorCommand", None),
+    ("kSlotAesDisableHardwareKey", "__ZN16IOAESAccelerator18disableHardwareKeyEj", None),
+]
+AES_LAST_SLOT = "__ZN16IOAESAccelerator12_completeAESEP23IOAESAcceleratorCommand"
+AES_S8000_START = "__ZN24AppleS8000AESAccelerator5startEP9IOService"
+AES_UID_RE = re.compile(r'uid_key:\s*\n\s*\.ascii\s+"([^"\\]{32})"')
+
 SOURCES = [
     "boot_device.cpp",
+    "aes_accel.cpp",
+    "nvstore_ean.cpp",
     "vc_mailbox.cpp",
     "cpu_report.cpp",
     "sysinfo_pi5.cpp",
@@ -186,11 +243,13 @@ def generate_linker_script(
     ro_va: int = KEXT_RO_VA,
     rx_va: int = KEXT_RX_VA,
     rw_va: int = KEXT_RW_VA,
+    extra_includes: tuple[Path, ...] | list[Path] = (),
 ) -> str:
     """Generate the ld.lld linker script placing .rodata in RO (or in RX for --brk-test-ro)."""
+    includes = chr(10).join(f"INCLUDE \"{inc}\"" for inc in (kpi_ld_path, *extra_includes))
     if brk_test_ro:
         return f"""
-INCLUDE "{kpi_ld_path}"
+{includes}
 ENTRY(ravyn_pi5_before_find_bsd_root)
 SECTIONS {{
   . = {ro_va:#x};
@@ -223,7 +282,7 @@ SECTIONS {{
 """
 
     return f"""
-INCLUDE "{kpi_ld_path}"
+{includes}
 ENTRY(ravyn_pi5_before_find_bsd_root)
 SECTIONS {{
   . = {ro_va:#x};
@@ -301,6 +360,127 @@ def inject_kext_regions(
         kc[rw_off : rw_off + len(rw_bytes)] = rw_bytes
 
 
+def _decode_adrp(insn: int, pc: int) -> int:
+    imm = (((insn >> 5) & 0x7FFFF) << 2) | ((insn >> 29) & 3)
+    if imm & (1 << 20):
+        imm -= 1 << 21
+    return (pc & ~0xFFF) + (imm << 12)
+
+
+def resolve_nvstore_symbols(kc_ref: Path, synthetic: bool) -> dict[str, int]:
+    names = [n for n, _ in NVSTORE_REDIRECTS] + [n for _, n in NVSTORE_DATA]
+    if synthetic:
+        return {n: 0xfffffe0007100000 + i * 0x100 for i, n in enumerate(names)}
+    out = subprocess.check_output(["llvm-nm", "-n", str(kc_ref)], text=True)
+    found: dict[str, int] = {}
+    wanted = set(names)
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[2] in wanted and parts[2] not in found:
+            try:
+                found[parts[2]] = int(parts[0], 16)
+            except ValueError:
+                pass
+    missing = wanted - found.keys()
+    if missing:
+        raise SystemExit(f"ERROR: nvstore symbols missing from {kc_ref}: {sorted(missing)}")
+    return found
+
+
+def gen_aes_kpi(here: Path, build: Path, kc_ref: Path, synthetic: bool) -> None:
+    """Write aes_kpi_addrs.ld and aes_kpi_slots.hpp for aes_accel.cpp."""
+    hw_crypt_path = here.parent / "malum-xlate" / "hw_crypt.S"
+    m = AES_UID_RE.search(hw_crypt_path.read_text())
+    if not m:
+        raise SystemExit(
+            f"ERROR: AES: UID key (uid_key .ascii, 32 bytes) not found in {hw_crypt_path}"
+        )
+    uid = m.group(1).encode()
+    if synthetic:
+        addrs = {k: 0xfffffe0007200000 + i * 0x100 for i, (k, _) in enumerate(AES_SYMS)}
+        addrs["kpi_aes_seed_table"] = 0xfffffe0007300000
+        slots = {
+            "kSlotAesIsKeySupported": 275,
+            "kSlotAesGetSupportedOptions": 276,
+            "kSlotAesPerformAESQuantum": 277,
+            "kSlotAesPerformImmediateAES": 279,
+            "kSlotAesDisableHardwareKey": 280,
+        }
+        nslots, seeds = 285, 13
+    else:
+        import gen_vma2_kpi
+
+        syms, _ = gen_vma2_kpi.load_symbols(kc_ref)
+        raw = kc_ref.read_bytes()
+        vb = gen_vma2_kpi.VIRT_BASE
+        need = [n for _, n in AES_SYMS] + [n for _, n, _ in AES_SLOTS] + [AES_LAST_SLOT, AES_S8000_START]
+        missing = [n for n in need if n not in syms]
+        if missing:
+            raise SystemExit(f"ERROR: AES symbols missing from {kc_ref}: {missing}")
+        addrs = {k: syms[n] for k, n in AES_SYMS}
+        vt = gen_vma2_kpi.vtable_slots(raw, syms["__ZTV16IOAESAccelerator"])
+        slots = {}
+        for const, name, expect in AES_SLOTS:
+            idx = [i for i, v in enumerate(vt) if v == syms[name]]
+            if len(idx) != 1 or (expect is not None and idx[0] != expect):
+                raise SystemExit(f"ERROR: AES vtable: {name} at slots {idx}, expected {expect}")
+            if not const.endswith("_check"):
+                slots[const] = idx[0]
+        last = [i for i, v in enumerate(vt) if v == syms[AES_LAST_SLOT]]
+        if len(last) != 1:
+            raise SystemExit(f"ERROR: AES vtable: {AES_LAST_SLOT} at slots {last}")
+        nslots = last[0] + 1
+        # Seed table: AppleS8000AESAccelerator::start does `adrp xN; add xN,xN,#lo; str xN,[x20,#152]`
+        # and `movi v0.2s,#count; str d0,[x20,#160]` before calling IOAESAccelerator::start.
+        st = syms[AES_S8000_START]
+        words = [struct.unpack_from("<I", raw, st - vb + 4 * i)[0] for i in range(0x300)]
+        table = seeds = None
+        for i, w in enumerate(words):
+            if (w & 0xFFFFFFE0) == 0xF9004E80 and i >= 2:  # str xN, [x20, #152]
+                rn = w & 0x1F
+                add, adrp = words[i - 1], words[i - 2]
+                if (
+                    (add & 0xFFC003FF) == (0x91000000 | (rn << 5) | rn)
+                    and (adrp & 0x9F00001F) == (0x90000000 | rn)
+                ):
+                    table = _decode_adrp(adrp, st + 4 * (i - 2)) + ((add >> 10) & 0xFFF)
+            if w == 0xFD005280 and i >= 1 and (words[i - 1] & 0xFFF8FC1F) == 0x0F000400:
+                mv = words[i - 1]
+                seeds = (((mv >> 16) & 7) << 5) | ((mv >> 5) & 0x1F)
+        if table is None or not seeds:
+            raise SystemExit(
+                "ERROR: AES: special-key seed table not found in AppleS8000AESAccelerator::start"
+            )
+        for j in range(seeds):
+            h, hw = struct.unpack_from("<II", raw, table - vb + 24 * j)
+            if not (0x834 <= h <= 0xBB7 and hw in (0x7D0, 0x3E8, 0x3E9)):
+                raise SystemExit(
+                    f"ERROR: AES: seed entry {j} looks wrong (handle {h:#x}, hw key {hw:#x})"
+                )
+        addrs["kpi_aes_seed_table"] = table
+        print(
+            f"[PI5-KEXT] AES: IOAESAccelerator vtable {nslots} slots, overrides "
+            + ", ".join(f"{k}={v}" for k, v in slots.items())
+            + f"; {seeds} special-key seeds @ {table:#x}"
+        )
+
+    (build / "aes_kpi_addrs.ld").write_text("".join(f"{k} = {v:#x};\n" for k, v in addrs.items()))
+    (build / "aes_kpi_slots.hpp").write_text(
+        "#pragma once\n"
+        "/* Auto-generated by build_malum_kext.py (gen_aes_kpi) -- DO NOT EDIT */\n"
+        "#include <stdint.h>\n\n"
+        "namespace ravyn::kpi {\n"
+        f"inline constexpr uint32_t kVtableSlotsIOAESAccelerator = {nslots}u;\n"
+        + "".join(f"inline constexpr uint32_t {k} = {v}u;\n" for k, v in slots.items())
+        + f"inline constexpr uint32_t kAesSeedCount = {seeds}u;\n"
+        "/* Malum device UID key: matches malum-xlate/hw_crypt.S uid_key. */\n"
+        "inline constexpr uint8_t kAesUidKey[32] = {"
+        + ", ".join(f"0x{b:02x}" for b in uid)
+        + "};\n"
+        "}  // namespace ravyn::kpi\n"
+    )
+
+
 def main() -> None:
     here = Path(__file__).resolve().parent
     ap = argparse.ArgumentParser()
@@ -346,12 +526,18 @@ def main() -> None:
     build = args.build_dir
     build.mkdir(parents=True, exist_ok=True)
 
-    # 1. Auto-generate KPI linker script and vtable slot header
+    # 1. Auto-generate KPI linker scripts and vtable slot headers
     kpi_cmd = ["python3", str(here / "gen_vma2_kpi.py"), "--out-dir", str(build)]
     kpi_cmd += ["--synthetic"] if args.synthetic_kpi else ["--kc", str(args.kc_ref)]
     subprocess.run(kpi_cmd, check=True)
 
-    # 2. Compile every C++20 translation unit with strict zero-warning flags and per-file opt policy
+    nv_syms = resolve_nvstore_symbols(args.kc_ref, args.synthetic_kpi)
+    (build / "nvstore_kpi_addrs.ld").write_text(
+        "".join(f"{ld_sym} = {nv_syms[kc_sym]:#x};\n" for ld_sym, kc_sym in NVSTORE_DATA)
+    )
+    gen_aes_kpi(here, build, args.kc_ref, args.synthetic_kpi)
+
+# 2. Compile every C++20 translation unit with strict zero-warning flags and per-file opt policy
     objs: list[Path] = []
     cflags = [
         "clang++",
@@ -389,14 +575,23 @@ def main() -> None:
 
     # 3. Link into exact FairPlayIOKit RO (.rodata), RX (.text), and RW (.data + .bss) addresses
     ld_path = build / "pi5_kext.ld"
-    ld_path.write_text(generate_linker_script(build / "vma2_kpi_addrs.ld", brk_test_ro=args.brk_test_ro))
+    ld_path.write_text(
+        generate_linker_script(
+            build / "vma2_kpi_addrs.ld",
+            brk_test_ro=args.brk_test_ro,
+            extra_includes=(build / "nvstore_kpi_addrs.ld", build / "aes_kpi_addrs.ld"),
+        )
+    )
 
     elf_name = "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf" if args.synthetic_kpi else "pi5_kext.elf"
     elf_path = build / elf_name
+    undef_syms = ["ravyn_hv_vmm_present_hook", *[fn for _, fn in NVSTORE_REDIRECTS]]
+    undef_args: list[str] = []
+    for sym in undef_syms:
+        undef_args += ["-u", sym]
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "-z", "max-page-size=16384",
-         "-u", "ravyn_hv_vmm_present_hook",
-         *[str(o) for o in objs], "-o", str(elf_path)],
+         *undef_args, *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
     )
 
@@ -499,9 +694,40 @@ def main() -> None:
             imm26 -= (1 << 26)
         cur_target = vmm_target_va + (imm26 << 2)
         cur_is_kext_b = KEXT_RX_VA <= cur_target < KEXT_RX_VA + KEXT_RX_MAX
-    if cur_vmm not in (0xD503237F, 0xD503245F, new_vmm) and not cur_is_kext_b:
+    if cur_vmm not in (PACIBSP, BTI_C, new_vmm) and not cur_is_kext_b:
         raise RuntimeError(f"Unexpected instruction at sysctl_hv_vmm_present {vmm_target_va:#x}: {cur_vmm:#010x}")
     struct.pack_into("<I", kc, vmm_off, new_vmm)
+
+    # Patch AppleNVMeEAN + AppleVirtualPlatformXART::initialize_key -> nvstore_ean handlers
+    for kc_sym, fn_name in NVSTORE_REDIRECTS:
+        site_va = nv_syms[kc_sym]
+        target_va = syms[fn_name]
+        site_off = site_va - VIRT_BASE
+        cur_w = struct.unpack_from("<I", kc, site_off)[0]
+        new_w = enc_b(site_va, target_va)
+        cur_is_nv_b = False
+        if (cur_w & 0xfc000000) == 0x14000000:
+            imm26 = cur_w & 0x3ffffff
+            if imm26 & (1 << 25):
+                imm26 -= (1 << 26)
+            cur_target = site_va + (imm26 << 2)
+            cur_is_nv_b = KEXT_RX_VA <= cur_target < KEXT_RX_VA + KEXT_RX_MAX
+        if cur_w not in (PACIBSP, BTI_C, new_w) and not cur_is_nv_b:
+            raise RuntimeError(
+                f"Unexpected instruction at nvstore redirect {kc_sym} ({site_va:#x}): {cur_w:#010x}"
+            )
+        struct.pack_into("<I", kc, site_off, new_w)
+
+    # Restore AppleVirtualPlatformXART bl sites if inject_el1_shim.py NOPed them
+    for xart_va, orig_bl in XART_RESTORE_SITES:
+        xart_off = xart_va - VIRT_BASE
+        cur_w = struct.unpack_from("<I", kc, xart_off)[0]
+        if cur_w == ARM64_NOP:
+            struct.pack_into("<I", kc, xart_off, orig_bl)
+        elif cur_w != orig_bl:
+            raise RuntimeError(
+                f"Unexpected instruction at XART call site {xart_va:#x}: {cur_w:#010x}"
+            )
 
     if args.apple_usb:
         import apple_usb_patches
@@ -516,7 +742,7 @@ def main() -> None:
     args.kc_out.write_bytes(kc)
     print(
         f"[PI5-KEXT] Injected into {args.kc_out} | hook {HOOK_BL_VA:#x} -> {entry_va:#x} | "
-        f"vmm_hook {vmm_target_va:#x} -> {vmm_hook_va:#x}"
+        f"vmm_hook {vmm_target_va:#x} -> {vmm_hook_va:#x} | nvstore_redirects={len(NVSTORE_REDIRECTS)}"
     )
 
 

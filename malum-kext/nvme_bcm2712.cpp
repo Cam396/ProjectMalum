@@ -8,6 +8,7 @@
 
 #include "nvme_bcm2712.hpp"
 #include "boot_device.hpp"
+#include "nvstore_ean.hpp"
 #include "nvme_smart_uc.hpp"
 #include "led_bcm2712.hpp"
 #include "malum_platform.hpp"
@@ -980,7 +981,81 @@ bool register_nvme() noexcept {
         g_publish_deferred = true;
         klog("[PI5-NVME] drive is not the startup disk -> deferring registration until after root\n");
     }
+    nvstore::on_nvme_disk_attached();
     return true;
+}
+
+namespace {
+inline constexpr uint32_t kNvmeRawDiskMagic = 0x4E564D45u;
+inline constexpr uint32_t kNvmeRawAttachGen = 1u;
+
+bool raw_io_nvme(const usb_stor::RawDiskRef &ref, bool is_write, uint64_t lba, uint32_t nblks,
+                 uint8_t *buf) noexcept {
+    if (!buf || nblks == 0u || !g_nvme || !g_nvme->online) return false;
+    if (ref.index != kNvmeRawDiskMagic || ref.attach_gen != kNvmeRawAttachGen) return false;
+    if (lba >= g_nvme->info.total_blocks || nblks > (g_nvme->info.total_blocks - lba)) return false;
+    const uint32_t bs = g_nvme->info.sector_bytes;
+    if (bs == 0u || bs > kPrpPageSize || (kPrpPageSize % bs) != 0u) return false;
+    const uint32_t max_chunk_blks = kPrpPageSize / bs;
+
+    platform::ScopedIoLock guard(g_nvme->lock);
+    if (!g_nvme->online || !g_nvme->scratch_dma.valid()) return false;
+    const uint64_t scratch_dma_pa = platform::phys_to_bcm2712_dma(g_nvme->scratch_dma.phys);
+    auto *scratch_va = reinterpret_cast<uint8_t *>(g_nvme->scratch_dma.uncached_va);
+
+    uint32_t done = 0u;
+    while (done < nblks) {
+        const uint32_t chunk = ((nblks - done) > max_chunk_blks) ? max_chunk_blks : (nblks - done);
+        const uint32_t chunk_bytes = chunk * bs;
+        if (is_write) {
+            mem_copy(scratch_va, buf + static_cast<size_t>(done) * bs, chunk_bytes);
+            platform::dsb_st();
+        }
+        NvmeSqe io{};
+        io.opc = is_write ? kIoWrite : kIoRead;
+        io.nsid = 1u;
+        io.prp1 = scratch_dma_pa;
+        io.cdw10 = static_cast<uint32_t>((lba + done) & 0xFFFFFFFFULL);
+        io.cdw11 = static_cast<uint32_t>((lba + done) >> 32);
+        io.cdw12 = chunk - 1u;
+
+        if (!submit_io_cmd_locked(*g_nvme, io, 5000000ULL)) return false;
+        if (!is_write) {
+            platform::dsb_ld();
+            mem_copy(buf + static_cast<size_t>(done) * bs, scratch_va, chunk_bytes);
+            ++g_nvme->read_ops;
+        } else {
+            ++g_nvme->write_ops;
+        }
+        done += chunk;
+    }
+    return true;
+}
+} // namespace
+
+bool raw_disk_for_provider(const IORegistryEntry *provider, usb_stor::RawDiskRef &ref) noexcept {
+    if (!provider || !g_nvme || !g_nvme->online || !g_blk_inst || g_publish_deferred) return false;
+    if (provider != reinterpret_cast<const IORegistryEntry *>(g_blk_inst)) return false;
+    ref.index = kNvmeRawDiskMagic;
+    ref.attach_gen = kNvmeRawAttachGen;
+    ref.block_size = g_nvme->info.sector_bytes;
+    ref.total_blocks = g_nvme->info.total_blocks;
+    ref.vid = g_nvme->info.vendor_id;
+    ref.pid = g_nvme->info.device_id;
+    return true;
+}
+
+bool raw_read(const usb_stor::RawDiskRef &ref, uint64_t lba, uint32_t nblks, void *buf) noexcept {
+    return raw_io_nvme(ref, false, lba, nblks, static_cast<uint8_t *>(buf));
+}
+
+bool raw_write(const usb_stor::RawDiskRef &ref, uint64_t lba, uint32_t nblks, const void *buf) noexcept {
+    return raw_io_nvme(ref, true, lba, nblks, const_cast<uint8_t *>(static_cast<const uint8_t *>(buf)));
+}
+
+bool raw_sync_cache(const usb_stor::RawDiskRef &ref) noexcept {
+    if (ref.index != kNvmeRawDiskMagic || ref.attach_gen != kNvmeRawAttachGen) return false;
+    return blk_doSynchronizeCache(nullptr) == kIOReturnSuccess;
 }
 
 void root_device_resolved() noexcept {
