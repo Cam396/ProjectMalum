@@ -1997,7 +1997,7 @@ static void malum_tex_wrote(RavynV3DMTLTexture *t) {
     if (t) ++malum_tex_root(t)->_writeGen;
 }
 
-/* Upload token from the write generation. Returns 0 for buffer-backed textures: they are written through the
+/* Upload token from the write generation, for any size. Returns 0 for buffer-backed textures: they are written through the
  * buffer's pointer, which the generation can't see, so the caller must hash instead. */
 static int malum_tex_gen_tok(RavynV3DMTLTexture *t, uint64_t *tok) {
     RavynV3DMTLTexture *r = malum_tex_root(t);
@@ -4181,8 +4181,6 @@ static void malum_cap_bufs(const char *tag, RavynV3DMTLBuffer *const *bufs, cons
 
 static uint64_t malum_cap_tx_tok(RavynV3DMTLTexture *t) {
     if (t->_iosurface) return (uint64_t)IOSurfaceGetSeed(t->_iosurface) | (1ull << 40);
-    if (t->_contents && t->_bytesLen && t->_bytesLen <= (1u << 20))
-        return malum_fnv64((const uint8_t *)t->_contents, t->_bytesLen);
     uint64_t tok = 0;
     if (malum_tex_gen_tok(t, &tok) || !t->_contents) return tok;
     return malum_fnv64((const uint8_t *)t->_contents, t->_bytesLen);
@@ -4595,8 +4593,6 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
     uint64_t tok;
     if (t->_iosurface)
         tok = (uint64_t)IOSurfaceGetSeed(t->_iosurface) | (1ull << 40);
-    else if (t->_bytesLen <= (1u << 20))
-        tok = malum_gpu_hash(t->_contents, t->_bytesLen & ~7ull);
     else if (!malum_tex_gen_tok(t, &tok))
         tok = malum_gpu_hash(t->_contents, t->_bytesLen & ~7ull);
     if (t->_gpuTX == gGpuEpoch && t->_gpuTok == tok) return 2;

@@ -34,7 +34,7 @@
 #define MG_SHM_DATA (96u << 20)
 #define MG_SHM_DATA_OFF 4096u
 #define MG_SHM_SIZE ((size_t)MG_SHM_DATA_OFF + MG_SHM_DATA)
-#define MG_SHM_MIN (64u << 10) /* smaller payloads stay on the FIFO */
+#define MG_SHM_MIN 512u /* smaller payloads stay on the FIFO; client-side only, the daemon takes any size */
 #define MG_SHM_BIT 0x80000000u
 #define MG_SHM_ALIGN(n) (((uint64_t)(n) + 63u) & ~(uint64_t)63u)
 
