@@ -30,6 +30,7 @@
 #include "nir_air.h"
 #include "util/ralloc.h"
 #include "malum_gpu_proto.h"
+#include "malum_pipe_cache.h"
 
 /* ---- manifest -------------------------------------------------------------------------------------------------- */
 struct spec {
@@ -38,6 +39,9 @@ struct spec {
     unsigned nc;
     void *bc;
     size_t bcsize;
+    int td_cached;
+    unsigned ntd;
+    struct rwa_texture_decl td[16];
 };
 static struct spec specs[512];
 static unsigned nspecs;
@@ -701,6 +705,83 @@ static struct rcache *render_for(const struct pipe_ent *pipeline, unsigned fmt, 
     return rc;
 }
 
+static struct {
+    double fs_air_ms, vs_air_ms, link_ms, fs_cso_ms, vs_cso_ms, tex_decl_ms;
+    unsigned tex_mem_hits, tex_disk_hits, tex_misses;
+} warm_prof;
+
+static int load_spec_textures(struct spec *fs, const char *label, struct rwa_texture_decl out[16],
+                              unsigned *out_n) {
+    if (fs->td_cached) {
+        *out_n = fs->ntd;
+        if (fs->ntd) memcpy(out, fs->td, fs->ntd * sizeof(*out));
+        warm_prof.tex_mem_hits++;
+        return 0;
+    }
+    struct {
+        char base[64];
+        size_t bcsize;
+        unsigned nc;
+    } khdr;
+    memset(&khdr, 0, sizeof khdr);
+    snprintf(khdr.base, sizeof khdr.base, "%s", fs->base);
+    khdr.bcsize = fs->bcsize;
+    khdr.nc = fs->nc;
+    size_t klen = sizeof khdr + fs->bcsize + fs->nc * sizeof(fs->c[0]);
+    uint8_t *kbuf = malum_pipe_cache_enabled() ? malloc(klen) : NULL;
+    if (kbuf) {
+        memcpy(kbuf, &khdr, sizeof khdr);
+        memcpy(kbuf + sizeof khdr, fs->bc, fs->bcsize);
+        if (fs->nc) memcpy(kbuf + sizeof khdr + fs->bcsize, fs->c, fs->nc * sizeof(fs->c[0]));
+        void *cbuf = NULL;
+        size_t clen = 0;
+        if (malum_pipe_cache_get(MPC_NS_TEX_DECL, kbuf, klen, &cbuf, &clen)) {
+            uint32_t cnt = 0;
+            if (clen >= sizeof cnt) {
+                memcpy(&cnt, cbuf, sizeof cnt);
+                if (cnt <= 16 && clen == sizeof cnt + (size_t)cnt * sizeof(struct rwa_texture_decl)) {
+                    fs->ntd = cnt;
+                    if (cnt) memcpy(fs->td, (uint8_t *)cbuf + sizeof cnt, cnt * sizeof(fs->td[0]));
+                    fs->td_cached = 1;
+                    *out_n = fs->ntd;
+                    if (fs->ntd) memcpy(out, fs->td, fs->ntd * sizeof(*out));
+                    free(cbuf);
+                    free(kbuf);
+                    warm_prof.tex_disk_hits++;
+                    return 0;
+                }
+            }
+            free(cbuf);
+        }
+    }
+    warm_prof.tex_misses++;
+    char w2[400] = "";
+    unsigned ntd = 0;
+    if (rwa_module_textures(dev, fs->bc, fs->bcsize, fs->base, fs->td, 16, &ntd, w2, sizeof w2)) {
+        printf("textures of %s: %s\n", label, w2);
+        free(kbuf);
+        *out_n = 0;
+        return -1;
+    }
+    fs->ntd = ntd;
+    fs->td_cached = 1;
+    *out_n = ntd;
+    if (ntd) memcpy(out, fs->td, ntd * sizeof(*out));
+    if (kbuf) {
+        uint32_t cnt = ntd;
+        size_t plen = sizeof cnt + (size_t)ntd * sizeof(struct rwa_texture_decl);
+        uint8_t *pbuf = malloc(plen);
+        if (pbuf) {
+            memcpy(pbuf, &cnt, sizeof cnt);
+            if (ntd) memcpy(pbuf + sizeof cnt, fs->td, ntd * sizeof(fs->td[0]));
+            malum_pipe_cache_put(MPC_NS_TEX_DECL, kbuf, klen, pbuf, plen);
+            free(pbuf);
+        }
+        free(kbuf);
+    }
+    return 0;
+}
+
 static void build_pipeline(struct rcache *rc) {
     const struct pipe_ent *pe = rc->pipeline;
     const char *label = pe->label;
@@ -712,12 +793,16 @@ static void build_pipeline(struct rcache *rc) {
     double dt = now_ms() - t0;
     if (dt > 500) printf("pipeline %s fmt %u: %.0f ms\n", label, rc->fmt, dt);
     if (rc->r) {
-        char w2[400] = "";
-        if (rwa_module_textures(dev, pe->fs->bc, pe->fs->bcsize, pe->fs->base, rc->td, 16, &rc->ntd, w2,
-                                sizeof w2)) {
-            printf("textures of %s: %s\n", label, w2);
-            rc->ntd = 0;
-        }
+        double ms[RWA_RENDER_TIMES] = {0};
+        rwa_render_times(rc->r, ms);
+        warm_prof.fs_air_ms += ms[0];
+        warm_prof.vs_air_ms += ms[1];
+        warm_prof.link_ms += ms[2];
+        warm_prof.fs_cso_ms += ms[3];
+        warm_prof.vs_cso_ms += ms[4];
+        double tt0 = now_ms();
+        load_spec_textures(pe->fs, label, rc->td, &rc->ntd);
+        warm_prof.tex_decl_ms += now_ms() - tt0;
     }
 }
 
@@ -773,8 +858,17 @@ static void *pipeline_worker(void *unused) {
                 printf("warm %s fmt %u: %s\n", rc->pipeline->label, rc->fmt, rc->why);
             }
             if (warmed + refused == nwarm) {
-                printf("warmed %u pipelines (%u refused) in %.1f s\n", warmed, refused,
-                       (now_ms() - start) / 1e3);
+                struct malum_pipe_cache_stats st;
+                malum_pipe_cache_get_stats(&st);
+                printf("warmed %u pipelines (%u refused) in %.1f s "
+                       "[fs_air=%.1fs vs_air=%.1fs link=%.1fs fs_cso=%.1fs vs_cso=%.1fs tex=%.1fs | "
+                       "cache air_nir=%llu/%llu tex=%u/%u/%u]\n",
+                       warmed, refused, (now_ms() - start) / 1e3, warm_prof.fs_air_ms / 1e3,
+                       warm_prof.vs_air_ms / 1e3, warm_prof.link_ms / 1e3, warm_prof.fs_cso_ms / 1e3,
+                       warm_prof.vs_cso_ms / 1e3, warm_prof.tex_decl_ms / 1e3,
+                       (unsigned long long)st.hits[MPC_NS_AIR_NIR],
+                       (unsigned long long)st.misses[MPC_NS_AIR_NIR], warm_prof.tex_mem_hits,
+                       warm_prof.tex_disk_hits, warm_prof.tex_misses);
                 pthread_mutex_lock(&pipeline_lock);
                 rc->state = PIPE_READY;
                 pthread_mutex_unlock(&pipeline_lock);
@@ -1543,6 +1637,15 @@ int main(int argc, char **argv) {
         return 1;
     }
     printf("device: %s\n", rwa_device_name(dev));
+    if (malum_pipe_cache_init(NULL, rwa_device_name(dev)) == 0 && malum_pipe_cache_enabled()) {
+        uint8_t cid[32];
+        char chex[65];
+        malum_pipe_cache_get_compiler_id(cid);
+        malum_pipe_cache_hex(cid, chex);
+        printf("pipeline cache: %s (compiler %.16s)\n", malum_pipe_cache_dir(), chex);
+    } else {
+        printf("pipeline cache: disabled\n");
+    }
     if (load_manifest(argv[1], argv[2])) return 1;
 
     int ffd = open(MG_FB, O_RDWR | O_CREAT, 0666);
