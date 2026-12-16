@@ -31,6 +31,8 @@ struct malum_drm_stats {
     uint64_t gpu_us, call_us, sync_us;
 };
 void malum_drm_take_stats(struct malum_drm_stats *out);
+/* Jobs submitted since the device was opened. */
+uint64_t malum_drm_jobs_total(void);
 
 /* libdrm API (subset). Same signatures as xf86drm.h. */
 int drmIoctl(int fd, unsigned long request, void *arg);

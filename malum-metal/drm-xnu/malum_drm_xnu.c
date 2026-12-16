@@ -296,6 +296,9 @@ static void sync_bos(const uint32_t *handles, uint32_t count) {
 }
 
 static struct malum_drm_stats stats;
+static uint64_t jobs_total;
+
+uint64_t malum_drm_jobs_total(void) { return __atomic_load_n(&jobs_total, __ATOMIC_RELAXED); }
 
 void malum_drm_take_stats(struct malum_drm_stats *out) {
     *out = stats;
@@ -313,6 +316,7 @@ static int submit(uint32_t sel, const void *req, size_t req_len, const uint32_t 
     sync_bos(bos, bo_count);
     uint64_t t3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     stats.jobs[sel == kSelSubmitCl ? 0 : sel == kSelSubmitTfu ? 1 : 2]++;
+    __atomic_add_fetch(&jobs_total, 1, __ATOMIC_RELAXED);
     stats.bos += bo_count;
     stats.gpu_us += elapsed;
     stats.call_us += (t2 - t1) / 1000;

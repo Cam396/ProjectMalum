@@ -1218,6 +1218,22 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
     }
 }
 
+/* Pipelines whose draws made Mesa submit queued jobs (a draw reading or writing what earlier work renders),
+ * with the jobs they caused; job_stats() prints the top few. */
+static struct {
+    char label[64];
+    unsigned jobs;
+} splits[32];
+
+static void note_split(const char *label, uint64_t jobs) {
+    if (!jobs) return;
+    const char *l = strncmp(label, "com.apple.coreanimation.", 24) ? label : label + 24;
+    unsigned i = 0, n = sizeof splits / sizeof splits[0];
+    while (i < n - 1 && splits[i].label[0] && strncmp(splits[i].label, l, sizeof splits[i].label - 1)) i++;
+    if (!splits[i].label[0]) snprintf(splits[i].label, sizeof splits[i].label, "%s", i < n - 1 ? l : "other");
+    splits[i].jobs += (unsigned)jobs;
+}
+
 static void on_draw(const struct mg_draw *m, const uint8_t *data) {
     n_draws++;
     struct tex *rt = tex_find(m->rt_id);
@@ -1240,7 +1256,9 @@ static void on_draw(const struct mg_draw *m, const uint8_t *data) {
         return;
     }
     pipe_enter();
+    uint64_t j0 = malum_drm_jobs_total();
     draw_ready(m, data, rt, rc);
+    note_split(m->label, malum_drm_jobs_total() - j0);
     pipe_leave();
 }
 
@@ -1282,8 +1300,18 @@ static void job_stats(void) {
                sum.jobs[0] / n, sum.jobs[1] / n, sum.jobs[2] / n, jobs ? sum.bos / jobs : 0, sum.gpu_us / n / 1e3,
                sum.call_us / n / 1e3, sum.sync_us / n / 1e3, idle_ns / n / 1e6, n_pass / n, n_flush[FIN_DROP] / n,
                n_flush[FIN_TEX] / n, n_flush[FIN_PRESENT] / n, n * 1e9 / (now - t0));
+        for (int k = 0; k < 4; k++) {
+            unsigned best = 0;
+            for (unsigned i = 1; i < sizeof splits / sizeof splits[0]; i++)
+                if (splits[i].jobs > splits[best].jobs) best = i;
+            if (!splits[best].jobs) break;
+            printf("%s %s %.1f", k ? "," : "  extra jobs/present from:", splits[best].label, splits[best].jobs / n);
+            splits[best].jobs = 0;
+        }
+        if (splits[0].label[0]) printf("\n");
         fflush(stdout);
     }
+    memset(splits, 0, sizeof splits);
     t0 = now;
     memset(&sum, 0, sizeof(sum));
     memset(n_flush, 0, sizeof(n_flush));
