@@ -355,15 +355,21 @@ static unsigned fmt_bpp(unsigned fmt) {
     }
 }
 
-static void finish(void) {
+enum { FIN_DROP, FIN_TEX, FIN_PRESENT, FIN_RESET };
+static unsigned n_flush[4], n_pass;
+static uint64_t idle_ns;
+static int lazy_drop; /* /private/tmp/malum_lazydrop: don't flush queued draws when a texture is released */
+
+static void finish(int cause) {
     char why[300] = "";
+    if (dirty_since_finish) n_flush[cause]++;
     if (dirty_since_finish && rwa_finish(dev, why, sizeof why)) printf("finish: %s\n", why);
     dirty_since_finish = 0;
 }
 
 static void tex_drop(struct tex *e) {
     uint64_t dropped_id = e->id;
-    finish();
+    if (!lazy_drop) finish(FIN_DROP);
     rwa_texture_destroy(e->t);
     *e = texs[--ntex];
     /* Drop any child texture views referencing the dropped backing resource. */
@@ -527,6 +533,7 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
     }
     e->rt = 1;
     e->last_use = frame_no;
+    n_pass++;
     if (fresh || m->load != 1) {
         dirty_full(e);
         if (e->is_view) {
@@ -555,7 +562,7 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
         tex_drop(e);
         e = NULL;
     }
-    if (e) finish(); /* queued draws must not see the new contents */
+    if (e) finish(FIN_TEX); /* queued draws must not see the new contents */
     if (!e) {
         evict();
         e = tex_make(m->id, m->w, m->h, m->fmt, 0, why, sizeof why);
@@ -1254,8 +1261,8 @@ static float half_to_f(uint16_t h) {
     return u.f;
 }
 
-/* Every 20 presents: presents/s and per-present V3D jobs (CL/TFU/CSD), BOs synced, GPU time, time in the
- * kernel call and in cache maintenance. */
+/* Every 20 presents: presents/s; per present V3D jobs (CL/TFU/CSD), BOs synced, GPU time, time in the kernel
+ * call and in cache maintenance, render passes, flushes by cause, and time idle waiting for requests. */
 static void job_stats(void) {
     static uint64_t t0;
     static struct malum_drm_stats sum;
@@ -1271,19 +1278,24 @@ static void job_stats(void) {
     if (t0) {
         double n = 20, jobs = sum.jobs[0] + sum.jobs[1] + sum.jobs[2];
         printf("jobs/present %.1f cl %.1f tfu %.1f csd; bos/job %.1f; per present gpu %.1f ms, call %.1f ms, "
-               "sync %.1f ms; %.2f presents/s\n",
+               "sync %.1f ms, idle %.1f ms; passes %.1f; flushes: release %.1f, tex %.1f, present %.1f; "
+               "%.2f presents/s\n",
                sum.jobs[0] / n, sum.jobs[1] / n, sum.jobs[2] / n, jobs ? sum.bos / jobs : 0, sum.gpu_us / n / 1e3,
-               sum.call_us / n / 1e3, sum.sync_us / n / 1e3, n * 1e9 / (now - t0));
+               sum.call_us / n / 1e3, sum.sync_us / n / 1e3, idle_ns / n / 1e6, n_pass / n, n_flush[FIN_DROP] / n,
+               n_flush[FIN_TEX] / n, n_flush[FIN_PRESENT] / n, n * 1e9 / (now - t0));
         fflush(stdout);
     }
     t0 = now;
     memset(&sum, 0, sizeof(sum));
+    memset(n_flush, 0, sizeof(n_flush));
+    n_pass = 0;
+    idle_ns = 0;
 }
 
 static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     char why[300] = "";
     memset(rep, 0, sizeof *rep);
-    finish();
+    finish(FIN_PRESENT);
     rep->draws = n_draws;
     rep->drawn = n_ok;
     rep->refused = n_refused;
@@ -1360,7 +1372,7 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
 }
 
 static void reset_state(void) {
-    finish();
+    finish(FIN_RESET);
     while (ntex) {
         rwa_texture_destroy(texs[--ntex].t);
     }
@@ -1476,7 +1488,9 @@ static int serve(int rfd, int fd, int keeper) {
     int reset_pending = 0;
     for (;;) {
         struct mg_hdr h;
+        uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         if (read_full(rfd, &h, sizeof h)) return 0;
+        idle_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
         if (h.magic != MG_MAGIC || h.len > (96u << 20)) {
             printf("bad request header (magic %08x len %u)\n", h.magic, h.len);
             return 1;
@@ -1587,6 +1601,8 @@ int main(int argc, char **argv) {
 
     close(ffd);
     rwa_set_pipe_lock(pipe_enter, pipe_leave);
+    lazy_drop = access("/private/tmp/malum_lazydrop", F_OK) == 0;
+    if (lazy_drop) printf("lazy texture release: queued draws aren't flushed when a texture is released\n");
     if (start_pipeline_worker()) return 1;
     printf("listening on %s / %s\n", MG_REQ, MG_REP);
     for (;;) {
