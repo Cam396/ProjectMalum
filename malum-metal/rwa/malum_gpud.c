@@ -30,6 +30,7 @@
 #include "nir_air.h"
 #include "util/ralloc.h"
 #include "malum_gpu_proto.h"
+#include "malum_drm_xnu.h"
 
 /* ---- manifest -------------------------------------------------------------------------------------------------- */
 struct spec {
@@ -1253,6 +1254,32 @@ static float half_to_f(uint16_t h) {
     return u.f;
 }
 
+/* Every 20 presents: presents/s and per-present V3D jobs (CL/TFU/CSD), BOs synced, GPU time, time in the
+ * kernel call and in cache maintenance. */
+static void job_stats(void) {
+    static uint64_t t0;
+    static struct malum_drm_stats sum;
+    struct malum_drm_stats d;
+    malum_drm_take_stats(&d);
+    for (int i = 0; i < 3; i++) sum.jobs[i] += d.jobs[i];
+    sum.bos += d.bos;
+    sum.gpu_us += d.gpu_us;
+    sum.call_us += d.call_us;
+    sum.sync_us += d.sync_us;
+    if (frame_no % 20) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (t0) {
+        double n = 20, jobs = sum.jobs[0] + sum.jobs[1] + sum.jobs[2];
+        printf("jobs/present %.1f cl %.1f tfu %.1f csd; bos/job %.1f; per present gpu %.1f ms, call %.1f ms, "
+               "sync %.1f ms; %.2f presents/s\n",
+               sum.jobs[0] / n, sum.jobs[1] / n, sum.jobs[2] / n, jobs ? sum.bos / jobs : 0, sum.gpu_us / n / 1e3,
+               sum.call_us / n / 1e3, sum.sync_us / n / 1e3, n * 1e9 / (now - t0));
+        fflush(stdout);
+    }
+    t0 = now;
+    memset(&sum, 0, sizeof(sum));
+}
+
 static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     char why[300] = "";
     memset(rep, 0, sizeof *rep);
@@ -1263,6 +1290,7 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     n_draws = n_ok = n_refused = 0;
     struct tex *e = tex_find(m->id);
     frame_no++;
+    job_stats();
     if (!e) {
         rep->status = 1;
         return;
