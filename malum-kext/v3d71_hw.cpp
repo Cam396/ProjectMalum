@@ -1,6 +1,7 @@
 /* Clean-room Broadcom VideoCore VII (V3D 7.1.7) hardware driver implementation. */
 
 #include "v3d71_hw.hpp"
+#include "gpu/address_index.hpp"
 #include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
 
@@ -9,105 +10,105 @@ namespace ravyn::v3d {
 namespace {
 
 /* Verified BCM2712 V3D 7.1.7 physical hardware map */
-inline constexpr uint64_t kPmBasePhys     = 0x107d200000ULL;
-inline constexpr uint64_t kV3dHubPhys     = 0x1002000000ULL;
-inline constexpr uint64_t kV3dCore0Phys   = 0x1002008000ULL;
-inline constexpr uint64_t kV3dSmsPhys     = 0x1002030800ULL;
+inline constexpr uint64_t kPmBasePhys = 0x107d200000ULL;
+inline constexpr uint64_t kV3dHubPhys = 0x1002000000ULL;
+inline constexpr uint64_t kV3dCore0Phys = 0x1002008000ULL;
+inline constexpr uint64_t kV3dSmsPhys = 0x1002030800ULL;
 
 /* Low-RAM V3D MMU arenas (below 0x08000000 initramfs and 0x40000000 XNU RAM) */
-inline constexpr uint64_t kV3dScratchPhys = 0x06001000ULL;  /* 4 KiB illegal-addr scratch */
-inline constexpr uint64_t kV3dPtPhys      = 0x06400000ULL;  /* 4 MiB flat 1-level PT */
-inline constexpr uint32_t kV3dPtBytes     = 4u * 1024u * 1024u;
-inline constexpr uint32_t kV3dPtEntries   = kV3dPtBytes / 4u;  /* 1M x 4 KiB = 4 GiB VA */
+inline constexpr uint64_t kV3dScratchPhys = 0x06001000ULL; /* 4 KiB illegal-addr scratch */
+inline constexpr uint64_t kV3dPtPhys = 0x06400000ULL;      /* 4 MiB flat 1-level PT */
+inline constexpr uint32_t kV3dPtBytes = 4u * 1024u * 1024u;
+inline constexpr uint32_t kV3dPtEntries = kV3dPtBytes / 4u; /* 1M x 4 KiB = 4 GiB VA */
 
 /* PM_GRAFX_2712 */
-inline constexpr uint32_t kPmPassword  = 0x5a000000u;
+inline constexpr uint32_t kPmPassword = 0x5a000000u;
 inline constexpr uint32_t kPmGrafx2712 = 0x304u;
-inline constexpr uint32_t kPmV3dRstn   = (1u << 6);
+inline constexpr uint32_t kPmV3dRstn = (1u << 6);
 
 /* V3D 7.1 SMS */
-inline constexpr uint32_t kSmsReeCs          = 0x000u;
-inline constexpr uint32_t kSmsTeeCs          = 0x400u;
-inline constexpr uint32_t kSmsClearPowerOff  = (1u << 29);
-inline constexpr uint32_t kSmsStateMask      = 0xfu;
-inline constexpr uint32_t kSmsIdle           = 0x0u;
+inline constexpr uint32_t kSmsReeCs = 0x000u;
+inline constexpr uint32_t kSmsTeeCs = 0x400u;
+inline constexpr uint32_t kSmsClearPowerOff = (1u << 29);
+inline constexpr uint32_t kSmsStateMask = 0xfu;
+inline constexpr uint32_t kSmsIdle = 0x0u;
 inline constexpr uint32_t kSmsIsolatingReset = 0xau;
-inline constexpr uint32_t kSmsResetting      = 0xbu;
+inline constexpr uint32_t kSmsResetting = 0xbu;
 
 /* V3D 7.1 HUB registers */
-inline constexpr uint32_t kHubIdent0    = 0x00008u;
-inline constexpr uint32_t kHubIdent1    = 0x0000cu;
-inline constexpr uint32_t kHubIdent2    = 0x00010u;
-inline constexpr uint32_t kHubIdent3    = 0x00014u;
-inline constexpr uint32_t kHubIntSts    = 0x00050u;
-inline constexpr uint32_t kHubIntClr    = 0x00058u;
+inline constexpr uint32_t kHubIdent0 = 0x00008u;
+inline constexpr uint32_t kHubIdent1 = 0x0000cu;
+inline constexpr uint32_t kHubIdent2 = 0x00010u;
+inline constexpr uint32_t kHubIdent3 = 0x00014u;
+inline constexpr uint32_t kHubIntSts = 0x00050u;
+inline constexpr uint32_t kHubIntClr = 0x00058u;
 inline constexpr uint32_t kHubIntMskClr = 0x00064u;
-inline constexpr uint32_t kHubIntTfuC   = (1u << 1);
+inline constexpr uint32_t kHubIntTfuC = (1u << 1);
 inline constexpr uint32_t kHubIntMmuCap = (1u << 3);
 inline constexpr uint32_t kHubIntMmuPti = (1u << 4);
 inline constexpr uint32_t kHubIntMmuWrv = (1u << 5);
 inline constexpr uint32_t kHubIntMmuErr = kHubIntMmuWrv | kHubIntMmuPti | kHubIntMmuCap;
 
 /* V3D 7.1 TFU registers (HUB offsets) */
-inline constexpr uint32_t kTfuCs      = 0x00700u;
-inline constexpr uint32_t kTfuIcfg    = 0x00708u;
-inline constexpr uint32_t kTfuIia     = 0x0070cu;
-inline constexpr uint32_t kTfuIca     = 0x00710u;
-inline constexpr uint32_t kTfuIis     = 0x00714u;
-inline constexpr uint32_t kTfuIua     = 0x00718u;
-inline constexpr uint32_t kTfuIoc     = 0x0071cu;
-inline constexpr uint32_t kTfuIoa     = 0x00720u;
-inline constexpr uint32_t kTfuIos     = 0x00724u;
-inline constexpr uint32_t kTfuCoef0   = 0x00728u;
-inline constexpr uint32_t kTfuCoef1   = 0x0072cu;
-inline constexpr uint32_t kTfuCoef2   = 0x00730u;
-inline constexpr uint32_t kTfuCoef3   = 0x00734u;
+inline constexpr uint32_t kTfuCs = 0x00700u;
+inline constexpr uint32_t kTfuIcfg = 0x00708u;
+inline constexpr uint32_t kTfuIia = 0x0070cu;
+inline constexpr uint32_t kTfuIca = 0x00710u;
+inline constexpr uint32_t kTfuIis = 0x00714u;
+inline constexpr uint32_t kTfuIua = 0x00718u;
+inline constexpr uint32_t kTfuIoc = 0x0071cu;
+inline constexpr uint32_t kTfuIoa = 0x00720u;
+inline constexpr uint32_t kTfuIos = 0x00724u;
+inline constexpr uint32_t kTfuCoef0 = 0x00728u;
+inline constexpr uint32_t kTfuCoef1 = 0x0072cu;
+inline constexpr uint32_t kTfuCoef2 = 0x00730u;
+inline constexpr uint32_t kTfuCoef3 = 0x00734u;
 inline constexpr uint32_t kTfuIcfgIoc = (1u << 0);
 
 /* V3D 7.1 MMU registers (HUB offsets) */
-inline constexpr uint32_t kMmucControl       = 0x01000u;
-inline constexpr uint32_t kMmucEnable        = (1u << 0);
-inline constexpr uint32_t kMmucFlush         = (1u << 1);
-inline constexpr uint32_t kMmucFlushing      = (1u << 2);
-inline constexpr uint32_t kMmuCtl            = 0x01200u;
-inline constexpr uint32_t kMmuCtlEnable      = (1u << 0);
-inline constexpr uint32_t kMmuCtlTlbClear    = (1u << 2);
+inline constexpr uint32_t kMmucControl = 0x01000u;
+inline constexpr uint32_t kMmucEnable = (1u << 0);
+inline constexpr uint32_t kMmucFlush = (1u << 1);
+inline constexpr uint32_t kMmucFlushing = (1u << 2);
+inline constexpr uint32_t kMmuCtl = 0x01200u;
+inline constexpr uint32_t kMmuCtlEnable = (1u << 0);
+inline constexpr uint32_t kMmuCtlTlbClear = (1u << 2);
 inline constexpr uint32_t kMmuCtlTlbClearing = (1u << 7);
-inline constexpr uint32_t kMmuCtlWrvInt      = (1u << 10);
-inline constexpr uint32_t kMmuCtlWrvAbort    = (1u << 11);
-inline constexpr uint32_t kMmuCtlPtiEnable   = (1u << 16);
-inline constexpr uint32_t kMmuCtlPtiInt      = (1u << 18);
-inline constexpr uint32_t kMmuCtlPtiAbort    = (1u << 19);
-inline constexpr uint32_t kMmuCtlCapInt      = (1u << 25);
-inline constexpr uint32_t kMmuCtlCapAbort    = (1u << 26);
-inline constexpr uint32_t kMmuPtPaBase       = 0x01204u;
-inline constexpr uint32_t kMmuIllegalAddr    = 0x01230u;
-inline constexpr uint32_t kMmuIllegalEnable  = (1u << 31);
-inline constexpr uint32_t kMmuVioAddr        = 0x01234u;
-inline constexpr uint32_t kMmuDebugInfo      = 0x01238u;
+inline constexpr uint32_t kMmuCtlWrvInt = (1u << 10);
+inline constexpr uint32_t kMmuCtlWrvAbort = (1u << 11);
+inline constexpr uint32_t kMmuCtlPtiEnable = (1u << 16);
+inline constexpr uint32_t kMmuCtlPtiInt = (1u << 18);
+inline constexpr uint32_t kMmuCtlPtiAbort = (1u << 19);
+inline constexpr uint32_t kMmuCtlCapInt = (1u << 25);
+inline constexpr uint32_t kMmuCtlCapAbort = (1u << 26);
+inline constexpr uint32_t kMmuPtPaBase = 0x01204u;
+inline constexpr uint32_t kMmuIllegalAddr = 0x01230u;
+inline constexpr uint32_t kMmuIllegalEnable = (1u << 31);
+inline constexpr uint32_t kMmuVioAddr = 0x01234u;
+inline constexpr uint32_t kMmuDebugInfo = 0x01238u;
 
 inline constexpr uint32_t kPteWriteable = (1u << 29);
-inline constexpr uint32_t kPteValid     = (1u << 28);
+inline constexpr uint32_t kPteValid = (1u << 28);
 
 /* V3D 7.1 CORE0 registers */
-inline constexpr uint32_t kCtlIdent0    = 0x00000u;
-inline constexpr uint32_t kCtlIdent1    = 0x00004u;
-inline constexpr uint32_t kCtlIdent2    = 0x00008u;
-inline constexpr uint32_t kCtlSlcaCtl   = 0x00024u;
-inline constexpr uint32_t kCtlL2tcaCtl  = 0x00030u;
-inline constexpr uint32_t kCtlL2tFlSta  = 0x00034u;
-inline constexpr uint32_t kCtlL2tFlEnd  = 0x00038u;
-inline constexpr uint32_t kCtlIntSts    = 0x00050u;
-inline constexpr uint32_t kCtlIntClr    = 0x00058u;
+inline constexpr uint32_t kCtlIdent0 = 0x00000u;
+inline constexpr uint32_t kCtlIdent1 = 0x00004u;
+inline constexpr uint32_t kCtlIdent2 = 0x00008u;
+inline constexpr uint32_t kCtlSlcaCtl = 0x00024u;
+inline constexpr uint32_t kCtlL2tcaCtl = 0x00030u;
+inline constexpr uint32_t kCtlL2tFlSta = 0x00034u;
+inline constexpr uint32_t kCtlL2tFlEnd = 0x00038u;
+inline constexpr uint32_t kCtlIntSts = 0x00050u;
+inline constexpr uint32_t kCtlIntClr = 0x00058u;
 inline constexpr uint32_t kCtlIntMskClr = 0x00064u;
-inline constexpr uint32_t kIntFrDone    = (1u << 0);
-inline constexpr uint32_t kIntFlDone    = (1u << 1);
-inline constexpr uint32_t kIntOutOMem   = (1u << 2);
+inline constexpr uint32_t kIntFrDone = (1u << 0);
+inline constexpr uint32_t kIntFlDone = (1u << 1);
+inline constexpr uint32_t kIntOutOMem = (1u << 2);
 inline constexpr uint32_t kIntCsdDoneV7 = (1u << 6);
 
 /* V3D 7.1 CLE registers (CORE0 offsets) */
-inline constexpr uint32_t kCleCt0Cs  = 0x00100u;
-inline constexpr uint32_t kCleCt1Cs  = 0x00104u;
+inline constexpr uint32_t kCleCt0Cs = 0x00100u;
+inline constexpr uint32_t kCleCt1Cs = 0x00104u;
 inline constexpr uint32_t kCleCt0Qts = 0x0015cu;
 inline constexpr uint32_t kCleCt0Qba = 0x00160u;
 inline constexpr uint32_t kCleCt1Qba = 0x00164u;
@@ -115,11 +116,11 @@ inline constexpr uint32_t kCleCt0Qea = 0x00168u;
 inline constexpr uint32_t kCleCt1Qea = 0x0016cu;
 inline constexpr uint32_t kCleCt0Qma = 0x00170u;
 inline constexpr uint32_t kCleCt0Qms = 0x00174u;
-inline constexpr uint32_t kPtbBpoa   = 0x00300u;
-inline constexpr uint32_t kPtbBpos   = 0x00304u;
+inline constexpr uint32_t kPtbBpoa = 0x00300u;
+inline constexpr uint32_t kPtbBpos = 0x00304u;
 
 /* V3D 7.1 CSD registers (CORE0 offsets) */
-inline constexpr uint32_t kCsdStatus     = 0x00900u;
+inline constexpr uint32_t kCsdStatus = 0x00900u;
 inline constexpr uint32_t kCsdQueuedCfg0 = 0x00930u;
 inline constexpr uint32_t kCsdQueuedCfg7 = 0x0094cu;
 
@@ -183,7 +184,7 @@ struct State {
     uint32_t fb_bo_handle;
     uint32_t fb_bo_va;
     uint64_t fb_bo_phys;
-    size_t   fb_bo_size;
+    size_t fb_bo_size;
 
     uint64_t tfu_jobs, cl_jobs, csd_jobs;
     uint32_t self_test_pass, self_test_mbps;
@@ -345,8 +346,8 @@ BoEntry *create_bo_locked(size_t req_size) noexcept {
     const uint32_t start_page = alloc_va_pages_locked(pages_4k, &va_alloc);
     if (start_page == 0u) return nullptr;
 
-    auto *mem = kpi_IOBufferMemoryDescriptor_withOptions(
-        kIOMemoryKernelUserShared | kIODirectionInOut, size, kHostPageSize);
+    auto *mem = kpi_IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, size,
+                                                         kHostPageSize);
     if (!mem) {
         free_va_pages_locked(start_page, va_alloc);
         return nullptr;
@@ -374,7 +375,8 @@ BoEntry *create_bo_locked(size_t req_size) noexcept {
         IOByteCount seg_len = 0;
         const addr64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, offset, &seg_len, 0u);
         if (pa == 0u || seg_len == 0u) {
-            for (uint32_t p = start_page; p < cur_page; ++p) g.pt[p] = 0u;
+            for (uint32_t p = start_page; p < cur_page; ++p)
+                g.pt[p] = 0u;
             kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
             kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
             free_va_pages_locked(start_page, va_alloc);
@@ -457,7 +459,8 @@ BoEntry *import_iosurface_locked(uint32_t surface_id, task_t task) noexcept {
         IOByteCount seg_len = 0;
         const addr64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, offset, &seg_len, 0u);
         if (pa == 0u || seg_len == 0u) {
-            for (uint32_t p = start_page; p < cur_page; ++p) g.pt[p] = 0u;
+            for (uint32_t p = start_page; p < cur_page; ++p)
+                g.pt[p] = 0u;
             if (did_prep) kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
             kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
             free_va_pages_locked(start_page, va_alloc);
@@ -529,7 +532,8 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
 
     const uint32_t start_page = bo->gpu_va >> 12;
     const uint32_t va_alloc = bo->va_alloc_pages ? bo->va_alloc_pages : bo->num_pages_4k;
-    for (uint32_t i = 0; i < bo->num_pages_4k; ++i) g.pt[start_page + i] = 0u;
+    for (uint32_t i = 0; i < bo->num_pages_4k; ++i)
+        g.pt[start_page + i] = 0u;
     __asm__ volatile("dsb sy" ::: "memory");
     mmu_flush_all();
     free_va_pages_locked(start_page, va_alloc);
@@ -583,8 +587,8 @@ bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
     g.hub.wr32(kHubIntClr, sts);
 
     if (!done || (sts & kHubIntMmuErr) != 0u) {
-        klog("[RAVYN-V3D] TFU FAIL done=%d sts=0x%08x vio=0x%08x cs=0x%08x\n",
-                  done ? 1 : 0, sts, g.hub.rd32(kMmuVioAddr), g.hub.rd32(kTfuCs));
+        klog("[RAVYN-V3D] TFU FAIL done=%d sts=0x%08x vio=0x%08x cs=0x%08x\n", done ? 1 : 0, sts,
+             g.hub.rd32(kMmuVioAddr), g.hub.rd32(kTfuCs));
         return false;
     }
     g.tfu_jobs++;
@@ -622,8 +626,8 @@ bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
     g.hub.wr32(kHubIntClr, hsts);
 
     if (!done || (csts & kIntCsdDoneV7) == 0u || (hsts & kHubIntMmuErr) != 0u) {
-        klog("[RAVYN-V3D] CSD FAIL done=%d csts=0x%08x hsts=0x%08x vio=0x%08x csd=0x%08x\n",
-                  done ? 1 : 0, csts, hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCsdStatus));
+        klog("[RAVYN-V3D] CSD FAIL done=%d csts=0x%08x hsts=0x%08x vio=0x%08x csd=0x%08x\n", done ? 1 : 0,
+             csts, hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCsdStatus));
         return false;
     }
     g.csd_jobs++;
@@ -660,8 +664,8 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
             const uint32_t hsts = g.hub.rd32(kHubIntSts);
             if ((hsts & kHubIntMmuErr) != 0u) {
                 g.hub.wr32(kHubIntClr, hsts);
-                klog("[RAVYN-V3D] BCL MMU FAULT hsts=0x%08x vio=0x%08x ct0cs=0x%08x\n",
-                     hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt0Cs));
+                klog("[RAVYN-V3D] BCL MMU FAULT hsts=0x%08x vio=0x%08x ct0cs=0x%08x\n", hsts,
+                     g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt0Cs));
                 ok = false;
                 break;
             }
@@ -694,8 +698,8 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
             udelay(1u);
         }
         if (ok && !bdone) {
-            klog("[RAVYN-V3D] BCL timeout ct0cs=0x%08x sts=0x%08x\n",
-                      g.core0.rd32(kCleCt0Cs), g.core0.rd32(kCtlIntSts));
+            klog("[RAVYN-V3D] BCL timeout ct0cs=0x%08x sts=0x%08x\n", g.core0.rd32(kCleCt0Cs),
+                 g.core0.rd32(kCtlIntSts));
             ok = false;
         }
     }
@@ -712,8 +716,8 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
             const uint32_t hsts = g.hub.rd32(kHubIntSts);
             if ((hsts & kHubIntMmuErr) != 0u) {
                 g.hub.wr32(kHubIntClr, hsts);
-                klog("[RAVYN-V3D] RCL MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x\n",
-                     hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt1Cs));
+                klog("[RAVYN-V3D] RCL MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x\n", hsts,
+                     g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt1Cs));
                 ok = false;
                 break;
             }
@@ -727,8 +731,8 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
         }
         clean_gpu_caches();
         if (ok && !rdone) {
-            klog("[RAVYN-V3D] RCL timeout ct1cs=0x%08x sts=0x%08x\n",
-                      g.core0.rd32(kCleCt1Cs), g.core0.rd32(kCtlIntSts));
+            klog("[RAVYN-V3D] RCL timeout ct1cs=0x%08x sts=0x%08x\n", g.core0.rd32(kCleCt1Cs),
+                 g.core0.rd32(kCtlIntSts));
             ok = false;
         }
     }
@@ -769,18 +773,19 @@ void run_boot_selftests_locked() noexcept {
         cpu_cache_clean_inv(dp, kBytes);
 
         TfuJobReq job{};
-        job.iia  = src->gpu_va;
-        job.iis  = kW;
-        job.ioa  = dst->gpu_va;
-        job.ios  = (kH << 16) | kW;
-        job.ioc  = (kW << 16);
-        job.icfg = (101u << 16);  /* RASTER RGBA8UI */
+        job.iia = src->gpu_va;
+        job.iis = kW;
+        job.ioa = dst->gpu_va;
+        job.ios = (kH << 16) | kW;
+        job.ioc = (kW << 16);
+        job.icfg = (101u << 16); /* RASTER RGBA8UI */
 
         uint64_t dt_us = 0;
         bool ok = submit_tfu_locked(job, &dt_us);
         if (ok) {
             const uint64_t t0 = now_usec();
-            for (int r = 0; r < 8; ++r) ok = ok && submit_tfu_locked(job, nullptr);
+            for (int r = 0; r < 8; ++r)
+                ok = ok && submit_tfu_locked(job, nullptr);
             const uint64_t dt8 = now_usec() - t0;
 
             cpu_cache_clean_inv(dp, kBytes);
@@ -792,9 +797,8 @@ void run_boot_selftests_locked() noexcept {
             g.self_test_pass = (ok && mismatches == 0u) ? 1u : 0u;
             g.self_test_mbps = mbps;
             klog("[RAVYN-V3D] TFU 1024x768 BGRA8 HW BLIT %s! err=%u 1f=%lluus 8f=%lluus (~%u MB/s)\n",
-                      g.self_test_pass ? "PASS" : "FAIL", mismatches,
-                      static_cast<unsigned long long>(dt_us),
-                      static_cast<unsigned long long>(dt8), mbps);
+                 g.self_test_pass ? "PASS" : "FAIL", mismatches, static_cast<unsigned long long>(dt_us),
+                 static_cast<unsigned long long>(dt8), mbps);
         }
     }
     if (src) destroy_bo_locked(src->handle);
@@ -814,10 +818,10 @@ void run_boot_selftests_locked() noexcept {
         for (uint32_t i = 0; i < kFmaInsns; ++i) {
             const uint64_t b = (i & 3u) * 4u;
             const uint64_t ra = b, rb = b + 1u, rc = b + 2u, rd = b + 3u;
-            code[n++] = (21ULL << 58) | (rc << 38) | (ra << 32) | (5ULL << 24) |
-                        (rc << 18) | (rd << 12) | (ra << 6) | rb;
+            code[n++] = (21ULL << 58) | (rc << 38) | (ra << 32) | (5ULL << 24) | (rc << 18) | (rd << 12) |
+                        (ra << 6) | rb;
         }
-        constexpr uint64_t kQpuNop   = 0x38000000bb03f000ULL;
+        constexpr uint64_t kQpuNop = 0x38000000bb03f000ULL;
         constexpr uint64_t kQpuThrsw = 0x38200000bb03f000ULL;
         code[n++] = kQpuThrsw;
         code[n++] = kQpuThrsw;
@@ -835,13 +839,14 @@ void run_boot_selftests_locked() noexcept {
         csd.cfg[4] = (g.iprev >= 6u) ? kTotalBatches : (kTotalBatches - 1u);
         csd.cfg[5] = sh->gpu_va | 0x6u;
         csd.cfg[6] = un->gpu_va;
-        csd.cfg7   = 0u;
+        csd.cfg7 = 0u;
 
         uint64_t dt_us = 0;
         bool ok = submit_csd_locked(csd, &dt_us);
         if (ok && dt_us > 0u) {
             const uint64_t t0 = now_usec();
-            for (int r = 0; r < 8; ++r) ok = ok && submit_csd_locked(csd, nullptr);
+            for (int r = 0; r < 8; ++r)
+                ok = ok && submit_csd_locked(csd, nullptr);
             const uint64_t dt8 = now_usec() - t0;
             /* Each instruction is a dual-issue FADD + FMUL (V3D has no FMA): 2 FLOPs per lane.
              * A 16-lane batch runs on a 4-wide ALU over 4 cycles, so the ceiling is
@@ -869,7 +874,7 @@ void run_boot_selftests_locked() noexcept {
     if (un) destroy_bo_locked(un->handle);
 }
 
-}  // namespace
+} // namespace
 
 bool init() noexcept {
     if (g.online) return true;
@@ -929,30 +934,30 @@ bool init() noexcept {
         klog("[RAVYN-V3D] failed to map HUB/CORE0\n");
         return false;
     }
-    g.hub_ident0  = g.hub.rd32(kHubIdent0);
-    g.hub_ident1  = g.hub.rd32(kHubIdent1);
-    g.hub_ident2  = g.hub.rd32(kHubIdent2);
-    g.hub_ident3  = g.hub.rd32(kHubIdent3);
+    g.hub_ident0 = g.hub.rd32(kHubIdent0);
+    g.hub_ident1 = g.hub.rd32(kHubIdent1);
+    g.hub_ident2 = g.hub.rd32(kHubIdent2);
+    g.hub_ident3 = g.hub.rd32(kHubIdent3);
     g.core_ident0 = g.core0.rd32(kCtlIdent0);
     g.core_ident1 = g.core0.rd32(kCtlIdent1);
     g.core_ident2 = g.core0.rd32(kCtlIdent2);
-    g.mmu_debug   = g.hub.rd32(kMmuDebugInfo);
+    g.mmu_debug = g.hub.rd32(kMmuDebugInfo);
 
     const uint32_t tver = g.hub_ident1 & 0xfu;
-    const uint32_t rev  = (g.hub_ident1 >> 4) & 0xfu;
-    g.ver        = tver * 10u + rev;
-    g.iprev      = (g.hub_ident3 >> 8) & 0xffu;
-    g.ncores     = (g.hub_ident1 >> 8) & 0xfu;
-    g.nslc       = (g.core_ident1 >> 4) & 0xfu;
-    g.qups       = (g.core_ident1 >> 8) & 0xfu;
+    const uint32_t rev = (g.hub_ident1 >> 4) & 0xfu;
+    g.ver = tver * 10u + rev;
+    g.iprev = (g.hub_ident3 >> 8) & 0xffu;
+    g.ncores = (g.hub_ident1 >> 8) & 0xfu;
+    g.nslc = (g.core_ident1 >> 4) & 0xfu;
+    g.qups = (g.core_ident1 >> 8) & 0xfu;
     g.total_qpus = g.nslc * g.qups;
-    g.va_width   = 30u + ((g.mmu_debug >> 4) & 0xfu);
-    g.pa_width   = 30u + ((g.mmu_debug >> 8) & 0xfu);
+    g.va_width = 30u + ((g.mmu_debug >> 4) & 0xfu);
+    g.pa_width = 30u + ((g.mmu_debug >> 8) & 0xfu);
 
     klog("[RAVYN-V3D] SILICON ONLINE! HUB_ID0=0x%08x (V3D %u.%u.%u) cores=%u slices=%u "
-              "qpus=%u (SIMD16=%u) VA=%ub PA=%ub clk=%uMHz\n",
-              g.hub_ident0, tver, rev, g.iprev, g.ncores, g.nslc, g.total_qpus,
-              g.total_qpus * 16u, g.va_width, g.pa_width, v3d_actual / 1000000u);
+         "qpus=%u (SIMD16=%u) VA=%ub PA=%ub clk=%uMHz\n",
+         g.hub_ident0, tver, rev, g.iprev, g.ncores, g.nslc, g.total_qpus, g.total_qpus * 16u, g.va_width,
+         g.pa_width, v3d_actual / 1000000u);
 
     if (g.hub_ident0 != 0x33443356u && g.ver < 41u) return false;
 
@@ -962,15 +967,15 @@ bool init() noexcept {
         return false;
     }
     g.pt = reinterpret_cast<volatile uint32_t *>(g.pt_map.raw());
-    for (uint32_t i = 0; i < kV3dPtEntries; ++i) g.pt[i] = 0u;
+    for (uint32_t i = 0; i < kV3dPtEntries; ++i)
+        g.pt[i] = 0u;
     __asm__ volatile("dsb sy" ::: "memory");
 
     if (!program_mmu_and_irqs()) return false;
 
     g.online = true;
     klog("[RAVYN-V3D] 4 MiB MMU active (pt=0x%llx scratch=0x%llx)\n",
-              static_cast<unsigned long long>(kV3dPtPhys),
-              static_cast<unsigned long long>(kV3dScratchPhys));
+         static_cast<unsigned long long>(kV3dPtPhys), static_cast<unsigned long long>(kV3dScratchPhys));
 
     kpi_IOLockLock(g.lock);
     /* Pre-allocate a persistent 2 MiB OOM overflow BO for complex 3D binning lists */
@@ -984,7 +989,9 @@ bool init() noexcept {
     return true;
 }
 
-bool is_online() noexcept { return g.online; }
+bool is_online() noexcept {
+    return g.online;
+}
 
 void query_info(DeviceInfo &out) noexcept {
     mem_zero(&out, sizeof(out));
@@ -1104,9 +1111,7 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept 
     if (bo && bo->owner != owner) bo = nullptr;
     IOMemoryDescriptor *md = nullptr;
     if (bo) {
-        md = (bo->kind == kBoKindAlloc)
-                 ? reinterpret_cast<IOMemoryDescriptor *>(bo->mem)
-                 : bo->ext_md;
+        md = (bo->kind == kBoKindAlloc) ? reinterpret_cast<IOMemoryDescriptor *>(bo->mem) : bo->ext_md;
     }
     if (md) kpi_OSObject_retain(reinterpret_cast<const OSObject *>(md));
     kpi_IOLockUnlock(g.lock);
@@ -1152,27 +1157,44 @@ bool validate_gpu_va_span_locked(uint64_t start_va, uint64_t len_bytes, uintptr_
 }
 
 bool validate_cl_job_locked(const ClJobReq &req, uintptr_t owner) noexcept {
-    const bool has_bcl = (req.bcl_start != req.bcl_end);
-    const bool has_rcl = (req.rcl_start != req.rcl_end);
-    if (!has_bcl && !has_rcl) return false;
-    if (has_bcl) {
-        if (req.bcl_end < req.bcl_start) return false;
-        if (!validate_gpu_va_span_locked(req.bcl_start, static_cast<uint64_t>(req.bcl_end) - req.bcl_start,
-                                         owner, false)) {
-            return false;
-        }
-        if (req.qms > 0u && !validate_gpu_va_span_locked(req.qma, req.qms, owner, false)) {
-            return false;
-        }
-    }
-    if (has_rcl) {
-        if (req.rcl_end < req.rcl_start) return false;
-        if (!validate_gpu_va_span_locked(req.rcl_start, static_cast<uint64_t>(req.rcl_end) - req.rcl_start,
-                                         owner, false)) {
-            return false;
-        }
+    return command_spans(req, [&](uint64_t start, uint64_t bytes) {
+        return validate_gpu_va_span_locked(start, bytes, owner, false);
+    });
+}
+
+CompletionHistory<64> g_completion{};
+uint64_t g_seqno_submitted = 0ULL;
+uint64_t g_last_failed_seqno = 0ULL;
+uint64_t g_failed_jobs = 0ULL;
+uint64_t g_cl_us = 0ULL;
+uint64_t g_csd_us = 0ULL;
+uint64_t g_tfu_us = 0ULL;
+
+bool validate_v2_bos_locked(const uint32_t *handles, uint32_t count, uintptr_t owner, bool sync) noexcept {
+    if (count > kV2MaxJobBos) return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        BoEntry *bo = find_bo_locked(handles[i]);
+        if (!bo || !owner_can_reference_bo_locked(*bo, owner, true)) return false;
+        if (sync && bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
     }
     return true;
+}
+
+void post_sync_v2_bos_locked(const uint32_t *handles, uint32_t count) noexcept {
+    for (uint32_t i = 0; i < count; ++i) {
+        BoEntry *bo = find_bo_locked(handles[i]);
+        if (bo && bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+    }
+}
+
+uint64_t retire_v2_locked(bool ok) noexcept {
+    const uint64_t seq = ++g_seqno_submitted;
+    g_completion.retire(seq, ok, false);
+    if (!ok) {
+        g_last_failed_seqno = seq;
+        ++g_failed_jobs;
+    }
+    return seq;
 }
 
 } // namespace
@@ -1240,4 +1262,105 @@ bool submit_csd(const CsdJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noe
     return ok;
 }
 
-}  // namespace ravyn::v3d
+void query_perf_stats(PerfStats &out) noexcept {
+    mem_zero(&out, sizeof(out));
+    if (!g.lock) return;
+    kpi_IOLockLock(g.lock);
+    out.cl_us = g_cl_us;
+    out.csd_us = g_csd_us;
+    out.tfu_us = g_tfu_us;
+    uint64_t total_bytes = 0ULL;
+    for (uint32_t i = 0; i < kMaxBos; ++i) {
+        if (g.bos[i].used) total_bytes += g.bos[i].size_bytes;
+    }
+    out.alloc_bytes = total_bytes;
+    kpi_IOLockUnlock(g.lock);
+}
+
+V2Result submit_cl_v2(const ClJobReqV2 &req, uintptr_t owner, uint64_t *seqno) noexcept {
+    if (!seqno || req.bo_count > kV2MaxJobBos) return V2Result::kBadArgs;
+    if (!g.online) return V2Result::kOffline;
+    kpi_IOLockLock(g.lock);
+    const bool sync = (req.flags & kV2FlagCacheSync) != 0u;
+    if (!validate_cl_job_locked(req.cl, owner) ||
+        !validate_v2_bos_locked(req.bo_handles, req.bo_count, owner, sync)) {
+        kpi_IOLockUnlock(g.lock);
+        return V2Result::kRejected;
+    }
+    uint64_t dt = 0ULL;
+    const bool ok = submit_cl_locked(req.cl, &dt);
+    g_cl_us += dt;
+    if (ok && sync) post_sync_v2_bos_locked(req.bo_handles, req.bo_count);
+    *seqno = retire_v2_locked(ok);
+    kpi_IOLockUnlock(g.lock);
+    return V2Result::kOk;
+}
+
+V2Result submit_csd_v2(const CsdJobReqV2 &req, uintptr_t owner, uint64_t *seqno) noexcept {
+    if (!seqno || req.bo_count > kV2MaxJobBos) return V2Result::kBadArgs;
+    if (!g.online) return V2Result::kOffline;
+    kpi_IOLockLock(g.lock);
+    const uint64_t code_va = static_cast<uint64_t>(req.csd.cfg[5]) & ~0x7ULL;
+    const uint64_t unif_va = static_cast<uint64_t>(req.csd.cfg[6]);
+    bool valid = validate_gpu_va_span_locked(code_va, 8ULL, owner, false);
+    if (valid && unif_va != 0ULL) valid = validate_gpu_va_span_locked(unif_va, 4ULL, owner, false);
+    if (!valid || !validate_v2_bos_locked(req.bo_handles, req.bo_count, owner, true)) {
+        kpi_IOLockUnlock(g.lock);
+        return V2Result::kRejected;
+    }
+    uint64_t dt = 0ULL;
+    const bool ok = submit_csd_locked(req.csd, &dt);
+    g_csd_us += dt;
+    if (ok) post_sync_v2_bos_locked(req.bo_handles, req.bo_count);
+    *seqno = retire_v2_locked(ok);
+    kpi_IOLockUnlock(g.lock);
+    return V2Result::kOk;
+}
+
+V2Result submit_tfu_v2(const TfuJobReqV2 &req, uintptr_t owner, uint64_t *seqno) noexcept {
+    if (!seqno || req.bo_count > kV2MaxJobBos) return V2Result::kBadArgs;
+    if (!g.online) return V2Result::kOffline;
+    kpi_IOLockLock(g.lock);
+    const bool sync = (req.flags & kV2FlagCacheSync) != 0u;
+    if (!validate_gpu_va_span_locked(req.tfu.iia, 16ULL, owner, true) ||
+        !validate_gpu_va_span_locked(req.tfu.ioa, 16ULL, owner, true) ||
+        !validate_v2_bos_locked(req.bo_handles, req.bo_count, owner, sync)) {
+        kpi_IOLockUnlock(g.lock);
+        return V2Result::kRejected;
+    }
+    uint64_t dt = 0ULL;
+    const bool ok = submit_tfu_locked(req.tfu, &dt);
+    g_tfu_us += dt;
+    if (ok && sync) post_sync_v2_bos_locked(req.bo_handles, req.bo_count);
+    *seqno = retire_v2_locked(ok);
+    kpi_IOLockUnlock(g.lock);
+    return V2Result::kOk;
+}
+
+bool wait_seqno(uint64_t seqno, uint64_t, QueueStatus &st, uintptr_t) noexcept {
+    mem_zero(&st, sizeof(st));
+    if (!g.lock) return true;
+    kpi_IOLockLock(g.lock);
+    st.submitted = g_seqno_submitted;
+    st.completed = g_completion.completed;
+    st.last_failed = g_last_failed_seqno;
+    st.failed_jobs = g_failed_jobs;
+    st.queued = 0u;
+    st.paired = 0ULL;
+    st.outcome = g_completion.result(seqno);
+    const bool done = (seqno <= st.completed);
+    kpi_IOLockUnlock(g.lock);
+    return done;
+}
+
+void query_queue(QueueStatus &st) noexcept {
+    wait_seqno(0ULL, 0ULL, st, 0u);
+}
+
+void quiesce_owner(uintptr_t) noexcept {
+    if (!g.lock) return;
+    kpi_IOLockLock(g.lock);
+    kpi_IOLockUnlock(g.lock);
+}
+
+} // namespace ravyn::v3d
