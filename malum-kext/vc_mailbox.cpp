@@ -20,28 +20,28 @@ namespace {
 /* Verified BCM2712 physical addresses (bcm2712-rpi-5-b.dtb).
  * Low-RAM DMA arena at 0x06000000 is clear of EEPROM image (<0x05000000),
  * optional initramfs (0x08000000), and XNU RAM (0x40000000+). */
-inline constexpr uint64_t kVcMboxPhys  = 0x107c013880ULL;
+inline constexpr uint64_t kVcMboxPhys = 0x107c013880ULL;
 inline constexpr uint64_t kMboxDmaPhys = 0x06000000ULL;
 
 inline constexpr uint32_t kTagGetFirmwareRev = 0x00000001u;
-inline constexpr uint32_t kTagGetBoardRev      = 0x00010002u;
+inline constexpr uint32_t kTagGetBoardRev = 0x00010002u;
 inline constexpr uint32_t kTagGetBoardMac = 0x00010003u;
 inline constexpr uint32_t kTagGetBoardSerial = 0x00010004u;
-inline constexpr uint32_t kTagGetClockRate     = 0x00030002u;
+inline constexpr uint32_t kTagGetClockRate = 0x00030002u;
 inline constexpr uint32_t kTagGetVoltage = 0x00030003u;
-inline constexpr uint32_t kTagGetMaxClockRate  = 0x00030004u;
-inline constexpr uint32_t kTagGetTemperature   = 0x00030006u;
-inline constexpr uint32_t kTagGetMinClockRate  = 0x00030007u;
+inline constexpr uint32_t kTagGetMaxClockRate = 0x00030004u;
+inline constexpr uint32_t kTagGetTemperature = 0x00030006u;
+inline constexpr uint32_t kTagGetMinClockRate = 0x00030007u;
 inline constexpr uint32_t kTagGetTurbo = 0x00030009u;
-inline constexpr uint32_t kTagGetMaxTemp       = 0x0003000au;
-inline constexpr uint32_t kTagGetThrottled     = 0x00030046u;
+inline constexpr uint32_t kTagGetMaxTemp = 0x0003000au;
+inline constexpr uint32_t kTagGetThrottled = 0x00030046u;
 inline constexpr uint32_t kTagGetClockMeasured = 0x00030047u;
 inline constexpr uint32_t kTagGetGencmdResult = 0x00030080u;
 inline constexpr uint32_t kGencmdMaxString = 1024u;
 inline constexpr uint32_t kTagGetRtcReg = 0x00030087u;
 inline constexpr uint32_t kTagSetRtcReg = 0x00038087u;
-inline constexpr uint32_t kTagSetClockState    = 0x00038001u;
-inline constexpr uint32_t kTagSetClockRate     = 0x00038002u;
+inline constexpr uint32_t kTagSetClockState = 0x00038001u;
+inline constexpr uint32_t kTagSetClockRate = 0x00038002u;
 
 struct State {
     bool ready;
@@ -297,7 +297,7 @@ void thermal_watchdog_thread(void *) {
     }
 }
 
-}  // namespace
+} // namespace
 
 bool init() noexcept {
     if (g.ready) return true;
@@ -362,7 +362,9 @@ bool init() noexcept {
     return true;
 }
 
-bool is_ready() noexcept { return g.ready; }
+bool is_ready() noexcept {
+    return g.ready;
+}
 uint32_t board_revision() noexcept {
     return g.board_rev;
 }
@@ -378,8 +380,7 @@ bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept {
     return call_property(req, 8u) && board::tag_reply(req[4], 8u, kTagSetClockState, req[2], 8u, req[3]);
 }
 
-bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,
-                    uint32_t *actual_hz) noexcept {
+bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo, uint32_t *actual_hz) noexcept {
     uint32_t req[9] = {36u, 0u, kTagSetClockRate, 12u, 12u, clk_id, rate_hz, skip_turbo, 0u};
     if (!call_property(req, 9u) || !board::tag_reply(req[4], 8u, kTagSetClockRate, req[2], 12u, req[3]))
         return false;
@@ -408,21 +409,19 @@ bool get_temperature(uint32_t *out_millic) noexcept {
     return query_u32(kTagGetTemperature, 0u, out_millic);
 }
 
-bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
-                       FramebufferInfo &out, bool double_buffer) noexcept {
+bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth, FramebufferInfo &out,
+                       bool double_buffer) noexcept {
     if (!g.ready) return false;
     const uint32_t req_vh = double_buffer ? (height * 2u) : height;
     uint32_t req[36] = {
-        36u * 4u, 0u,
-        0x00048003u, 8u, 8u, width, height,    /* Set physical WH */
-        0x00048004u, 8u, 8u, width, req_vh,    /* Set virtual WH (2x height -> tear-free double buffer) */
-        0x00048009u, 8u, 8u, 0u, 0u,           /* Set virtual offset (0,0) */
-        0x00048005u, 4u, 4u, depth,            /* Set depth (32 bpp) */
-        0x00048006u, 4u, 4u, 0u,               /* Set pixel order (0 = BGR -> BGRA) */
-        0x00040001u, 8u, 4u, 4096u, 0u,        /* Allocate framebuffer (4K aligned) */
-        0x00040008u, 4u, 4u, 0u,               /* Get pitch */
-        0u, 0u
-    };
+        36u * 4u,    0u, 0x00048003u, 8u,    8u,     width, height, /* Set physical WH */
+        0x00048004u, 8u, 8u,          width, req_vh, /* Set virtual WH (2x height -> tear-free double buffer) */
+        0x00048009u, 8u, 8u,          0u,    0u,     /* Set virtual offset (0,0) */
+        0x00048005u, 4u, 4u,          depth,         /* Set depth (32 bpp) */
+        0x00048006u, 4u, 4u,          0u,            /* Set pixel order (0 = BGR -> BGRA) */
+        0x00040001u, 8u, 4u,          4096u, 0u,     /* Allocate framebuffer (4K aligned) */
+        0x00040008u, 4u, 4u,          0u,            /* Get pitch */
+        0u,          0u};
     /* RPi firmware wiki Mailbox-property-interface frame buffer tags: every reply echoes
      * tag and buffer size and sets the success bit with the documented payload length. */
     const bool ok = call_property(req, 36u) &&
@@ -440,9 +439,9 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
         return false;
     }
     const uint32_t bus_addr = req[28];
-    const uint32_t fb_size  = req[29];
-    const uint32_t pitch    = req[33];
-    const uint64_t pa       = static_cast<uint64_t>(bus_addr & 0x3FFFFFFFu);
+    const uint32_t fb_size = req[29];
+    const uint32_t pitch = req[33];
+    const uint64_t pa = static_cast<uint64_t>(bus_addr & 0x3FFFFFFFu);
     if (pa == 0ULL || fb_size == 0u || pitch == 0u) {
         if (double_buffer) {
             return alloc_framebuffer(width, height, depth, out, false);
@@ -450,13 +449,63 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
         return false;
     }
 
-    out.phys_addr      = pa;
-    out.size           = fb_size;
-    out.width          = req[5] ? req[5] : width;
-    out.height         = req[6] ? req[6] : height;
+    out.phys_addr = pa;
+    out.size = fb_size;
+    out.width = req[5] ? req[5] : width;
+    out.height = req[6] ? req[6] : height;
     out.virtual_height = req[11] ? req[11] : out.height;
-    out.pitch          = pitch;
-    out.depth          = req[20] ? req[20] : depth;
+    out.pitch = pitch;
+    out.depth = req[20] ? req[20] : depth;
+    return true;
+}
+
+bool alloc_framebuffer_for_display(uint32_t display_num, uint32_t width, uint32_t height, uint32_t depth,
+                                   FramebufferInfo &out, bool double_buffer) noexcept {
+    if (!g.ready) return false;
+    const uint32_t req_vh = double_buffer ? (height * 2u) : height;
+    /* Atomically batch FRAMEBUFFER_SET_DISPLAY_NUM (0x00048013) with allocation tags
+     * (RPi Firmware Wiki Mailbox-property-interface + raspberrypi-firmware.h). */
+    uint32_t req[40] = {40u * 4u,    0u, 0x00048013u, 4u,    4u,     display_num, /* Set display num */
+                        0x00048003u, 8u, 8u,          width, height,              /* Set physical WH */
+                        0x00048004u, 8u, 8u,          width, req_vh,              /* Set virtual WH */
+                        0x00048009u, 8u, 8u,          0u,    0u, /* Set virtual offset (0,0) */
+                        0x00048005u, 4u, 4u,          depth,     /* Set depth (32 bpp) */
+                        0x00048006u, 4u, 4u,          0u,        /* Set pixel order (0 = BGR -> BGRA) */
+                        0x00040001u, 8u, 4u,          4096u, 0u, /* Allocate framebuffer (4K aligned) */
+                        0x00040008u, 4u, 4u,          0u,        /* Get pitch */
+                        0u,          0u};
+    const bool ok = call_property(req, 40u) &&
+                    board::tag_reply(req[4], 0u, 0x00048013u, req[2], 4u, req[3]) &&
+                    board::tag_reply(req[8], 8u, 0x00048003u, req[6], 8u, req[7]) &&
+                    board::tag_reply(req[13], 8u, 0x00048004u, req[11], 8u, req[12]) &&
+                    board::tag_reply(req[18], 8u, 0x00048009u, req[16], 8u, req[17]) &&
+                    board::tag_reply(req[23], 4u, 0x00048005u, req[21], 4u, req[22]) &&
+                    board::tag_reply(req[27], 4u, 0x00048006u, req[25], 4u, req[26]) &&
+                    board::tag_reply(req[31], 8u, 0x00040001u, req[29], 8u, req[30]) &&
+                    board::tag_reply(req[36], 4u, 0x00040008u, req[34], 4u, req[35]);
+    if (!ok) {
+        if (double_buffer) {
+            return alloc_framebuffer_for_display(display_num, width, height, depth, out, false);
+        }
+        return false;
+    }
+    const uint32_t bus_addr = req[32];
+    const uint32_t fb_size = req[33];
+    const uint32_t pitch = req[37];
+    const uint64_t pa = static_cast<uint64_t>(bus_addr & 0x3FFFFFFFu);
+    if (pa == 0ULL || fb_size == 0u || pitch == 0u) {
+        if (double_buffer) {
+            return alloc_framebuffer_for_display(display_num, width, height, depth, out, false);
+        }
+        return false;
+    }
+    out.phys_addr = pa;
+    out.size = fb_size;
+    out.width = req[9] ? req[9] : width;
+    out.height = req[10] ? req[10] : height;
+    out.virtual_height = req[15] ? req[15] : out.height;
+    out.pitch = pitch;
+    out.depth = req[24] ? req[24] : depth;
     return true;
 }
 
@@ -467,12 +516,26 @@ bool set_virtual_offset(uint32_t x, uint32_t y) noexcept {
     return call_property(req, 8u) && board::tag_reply(req[4], 8u, 0x00048009u, req[2], 8u, req[3]);
 }
 
+bool set_virtual_offset_for_display(uint32_t display_num, uint32_t x, uint32_t y) noexcept {
+    if (!g.ready) return false;
+    uint32_t req[12] = {48u, 0u, 0x00048013u, 4u, 4u, display_num, 0x00048009u, 8u, 8u, x, y, 0u};
+    return call_property(req, 12u) && board::tag_reply(req[4], 0u, 0x00048013u, req[2], 4u, req[3]) &&
+           board::tag_reply(req[8], 8u, 0x00048009u, req[6], 8u, req[7]);
+}
+
 bool wait_vsync() noexcept {
     if (!g.ready) return false;
     /* Linux include/soc/bcm2835/raspberrypi-firmware.h:
      * RPI_FIRMWARE_FRAMEBUFFER_SET_VSYNC (0x0004800e), one u32 value. */
     uint32_t req[7] = {28u, 0u, 0x0004800eu, 4u, 4u, 0u, 0u};
     return call_property(req, 7u) && board::tag_reply(req[4], 0u, 0x0004800eu, req[2], 4u, req[3]);
+}
+
+bool wait_vsync_for_display(uint32_t display_num) noexcept {
+    if (!g.ready) return false;
+    uint32_t req[11] = {44u, 0u, 0x00048013u, 4u, 4u, display_num, 0x0004800eu, 4u, 4u, 0u, 0u};
+    return call_property(req, 11u) && board::tag_reply(req[4], 0u, 0x00048013u, req[2], 4u, req[3]) &&
+           board::tag_reply(req[8], 0u, 0x0004800eu, req[6], 4u, req[7]);
 }
 
 bool blank_screen(bool blank) noexcept {
@@ -500,6 +563,29 @@ bool get_display_id(uint32_t index, uint32_t &id) noexcept {
         return false;
     id = req[5];
     return true;
+}
+
+bool get_display_settings(uint32_t display_num, DisplaySettings &out) noexcept {
+    mem_zero(&out, sizeof(out));
+    if (!g.ready) return false;
+    /* RPi firmware header: RPI_FIRMWARE_FRAMEBUFFER_GET_DISPLAY_SETTINGS (0x00040014). */
+    uint32_t req[14]{};
+    req[0] = sizeof(req);
+    req[2] = 0x00040014u;
+    req[3] = 32u;
+    req[4] = 4u;
+    req[5] = display_num;
+    if (!call_property(req, 14u) || !board::tag_reply(req[4], 0u, 0x00040014u, req[2], 32u, req[3]))
+        return false;
+    out.display_num = req[5];
+    out.width = req[6];
+    out.height = req[7];
+    out.pitch = req[8];
+    out.depth = req[9];
+    out.virtual_width = req[10];
+    out.virtual_height = req[11];
+    out.pixel_order = req[12];
+    return out.width > 0u && out.height > 0u;
 }
 
 bool get_physical_wh(uint32_t *out_w, uint32_t *out_h) noexcept {
@@ -589,6 +675,23 @@ bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
         }
     }
     return false;
+}
+
+bool get_edid_block_for_display(uint32_t display_id, uint32_t block_num, uint8_t out_block[128]) noexcept {
+    if (!g.ready || !out_block) return false;
+    uint32_t r[40]{};
+    r[0] = sizeof(r);
+    r[2] = 0x00030023u;
+    r[3] = 136u;
+    r[4] = 8u;
+    r[5] = block_num;
+    r[6] = display_id;
+    /* RPi firmware header: RPI_FIRMWARE_GET_EDID_BLOCK_DISPLAY (0x00030023). */
+    if (!call_property(r, 40u) || !board::tag_reply(r[4], 0u, 0x00030023u, r[2], 136u, r[3]) ||
+        !edid_block_ok(block_num, reinterpret_cast<const uint8_t *>(&r[7])))
+        return false;
+    mem_copy(out_block, &r[7], 128u);
+    return true;
 }
 
 bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept {
@@ -935,8 +1038,8 @@ void query_telemetry(Telemetry &out) noexcept {
     query_no_id(kTagGetThrottled, &out.throttled);
 }
 
-void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
-                       uint32_t *actual_arm_mhz, uint32_t *actual_v3d_mhz) noexcept {
+void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_mhz,
+                       uint32_t *actual_v3d_mhz) noexcept {
     uint32_t a_hz = 0, v_hz = 0;
     /* Commit a new target only if the firmware accepted the set (or, while DVFS owns
      * the ARM PLL, update the ceiling directly for the governor). */
@@ -1515,7 +1618,7 @@ void cpu_dvfs_status(CpuDvfsStatus &out) noexcept {
     out.transitions = gd.transitions;
 }
 
-}  // namespace ravyn::mbox
+} // namespace ravyn::mbox
 
 namespace ravyn::fan {
 
