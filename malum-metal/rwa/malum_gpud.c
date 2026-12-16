@@ -1229,7 +1229,8 @@ static void note_split(const char *label, uint64_t jobs) {
     if (!jobs) return;
     const char *l = strncmp(label, "com.apple.coreanimation.", 24) ? label : label + 24;
     unsigned i = 0, n = sizeof splits / sizeof splits[0];
-    while (i < n - 1 && splits[i].label[0] && strncmp(splits[i].label, l, sizeof splits[i].label - 1)) i++;
+    while (i < n - 1 && splits[i].label[0] && strncmp(splits[i].label, l, sizeof splits[i].label - 1))
+        i++;
     if (!splits[i].label[0]) snprintf(splits[i].label, sizeof splits[i].label, "%s", i < n - 1 ? l : "other");
     splits[i].jobs += (unsigned)jobs;
 }
@@ -1285,7 +1286,8 @@ static void job_stats(void) {
     static struct malum_drm_stats sum;
     struct malum_drm_stats d;
     malum_drm_take_stats(&d);
-    for (int i = 0; i < 3; i++) sum.jobs[i] += d.jobs[i];
+    for (int i = 0; i < 3; i++)
+        sum.jobs[i] += d.jobs[i];
     sum.bos += d.bos;
     sum.gpu_us += d.gpu_us;
     sum.call_us += d.call_us;
@@ -1297,15 +1299,17 @@ static void job_stats(void) {
         printf("jobs/present %.1f cl %.1f tfu %.1f csd; bos/job %.1f; per present gpu %.1f ms, call %.1f ms, "
                "sync %.1f ms, idle %.1f ms; passes %.1f; flushes: release %.1f, tex %.1f, present %.1f; "
                "%.2f presents/s\n",
-               sum.jobs[0] / n, sum.jobs[1] / n, sum.jobs[2] / n, jobs ? sum.bos / jobs : 0, sum.gpu_us / n / 1e3,
-               sum.call_us / n / 1e3, sum.sync_us / n / 1e3, idle_ns / n / 1e6, n_pass / n, n_flush[FIN_DROP] / n,
-               n_flush[FIN_TEX] / n, n_flush[FIN_PRESENT] / n, n * 1e9 / (now - t0));
+               sum.jobs[0] / n, sum.jobs[1] / n, sum.jobs[2] / n, jobs ? sum.bos / jobs : 0,
+               sum.gpu_us / n / 1e3, sum.call_us / n / 1e3, sum.sync_us / n / 1e3, idle_ns / n / 1e6,
+               n_pass / n, n_flush[FIN_DROP] / n, n_flush[FIN_TEX] / n, n_flush[FIN_PRESENT] / n,
+               n * 1e9 / (now - t0));
         for (int k = 0; k < 4; k++) {
             unsigned best = 0;
             for (unsigned i = 1; i < sizeof splits / sizeof splits[0]; i++)
                 if (splits[i].jobs > splits[best].jobs) best = i;
             if (!splits[best].jobs) break;
-            printf("%s %s %.1f", k ? "," : "  extra jobs/present from:", splits[best].label, splits[best].jobs / n);
+            printf("%s %s %.1f", k ? "," : "  extra jobs/present from:", splits[best].label,
+                   splits[best].jobs / n);
             splits[best].jobs = 0;
         }
         if (splits[0].label[0]) printf("\n");

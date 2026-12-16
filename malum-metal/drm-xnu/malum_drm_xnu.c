@@ -298,7 +298,9 @@ static void sync_bos(const uint32_t *handles, uint32_t count) {
 static struct malum_drm_stats stats;
 static uint64_t jobs_total;
 
-uint64_t malum_drm_jobs_total(void) { return __atomic_load_n(&jobs_total, __ATOMIC_RELAXED); }
+uint64_t malum_drm_jobs_total(void) {
+    return __atomic_load_n(&jobs_total, __ATOMIC_RELAXED);
+}
 
 void malum_drm_take_stats(struct malum_drm_stats *out) {
     *out = stats;
