@@ -10,6 +10,7 @@
  *   - Proceeds straight into _IOFindBSDRoot() so APFS mounts the root volume cleanly!
  */
 
+#include "aes_accel.hpp"
 #include "apple_usb.hpp"
 #include "bluetooth_cyw43455.hpp"
 #include "boot_device.hpp"
@@ -21,6 +22,7 @@
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "nvme_bcm2712.hpp"
+#include "nvstore_ean.hpp"
 #include "header_rp1.hpp"
 #include "pwrbtn_bcm2712.hpp"
 #include "rtc_bcm2712.hpp"
@@ -34,6 +36,7 @@
 #include "led_bcm2712.hpp"
 #include "vma2_kpi.hpp"
 
+#ifndef MALUM_HOST_TEST
 /* -mstrict-align (build_malum_kext.py) makes clang call these for struct copies and initializers it
  * cannot prove aligned. Volatile byte access keeps clang from turning the loops back into calls. */
 extern "C" void *memcpy(void *dst, const void *src, size_t n) {
@@ -77,6 +80,7 @@ __asm__(".text\n"
         "  mov sp, x29\n"
         "  ldp x29, x30, [sp], #16\n"
         "  ret\n");
+#endif
 
 /* The platform device already exists at bsd_init. Replace only the public
  * OSString. The device tree and the platform UUID keep their original values. */
@@ -105,6 +109,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             s_pi5_active = true;
             ravyn::klog("[RAVYN-PI5] macOS 27.2.1 BCM2712 native driver suite starting...\n");
             ravyn::bootdev::init();
+            ravyn::klog("[RAVYN-PI5] Stage 0b: Software IOAESAccelerator (FIPS-197)...\n");
+            (void)ravyn::aes::register_service();
             ravyn::klog("[RAVYN-PI5] Stage 1: VideoCore Property Mailbox...\n");
             ravyn::status::Stages stages{};
             stages.mailbox = ravyn::mbox::init();
@@ -112,6 +118,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                 publish_board_serial();
                 ravyn::sysinfo::publish();
             }
+            ravyn::klog("[RAVYN-PI5] Stage 1a: Persistent EAN/xART keystore...\n");
+            ravyn::nvstore::init();
             ravyn::klog("[RAVYN-PI5] Stage 1b: DA9091 PMIC Hardware RTC (IORTC)...\n");
             stages.rtc = ravyn::rtc::register_rtc();
             ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
@@ -162,7 +170,9 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             }
             if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
             if (stages.sd || stages.nvme) {
+#ifndef MALUM_HOST_TEST
                 ravyn::udelay(300000u);
+#endif
             }
             ravyn::klog("[RAVYN-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot\n");
         }
@@ -171,6 +181,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
     if (s_pi5_active) {
         if (rootName && rootNameSize) {
             const uint64_t root_id = ravyn::bootdev::root_resolved(rootName);
+            ravyn::nvstore::verify_root(root_id, rootName);
             if (status == 0) ravyn::bootdev::publish_boot_uuid(root_id);
         }
         ravyn::usb_stor::root_device_resolved();

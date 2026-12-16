@@ -53,4 +53,26 @@ void detach_slot(uint8_t hc_idx, uint8_t slot_id) noexcept;
  * deferred and hot-plugged disks are published as "External" (removable, ejectable). */
 void root_device_resolved() noexcept;
 
+/* Raw sector access for in-kernel consumers (the persistent keystore, nvstore_ean.cpp).
+ * A RawDiskRef names one attached LUN; it goes stale (all calls fail) as soon as that disk is
+ * detached, even if the slot is reused by another disk. Calls are synchronous and serialised
+ * with normal IOBlockStorageDevice I/O through the per-disk lock; never call them from the
+ * xHCI worker thread itself. */
+struct RawDiskRef {
+    uint32_t index;
+    uint32_t attach_gen;
+    uint32_t block_size;
+    uint64_t total_blocks;
+    uint16_t vid;
+    uint16_t pid;
+};
+using AttachListener = void (*)(const RawDiskRef &ref) noexcept;
+/* Called (on the attaching thread) after every successfully attached LUN. */
+void set_attach_listener(AttachListener fn) noexcept;
+/* Return the generation-tagged ref for the exact provider if attached before root. */
+bool raw_disk_for_provider(const IORegistryEntry *provider, RawDiskRef &ref) noexcept;
+bool raw_read(const RawDiskRef &ref, uint64_t lba, uint32_t nblks, void *buf) noexcept;
+bool raw_write(const RawDiskRef &ref, uint64_t lba, uint32_t nblks, const void *buf) noexcept;
+bool raw_sync_cache(const RawDiskRef &ref) noexcept;
+
 } // namespace ravyn::usb_stor

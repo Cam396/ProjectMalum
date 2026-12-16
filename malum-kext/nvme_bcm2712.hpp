@@ -8,6 +8,7 @@
  */
 
 #include "nvme_smart.hpp"
+#include "usb_storage_rp1.hpp"
 #include <stdint.h>
 
 namespace ravyn::nvme {
@@ -39,5 +40,11 @@ void query_info(ControllerInfo &out) noexcept;
 bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept;
 void poll_smart(uint32_t now_ms) noexcept;
 bool read_temperature_millic(uint32_t *out_millic) noexcept;
+
+/* Raw sector access for in-kernel consumers (persistent keystore, nvstore_ean.cpp). */
+bool raw_disk_for_provider(const IORegistryEntry *provider, usb_stor::RawDiskRef &ref) noexcept;
+bool raw_read(const usb_stor::RawDiskRef &ref, uint64_t lba, uint32_t nblks, void *buf) noexcept;
+bool raw_write(const usb_stor::RawDiskRef &ref, uint64_t lba, uint32_t nblks, const void *buf) noexcept;
+bool raw_sync_cache(const usb_stor::RawDiskRef &ref) noexcept;
 
 } // namespace ravyn::nvme

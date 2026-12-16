@@ -61,6 +61,7 @@ UsbDiskCtx g_disks[kMaxUsbDisks]{};
 uint32_t g_attach_gen = 0u;
 bool g_root_resolved = false;
 bool g_defer_thread_started = false;
+AttachListener g_attach_listener = nullptr;
 CustomMetaClass g_blk_meta{};
 uint64_t *g_blk_vptr = nullptr;
 bool g_meta_ready = false;
@@ -158,6 +159,40 @@ bool rw_chunk_locked(UsbDiskCtx &d, bool is_write, uint64_t lba, uint32_t blks) 
         }
     }
     return false;
+}
+
+/* Validates a RawDiskRef under d.lock: same attach generation, still online. */
+UsbDiskCtx *raw_disk_locked_check(const RawDiskRef &ref) noexcept {
+    UsbDiskCtx &d = g_disks[ref.index];
+    if (!d.attachment.available(ref.attach_gen) || d.attach_gen != ref.attach_gen ||
+        d.block_size != ref.block_size || d.block_size == 0u || !d.bounce ||
+        d.max_chunk_bytes < d.block_size) {
+        return nullptr;
+    }
+    return &d;
+}
+
+bool raw_io(const RawDiskRef &ref, bool is_write, uint64_t lba, uint32_t nblks, uint8_t *buf) noexcept {
+    if (ref.index >= kMaxUsbDisks || !buf || nblks == 0u) return false;
+    IOLock *lk = g_disks[ref.index].lock;
+    if (!lk) return false;
+    platform::ScopedIoLock guard(lk);
+    UsbDiskCtx *d = raw_disk_locked_check(ref);
+    if (!d || lba >= d->total_blocks || nblks > (d->total_blocks - lba)) return false;
+    uint32_t max_chunk_blks = d->max_chunk_bytes / d->block_size;
+    if (!d->use_rw16 && max_chunk_blks > 0xFFFFu) max_chunk_blks = 0xFFFFu;
+    uint32_t done = 0u;
+    while (done < nblks) {
+        if (!d->attachment.available(ref.attach_gen)) return false;
+        const uint32_t chunk = (nblks - done) > max_chunk_blks ? max_chunk_blks : (nblks - done);
+        const size_t off = static_cast<size_t>(done) * d->block_size;
+        const size_t len = static_cast<size_t>(chunk) * d->block_size;
+        if (is_write) mem_copy(d->bounce, buf + off, len);
+        if (!rw_chunk_locked(*d, is_write, lba + done, chunk)) return false;
+        if (!is_write) mem_copy(buf + off, d->bounce, len);
+        done += chunk;
+    }
+    return true;
 }
 
 bool probe_scsi_lun_locked(UsbDiskCtx &d) noexcept {
@@ -372,7 +407,8 @@ void deferred_publish_thread(void *) noexcept {
     kpi_IOExitThread();
 }
 
-bool prepare(UsbDiskCtx &slot, const BulkDeviceConfig &cfg, Attachment::Ticket id, bool &deferred) noexcept {
+bool prepare(UsbDiskCtx &slot, const BulkDeviceConfig &cfg, Attachment::Ticket id, RawDiskRef &ref,
+             bool &deferred) noexcept {
     if (!slot.lock) slot.lock = kpi_IOLockAlloc();
     if (!slot.lock) return false;
     platform::ScopedIoLock guard(slot.lock);
@@ -397,6 +433,12 @@ bool prepare(UsbDiskCtx &slot, const BulkDeviceConfig &cfg, Attachment::Ticket i
             bootdev::publish_before_root(bootdev::Transport::Usb, parts.hasApfs, parts.hasRoot, slot.product);
         deferred = !slot.builtin;
     }
+    ref = {static_cast<uint32_t>(&slot - g_disks),
+           slot.attach_gen,
+           slot.block_size,
+           slot.total_blocks,
+           cfg.vid,
+           cfg.pid};
     return true;
 }
 
@@ -407,8 +449,9 @@ bool attach_bot_device(const BulkDeviceConfig &cfg) noexcept {
         Attachment::ticket(__atomic_add_fetch(&g_attach_gen, 1u, __ATOMIC_RELAXED), cfg.hc_idx, cfg.slot_id);
     for (auto &slot : g_disks) {
         if (!slot.attachment.claim(id)) continue;
+        RawDiskRef ref{};
         bool deferred = false;
-        if (!ensure_meta() || !prepare(slot, cfg, id, deferred)) {
+        if (!ensure_meta() || !prepare(slot, cfg, id, ref, deferred)) {
             slot.attachment.abandon(id);
             return false;
         }
@@ -417,14 +460,17 @@ bool attach_bot_device(const BulkDeviceConfig &cfg) noexcept {
                 slot.attachment.abandon(id);
                 return false;
             }
+        } else if (!publish(slot, id, false)) {
+            return false;
+        }
+        if (auto listener = __atomic_load_n(&g_attach_listener, __ATOMIC_ACQUIRE)) listener(ref);
+        if (deferred) {
             // Either the root worker observes the deferred ticket or this
             // thread sees root resolution. Only one can begin publication.
             if (__atomic_load_n(&g_root_resolved, __ATOMIC_SEQ_CST))
                 publish(slot, id, true);
             else if (!__atomic_exchange_n(&g_defer_thread_started, true, __ATOMIC_ACQ_REL))
                 kpi_IOCreateThread(deferred_publish_thread, nullptr);
-        } else if (!publish(slot, id, false)) {
-            return false;
         }
         return true;
     }
@@ -441,6 +487,60 @@ void detach_slot(uint8_t host, uint8_t port) noexcept {
 
 void root_device_resolved() noexcept {
     __atomic_store_n(&g_root_resolved, true, __ATOMIC_SEQ_CST);
+}
+
+void set_attach_listener(AttachListener fn) noexcept {
+    __atomic_store_n(&g_attach_listener, fn, __ATOMIC_RELEASE);
+}
+
+bool raw_disk_for_provider(const IORegistryEntry *provider, RawDiskRef &ref) noexcept {
+    if (!provider) return false;
+    for (uint32_t i = 0u; i < kMaxUsbDisks; ++i) {
+        UsbDiskCtx &d = g_disks[i];
+        if (__atomic_load_n(&d.blk_obj, __ATOMIC_ACQUIRE) != provider) continue;
+        IOLock *lk = d.lock;
+        if (!lk) return false;
+        platform::ScopedIoLock guard(lk);
+        if (__atomic_load_n(&d.blk_obj, __ATOMIC_ACQUIRE) != provider ||
+            !d.attachment.available(d.attach_gen) || !d.builtin) {
+            return false;
+        }
+        ref = {i, d.attach_gen, d.block_size, d.total_blocks, d.cfg.vid, d.cfg.pid};
+        return true;
+    }
+    return false;
+}
+
+bool raw_read(const RawDiskRef &ref, uint64_t lba, uint32_t nblks, void *buf) noexcept {
+    return raw_io(ref, false, lba, nblks, static_cast<uint8_t *>(buf));
+}
+
+bool raw_write(const RawDiskRef &ref, uint64_t lba, uint32_t nblks, const void *buf) noexcept {
+    /* raw_io only reads from buf when writing. */
+    return raw_io(ref, true, lba, nblks, const_cast<uint8_t *>(static_cast<const uint8_t *>(buf)));
+}
+
+bool raw_sync_cache(const RawDiskRef &ref) noexcept {
+    if (ref.index >= kMaxUsbDisks) return false;
+    IOLock *lk = g_disks[ref.index].lock;
+    if (!lk) return false;
+    platform::ScopedIoLock guard(lk);
+    UsbDiskCtx *d = raw_disk_locked_check(ref);
+    if (!d) return false;
+    if (command_locked(*d, bot::flush, false)) return true;
+    /* Some bridges answer SYNCHRONIZE CACHE with CHECK CONDITION (not supported): the command
+     * reached the device, which then has no volatile cache to flush. Only a transport failure
+     * means the preceding writes may not have landed. */
+    if (d->last.failure == bot::Failure::device && d->last.status == 1) {
+        static bool s_logged = false;
+        if (!s_logged) {
+            s_logged = true;
+            klog("[RAVYN-USB] SYNCHRONIZE CACHE rejected by %04x:%04x (treated as write-through)\n",
+                 d->cfg.vid, d->cfg.pid);
+        }
+        return true;
+    }
+    return false;
 }
 
 } // namespace ravyn::usb_stor
