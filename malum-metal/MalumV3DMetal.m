@@ -4305,6 +4305,8 @@ static int gGpuOff;
 static uint32_t gGpuEpoch, gGpuSeq, gGpuTry, gGpuCaps;
 static uint64_t gGpuNextTry, gGpuHelloDeadline;
 static const uint8_t *gGpuFb;
+static uint8_t *gGpuShm;  /* MG_SHM, when MG_CAP_SHM was accepted */
+static uint64_t gGpuShmHead; /* ring position for the next payload */
 static uint8_t *gGpuBuf;
 static size_t gGpuBufCap;
 static unsigned gGpuStat[4];
@@ -4325,8 +4327,10 @@ static void malum_gpu_drop(void) {
     if (gGpuFd >= 0) close(gGpuFd);
     if (gGpuWr >= 0) close(gGpuWr);
     if (gGpuFb) munmap((void *)gGpuFb, MG_FB_SIZE);
+    if (gGpuShm) munmap(gGpuShm, MG_SHM_SIZE);
     gGpuFd = gGpuWr = -1;
     gGpuFb = NULL;
+    gGpuShm = NULL;
     gGpuCaps = 0;
     *__error() = saved;
 }
@@ -4394,7 +4398,47 @@ static int malum_gpu_rd(void *p, size_t n) {
     return 0;
 }
 
+/* Ring space for n payload bytes, or NULL if the ring isn't in use or n doesn't fit; waits while the daemon still
+ * holds the space. Every earlier ring payload already has its header on MG_REQ, so the daemon always frees it. */
+static uint8_t *malum_shm_reserve(size_t n, uint64_t *pos_out) {
+    if (!gGpuShm || n < MG_SHM_MIN || n > MG_SHM_DATA) return NULL;
+    uint64_t pos = gGpuShmHead, off = pos % MG_SHM_DATA;
+    if (off + n > MG_SHM_DATA) pos += MG_SHM_DATA - off; /* payloads stay contiguous: skip the tail */
+    uint64_t end = pos + MG_SHM_ALIGN(n);
+    const struct mg_shm_ctl *ctl = (const struct mg_shm_ctl *)gGpuShm;
+    uint64_t deadline = malum_gpu_now() + 60000000000ull;
+    while (end - __atomic_load_n(&ctl->done, __ATOMIC_ACQUIRE) > MG_SHM_DATA) {
+        if (malum_gpu_now() >= deadline) {
+            *__error() = MG_ETIMEDOUT;
+            malum_gpu_drop();
+            return NULL;
+        }
+        poll(NULL, 0, 1);
+    }
+    gGpuShmHead = end;
+    *pos_out = pos;
+    return gGpuShm + MG_SHM_DATA_OFF + pos % MG_SHM_DATA;
+}
+
+/* Sends the header for a payload already written at ring position pos. */
+static int malum_shm_send(uint32_t type, size_t n, uint64_t pos) {
+    struct {
+        struct mg_hdr h;
+        uint64_t pos;
+    } m = {{MG_MAGIC, type | MG_SHM_BIT, (uint32_t)n, ++gGpuSeq}, pos};
+    gGpuStat[3] += (unsigned)(n >> 10);
+    return malum_gpu_wr(&m, sizeof m);
+}
+
 static int malum_gpu_msg(uint32_t type, const void *a, size_t alen, const void *b, size_t blen) {
+    uint64_t pos;
+    uint8_t *ring = malum_shm_reserve(alen + blen, &pos);
+    if (ring) {
+        if (alen) memcpy(ring, a, alen);
+        if (blen) memcpy(ring + alen, b, blen);
+        return malum_shm_send(type, alen + blen, pos);
+    }
+    if (gGpuWr < 0) return -1;
     struct mg_hdr h = {MG_MAGIC, type, (uint32_t)(alen + blen), ++gGpuSeq};
     if (malum_gpu_wr(&h, sizeof h)) return -1;
     if (alen && malum_gpu_wr(a, alen)) return -1;
@@ -4477,7 +4521,7 @@ static int malum_gpu_ready(void) {
     }
     struct mg_reply rep;
     gGpuHelloDeadline = now + 250000000ull;
-    uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_TEX_VIEW;
+    uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_TEX_VIEW | MG_CAP_SHM;
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0 &&
               rep.status == 0;
     gGpuHelloDeadline = 0;
@@ -4500,9 +4544,19 @@ static int malum_gpu_ready(void) {
         return 0;
     }
     gGpuCaps = rep.draws & caps;
+    gGpuShmHead = 0;
+    if (gGpuCaps & MG_CAP_SHM) {
+        int sf = open(MG_SHM, 2 /* O_RDWR */, 0);
+        if (sf >= 0) {
+            void *m = mmap(NULL, MG_SHM_SIZE, 3 /* PROT_READ | PROT_WRITE */, 1 /* MAP_SHARED */, sf, 0);
+            if (m != (void *)-1) gGpuShm = m;
+            close(sf);
+        }
+        if (!gGpuShm) malum_gpu_fail("map " MG_SHM ", payloads stay on the FIFO", *__error());
+    }
     if (++gGpuEpoch == 0) ++gGpuEpoch;
     char b[96];
-    snprintf(b, sizeof b, "gpu daemon connected (epoch %u)", gGpuEpoch);
+    snprintf(b, sizeof b, "gpu daemon connected (epoch %u, payload ring %s)", gGpuEpoch, gGpuShm ? "on" : "off");
     ravyn_public_log(b);
     return 1;
 }
@@ -4742,8 +4796,15 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
         malum_gpu_unlock();
         return 0;
     }
+    uint64_t ring_pos;
+    uint8_t *w = malum_shm_reserve(sizeof m + total, &ring_pos);
+    const int in_ring = w != NULL;
     size_t need = sizeof(struct mg_hdr) + sizeof m + total;
-    if (need > gGpuBufCap) {
+    if (!w && gGpuWr < 0) {
+        malum_gpu_unlock();
+        return 0;
+    }
+    if (!w && need > gGpuBufCap) {
         free(gGpuBuf);
         gGpuBuf = (uint8_t *)malloc(need + (need >> 1));
         gGpuBufCap = gGpuBuf ? need + (need >> 1) : 0;
@@ -4752,10 +4813,12 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
             return 0;
         }
     }
-    uint8_t *w = gGpuBuf;
-    struct mg_hdr h = {MG_MAGIC, MG_DRAW, (uint32_t)(sizeof m + total), ++gGpuSeq};
-    memcpy(w, &h, sizeof h);
-    w += sizeof h;
+    if (!w) {
+        w = gGpuBuf;
+        struct mg_hdr h = {MG_MAGIC, MG_DRAW, (uint32_t)(sizeof m + total), ++gGpuSeq};
+        memcpy(w, &h, sizeof h);
+        w += sizeof h;
+    }
     memcpy(w, &m, sizeof m);
     w += sizeof m;
     for (int i = 0; i < 16; i++)
@@ -4772,7 +4835,7 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
         memcpy(w, ibp, m.ib_len);
         w += m.ib_len;
     }
-    int rc = malum_gpu_wr(gGpuBuf, need);
+    int rc = in_ring ? malum_shm_send(MG_DRAW, sizeof m + total, ring_pos) : malum_gpu_wr(gGpuBuf, need);
     ++gGpuStat[1];
     malum_gpu_unlock();
     return rc == 0;
@@ -4820,8 +4883,8 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
         ok = 1;
         if (((++gGpuStat[2]) % 20) == 1) {
             char b[160];
-            snprintf(b, sizeof b, "gpu present #%u rect %u,%u %ux%u draws %u ok %u refused %u texsent %u",
-                     gGpuStat[2], r.x, r.y, r.w, r.h, r.draws, r.drawn, r.refused, gGpuStat[0]);
+            snprintf(b, sizeof b, "gpu present #%u rect %u,%u %ux%u draws %u ok %u refused %u texsent %u ringMB %u",
+                     gGpuStat[2], r.x, r.y, r.w, r.h, r.draws, r.drawn, r.refused, gGpuStat[0], gGpuStat[3] >> 10);
             ravyn_public_log(b);
         }
     } else {
