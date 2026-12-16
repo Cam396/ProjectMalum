@@ -4303,7 +4303,7 @@ static int gGpuOff;
 static uint32_t gGpuEpoch, gGpuSeq, gGpuTry, gGpuCaps;
 static uint64_t gGpuNextTry, gGpuHelloDeadline;
 static const uint8_t *gGpuFb;
-static uint8_t *gGpuShm;  /* MG_SHM, when MG_CAP_SHM was accepted */
+static uint8_t *gGpuShm;     /* MG_SHM, when MG_CAP_SHM was accepted */
 static uint64_t gGpuShmHead; /* ring position for the next payload */
 static uint8_t *gGpuBuf;
 static size_t gGpuBufCap;
@@ -4554,7 +4554,8 @@ static int malum_gpu_ready(void) {
     }
     if (++gGpuEpoch == 0) ++gGpuEpoch;
     char b[96];
-    snprintf(b, sizeof b, "gpu daemon connected (epoch %u, payload ring %s)", gGpuEpoch, gGpuShm ? "on" : "off");
+    snprintf(b, sizeof b, "gpu daemon connected (epoch %u, payload ring %s)", gGpuEpoch,
+             gGpuShm ? "on" : "off");
     ravyn_public_log(b);
     return 1;
 }
@@ -4879,8 +4880,10 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
         ok = 1;
         if (((++gGpuStat[2]) % 20) == 1) {
             char b[160];
-            snprintf(b, sizeof b, "gpu present #%u rect %u,%u %ux%u draws %u ok %u refused %u texsent %u ringMB %u",
-                     gGpuStat[2], r.x, r.y, r.w, r.h, r.draws, r.drawn, r.refused, gGpuStat[0], gGpuStat[3] >> 10);
+            snprintf(b, sizeof b,
+                     "gpu present #%u rect %u,%u %ux%u draws %u ok %u refused %u texsent %u ringMB %u",
+                     gGpuStat[2], r.x, r.y, r.w, r.h, r.draws, r.drawn, r.refused, gGpuStat[0],
+                     gGpuStat[3] >> 10);
             ravyn_public_log(b);
         }
     } else {
