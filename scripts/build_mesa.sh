@@ -9,6 +9,11 @@
 #   scripts/build_mesa.sh --sha <40-hex-pin> --dry-run
 set -euo pipefail
 
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+    echo "ERROR: scripts/build_mesa.sh requires Bash >= 4.0 (found ${BASH_VERSION:-unknown})" >&2
+    exit 2
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DRM_XNU_DIR="$REPO_ROOT/malum-metal/drm-xnu"
@@ -25,7 +30,7 @@ DRY_RUN=0
 
 usage() {
     cat <<USAGE
-Usage: scripts/build_mesa.sh [OPTIONS]
+Usage: scripts/build_mesa.sh [OPTIONS]  (requires Bash >= 4.0)
 
 Options:
   --sha <pin>           Exact 40-char lowercase hex Mesa commit SHA (default: $PIN_FILE)
@@ -141,6 +146,11 @@ fi
 
 if [ -z "$MESA_SRC_ARG" ] || [ ! -d "$MESA_SRC_ARG" ]; then
     echo "ERROR: --mesa-src (or MESA_SRC) must point to an existing Mesa git repository" >&2
+    exit 2
+fi
+
+if ! git -C "$MESA_SRC_ARG" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "ERROR: --mesa-src is not a valid git repository: $MESA_SRC_ARG" >&2
     exit 2
 fi
 

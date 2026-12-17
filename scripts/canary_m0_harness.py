@@ -149,7 +149,7 @@ def _normalize_shader_map(data: object, label: str) -> tuple[dict[str, float], l
 
     out: dict[str, float] = {}
     for k, v in shaders_obj.items():
-        if not isinstance(k, str) or not k.strip():
+        if not str(k).strip():
             errors.append(f"{label}: invalid empty shader key")
             continue
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
@@ -194,6 +194,10 @@ def evaluate_compile_budget(
     missing_in_after = sorted(set(before_map) - set(after_map))
     if missing_in_after:
         errors.append(f"shaders missing in after measurement: {', '.join(missing_in_after)}")
+
+    extra_in_after = sorted(set(after_map) - set(before_map))
+    if extra_in_after:
+        errors.append(f"unexpected extra shaders in after measurement: {', '.join(extra_in_after)}")
 
     for name in sorted(set(before_map) & set(after_map)):
         b_ms = before_map[name]
@@ -319,9 +323,9 @@ def compare_ppm_screenshots(before_path: Path, after_path: Path) -> ScreenshotDi
             width=bw,
             height=bh,
             total_pixels=bw * bh,
-            differing_pixels=bw * bh,
-            max_channel_diff=255,
-            rmse=255.0,
+            differing_pixels=0,
+            max_channel_diff=0,
+            rmse=0.0,
             before_sha256=before_sha,
             after_sha256=after_sha,
             errors=errors,
@@ -385,7 +389,16 @@ M0_GATE_ITEMS = (
 )
 
 
-def evaluate_m0_gate(manifest: dict[str, object]) -> GateEvaluationResult:
+def read_pinned_sha(repo_root: Path) -> str:
+    pin_path = repo_root / "malum-metal" / "drm-xnu" / "MESA_CANARY_SHA"
+    return pin_path.read_text(encoding="utf-8").strip()
+
+
+def evaluate_m0_gate(
+    manifest: dict[str, object],
+    *,
+    expected_sha: str | None = None,
+) -> GateEvaluationResult:
     mesa_sha = str(manifest.get("mesa_sha", "")).strip()
     not_done: list[dict[str, str]] = []
     completed: list[dict[str, str]] = []
@@ -393,6 +406,17 @@ def evaluate_m0_gate(manifest: dict[str, object]) -> GateEvaluationResult:
 
     if not validate_sha40(mesa_sha):
         failures.append({"item": "mesa_sha", "detail": f"invalid or floating Mesa SHA: {mesa_sha!r}"})
+    elif expected_sha is not None:
+        exp = expected_sha.strip()
+        if not validate_sha40(exp):
+            failures.append({"item": "expected_sha", "detail": f"invalid expected Mesa pin: {exp!r}"})
+        elif mesa_sha != exp:
+            failures.append(
+                {
+                    "item": "mesa_sha",
+                    "detail": f"manifest mesa_sha {mesa_sha} does not match pinned MESA_CANARY_SHA {exp}",
+                }
+            )
 
     for key, label in M0_GATE_ITEMS:
         val = manifest.get(key)
@@ -474,6 +498,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_gate = sub.add_parser("check-gate", help="Evaluate M0 gate manifest")
     p_gate.add_argument("--manifest", type=Path, required=True)
+    p_gate.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent)
+    p_gate.add_argument("--expected-sha", type=str, default=None)
     p_gate.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
@@ -526,7 +552,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "check-gate":
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        res = evaluate_m0_gate(manifest)
+        expected_sha = args.expected_sha
+        if expected_sha is None:
+            try:
+                expected_sha = read_pinned_sha(args.repo_root.resolve())
+            except OSError as exc:
+                print(f"[M0-GATE] ERROR: failed to read MESA_CANARY_SHA: {exc}", file=sys.stderr)
+                return 1
+        res = evaluate_m0_gate(manifest, expected_sha=expected_sha)
         if args.json:
             print(json.dumps(asdict(res), indent=2))
         else:
