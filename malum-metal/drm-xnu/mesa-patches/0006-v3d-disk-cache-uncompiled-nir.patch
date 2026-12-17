@@ -1,0 +1,98 @@
+Subject: [PATCH] v3d: disk-cache optimized uncompiled NIR in v3d_uncompiled_shader_create
+
+Mesa's v3d disk cache already stores compiled QPU binaries keyed by
+(v3d_key, so->blake3) at draw time, but v3d_uncompiled_shader_create()
+still re-ran NIR lowering and v3d_optimize_nir() on every boot for every
+manifest shader CSO. Cache the post-optimization NIR and its blake3 in
+screen->disk_cache (which is keyed by the Mach-O UUID / ELF build-id),
+so warm boots skip v3d_optimize_nir() and all lowering passes.
+
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -27,6 +27,8 @@
+ #include "util/u_math.h"
+ #include "util/u_memory.h"
+ #include "util/ralloc.h"
++#include "util/blob.h"
++#include "util/disk_cache.h"
+ #include "util/hash_table.h"
+ #include "util/u_upload_mgr.h"
+ #include "util/u_dual_blend.h"
+@@ -357,6 +359,51 @@
+         if (s->info.stage == MESA_SHADER_KERNEL)
+                 s->info.stage = MESA_SHADER_COMPUTE;
+ 
++#ifdef ENABLE_SHADER_CACHE
++        struct disk_cache *disk_cache = v3d->screen->disk_cache;
++        cache_key uncompiled_cache_key;
++        bool has_uncompiled_key = false;
++        if (disk_cache && type == PIPE_SHADER_IR_NIR) {
++                struct blob in_blob;
++                blob_init(&in_blob);
++                blob_write_bytes(&in_blob, "v3d_uncompiled_nir_v1", 21);
++                nir_serialize(&in_blob, s, true);
++                if (!in_blob.out_of_memory) {
++                        disk_cache_compute_key(disk_cache, in_blob.data, in_blob.size,
++                                               uncompiled_cache_key);
++                        has_uncompiled_key = true;
++                        size_t cached_size = 0;
++                        void *cached_buf = disk_cache_get(disk_cache, uncompiled_cache_key,
++                                                          &cached_size);
++                        if (cached_buf) {
++                                struct blob_reader reader;
++                                blob_reader_init(&reader, cached_buf, cached_size);
++                                const void *cached_blake3 =
++                                        blob_read_bytes(&reader, BLAKE3_KEY_LEN);
++                                if (!reader.overrun) {
++                                        const nir_shader_compiler_options *options = s->options;
++                                        nir_shader *cached_s =
++                                                nir_deserialize(NULL, options, &reader);
++                                        if (cached_s && !reader.overrun) {
++                                                memcpy(so->blake3, cached_blake3,
++                                                       BLAKE3_KEY_LEN);
++                                                ralloc_free(s);
++                                                s = cached_s;
++                                                so->base.type = PIPE_SHADER_IR_NIR;
++                                                so->base.ir.nir = s;
++                                                free(cached_buf);
++                                                blob_finish(&in_blob);
++                                                goto done_uncompiled;
++                                        }
++                                        ralloc_free(cached_s);
++                                }
++                                free(cached_buf);
++                        }
++                }
++                blob_finish(&in_blob);
++        }
++#endif
++
+         if (s->info.stage == MESA_SHADER_FRAGMENT &&
+             s->info.outputs_written & BITFIELD_BIT(FRAG_RESULT_COLOR)) {
+                 /* We only support one attachment when doing dual source blending. */
+@@ -416,8 +463,24 @@
+         nir_serialize(&blob, s, true);
+         assert(!blob.out_of_memory);
+         _mesa_blake3_compute(blob.data, blob.size, so->blake3);
++#ifdef ENABLE_SHADER_CACHE
++        if (has_uncompiled_key && !blob.out_of_memory) {
++                struct blob out_blob;
++                blob_init(&out_blob);
++                blob_write_bytes(&out_blob, so->blake3, BLAKE3_KEY_LEN);
++                blob_write_bytes(&out_blob, blob.data, blob.size);
++                if (!out_blob.out_of_memory) {
++                        disk_cache_put(disk_cache, uncompiled_cache_key,
++                                       out_blob.data, out_blob.size, NULL);
++                }
++                blob_finish(&out_blob);
++        }
++#endif
+         blob_finish(&blob);
+ 
++#ifdef ENABLE_SHADER_CACHE
++done_uncompiled:
++#endif
+         if (V3D_DBG(NIR) || v3d_debug_flag_for_shader_stage(s->info.stage)) {
+                 mesa_logi("%s prog %d NIR:",
+                           mesa_shader_stage_name(s->info.stage),

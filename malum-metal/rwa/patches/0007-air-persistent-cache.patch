@@ -1,0 +1,306 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -38,6 +38,7 @@
+ #endif
+ 
+ #include "air_metal.h"
++#include "malum_pipe_cache.h"
+ 
+ #include "nir.h"
+ #include "nir_builder.h"
+@@ -6171,6 +6172,11 @@
+  * declares would have holes exactly where a reader would most want a row. The cost of
+  * the extra translation is one shader per query, which is nothing beside a draw.
+  */
++static nir_shader *
++air_to_nir_kept(void *mem_ctx, const void *bitcode, size_t size, const char *entry,
++                const struct air_to_nir_options *opts, const nir_shader_compiler_options *nir_options,
++                struct air_shader_info *info, const char **error);
++
+ int
+ rwa_module_textures(struct rwa_device *device, const void *bitcode, size_t size,
+                     const char *entry, struct rwa_texture_decl *out, unsigned max,
+@@ -6209,8 +6215,8 @@
+    };
+    struct air_shader_info info = { 0 };
+    const char *error;
+-   nir_shader *nir = air_to_nir(mem_ctx, bitcode, size, entry, &options,
+-                                device->nir_options, &info, &error);
++   nir_shader *nir = air_to_nir_kept(mem_ctx, bitcode, size, entry, &options,
++                                     device->nir_options, &info, &error);
+    if (!nir) {
+       say(why, why_size, "%s", error ? error : "the module could not be translated");
+       ralloc_free(mem_ctx);
+@@ -7175,7 +7181,7 @@
+  * interface it came with are kept under a context of the cache's own and handed back as copies.
+  * Thirty-two of them, the oldest given up first.
+  */
+-#define TRANSLATION_CACHE 32
++#define TRANSLATION_CACHE 256
+ struct translation_entry {
+    blake3_hash key;
+    void *mem;                     /* the entry's own: its NIR and its info's arrays */
+@@ -7213,7 +7219,8 @@
+    _mesa_blake3_update(&h, &opts->library_wrapper, sizeof(opts->library_wrapper));
+    /* and the layout a [[stage_in]] is read out of: one kernel or post-tessellation vertex function
+     * under two layouts is two translations */
+-   _mesa_blake3_update(&h, &opts->sample_count, sizeof(opts->sample_count));
++   unsigned eff_sample_count = opts->sample_count ? opts->sample_count : 1u;
++   _mesa_blake3_update(&h, &eff_sample_count, sizeof(eff_sample_count));
+    bool has_stage_in = opts->stage_in != NULL;
+    _mesa_blake3_update(&h, &has_stage_in, sizeof(has_stage_in));
+    if (opts->stage_in)
+@@ -7266,6 +7273,205 @@
+       d->notes[i] = info_strdup(mem, s->notes[i]);
+ }
+ 
++/* ASLR-free key for the persistent AIR->NIR disk cache (omits pointer addresses). */
++static void
++translation_disk_key(const void *bitcode, size_t size, const char *entry,
++                     const struct air_to_nir_options *opts, blake3_hash key)
++{
++   struct mesa_blake3 h;
++   _mesa_blake3_init(&h);
++   _mesa_blake3_update(&h, &size, sizeof(size));
++   _mesa_blake3_update(&h, bitcode, size);
++   _mesa_blake3_update(&h, entry ? entry : "", entry ? strlen(entry) + 1 : 1);
++   _mesa_blake3_update(&h, &opts->num_constants, sizeof(opts->num_constants));
++   for (unsigned i = 0; i < opts->num_constants; i++)
++      _mesa_blake3_update(&h, &opts->constants[i], sizeof(opts->constants[i]));
++   _mesa_blake3_update(&h, &opts->num_linked, sizeof(opts->num_linked));
++   for (unsigned i = 0; i < opts->num_linked; i++) {
++      const struct air_linked_function *l = &opts->linked[i];
++      _mesa_blake3_update(&h, l->name ? l->name : "", l->name ? strlen(l->name) + 1 : 1);
++      _mesa_blake3_update(&h, l->entry ? l->entry : "", l->entry ? strlen(l->entry) + 1 : 1);
++      _mesa_blake3_update(&h, &l->size, sizeof(l->size));
++      _mesa_blake3_update(&h, l->bitcode, l->size);
++      for (unsigned k = 0; k < l->num_constants; k++)
++         _mesa_blake3_update(&h, &l->constants[k], sizeof(l->constants[k]));
++   }
++   _mesa_blake3_update(&h, &opts->library_wrapper, sizeof(opts->library_wrapper));
++   unsigned eff_sample_count = opts->sample_count ? opts->sample_count : 1u;
++   _mesa_blake3_update(&h, &eff_sample_count, sizeof(eff_sample_count));
++   bool has_stage_in = opts->stage_in != NULL;
++   _mesa_blake3_update(&h, &has_stage_in, sizeof(has_stage_in));
++   if (opts->stage_in)
++      _mesa_blake3_update(&h, opts->stage_in, sizeof(*opts->stage_in));
++   _mesa_blake3_final(&h, key);
++}
++
++static void
++blob_write_opt_str(struct blob *b, const char *s)
++{
++   if (!s) {
++      blob_write_uint32(b, 0xffffffffu);
++      return;
++   }
++   uint32_t len = (uint32_t)strlen(s);
++   blob_write_uint32(b, len);
++   if (len)
++      blob_write_bytes(b, s, len);
++}
++
++static const char *
++blob_read_opt_str(void *mem, struct blob_reader *r)
++{
++   uint32_t len = blob_read_uint32(r);
++   if (r->overrun || len == 0xffffffffu)
++      return NULL;
++   if (len > (1u << 20)) {
++      r->overrun = true;
++      return NULL;
++   }
++   char *s = ralloc_size(mem, (size_t)len + 1);
++   if (!s) {
++      r->overrun = true;
++      return NULL;
++   }
++   if (len) {
++      const void *p = blob_read_bytes(r, len);
++      if (r->overrun)
++         return NULL;
++      memcpy(s, p, len);
++   }
++   s[len] = '\0';
++   return s;
++}
++
++static void
++info_serialize(struct blob *b, const struct air_shader_info *s)
++{
++   blob_write_bytes(b, s, sizeof(*s));
++   blob_write_opt_str(b, s->entry_point);
++   if (s->num_resources) {
++      blob_write_bytes(b, s->resources, s->num_resources * sizeof(*s->resources));
++      for (unsigned i = 0; i < s->num_resources; i++) {
++         blob_write_opt_str(b, s->resources[i].name);
++         blob_write_opt_str(b, s->resources[i].type_name);
++      }
++   }
++   if (s->num_varyings) {
++      blob_write_bytes(b, s->varyings, s->num_varyings * sizeof(*s->varyings));
++      for (unsigned i = 0; i < s->num_varyings; i++)
++         blob_write_opt_str(b, s->varyings[i].name);
++   }
++   if (s->num_vertex_attributes) {
++      blob_write_bytes(b, s->vertex_attributes,
++                       s->num_vertex_attributes * sizeof(*s->vertex_attributes));
++      for (unsigned i = 0; i < s->num_vertex_attributes; i++) {
++         blob_write_opt_str(b, s->vertex_attributes[i].name);
++         blob_write_opt_str(b, s->vertex_attributes[i].type_name);
++         blob_write_opt_str(b, s->vertex_attributes[i].function_constant);
++      }
++   }
++   if (s->num_argbuf_sets)
++      blob_write_bytes(b, s->argbuf_sets, s->num_argbuf_sets * sizeof(*s->argbuf_sets));
++   if (s->num_argbuf_values) {
++      blob_write_bytes(b, s->argbuf_values, s->num_argbuf_values * sizeof(*s->argbuf_values));
++      for (unsigned i = 0; i < s->num_argbuf_values; i++)
++         blob_write_opt_str(b, s->argbuf_values[i].name);
++   }
++   if (s->constant_data_size)
++      blob_write_bytes(b, s->constant_data, s->constant_data_size);
++   for (unsigned i = 0; i < s->num_notes; i++)
++      blob_write_opt_str(b, s->notes[i]);
++}
++
++static bool
++info_deserialize(void *mem, struct air_shader_info *d, struct blob_reader *r)
++{
++   const void *raw = blob_read_bytes(r, sizeof(*d));
++   if (r->overrun)
++      return false;
++   memcpy(d, raw, sizeof(*d));
++   d->entry_point = NULL;
++   d->resources = NULL;
++   d->varyings = NULL;
++   d->vertex_attributes = NULL;
++   d->argbuf_sets = NULL;
++   d->argbuf_values = NULL;
++   d->constant_data = NULL;
++   d->notes = NULL;
++
++   d->entry_point = blob_read_opt_str(mem, r);
++   if (d->num_resources) {
++      if (d->num_resources > 4096)
++         return false;
++      const void *p = blob_read_bytes(r, d->num_resources * sizeof(*d->resources));
++      if (r->overrun)
++         return false;
++      d->resources = ralloc_memdup(mem, p, d->num_resources * sizeof(*d->resources));
++      for (unsigned i = 0; i < d->num_resources; i++) {
++         d->resources[i].name = blob_read_opt_str(mem, r);
++         d->resources[i].type_name = blob_read_opt_str(mem, r);
++      }
++   }
++   if (d->num_varyings) {
++      if (d->num_varyings > 4096)
++         return false;
++      const void *p = blob_read_bytes(r, d->num_varyings * sizeof(*d->varyings));
++      if (r->overrun)
++         return false;
++      d->varyings = ralloc_memdup(mem, p, d->num_varyings * sizeof(*d->varyings));
++      for (unsigned i = 0; i < d->num_varyings; i++)
++         d->varyings[i].name = blob_read_opt_str(mem, r);
++   }
++   if (d->num_vertex_attributes) {
++      if (d->num_vertex_attributes > 4096)
++         return false;
++      const void *p = blob_read_bytes(r, d->num_vertex_attributes * sizeof(*d->vertex_attributes));
++      if (r->overrun)
++         return false;
++      d->vertex_attributes =
++         ralloc_memdup(mem, p, d->num_vertex_attributes * sizeof(*d->vertex_attributes));
++      for (unsigned i = 0; i < d->num_vertex_attributes; i++) {
++         d->vertex_attributes[i].name = blob_read_opt_str(mem, r);
++         d->vertex_attributes[i].type_name = blob_read_opt_str(mem, r);
++         d->vertex_attributes[i].function_constant = blob_read_opt_str(mem, r);
++      }
++   }
++   if (d->num_argbuf_sets) {
++      if (d->num_argbuf_sets > 4096)
++         return false;
++      const void *p = blob_read_bytes(r, d->num_argbuf_sets * sizeof(*d->argbuf_sets));
++      if (r->overrun)
++         return false;
++      d->argbuf_sets = ralloc_memdup(mem, p, d->num_argbuf_sets * sizeof(*d->argbuf_sets));
++   }
++   if (d->num_argbuf_values) {
++      if (d->num_argbuf_values > 4096)
++         return false;
++      const void *p = blob_read_bytes(r, d->num_argbuf_values * sizeof(*d->argbuf_values));
++      if (r->overrun)
++         return false;
++      d->argbuf_values = ralloc_memdup(mem, p, d->num_argbuf_values * sizeof(*d->argbuf_values));
++      for (unsigned i = 0; i < d->num_argbuf_values; i++)
++         d->argbuf_values[i].name = blob_read_opt_str(mem, r);
++   }
++   if (d->constant_data_size) {
++      if (d->constant_data_size > (32u << 20))
++         return false;
++      const void *p = blob_read_bytes(r, d->constant_data_size);
++      if (r->overrun)
++         return false;
++      d->constant_data = ralloc_memdup(mem, p, d->constant_data_size);
++   }
++   if (d->num_notes) {
++      if (d->num_notes > 4096)
++         return false;
++      d->notes = ralloc_array(mem, const char *, d->num_notes);
++      for (unsigned i = 0; i < d->num_notes; i++)
++         d->notes[i] = blob_read_opt_str(mem, r);
++   }
++   return !r->overrun;
++}
++
+ /* air_to_nir through the cache: what it returns is mem_ctx's, as air_to_nir's own is */
+ static nir_shader *
+ air_to_nir_kept(void *mem_ctx, const void *bitcode, size_t size, const char *entry,
+@@ -7286,9 +7492,44 @@
+    }
+    simple_mtx_unlock(&translation_lock);
+ 
+-   nir_shader *nir = air_to_nir(mem_ctx, bitcode, size, entry, opts, nir_options, info, error);
+-   if (!nir)
+-      return NULL;
++   nir_shader *nir = NULL;
++   blake3_hash dkey;
++   bool use_disk = malum_pipe_cache_enabled() != 0;
++   if (use_disk) {
++      translation_disk_key(bitcode, size, entry, opts, dkey);
++      void *buf = NULL;
++      size_t blen = 0;
++      if (malum_pipe_cache_get(MPC_NS_AIR_NIR, dkey, sizeof(dkey), &buf, &blen)) {
++         struct blob_reader r;
++         blob_reader_init(&r, buf, blen);
++         nir_shader *dnir = nir_deserialize(mem_ctx, nir_options, &r);
++         struct air_shader_info dinfo;
++         memset(&dinfo, 0, sizeof(dinfo));
++         if (dnir && !r.overrun && info_deserialize(mem_ctx, &dinfo, &r) && r.current == r.end) {
++            nir = dnir;
++            *info = dinfo;
++         } else {
++            ralloc_free(dnir);
++         }
++         free(buf);
++      }
++   }
++
++   if (!nir) {
++      nir = air_to_nir(mem_ctx, bitcode, size, entry, opts, nir_options, info, error);
++      if (!nir)
++         return NULL;
++      if (use_disk) {
++         struct blob b;
++         blob_init(&b);
++         nir_serialize(&b, nir, true);
++         info_serialize(&b, info);
++         if (!b.out_of_memory)
++            malum_pipe_cache_put(MPC_NS_AIR_NIR, dkey, sizeof(dkey), b.data, b.size);
++         blob_finish(&b);
++      }
++   }
++
+    void *mem = ralloc_context(NULL);
+    nir_shader *kept = nir_shader_clone(mem, nir);
+    simple_mtx_lock(&translation_lock);

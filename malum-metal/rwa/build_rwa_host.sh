@@ -19,7 +19,7 @@ for pf in "$HERE"/patches/*.patch; do
     patch -d "$STAGE" -p1 --batch --forward -s < "$pf"
 done
 
-INC=(-I"$HERE/.." -I"$STAGE"
+INC=(-I"$HERE" -I"$HERE/.." -I"$STAGE"
      -I"$MESA_SRC/include" -I"$MESA_SRC/src" -I"$MESA_SRC/src/gallium/include"
      -I"$MESA_SRC/src/gallium/auxiliary" -I"$MESA_SRC/src/gallium/winsys"
      -I"$MESA_SRC/src/gallium/winsys/sw" -I"$MESA_SRC/src/gallium/drivers"
@@ -40,6 +40,8 @@ for f in air_bitcode air_layout air_metallib air_module air_print air_to_nir air
     cc "${CF[@]}" "${INC[@]}" -c "$STAGE/$f.c" -o "$OUT/$f.o"
     OBJS+=("$OUT/$f.o")
 done
+cc "${CF[@]}" "${INC[@]}" -c "$HERE/malum_pipe_cache.c" -o "$OUT/malum_pipe_cache.o"
+OBJS+=("$OUT/malum_pipe_cache.o")
 ar rcs "$OUT/libmalum_rwa_host.a" "${OBJS[@]}"
 echo "built $OUT/libmalum_rwa_host.a"
 

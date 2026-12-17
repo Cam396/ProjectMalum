@@ -20,7 +20,7 @@ for pf in "$HERE"/patches/*.patch; do
     [ -e "$pf" ] || continue
     patch -d "$STAGE" -p1 --batch --forward -s < "$pf"
 done
-INC=(-I"$HERE/.." -I"$HERE/shim" -I"$DRM" -I"$DRM/include" -I"$STAGE" -I"$WORK/src/include" -I"$WORK/src/src" -I"$WORK/src/src/gallium/include"
+INC=(-I"$HERE" -I"$HERE/.." -I"$HERE/shim" -I"$DRM" -I"$DRM/include" -I"$STAGE" -I"$WORK/src/include" -I"$WORK/src/src" -I"$WORK/src/src/gallium/include"
      -I"$WORK/src/src/gallium/auxiliary" -I"$WORK/src/src/gallium/winsys" -I"$WORK/src/src/gallium/drivers"
      -I"$WORK/src/src/compiler" -I"$WORK/src/src/compiler/nir"
      -I"$WORK/build/src" -I"$WORK/build/src/util" -I"$WORK/build/src/compiler" -I"$WORK/build/src/compiler/nir"
@@ -39,6 +39,8 @@ for f in air_bitcode air_layout air_metallib air_module air_print air_to_nir air
 done
 clang "${CF[@]}" "${INC[@]}" -c "$DRM/malum_drm_xnu.c" -o "$OUT/malum_drm_xnu.o"
 OBJS+=("$OUT/malum_drm_xnu.o")
+clang "${CF[@]}" "${INC[@]}" -c "$HERE/malum_pipe_cache.c" -o "$OUT/malum_pipe_cache.o"
+OBJS+=("$OUT/malum_pipe_cache.o")
 llvm-ar rcs "$OUT/libmalum_rwa.a" "${OBJS[@]}"
 echo "built $OUT/libmalum_rwa.a"
 

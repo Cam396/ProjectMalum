@@ -90,6 +90,7 @@ extern void CFRelease(void *cf);
 
 #include "v3d71_hw_engine.h"
 #include "malum_gpu_proto.h"
+#include "malum_gpu_txbuf.h"
 
 @class NSString, NSArray, NSError, Protocol, NSMethodSignature, NSInvocation;
 extern const char *protocol_getName(Protocol *p);
@@ -4279,6 +4280,9 @@ static uint64_t gGpuNextTry, gGpuHelloDeadline;
 static const uint8_t *gGpuFb;
 static uint8_t *gGpuBuf;
 static size_t gGpuBufCap;
+enum { MG_TXBUF_CAP = 256u << 10 };
+static uint8_t gGpuTxStorage[MG_TXBUF_CAP];
+static struct mg_txbuf gGpuTx;
 static unsigned gGpuStat[4];
 
 static void malum_gpu_lock(void) {
@@ -4300,6 +4304,7 @@ static void malum_gpu_drop(void) {
     gGpuFd = gGpuWr = -1;
     gGpuFb = NULL;
     gGpuCaps = 0;
+    mg_txbuf_reset(&gGpuTx);
     *__error() = saved;
 }
 
@@ -4320,24 +4325,47 @@ static int malum_gpu_wait(int fd, short events, uint64_t deadline) {
     }
 }
 
-static int malum_gpu_wr(const void *p, size_t n) {
-    const uint8_t *q = p;
+static long malum_gpu_write_once_cb(void *ctx, const void *buf, size_t len) {
+    (void)ctx;
+    return write(gGpuWr, buf, len);
+}
+
+static int malum_gpu_wait_wr_cb(void *ctx, uint64_t deadline) {
+    (void)ctx;
+    return malum_gpu_wait(gGpuWr, MG_POLLOUT, deadline);
+}
+
+static uint64_t malum_gpu_now_cb(void *ctx) {
+    (void)ctx;
+    return malum_gpu_now();
+}
+
+static int *malum_gpu_errno_cb(void *ctx) {
+    (void)ctx;
+    return __error();
+}
+
+static void malum_gpu_drop_cb(void *ctx) {
+    (void)ctx;
+    malum_gpu_drop();
+}
+
+static int malum_gpu_wr_raw(void *ctx, const void *p, size_t n) {
+    (void)ctx;
+    if (gGpuWr < 0) return -1;
+    static const struct mg_tx_io_ops ops = {
+        malum_gpu_write_once_cb,
+        malum_gpu_wait_wr_cb,
+        malum_gpu_now_cb,
+        malum_gpu_errno_cb,
+        malum_gpu_drop_cb,
+        MG_EAGAIN,
+        MG_EINTR,
+        MG_EPIPE,
+        MG_ETIMEDOUT,
+    };
     uint64_t deadline = gGpuHelloDeadline ? gGpuHelloDeadline : malum_gpu_now() + 60000000000ull;
-    while (n) {
-        if (malum_gpu_wait(gGpuWr, MG_POLLOUT, deadline)) {
-            malum_gpu_drop();
-            return -1;
-        }
-        long w = write(gGpuWr, q, n > (1u << 20) ? (1u << 20) : n);
-        if (w < 0 && (*__error() == MG_EAGAIN || *__error() == MG_EINTR)) continue;
-        if (w <= 0) {
-            malum_gpu_drop();
-            return -1;
-        }
-        q += w;
-        n -= (size_t)w;
-    }
-    return 0;
+    return mg_tx_write_all(&ops, NULL, p, n, deadline);
 }
 
 static int malum_gpu_rd(void *p, size_t n) {
@@ -4367,11 +4395,7 @@ static int malum_gpu_rd(void *p, size_t n) {
 }
 
 static int malum_gpu_msg(uint32_t type, const void *a, size_t alen, const void *b, size_t blen) {
-    struct mg_hdr h = {MG_MAGIC, type, (uint32_t)(alen + blen), ++gGpuSeq};
-    if (malum_gpu_wr(&h, sizeof h)) return -1;
-    if (alen && malum_gpu_wr(a, alen)) return -1;
-    if (blen && malum_gpu_wr(b, blen)) return -1;
-    return 0;
+    return mg_txbuf_msg(&gGpuTx, type, &gGpuSeq, a, alen, b, blen);
 }
 
 static void malum_gpu_tex_release(RavynV3DMTLTexture *tex) {
@@ -4385,6 +4409,7 @@ static void malum_gpu_tex_release(RavynV3DMTLTexture *tex) {
 
 static int malum_gpu_reply(struct mg_reply *r) {
     struct mg_hdr h;
+    if (mg_txbuf_flush(&gGpuTx) != 0) return -1;
     if (malum_gpu_rd(&h, sizeof h)) return -1;
     if (h.magic != MG_MAGIC || h.type != MG_REPLY || h.len != sizeof *r || h.seq != gGpuSeq) {
         *__error() = MG_EPROTO;
@@ -4430,6 +4455,7 @@ static int malum_gpu_ready(void) {
     }
     gGpuFd = rf;
     gGpuWr = wf;
+    mg_txbuf_init(&gGpuTx, gGpuTxStorage, sizeof gGpuTxStorage, malum_gpu_wr_raw, NULL);
     if (fcntl(wf, MG_SETNOSIGPIPE, 1) < 0) {
         malum_gpu_fail("disable SIGPIPE", *__error());
         malum_gpu_drop();
@@ -4702,6 +4728,11 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
         malum_gpu_unlock();
         return 0;
     }
+    if (total > (size_t)UINT32_MAX - sizeof m) {
+        /* return 0 signals GPU decline so caller falls back to CPU path */
+        malum_gpu_unlock();
+        return 0;
+    }
     size_t need = sizeof(struct mg_hdr) + sizeof m + total;
     if (need > gGpuBufCap) {
         free(gGpuBuf);
@@ -4732,7 +4763,7 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
         memcpy(w, ibp, m.ib_len);
         w += m.ib_len;
     }
-    int rc = malum_gpu_wr(gGpuBuf, need);
+    int rc = mg_txbuf_append(&gGpuTx, gGpuBuf, need);
     ++gGpuStat[1];
     malum_gpu_unlock();
     return rc == 0;
@@ -5168,7 +5199,7 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
         _wsHwPassActive = NO;
         return;
     }
-    if (_colorTex && _cb && _colorTex->_boHandle) {
+    if (_colorTex && _cb && malum_gpu_needs_end_encoding_cache_sync(_gpuEpoch, _colorTex->_boHandle)) {
         uint64_t sh = _colorTex->_boHandle;
         IOConnectCallScalarMethod(_cb->_conn, 7, &sh, 1, NULL, NULL);
     }
