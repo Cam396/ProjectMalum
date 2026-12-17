@@ -209,6 +209,7 @@ struct Cursor {
 };
 Cursor g_cur{};
 Rect g_cursor_drawn{}; // single buffer: where the cursor was last blended
+Rect g_buf_dirty[2]{}; // double buffer: pending dirty rectangle per scanout frame
 
 /* Frame pacing */
 uint64_t g_period_us = 16667u;
@@ -307,14 +308,38 @@ void build_half_lut() noexcept {
     }
 }
 
-/* One row of 'RGhA' (R in bits 0-15, G 16-31, B 32-47) to opaque BGRA8888. */
+inline uint32_t convert_half_pixel(uint64_t p, const uint8_t *lut) noexcept {
+    return 0xff000000u | (static_cast<uint32_t>(lut[p & 0xffffu]) << 16) |
+           (static_cast<uint32_t>(lut[(p >> 16) & 0xffffu]) << 8) | lut[(p >> 32) & 0xffffu];
+}
+
+/* One row of 'RGhA' (R in bits 0-15, G 16-31, B 32-47) to opaque BGRA8888.
+ * Pairs two pixels into each 64-bit store when 8-byte aligned to halve write-combined bus transactions. */
 inline void convert_half_row(uint32_t *out, const uint64_t *in, uint32_t n) noexcept {
     const uint8_t *lut = g_half_lut;
-    for (uint32_t x = 0u; x < n; ++x) {
-        const uint64_t p = in[x];
-        out[x] = 0xff000000u | (static_cast<uint32_t>(lut[p & 0xffffu]) << 16) |
-                 (static_cast<uint32_t>(lut[(p >> 16) & 0xffffu]) << 8) | lut[(p >> 32) & 0xffffu];
+    uint32_t x = 0u;
+    if ((reinterpret_cast<uintptr_t>(out) & 7u) != 0u && x < n) {
+        out[0] = convert_half_pixel(in[0], lut);
+        ++x;
     }
+    if (x + 1u < n) {
+        auto *o64 = reinterpret_cast<uint64_t *>(out + x);
+        const uint32_t pairs = (n - x) >> 1;
+        for (uint32_t q = 0u; q < pairs; ++q) {
+            const uint32_t p0 = convert_half_pixel(in[x], lut);
+            const uint32_t p1 = convert_half_pixel(in[x + 1u], lut);
+            o64[q] = static_cast<uint64_t>(p0) | (static_cast<uint64_t>(p1) << 32);
+            x += 2u;
+        }
+    }
+    for (; x < n; ++x)
+        out[x] = convert_half_pixel(in[x], lut);
+}
+
+inline Rect rect_union(const Rect &a, const Rect &b) noexcept {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    return Rect{umin(a.x0, b.x0), umin(a.y0, b.y0), umax(a.x1, b.x1), umax(a.y1, b.y1)};
 }
 
 /* t / 255 for t in [0, 255*255], exact. */
@@ -353,18 +378,35 @@ void compose(uint8_t *fb, const Rect &r) noexcept {
         /* Our mapping of the surface is cacheable while WindowServer (and the GPU) write it through their own
          * mappings: drop any stale lines of this band before reading it. */
         bool need_dsb = false;
-        if (l0 && y0 < l0->height) {
+        if (l0 && y0 < l0->height && r.x0 < l0->width) {
             const uint32_t ly1 = umin(y1, l0->height);
-            clean_nodsb(l0->va + static_cast<size_t>(y0) * l0->stride,
-                        static_cast<size_t>(ly1 - y0) * l0->stride);
+            const uint32_t lx1 = umin(r.x1, l0->width);
+            const size_t bpe = (l0->fourcc == kFourccRGhA) ? 8u : 4u;
+            if (r.x0 == 0u && lx1 == l0->width) {
+                clean_nodsb(l0->va + static_cast<size_t>(y0) * l0->stride,
+                            static_cast<size_t>(ly1 - y0) * l0->stride);
+            } else {
+                const size_t x_off = static_cast<size_t>(r.x0) * bpe;
+                const size_t x_len = static_cast<size_t>(lx1 - r.x0) * bpe;
+                for (uint32_t y = y0; y < ly1; ++y)
+                    clean_nodsb(l0->va + static_cast<size_t>(y) * l0->stride + x_off, x_len);
+            }
             need_dsb = true;
         }
         if (cur_on && y0 < c.screen.y1 && y1 > c.screen.y0) {
-            const uint32_t cy0 = umax(y0, c.screen.y0);
-            const uint32_t cy1 = umin(y1, c.screen.y1);
-            clean_nodsb(c.m->va + static_cast<size_t>(c.src_y + (cy0 - c.screen.y0)) * c.m->stride,
-                        static_cast<size_t>(cy1 - cy0) * c.m->stride);
-            need_dsb = true;
+            const uint32_t a = umax(r.x0, c.screen.x0);
+            const uint32_t b = umin(r.x1, c.screen.x1);
+            if (a < b) {
+                const uint32_t cy0 = umax(y0, c.screen.y0);
+                const uint32_t cy1 = umin(y1, c.screen.y1);
+                const size_t cx_off = static_cast<size_t>(c.src_x + (a - c.screen.x0)) * 4u;
+                const size_t cx_len = static_cast<size_t>(b - a) * 4u;
+                for (uint32_t y = cy0; y < cy1; ++y)
+                    clean_nodsb(c.m->va + static_cast<size_t>(c.src_y + (y - c.screen.y0)) * c.m->stride +
+                                    cx_off,
+                                cx_len);
+                need_dsb = true;
+            }
         }
         if (need_dsb) dsb();
         for (uint32_t y = y0; y < y1; ++y) {
@@ -502,8 +544,7 @@ void set_cursor(IOSurface *s, int32_t x, int32_t y) noexcept {
     if (g_cur.m && g_cur.m->fourcc == kFourccRGhA) g_cur.m = nullptr; // the cursor blend handles BGRA only
     g_cur.screen = Rect{};
     if (!g_cur.m) return;
-    clean_nodsb(g_cur.m->va, static_cast<size_t>(g_cur.m->stride) * g_cur.m->height); // fresh glyph pixels
-    dsb();
+    /* compose() invalidates the clipped visible cursor rows right before blending. */
 
     /* The glyph's area and hotspot within the surface; the rest of the surface is not part of the image. */
     const IOSurfaceImageExtents ext = kpi_IOSurface_getImageOriginAndExtents(s);
@@ -598,24 +639,27 @@ void program_swap(void *self, void *req) noexcept {
      * blanks the HDMI output. */
     if (g_out.pixels && (full || cursor)) {
         if (g_out.double_buffered) {
+            const Rect screen{0u, 0u, g_out.width, g_out.height};
+            const Rect delta = full ? screen : rect_union(g_cursor_drawn, g_cur.screen);
+            g_buf_dirty[0] = rect_union(g_buf_dirty[0], delta);
+            g_buf_dirty[1] = rect_union(g_buf_dirty[1], delta);
             uint8_t *fb = g_out.pixels + static_cast<size_t>(g_back) * g_out.frame_bytes;
-            compose(fb, Rect{0u, 0u, g_out.width, g_out.height});
+            const Rect &dirty = g_buf_dirty[g_back];
+            if (!dirty.empty()) {
+                compose(fb, dirty);
+                if (dirty.x0 == 0u && dirty.y0 == 0u && dirty.x1 == g_out.width && dirty.y1 == g_out.height)
+                    ++g_window_full;
+                g_buf_dirty[g_back] = Rect{};
+            }
             wait_frame();
             if (g_out.flip) g_out.flip(g_back);
             g_back ^= 1u;
-            ++g_window_full;
         } else if (full) {
             compose(g_out.pixels, Rect{0u, 0u, g_out.width, g_out.height});
             ++g_window_full;
         } else {
             /* Cursor only: repaint where it was and where it is now. */
-            const Rect &a = g_cursor_drawn;
-            const Rect &b = g_cur.screen;
-            Rect u = a.empty() ? b
-                     : b.empty()
-                         ? a
-                         : Rect{umin(a.x0, b.x0), umin(a.y0, b.y0), umax(a.x1, b.x1), umax(a.y1, b.y1)};
-            compose(g_out.pixels, u);
+            compose(g_out.pixels, rect_union(g_cursor_drawn, g_cur.screen));
         }
         g_cursor_drawn = g_cur.visible ? g_cur.screen : Rect{};
     }

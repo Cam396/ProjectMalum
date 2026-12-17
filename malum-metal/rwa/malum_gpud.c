@@ -1362,8 +1362,6 @@ static void on_draw(const struct mg_draw *m, const uint8_t *data) {
 }
 
 static uint8_t *fb_map;
-static unsigned char *rb_buf;
-static size_t rb_cap;
 
 static float half_to_f(uint16_t h) {
     unsigned e = (h >> 10) & 31, mnt = h & 1023;
@@ -1420,27 +1418,18 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
         rep->status = 4;
         return;
     }
-    size_t need = (size_t)w * h * e->bpp;
-    if (need > rb_cap) {
-        free(rb_buf);
-        rb_buf = malloc(need);
-        rb_cap = rb_buf ? need : 0;
-    }
-    if (!rb_buf) {
+    if (!fb_map) {
         rep->status = 5;
         return;
     }
+    /* Read directly into the shared framebuffer at MG_FB_STRIDE instead of staging through a second heap buffer. */
+    uint8_t *dst = fb_map + (size_t)y * MG_FB_STRIDE + (size_t)x * e->bpp;
     unsigned o3[3] = {x, y, 0}, s3[3] = {w, h, 1};
-    if (rwa_texture_read(e->t, 0, 0, o3, s3, rb_buf, w * e->bpp, why, sizeof why)) {
+    if (rwa_texture_read(e->t, 0, 0, o3, s3, dst, MG_FB_STRIDE, why, sizeof why)) {
         printf("present read: %s\n", why);
         rep->status = 6;
         return;
     }
-    /* raw texels in the target's own format, at the target's position: the plug-in writes them back into the drawable,
-     * which the display (IOMFB) composes from */
-    for (unsigned r = 0; r < h; r++)
-        memcpy(fb_map + (size_t)(y + r) * MG_FB_STRIDE + (size_t)x * e->bpp, rb_buf + (size_t)r * w * e->bpp,
-               (size_t)w * e->bpp);
     rep->x = x;
     rep->y = y;
     rep->w = w;
