@@ -139,6 +139,85 @@ void test_double_buffer_dirty_rects() {
     assert((c3 == Rect{110u, 100u, 162u, 132u}));
 }
 
+/* Mirrors malum-kext/iomfb_pi5.cpp compose() band cache-clean slicing. */
+struct CleanSpan {
+    size_t off;
+    size_t len;
+    bool operator==(const CleanSpan &o) const { return off == o.off && len == o.len; }
+};
+
+void test_compose_scoped_cache_clean_ranges() {
+    auto umin = [](uint32_t a, uint32_t b) { return a < b ? a : b; };
+    auto umax = [](uint32_t a, uint32_t b) { return a > b ? a : b; };
+    constexpr uint32_t kBand = 16u;
+
+    auto run_band_cleans = [&](const Rect &r, uint32_t l0_w, uint32_t l0_h, size_t l0_stride, size_t bpe,
+                               bool cur_on, const Rect &cur_screen, uint32_t cur_src_x, uint32_t cur_src_y,
+                               size_t cur_stride, std::vector<CleanSpan> &l0_spans,
+                               std::vector<CleanSpan> &cur_spans, uint32_t &dsb_count) {
+        l0_spans.clear();
+        cur_spans.clear();
+        dsb_count = 0u;
+        for (uint32_t y0 = r.y0; y0 < r.y1; y0 += kBand) {
+            const uint32_t y1 = umin(r.y1, y0 + kBand);
+            bool need_dsb = false;
+            if (y0 < l0_h && r.x0 < l0_w) {
+                const uint32_t ly1 = umin(y1, l0_h);
+                const uint32_t lx1 = umin(r.x1, l0_w);
+                if (r.x0 == 0u && lx1 == l0_w) {
+                    l0_spans.push_back(CleanSpan{static_cast<size_t>(y0) * l0_stride,
+                                                 static_cast<size_t>(ly1 - y0) * l0_stride});
+                } else {
+                    const size_t x_off = static_cast<size_t>(r.x0) * bpe;
+                    const size_t x_len = static_cast<size_t>(lx1 - r.x0) * bpe;
+                    for (uint32_t y = y0; y < ly1; ++y)
+                        l0_spans.push_back(CleanSpan{static_cast<size_t>(y) * l0_stride + x_off, x_len});
+                }
+                need_dsb = true;
+            }
+            if (cur_on && y0 < cur_screen.y1 && y1 > cur_screen.y0) {
+                const uint32_t a = umax(r.x0, cur_screen.x0);
+                const uint32_t b = umin(r.x1, cur_screen.x1);
+                if (a < b) {
+                    const uint32_t cy0 = umax(y0, cur_screen.y0);
+                    const uint32_t cy1 = umin(y1, cur_screen.y1);
+                    const size_t cx_off = static_cast<size_t>(cur_src_x + (a - cur_screen.x0)) * 4u;
+                    const size_t cx_len = static_cast<size_t>(b - a) * 4u;
+                    for (uint32_t y = cy0; y < cy1; ++y)
+                        cur_spans.push_back(CleanSpan{
+                            static_cast<size_t>(cur_src_y + (y - cur_screen.y0)) * cur_stride + cx_off, cx_len});
+                    need_dsb = true;
+                }
+            }
+            if (need_dsb) ++dsb_count;
+        }
+    };
+
+    std::vector<CleanSpan> l0_spans, cur_spans;
+    uint32_t dsb_count = 0u;
+
+    /* 1. Full-width RGhA rect (1920x32): 2 bands, each a single contiguous clean_nodsb. */
+    run_band_cleans(Rect{0u, 0u, 1920u, 32u}, 1920u, 1080u, 1920u * 8u, 8u, false, Rect{}, 0u, 0u, 0u, l0_spans,
+                    cur_spans, dsb_count);
+    assert(dsb_count == 2u);
+    assert(l0_spans.size() == 2u);
+    assert((l0_spans[0] == CleanSpan{0u, 16u * 1920u * 8u}));
+    assert((l0_spans[1] == CleanSpan{16u * 1920u * 8u, 16u * 1920u * 8u}));
+    assert(cur_spans.empty());
+
+    /* 2. Partial cursor-sized rect (x=[100,132), y=[20,24)) over RGhA layer0 + clipped cursor. */
+    run_band_cleans(Rect{100u, 20u, 132u, 24u}, 1920u, 1080u, 1920u * 8u, 8u, true, Rect{110u, 18u, 142u, 50u}, 2u,
+                    3u, 64u * 4u, l0_spans, cur_spans, dsb_count);
+    assert(dsb_count == 1u);
+    assert(l0_spans.size() == 4u);
+    assert((l0_spans[0] == CleanSpan{20u * 1920u * 8u + 100u * 8u, 32u * 8u}));
+    assert((l0_spans[3] == CleanSpan{23u * 1920u * 8u + 100u * 8u, 32u * 8u}));
+    /* Clipped cursor overlap is x=[110,132) (22 px), y=[20,24) (4 rows), src_x=2+(110-110)=2, src_y=3+(y-18). */
+    assert(cur_spans.size() == 4u);
+    assert((cur_spans[0] == CleanSpan{(3u + 2u) * 256u + 2u * 4u, 22u * 4u}));
+    assert((cur_spans[3] == CleanSpan{(3u + 5u) * 256u + 2u * 4u, 22u * 4u}));
+}
+
 constexpr uint32_t kBoMapWcFlag = 0x80000000u;
 constexpr uint32_t kMapCopybackCache = 0x00000300u;
 constexpr uint32_t kMapWriteCombineCache = 0x00000400u;
@@ -173,27 +252,135 @@ void test_wc_flag_decode() {
            alias.options == kMapWriteCombineCache);
 }
 
+/* Mirrors malum-metal/drm-xnu/malum_drm_xnu.c sync_bos() decision and unconditional DSB. */
+struct FakeBo {
+    uint32_t handle;
+    bool mapped;
+    bool wc_mapped;
+};
+
+void test_sync_bos_wc_mixed_and_force() {
+    const std::vector<FakeBo> table = {
+        {1u, true, true},   /* WC-mapped */
+        {2u, true, false},  /* copyback/cacheable-mapped */
+        {3u, false, false}, /* unmapped GPU-only */
+    };
+    auto find_bo = [&](uint32_t h) -> const FakeBo * {
+        for (const auto &b : table)
+            if (b.handle == h) return &b;
+        return nullptr;
+    };
+
+    auto run_sync_bos = [&](const std::vector<uint32_t> &handles, bool force, std::vector<uint32_t> &synced,
+                            uint32_t &dsb_calls) {
+        synced.clear();
+        dsb_calls = 0u;
+        for (uint32_t h : handles) {
+            if (!h) continue;
+            bool need_sync = force;
+            if (!need_sync) {
+                const FakeBo *b = find_bo(h);
+                need_sync = (!b || (b->mapped && !b->wc_mapped));
+            }
+            if (need_sync) synced.push_back(h);
+        }
+        ++dsb_calls;
+    };
+
+    std::vector<uint32_t> synced;
+    uint32_t dsbs = 0u;
+
+    /* WC-only + unmapped GPU-only + zero handle: 0 kSelCacheSync, 1 DSB. */
+    run_sync_bos({0u, 1u, 3u}, false, synced, dsbs);
+    assert(synced.empty() && dsbs == 1u);
+
+    /* Mixed job (WC BO 1 + cacheable BO 2): only BO 2 syncs, DSB STILL runs for WC BO 1. */
+    run_sync_bos({1u, 2u}, false, synced, dsbs);
+    assert(synced.size() == 1u && synced[0] == 2u && dsbs == 1u);
+
+    /* Unknown BO handle (99) must conservatively sync, DSB still runs. */
+    run_sync_bos({1u, 99u}, false, synced, dsbs);
+    assert(synced.size() == 1u && synced[0] == 99u && dsbs == 1u);
+
+    /* MALUM_DRM_FORCE_SYNC=1: all non-zero BOs sync AND DSB still runs for userspace WC stores. */
+    run_sync_bos({1u, 2u, 3u}, true, synced, dsbs);
+    assert(synced.size() == 3u && synced[0] == 1u && synced[1] == 2u && synced[2] == 3u && dsbs == 1u);
+}
+
+/* Mirrors malum-metal/rwa/malum_gpud.c on_present() bounds checks and direct fb_map offset math. */
+void test_on_present_fb_map_bounds() {
+    constexpr size_t kFbStride = 1920u * 4u;
+    constexpr uint32_t kFbRows = 1080u;
+
+    auto check_present = [&](uint32_t tex_w, uint32_t tex_h, uint32_t bpp, uint32_t x, uint32_t y, uint32_t w,
+                             uint32_t h, bool has_fb, uint32_t &out_w, uint32_t &out_h, size_t &out_off) -> uint32_t {
+        if (x >= tex_w || y >= tex_h) return 3u;
+        if (x + w > tex_w) w = tex_w - x;
+        if (y + h > tex_h) h = tex_h - y;
+        if (static_cast<size_t>(x + w) * bpp > kFbStride || y + h > kFbRows) return 4u;
+        if (!has_fb) return 5u;
+        out_w = w;
+        out_h = h;
+        out_off = static_cast<size_t>(y) * kFbStride + static_cast<size_t>(x) * bpp;
+        return 0u;
+    };
+
+    uint32_t ow = 0u, oh = 0u;
+    size_t off = 0u;
+    /* Out-of-bounds origin -> status 3. */
+    assert(check_present(1920u, 1080u, 4u, 1920u, 0u, 10u, 10u, true, ow, oh, off) == 3u);
+    assert(check_present(1920u, 1080u, 4u, 0u, 1080u, 10u, 10u, true, ow, oh, off) == 3u);
+    /* Exceeds MG_FB_STRIDE (e.g. RGhA bpp=8 at x+w=1000 -> 8000 > 7680) or MG_FB_ROWS -> status 4. */
+    assert(check_present(1920u, 1080u, 8u, 0u, 0u, 1000u, 10u, true, ow, oh, off) == 4u);
+    assert(check_present(1920u, 2000u, 4u, 0u, 1000u, 100u, 200u, true, ow, oh, off) == 4u);
+    /* Missing fb_map -> status 5. */
+    assert(check_present(1920u, 1080u, 4u, 10u, 20u, 30u, 40u, false, ow, oh, off) == 5u);
+    /* Valid rect clamped to texture bounds -> exact fb_map byte offset. */
+    assert(check_present(1920u, 1080u, 4u, 1900u, 1070u, 100u, 100u, true, ow, oh, off) == 0u);
+    assert(ow == 20u && oh == 10u);
+    assert(off == static_cast<size_t>(1070u) * kFbStride + static_cast<size_t>(1900u) * 4u);
+}
+
 constexpr size_t kCap = 256u;
 uint8_t g_tx_buf[kCap];
 size_t g_tx_used = 0u;
+int g_wr_fd = 3;
+bool g_fail_next_wr = false;
 std::vector<uint8_t> g_wire;
 unsigned g_write_calls = 0u;
+unsigned g_drop_calls = 0u;
+
+void fake_drop() {
+    ++g_drop_calls;
+    g_wr_fd = -1;
+    g_tx_used = 0u;
+}
 
 int fake_wr(const void *p, size_t n) {
     ++g_write_calls;
+    if (g_fail_next_wr) {
+        g_fail_next_wr = false;
+        fake_drop();
+        return -1;
+    }
     const auto *b = static_cast<const uint8_t *>(p);
     g_wire.insert(g_wire.end(), b, b + n);
     return 0;
 }
 
 int fake_flush() {
+    if (g_wr_fd < 0) {
+        g_tx_used = 0u;
+        return -1;
+    }
     if (!g_tx_used) return 0;
     size_t n = g_tx_used;
-    g_tx_used = 0;
+    g_tx_used = 0u;
     return fake_wr(g_tx_buf, n);
 }
 
 int fake_buf(const void *p, size_t n) {
+    if (g_wr_fd < 0) return -1;
     if (!n) return 0;
     if (n > kCap) {
         if (fake_flush()) return -1;
@@ -208,9 +395,12 @@ int fake_buf(const void *p, size_t n) {
 }
 
 void test_fifo_batching() {
-    g_tx_used = 0;
+    g_wr_fd = 3;
+    g_tx_used = 0u;
     g_wire.clear();
-    g_write_calls = 0;
+    g_write_calls = 0u;
+    g_drop_calls = 0u;
+    g_fail_next_wr = false;
 
     std::vector<uint8_t> expected;
     for (int i = 0; i < 10; ++i) {
@@ -241,6 +431,14 @@ void test_fifo_batching() {
     expected.insert(expected.end(), small2, small2 + sizeof(small2));
     assert(g_wire == expected);
     assert(g_write_calls == 4u);
+
+    /* Failed flush is terminal: drops connection and rejects subsequent buffered writes. */
+    assert(fake_buf(small1, sizeof(small1)) == 0);
+    g_fail_next_wr = true;
+    assert(fake_flush() == -1);
+    assert(g_drop_calls == 1u && g_wr_fd == -1 && g_tx_used == 0u);
+    assert(fake_buf(small2, sizeof(small2)) == -1);
+    assert(fake_flush() == -1);
 }
 
 } // namespace
@@ -248,7 +446,10 @@ void test_fifo_batching() {
 int main() {
     test_convert_half_row();
     test_double_buffer_dirty_rects();
+    test_compose_scoped_cache_clean_ranges();
     test_wc_flag_decode();
+    test_sync_bos_wc_mixed_and_force();
+    test_on_present_fb_map_bounds();
     test_fifo_batching();
     std::printf("ALL M2 HOST DRIVER CHECKS PASSED\n");
     return 0;
@@ -277,16 +478,22 @@ class TestGpuM2PixelPaths(unittest.TestCase):
 
         drm = (REPO_ROOT / "malum-metal/drm-xnu/malum_drm_xnu.c").read_text()
         self.assertIn("handle | kBoMapWcFlag", drm)
-        self.assertIn("drm_cpu_dsb()", drm)
+        self.assertIn("drm_cpu_dsb();", drm)
+        self.assertNotIn("if (!synced_any) drm_cpu_dsb();", drm)
         self.assertIn("MALUM_DRM_FORCE_SYNC", drm)
 
         metal = (REPO_ROOT / "malum-metal/MalumV3DMetal.m").read_text()
         self.assertIn("if (!_gpuEpoch && _colorTex && _cb && _colorTex->_boHandle)", metal)
         self.assertIn("malum_gpu_flush()", metal)
+        self.assertIn("if (gGpuWr < 0)", metal)
         self.assertIn("MALUM_DUMP_PPM", metal)
 
         gpud = (REPO_ROOT / "malum-metal/rwa/malum_gpud.c").read_text()
         self.assertNotIn("rb_buf", gpud)
+        self.assertIn("rep->status = 3;", gpud)
+        self.assertIn("(size_t)(x + w) * e->bpp > MG_FB_STRIDE || y + h > MG_FB_ROWS", gpud)
+        self.assertIn("rep->status = 4;", gpud)
+        self.assertIn("rep->status = 5;", gpud)
         self.assertIn("rwa_texture_read(e->t, 0, 0, o3, s3, dst, MG_FB_STRIDE", gpud)
 
         iomfb = (REPO_ROOT / "malum-kext/iomfb_pi5.cpp").read_text()

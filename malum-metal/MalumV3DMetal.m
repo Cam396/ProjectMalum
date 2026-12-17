@@ -4368,7 +4368,14 @@ static int malum_gpu_rd(void *p, size_t n) {
     return 0;
 }
 
+/* Flush buffered FIFO bytes. Any write error in malum_gpu_wr() is terminal for the connection:
+ * malum_gpu_wr() calls malum_gpu_drop() (closing the FIFO and resetting gGpuTxUsed = 0) so a
+ * failed flush can never leave a truncated message on a live stream. */
 static int malum_gpu_flush(void) {
+    if (gGpuWr < 0) {
+        gGpuTxUsed = 0;
+        return -1;
+    }
     if (!gGpuTxUsed) return 0;
     size_t n = gGpuTxUsed;
     gGpuTxUsed = 0;
@@ -4376,6 +4383,7 @@ static int malum_gpu_flush(void) {
 }
 
 static int malum_gpu_buf(const void *p, size_t n) {
+    if (gGpuWr < 0) return -1;
     if (!n) return 0;
     if (n > MG_TX_BUF_CAP) {
         if (malum_gpu_flush()) return -1;

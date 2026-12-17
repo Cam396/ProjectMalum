@@ -32,9 +32,11 @@ staging copies, together with exact `file:line` references and Milestone M2 disp
 ## Verification Status
 
 - **Host verification:** `bash scripts/check.sh` and `tests/test_gpu_m2_pixel_paths.py` verify
-  kernel cross-compilation (`-Werror`), WC flag routing, WC sync-skip/fallback behavior, FIFO
-  batching byte fidelity, direct `fb_map` offset/bounds checks, `convert_half_row` 64-bit paired
-  pixel exactness, scoped cache-clean byte ranges, and double-buffered dirty rect tracking.
+  kernel cross-compilation (`-Werror`), source-wiring invariants against the real files, and
+  host C++ mirror tests for WC flag routing, `sync_bos` WC/mixed/forced-sync + unconditional DSB
+  behavior, FIFO batching byte fidelity & terminal flush-drop error path, direct `fb_map`
+  offset/bounds checks (`status 3/4/5`), `convert_half_row` 64-bit paired pixel exactness, scoped
+  `compose()` cache-clean byte ranges, and double-buffered dirty rect tracking.
 - **Hardware verification (NOT DONE):** Pi 5 3100/1200 MHz before/after drag benchmark (`presents/s`,
   p95/p99 frame interval, GPU ms, CPU ms, screenshots) and 30-min soak are deferred to the Pi
   session.
