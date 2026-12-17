@@ -42,6 +42,12 @@ struct ClBatchReq {
     uint32_t pre_sync_handles[32];
     uint32_t post_sync_handles[4];
 };
+static_assert(sizeof(ClJobReq) == 28u, "ClJobReq ABI size");
+static_assert(sizeof(ClBatchReq) == 180u, "ClBatchReq ABI size");
+static_assert(offsetof(ClBatchReq, pre_sync_count) == 28u, "ClBatchReq::pre_sync_count offset");
+static_assert(offsetof(ClBatchReq, post_sync_count) == 32u, "ClBatchReq::post_sync_count offset");
+static_assert(offsetof(ClBatchReq, pre_sync_handles) == 36u, "ClBatchReq::pre_sync_handles offset");
+static_assert(offsetof(ClBatchReq, post_sync_handles) == 164u, "ClBatchReq::post_sync_handles offset");
 
 struct CsdJobReq {
     uint32_t cfg[7];

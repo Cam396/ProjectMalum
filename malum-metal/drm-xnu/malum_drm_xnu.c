@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -64,6 +65,13 @@ struct KClBatchReq {
     uint32_t pre_sync_handles[32];
     uint32_t post_sync_handles[4];
 };
+_Static_assert(sizeof(struct KClJobReq) == 28u, "KClJobReq ABI size");
+_Static_assert(sizeof(struct KClBatchReq) == 180u, "KClBatchReq ABI size");
+_Static_assert(offsetof(struct KClBatchReq, pre_sync_count) == 28u, "KClBatchReq::pre_sync_count offset");
+_Static_assert(offsetof(struct KClBatchReq, post_sync_count) == 32u, "KClBatchReq::post_sync_count offset");
+_Static_assert(offsetof(struct KClBatchReq, pre_sync_handles) == 36u, "KClBatchReq::pre_sync_handles offset");
+_Static_assert(offsetof(struct KClBatchReq, post_sync_handles) == 164u,
+               "KClBatchReq::post_sync_handles offset");
 struct KCsdJobReq {
     uint32_t cfg[7];
     uint32_t cfg7;

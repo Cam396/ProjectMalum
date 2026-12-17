@@ -12,6 +12,7 @@ Verifies:
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import tempfile
 import unittest
@@ -39,25 +40,41 @@ class TestGpuM3Contracts(unittest.TestCase):
         self.assertRegex(svc_cpp, r"scalarInput\[1\]\s*>\s*0xffffffffULL")
         self.assertRegex(svc_cpp, r"flags\s*&\s*~v3d::kBoFlagsValidMask")
 
+        # Verify compile-time ABI assertions exist in both real source files.
+        self.assertIn("static_assert(sizeof(ClBatchReq) == 180u", hw_hpp)
+        self.assertIn("_Static_assert(sizeof(struct KClBatchReq) == 180u", drm_c)
+
+        # Extract the real struct definitions from v3d71_hw.hpp and malum_drm_xnu.c and
+        # compile-check their exact layout equivalence with host clang++.
+        def extract_struct(src: str, name: str) -> str:
+            m = re.search(rf"struct\s+{name}\s*\{{[^}}]*\}};", src, re.DOTALL)
+            self.assertIsNotNone(m, f"struct {name} not found")
+            return m.group(0)
+
+        abi_check = "\n".join([
+            "#include <cstddef>",
+            "#include <cstdint>",
+            extract_struct(hw_hpp, "ClJobReq"),
+            extract_struct(hw_hpp, "ClBatchReq"),
+            extract_struct(drm_c, "KClJobReq"),
+            extract_struct(drm_c, "KClBatchReq"),
+            'static_assert(sizeof(ClJobReq) == sizeof(KClJobReq) && sizeof(ClJobReq) == 28u, "ClJobReq size");',
+            'static_assert(sizeof(ClBatchReq) == sizeof(KClBatchReq) && sizeof(ClBatchReq) == 180u, "ClBatchReq size");',
+            'static_assert(offsetof(ClBatchReq, cl) == offsetof(KClBatchReq, cl), "cl offset");',
+            'static_assert(offsetof(ClBatchReq, pre_sync_count) == offsetof(KClBatchReq, pre_sync_count), "pre_sync_count");',
+            'static_assert(offsetof(ClBatchReq, post_sync_count) == offsetof(KClBatchReq, post_sync_count), "post_sync_count");',
+            'static_assert(offsetof(ClBatchReq, pre_sync_handles) == offsetof(KClBatchReq, pre_sync_handles), "pre_sync_handles");',
+            'static_assert(offsetof(ClBatchReq, post_sync_handles) == offsetof(KClBatchReq, post_sync_handles), "post_sync_handles");',
+            "int main() { return 0; }",
+        ])
+        self._compile_and_run(abi_check, "test_real_abi_layout")
+
     def test_v3d_wc_and_batch_coalescing_harness(self) -> None:
         code = r"""
 #include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <vector>
-
-struct ClJobReq {
-    uint32_t bcl_start, bcl_end, rcl_start, rcl_end, qma, qms, qts;
-};
-struct ClBatchReq {
-    ClJobReq cl;
-    uint32_t pre_sync_count;
-    uint32_t post_sync_count;
-    uint32_t pre_sync_handles[32];
-    uint32_t post_sync_handles[4];
-};
-static_assert(sizeof(ClJobReq) == 28, "ClJobReq ABI size");
-static_assert(sizeof(ClBatchReq) == 28 + 8 + 128 + 16, "ClBatchReq ABI size");
 
 constexpr uint32_t kBoFlagWriteCombine = (1u << 0);
 constexpr uint32_t kBoFlagsValidMask = kBoFlagWriteCombine;
