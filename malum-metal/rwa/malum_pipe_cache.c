@@ -240,9 +240,11 @@ static void mpc_hash_binary_build_id(struct mpc_sha256_ctx *h) {
                     Elf64_Nhdr nh;
                     memcpy(&nh, nbuf + pos, sizeof(nh));
                     pos += sizeof(nh);
-                    size_t name_aligned = (nh.n_namesz + 3u) & ~3u;
-                    size_t desc_aligned = (nh.n_descsz + 3u) & ~3u;
-                    if (pos + name_aligned + desc_aligned > ph.p_filesz) break;
+                    size_t rem = ph.p_filesz - pos;
+                    if (nh.n_namesz > rem || nh.n_descsz > rem) break;
+                    size_t name_aligned = ((size_t)nh.n_namesz + 3u) & ~(size_t)3u;
+                    size_t desc_aligned = ((size_t)nh.n_descsz + 3u) & ~(size_t)3u;
+                    if (name_aligned > rem || desc_aligned > rem - name_aligned) break;
                     if (nh.n_type == NT_GNU_BUILD_ID && nh.n_namesz == 4 &&
                         memcmp(nbuf + pos, "GNU\0", 4) == 0 && nh.n_descsz > 0) {
                         mpc_sha256_update(h, "elf-build-id:", 13);

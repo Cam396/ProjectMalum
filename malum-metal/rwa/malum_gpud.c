@@ -736,12 +736,27 @@ static int load_spec_textures(struct spec *fs, const char *label, struct rwa_tex
         void *cbuf = NULL;
         size_t clen = 0;
         if (malum_pipe_cache_get(MPC_NS_TEX_DECL, kbuf, klen, &cbuf, &clen)) {
+            struct mpc_tex_decl_disk {
+                uint32_t index;
+                uint32_t type;
+                uint32_t type_known;
+                uint32_t element;
+            };
+            _Static_assert(sizeof(struct mpc_tex_decl_disk) == 16, "mpc_tex_decl_disk must be 16 bytes");
             uint32_t cnt = 0;
             if (clen >= sizeof cnt) {
                 memcpy(&cnt, cbuf, sizeof cnt);
-                if (cnt <= 16 && clen == sizeof cnt + (size_t)cnt * sizeof(struct rwa_texture_decl)) {
+                if (cnt <= 16 && clen == sizeof cnt + (size_t)cnt * sizeof(struct mpc_tex_decl_disk)) {
                     fs->ntd = cnt;
-                    if (cnt) memcpy(fs->td, (uint8_t *)cbuf + sizeof cnt, cnt * sizeof(fs->td[0]));
+                    memset(fs->td, 0, sizeof fs->td);
+                    for (uint32_t i = 0; i < cnt; i++) {
+                        struct mpc_tex_decl_disk rec;
+                        memcpy(&rec, (uint8_t *)cbuf + sizeof cnt + (size_t)i * sizeof rec, sizeof rec);
+                        fs->td[i].index = rec.index;
+                        fs->td[i].type = rec.type;
+                        fs->td[i].type_known = rec.type_known;
+                        fs->td[i].element = rec.element;
+                    }
                     fs->td_cached = 1;
                     *out_n = fs->ntd;
                     if (fs->ntd) memcpy(out, fs->td, fs->ntd * sizeof(*out));
@@ -768,12 +783,27 @@ static int load_spec_textures(struct spec *fs, const char *label, struct rwa_tex
     *out_n = ntd;
     if (ntd) memcpy(out, fs->td, ntd * sizeof(*out));
     if (kbuf) {
+        struct mpc_tex_decl_disk {
+            uint32_t index;
+            uint32_t type;
+            uint32_t type_known;
+            uint32_t element;
+        };
+        _Static_assert(sizeof(struct mpc_tex_decl_disk) == 16, "mpc_tex_decl_disk must be 16 bytes");
         uint32_t cnt = ntd;
-        size_t plen = sizeof cnt + (size_t)ntd * sizeof(struct rwa_texture_decl);
+        size_t plen = sizeof cnt + (size_t)ntd * sizeof(struct mpc_tex_decl_disk);
         uint8_t *pbuf = malloc(plen);
         if (pbuf) {
             memcpy(pbuf, &cnt, sizeof cnt);
-            if (ntd) memcpy(pbuf + sizeof cnt, fs->td, ntd * sizeof(fs->td[0]));
+            for (uint32_t i = 0; i < cnt; i++) {
+                struct mpc_tex_decl_disk rec = {
+                    (uint32_t)fs->td[i].index,
+                    (uint32_t)fs->td[i].type,
+                    (uint32_t)fs->td[i].type_known,
+                    (uint32_t)fs->td[i].element,
+                };
+                memcpy(pbuf + sizeof cnt + (size_t)i * sizeof rec, &rec, sizeof rec);
+            }
             malum_pipe_cache_put(MPC_NS_TEX_DECL, kbuf, klen, pbuf, plen);
             free(pbuf);
         }
@@ -1637,12 +1667,15 @@ int main(int argc, char **argv) {
         return 1;
     }
     printf("device: %s\n", rwa_device_name(dev));
-    if (malum_pipe_cache_init(NULL, rwa_device_name(dev)) == 0 && malum_pipe_cache_enabled()) {
+    int cache_rc = malum_pipe_cache_init(NULL, rwa_device_name(dev));
+    if (cache_rc == 0 && malum_pipe_cache_enabled()) {
         uint8_t cid[32];
         char chex[65];
         malum_pipe_cache_get_compiler_id(cid);
         malum_pipe_cache_hex(cid, chex);
         printf("pipeline cache: %s (compiler %.16s)\n", malum_pipe_cache_dir(), chex);
+    } else if (cache_rc != 0) {
+        printf("pipeline cache: init failed (errno=%d), running uncached\n", errno);
     } else {
         printf("pipeline cache: disabled\n");
     }

@@ -1,6 +1,13 @@
 /*
- * Project Malum -- freestanding write-batching buffer and endEncoding cache-sync predicate
- * for the WindowServer Metal plug-in (RavynV3DMetal) -> malum_gpud FIFO transport.
+ * Project Malum -- freestanding write-batching buffer, non-blocking write-retry loop,
+ * and endEncoding cache-sync predicate for the WindowServer Metal plug-in
+ * (RavynV3DMetal) -> malum_gpud FIFO transport.
+ *
+ * Protocol reply-seq invariant:
+ *   MG_PASS, MG_TEX, MG_TEX_VIEW, MG_TEX_RELEASE, and MG_DRAW are one-way requests that
+ *   never produce an MG_REPLY. Only MG_HELLO and MG_PRESENT expect an MG_REPLY, and every
+ *   caller immediately invokes malum_gpu_reply() (which flushes gGpuTx and validates
+ *   reply.seq == gGpuSeq) before enqueueing another message.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -20,6 +27,18 @@ struct mg_txbuf {
     size_t len;
     mg_tx_write_fn write_fn;
     void *write_ctx;
+};
+
+struct mg_tx_io_ops {
+    long (*write_once)(void *ctx, const void *buf, size_t len);
+    int (*wait_writable)(void *ctx, uint64_t deadline);
+    uint64_t (*now_ns)(void *ctx);
+    int *(*errno_ptr)(void *ctx);
+    void (*on_drop)(void *ctx);
+    int err_eagain;
+    int err_eintr;
+    int err_epipe;
+    int err_etimedout;
 };
 
 static inline void mg_txbuf_init(struct mg_txbuf *tx, uint8_t *buf, size_t cap, mg_tx_write_fn write_fn,
@@ -60,6 +79,9 @@ static inline int mg_txbuf_append(struct mg_txbuf *tx, const void *data, size_t 
     return 0;
 }
 
+/* Enqueue a framed message into the TX batch buffer. One-way requests coalesce freely;
+ * callers sending a reply-bearing message (MG_HELLO, MG_PRESENT) must flush and read
+ * the matching MG_REPLY before enqueueing subsequent messages. */
 static inline int mg_txbuf_msg(struct mg_txbuf *tx, uint32_t type, uint32_t *seq_inout, const void *a,
                                size_t alen, const void *b, size_t blen) {
     if (!tx || !seq_inout) return -1;
@@ -69,6 +91,50 @@ static inline int mg_txbuf_msg(struct mg_txbuf *tx, uint32_t type, uint32_t *seq
     if (mg_txbuf_append(tx, &h, sizeof h) != 0) return -1;
     if (alen != 0u && mg_txbuf_append(tx, a, alen) != 0) return -1;
     if (blen != 0u && mg_txbuf_append(tx, b, blen) != 0) return -1;
+    return 0;
+}
+
+/* Attempt non-blocking write first, polling for writability only on EAGAIN, enforcing
+ * deadline across EINTR retries, and invoking on_drop() on any terminal failure. */
+static inline int mg_tx_write_all(const struct mg_tx_io_ops *ops, void *ctx, const void *p, size_t n,
+                                  uint64_t deadline) {
+    if (!ops || !ops->write_once || !ops->wait_writable || !ops->now_ns || !ops->errno_ptr || !ops->on_drop) {
+        return -1;
+    }
+    if (n != 0u && !p) return -1;
+    const uint8_t *q = (const uint8_t *)p;
+    while (n != 0u) {
+        size_t chunk = n > (1u << 20) ? (1u << 20) : n;
+        long w = ops->write_once(ctx, q, chunk);
+        if (w > 0) {
+            if ((size_t)w > chunk) {
+                ops->on_drop(ctx);
+                return -1;
+            }
+            q += w;
+            n -= (size_t)w;
+            continue;
+        }
+        int err = *ops->errno_ptr(ctx);
+        if (w < 0 && err == ops->err_eintr) {
+            if (ops->now_ns(ctx) >= deadline) {
+                *ops->errno_ptr(ctx) = ops->err_etimedout;
+                ops->on_drop(ctx);
+                return -1;
+            }
+            continue;
+        }
+        if (w < 0 && err == ops->err_eagain) {
+            if (ops->wait_writable(ctx, deadline) != 0) {
+                ops->on_drop(ctx);
+                return -1;
+            }
+            continue;
+        }
+        if (w == 0) *ops->errno_ptr(ctx) = ops->err_epipe;
+        ops->on_drop(ctx);
+        return -1;
+    }
     return 0;
 }
 

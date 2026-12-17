@@ -4325,38 +4325,47 @@ static int malum_gpu_wait(int fd, short events, uint64_t deadline) {
     }
 }
 
+static long malum_gpu_write_once_cb(void *ctx, const void *buf, size_t len) {
+    (void)ctx;
+    return write(gGpuWr, buf, len);
+}
+
+static int malum_gpu_wait_wr_cb(void *ctx, uint64_t deadline) {
+    (void)ctx;
+    return malum_gpu_wait(gGpuWr, MG_POLLOUT, deadline);
+}
+
+static uint64_t malum_gpu_now_cb(void *ctx) {
+    (void)ctx;
+    return malum_gpu_now();
+}
+
+static int *malum_gpu_errno_cb(void *ctx) {
+    (void)ctx;
+    return __error();
+}
+
+static void malum_gpu_drop_cb(void *ctx) {
+    (void)ctx;
+    malum_gpu_drop();
+}
+
 static int malum_gpu_wr_raw(void *ctx, const void *p, size_t n) {
     (void)ctx;
     if (gGpuWr < 0) return -1;
-    const uint8_t *q = p;
+    static const struct mg_tx_io_ops ops = {
+        malum_gpu_write_once_cb,
+        malum_gpu_wait_wr_cb,
+        malum_gpu_now_cb,
+        malum_gpu_errno_cb,
+        malum_gpu_drop_cb,
+        MG_EAGAIN,
+        MG_EINTR,
+        MG_EPIPE,
+        MG_ETIMEDOUT,
+    };
     uint64_t deadline = gGpuHelloDeadline ? gGpuHelloDeadline : malum_gpu_now() + 60000000000ull;
-    while (n) {
-        long w = write(gGpuWr, q, n > (1u << 20) ? (1u << 20) : n);
-        if (w > 0) {
-            q += w;
-            n -= (size_t)w;
-            continue;
-        }
-        if (w < 0 && *__error() == MG_EINTR) {
-            if (malum_gpu_now() >= deadline) {
-                *__error() = MG_ETIMEDOUT;
-                malum_gpu_drop();
-                return -1;
-            }
-            continue;
-        }
-        if (w < 0 && *__error() == MG_EAGAIN) {
-            if (malum_gpu_wait(gGpuWr, MG_POLLOUT, deadline)) {
-                malum_gpu_drop();
-                return -1;
-            }
-            continue;
-        }
-        if (w == 0) *__error() = MG_EPIPE;
-        malum_gpu_drop();
-        return -1;
-    }
-    return 0;
+    return mg_tx_write_all(&ops, NULL, p, n, deadline);
 }
 
 static int malum_gpu_rd(void *p, size_t n) {
@@ -4720,6 +4729,7 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
         return 0;
     }
     if (total > (size_t)UINT32_MAX - sizeof m) {
+        /* return 0 signals GPU decline so caller falls back to CPU path */
         malum_gpu_unlock();
         return 0;
     }

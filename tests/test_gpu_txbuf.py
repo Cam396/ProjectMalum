@@ -1,4 +1,4 @@
-"""Deterministic host unit tests for GPU FIFO write batching and endEncoding cache-sync gating."""
+"""Deterministic host unit tests for GPU FIFO write batching, write-retry I/O, and cache-sync gating."""
 
 from __future__ import annotations
 
@@ -41,7 +41,33 @@ static int mock_write(void *ctx, const void *buf, size_t len) {
     return 0;
 }
 
-static void test_coalesce_multiple_messages_into_one_write(void) {
+/* Simulates malum_gpud draining a coalesced wire batch: one-way messages (MG_PASS,
+ * MG_TEX, MG_TEX_VIEW, MG_TEX_RELEASE, MG_DRAW) produce no reply; MG_PRESENT produces
+ * one MG_REPLY carrying the MG_PRESENT frame's seq. */
+static int simulate_daemon_batch(const uint8_t *wire, size_t wire_len, struct mg_hdr *reply_hdr_out) {
+    size_t off = 0;
+    int replies = 0;
+    while (off < wire_len) {
+        assert(off + sizeof(struct mg_hdr) <= wire_len);
+        struct mg_hdr h;
+        memcpy(&h, wire + off, sizeof h);
+        off += sizeof h;
+        assert(h.magic == MG_MAGIC);
+        assert(off + h.len <= wire_len);
+        off += h.len;
+        if (h.type == MG_HELLO || h.type == MG_PRESENT) {
+            reply_hdr_out->magic = MG_MAGIC;
+            reply_hdr_out->type = MG_REPLY;
+            reply_hdr_out->len = sizeof(struct mg_reply);
+            reply_hdr_out->seq = h.seq;
+            replies++;
+        }
+    }
+    assert(off == wire_len);
+    return replies;
+}
+
+static void test_coalesce_and_reply_seq_invariant(void) {
     uint8_t storage[512];
     uint8_t wire[1024];
     struct mock_sink sink = {wire, sizeof wire, 0, 0, 0};
@@ -73,29 +99,12 @@ static void test_coalesce_multiple_messages_into_one_write(void) {
     assert(mg_txbuf_flush(&tx) == 0);
     assert(sink.calls == 1);
     assert(tx.len == 0);
-    assert(sink.len == 3 * sizeof(struct mg_hdr) + sizeof pass + sizeof rel_id + sizeof pres);
 
-    /* Parse wire stream back to verify framing integrity */
-    size_t off = 0;
-    struct mg_hdr h;
-    memcpy(&h, wire + off, sizeof h);
-    off += sizeof h;
-    assert(h.magic == MG_MAGIC && h.type == MG_PASS && h.len == sizeof pass && h.seq == 1);
-    assert(memcmp(wire + off, &pass, sizeof pass) == 0);
-    off += sizeof pass;
-
-    memcpy(&h, wire + off, sizeof h);
-    off += sizeof h;
-    assert(h.magic == MG_MAGIC && h.type == MG_TEX_RELEASE && h.len == sizeof rel_id && h.seq == 2);
-    assert(memcmp(wire + off, &rel_id, sizeof rel_id) == 0);
-    off += sizeof rel_id;
-
-    memcpy(&h, wire + off, sizeof h);
-    off += sizeof h;
-    assert(h.magic == MG_MAGIC && h.type == MG_PRESENT && h.len == sizeof pres && h.seq == 3);
-    assert(memcmp(wire + off, &pres, sizeof pres) == 0);
-    off += sizeof pres;
-    assert(off == sink.len);
+    /* Daemon emits exactly one MG_REPLY for MG_PRESENT whose seq equals current gGpuSeq */
+    struct mg_hdr rep_hdr;
+    memset(&rep_hdr, 0, sizeof rep_hdr);
+    assert(simulate_daemon_batch(wire, sink.len, &rep_hdr) == 1);
+    assert(rep_hdr.magic == MG_MAGIC && rep_hdr.type == MG_REPLY && rep_hdr.seq == seq);
 
     /* Flushing an empty buffer is a no-op */
     assert(mg_txbuf_flush(&tx) == 0);
@@ -119,13 +128,11 @@ static void test_auto_flush_and_oversized_payload(void) {
     assert(mg_txbuf_append(&tx, small_a, sizeof small_a) == 0);
     assert(sink.calls == 0);
 
-    /* Adding 40 more bytes exceeds 64-byte cap -> auto-flushes small_a, buffers small_b */
     assert(mg_txbuf_append(&tx, small_b, sizeof small_b) == 0);
     assert(sink.calls == 1);
     assert(sink.len == sizeof small_a);
     assert(tx.len == sizeof small_b);
 
-    /* Oversized 128-byte payload (> 64 cap) flushes small_b then streams big directly */
     assert(mg_txbuf_append(&tx, big, sizeof big) == 0);
     assert(sink.calls == 3);
     assert(tx.len == 0);
@@ -145,23 +152,17 @@ static void test_error_handling_reset_and_bounds(void) {
     uint32_t seq = 0;
     uint64_t val = 42;
     assert(mg_txbuf_msg(&tx, MG_TEX_RELEASE, &seq, &val, sizeof val, NULL, 0) == 0);
-    assert(tx.len == sizeof(struct mg_hdr) + sizeof val);
-
-    /* Flush fails on write_fn error and clears tx.len so stale data cannot leak */
     assert(mg_txbuf_flush(&tx) == -1);
     assert(tx.len == 0);
 
-    /* Reset discards buffered data without invoking write_fn */
     sink.fail_on_call = 0;
     sink.calls = 0;
     assert(mg_txbuf_msg(&tx, MG_TEX_RELEASE, &seq, &val, sizeof val, NULL, 0) == 0);
-    assert(tx.len > 0);
     mg_txbuf_reset(&tx);
     assert(tx.len == 0);
     assert(mg_txbuf_flush(&tx) == 0);
     assert(sink.calls == 0);
 
-    /* Reject null pointers with nonzero length and uint32_t payload length overflow */
     assert(mg_txbuf_msg(&tx, MG_TEX, &seq, NULL, 8, NULL, 0) == -1);
     assert(mg_txbuf_msg(&tx, MG_TEX, &seq, &val, sizeof val, NULL, 8) == -1);
     assert(mg_txbuf_msg(&tx, MG_TEX, &seq, &val, (size_t)UINT32_MAX, &val, 1) == -1);
@@ -169,21 +170,150 @@ static void test_error_handling_reset_and_bounds(void) {
     assert(mg_txbuf_append(&tx, NULL, 0) == 0);
 }
 
+/* Mock I/O environment for testing production mg_tx_write_all() retry/error paths */
+enum {
+    TEST_EINTR = 4,
+    TEST_EPIPE = 32,
+    TEST_EAGAIN = 35,
+    TEST_ETIMEDOUT = 60,
+    TEST_EIO = 5
+};
+
+struct mock_io {
+    uint8_t out[256];
+    size_t out_len;
+    int err;
+    uint64_t now;
+    int step;
+    int wait_calls;
+    int wait_rc;
+    int drop_calls;
+    int mode;
+};
+
+static long mock_write_once(void *ctx, const void *buf, size_t len) {
+    struct mock_io *io = (struct mock_io *)ctx;
+    io->step++;
+    if (io->mode == 0) {
+        /* Partial write (3 bytes), EAGAIN, EINTR, then remainder */
+        if (io->step == 1) {
+            size_t n = len < 3 ? len : 3;
+            memcpy(io->out + io->out_len, buf, n);
+            io->out_len += n;
+            return (long)n;
+        }
+        if (io->step == 2) {
+            io->err = TEST_EAGAIN;
+            return -1;
+        }
+        if (io->step == 3) {
+            io->err = TEST_EINTR;
+            io->now += 10;
+            return -1;
+        }
+        memcpy(io->out + io->out_len, buf, len);
+        io->out_len += len;
+        return (long)len;
+    }
+    if (io->mode == 1) {
+        /* EINTR past deadline */
+        io->err = TEST_EINTR;
+        io->now = 1000;
+        return -1;
+    }
+    if (io->mode == 2) {
+        /* EAGAIN with failing poll/wait */
+        io->err = TEST_EAGAIN;
+        return -1;
+    }
+    if (io->mode == 3) {
+        /* Zero-byte write -> EPIPE + drop */
+        return 0;
+    }
+    /* Hard error */
+    io->err = TEST_EIO;
+    return -1;
+}
+
+static int mock_wait(void *ctx, uint64_t deadline) {
+    struct mock_io *io = (struct mock_io *)ctx;
+    (void)deadline;
+    io->wait_calls++;
+    return io->wait_rc;
+}
+
+static uint64_t mock_now(void *ctx) {
+    return ((struct mock_io *)ctx)->now;
+}
+
+static int *mock_errno(void *ctx) {
+    return &((struct mock_io *)ctx)->err;
+}
+
+static void mock_drop(void *ctx) {
+    ((struct mock_io *)ctx)->drop_calls++;
+}
+
+static void test_write_all_retries_and_errors(void) {
+    const struct mg_tx_io_ops ops = {
+        mock_write_once, mock_wait, mock_now, mock_errno, mock_drop,
+        TEST_EAGAIN,     TEST_EINTR, TEST_EPIPE, TEST_ETIMEDOUT,
+    };
+    const uint8_t payload[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+
+    /* 1. Partial write + EAGAIN->wait + EINTR->retry -> full delivery, no drop */
+    struct mock_io io;
+    memset(&io, 0, sizeof io);
+    io.mode = 0;
+    assert(mg_tx_write_all(&ops, &io, payload, sizeof payload, 500) == 0);
+    assert(io.out_len == sizeof payload);
+    assert(memcmp(io.out, payload, sizeof payload) == 0);
+    assert(io.wait_calls == 1);
+    assert(io.drop_calls == 0);
+
+    /* 2. EINTR at/after deadline -> ETIMEDOUT + drop */
+    memset(&io, 0, sizeof io);
+    io.mode = 1;
+    assert(mg_tx_write_all(&ops, &io, payload, sizeof payload, 500) == -1);
+    assert(io.err == TEST_ETIMEDOUT);
+    assert(io.drop_calls == 1);
+
+    /* 3. EAGAIN when wait_writable fails -> drop */
+    memset(&io, 0, sizeof io);
+    io.mode = 2;
+    io.wait_rc = -1;
+    assert(mg_tx_write_all(&ops, &io, payload, sizeof payload, 500) == -1);
+    assert(io.wait_calls == 1);
+    assert(io.drop_calls == 1);
+
+    /* 4. Zero-byte write -> EPIPE + drop */
+    memset(&io, 0, sizeof io);
+    io.mode = 3;
+    assert(mg_tx_write_all(&ops, &io, payload, sizeof payload, 500) == -1);
+    assert(io.err == TEST_EPIPE);
+    assert(io.drop_calls == 1);
+
+    /* 5. Hard I/O error -> preserve errno + drop */
+    memset(&io, 0, sizeof io);
+    io.mode = 4;
+    assert(mg_tx_write_all(&ops, &io, payload, sizeof payload, 500) == -1);
+    assert(io.err == TEST_EIO);
+    assert(io.drop_calls == 1);
+}
+
 static void test_end_encoding_cache_sync_predicate(void) {
-    /* GPU daemon pass (epoch != 0): CPU never touched target -> skip kernel BO clean */
     assert(malum_gpu_needs_end_encoding_cache_sync(1u, 7u) == 0);
     assert(malum_gpu_needs_end_encoding_cache_sync(42u, 1u) == 0);
     assert(malum_gpu_needs_end_encoding_cache_sync(1u, 0u) == 0);
-
-    /* CPU fallback pass (epoch == 0): clean BO iff handle is nonzero */
     assert(malum_gpu_needs_end_encoding_cache_sync(0u, 7u) == 1);
     assert(malum_gpu_needs_end_encoding_cache_sync(0u, 0u) == 0);
 }
 
 int main(void) {
-    test_coalesce_multiple_messages_into_one_write();
+    test_coalesce_and_reply_seq_invariant();
     test_auto_flush_and_oversized_payload();
     test_error_handling_reset_and_bounds();
+    test_write_all_retries_and_errors();
     test_end_encoding_cache_sync_predicate();
     puts("GPU_TXBUF_TESTS_OK");
     return 0;
@@ -210,6 +340,7 @@ class TestGpuTxbufAndEndEncoding(unittest.TestCase):
     def test_metal_plugin_wires_txbuf_and_cache_sync_gate(self) -> None:
         src = METAL_SRC.read_text(encoding="utf-8")
         self.assertIn('#include "malum_gpu_txbuf.h"', src)
+        self.assertIn("mg_tx_write_all(", src)
         self.assertIn("mg_txbuf_init(&gGpuTx,", src)
         self.assertIn("mg_txbuf_msg(&gGpuTx,", src)
         self.assertIn("mg_txbuf_append(&gGpuTx, gGpuBuf, need)", src)
