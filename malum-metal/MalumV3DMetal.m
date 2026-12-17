@@ -4279,6 +4279,9 @@ static uint64_t gGpuNextTry, gGpuHelloDeadline;
 static const uint8_t *gGpuFb;
 static uint8_t *gGpuBuf;
 static size_t gGpuBufCap;
+enum { MG_TX_CAP = 262144 };
+static uint8_t gGpuTxBuf[MG_TX_CAP];
+static size_t gGpuTxLen;
 static unsigned gGpuStat[4];
 
 static void malum_gpu_lock(void) {
@@ -4300,6 +4303,7 @@ static void malum_gpu_drop(void) {
     gGpuFd = gGpuWr = -1;
     gGpuFb = NULL;
     gGpuCaps = 0;
+    gGpuTxLen = 0;
     *__error() = saved;
 }
 
@@ -4366,11 +4370,34 @@ static int malum_gpu_rd(void *p, size_t n) {
     return 0;
 }
 
+static int malum_gpu_flush(void) {
+    if (!gGpuTxLen) return 0;
+    size_t n = gGpuTxLen;
+    gGpuTxLen = 0;
+    return malum_gpu_wr(gGpuTxBuf, n);
+}
+
+static int malum_gpu_send(const void *p, size_t n) {
+    if (!n) return 0;
+    if (n <= MG_TX_CAP - gGpuTxLen) {
+        memcpy(gGpuTxBuf + gGpuTxLen, p, n);
+        gGpuTxLen += n;
+        return 0;
+    }
+    if (malum_gpu_flush()) return -1;
+    if (n <= MG_TX_CAP) {
+        memcpy(gGpuTxBuf, p, n);
+        gGpuTxLen = n;
+        return 0;
+    }
+    return malum_gpu_wr(p, n);
+}
+
 static int malum_gpu_msg(uint32_t type, const void *a, size_t alen, const void *b, size_t blen) {
     struct mg_hdr h = {MG_MAGIC, type, (uint32_t)(alen + blen), ++gGpuSeq};
-    if (malum_gpu_wr(&h, sizeof h)) return -1;
-    if (alen && malum_gpu_wr(a, alen)) return -1;
-    if (blen && malum_gpu_wr(b, blen)) return -1;
+    if (malum_gpu_send(&h, sizeof h)) return -1;
+    if (alen && malum_gpu_send(a, alen)) return -1;
+    if (blen && malum_gpu_send(b, blen)) return -1;
     return 0;
 }
 
@@ -4385,6 +4412,7 @@ static void malum_gpu_tex_release(RavynV3DMTLTexture *tex) {
 
 static int malum_gpu_reply(struct mg_reply *r) {
     struct mg_hdr h;
+    if (malum_gpu_flush()) return -1;
     if (malum_gpu_rd(&h, sizeof h)) return -1;
     if (h.magic != MG_MAGIC || h.type != MG_REPLY || h.len != sizeof *r || h.seq != gGpuSeq) {
         *__error() = MG_EPROTO;
@@ -4732,7 +4760,7 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
         memcpy(w, ibp, m.ib_len);
         w += m.ib_len;
     }
-    int rc = malum_gpu_wr(gGpuBuf, need);
+    int rc = malum_gpu_send(gGpuBuf, need);
     ++gGpuStat[1];
     malum_gpu_unlock();
     return rc == 0;
@@ -5168,7 +5196,9 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
         _wsHwPassActive = NO;
         return;
     }
-    if (_colorTex && _cb && _colorTex->_boHandle) {
+    /* When malum_gpud owns this pass (_gpuEpoch != 0), _colorTex->_boHandle was not dirtied by CPU
+     * rendering here; skipping the redundant per-pass CACHE_SYNC avoids dozens of full-BO flushes/frame. */
+    if (!_gpuEpoch && _colorTex && _cb && _colorTex->_boHandle) {
         uint64_t sh = _colorTex->_boHandle;
         IOConnectCallScalarMethod(_cb->_conn, 7, &sh, 1, NULL, NULL);
     }

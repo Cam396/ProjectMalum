@@ -141,7 +141,7 @@ struct BoEntry {
     bool used;
     uint8_t kind;
     bool prepared;
-    uint8_t pad_;
+    bool write_combined;
     uint32_t handle;
     uint32_t gpu_va;
     uint32_t num_pages_4k;
@@ -331,8 +331,9 @@ int alloc_bo_slot_locked() noexcept {
     return -1;
 }
 
-BoEntry *create_bo_locked(size_t req_size) noexcept {
-    if (!g.online || !g.bos || req_size == 0u || req_size > (256u * 1024u * 1024u)) {
+BoEntry *create_bo_locked(size_t req_size, uint32_t flags = 0u) noexcept {
+    if (!g.online || !g.bos || req_size == 0u || req_size > (256u * 1024u * 1024u) ||
+        (flags & ~kBoFlagsValidMask) != 0u) {
         return nullptr;
     }
     const size_t size = (req_size + kHostPageSize - 1u) & ~(kHostPageSize - 1u);
@@ -392,16 +393,20 @@ BoEntry *create_bo_locked(size_t req_size) noexcept {
 
     BoEntry &bo = g.bos[slot];
     mem_zero(&bo, sizeof(BoEntry));
+    const bool wc = (flags & kBoFlagWriteCombine) != 0u;
     bo.used = true;
     bo.kind = kBoKindAlloc;
     bo.prepared = true;
+    bo.write_combined = wc;
     bo.handle = g.next_handle++;
     bo.gpu_va = start_page << 12;
     bo.num_pages_4k = pages_4k;
     bo.va_alloc_pages = va_alloc;
     bo.size_bytes = size;
     bo.mem = mem;
-    bo.kvaddr = kv;
+    /* Write-combined BOs were zeroed and cleaned+invalidated once above; clear kvaddr so no kernel path
+     * dirties the cached alias later and risks cache-line eviction over WC/GPU-owned memory. */
+    bo.kvaddr = wc ? nullptr : kv;
     return &bo;
 }
 
@@ -1021,16 +1026,17 @@ void query_info(DeviceInfo &out) noexcept {
     out.throttled = tel.throttled;
 }
 
-bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept {
-    if (!g.online || owner == kKernelOwner) return false;
+bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out, uint32_t flags) noexcept {
+    if (!g.online || owner == kKernelOwner || (flags & ~kBoFlagsValidMask) != 0u) return false;
     kpi_IOLockLock(g.lock);
-    BoEntry *bo = create_bo_locked(req_size);
+    BoEntry *bo = create_bo_locked(req_size, flags);
     const bool ok = (bo != nullptr);
     if (ok) {
         bo->owner = owner;
         out.handle = bo->handle;
         out.gpu_va = bo->gpu_va;
         out.aligned_size = bo->size_bytes;
+        out.flags = bo->write_combined ? kBoFlagWriteCombine : 0u;
     }
     kpi_IOLockUnlock(g.lock);
     return ok;
@@ -1113,12 +1119,29 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept 
     return md;
 }
 
+bool is_bo_write_combined(uint32_t handle, uintptr_t owner) noexcept {
+    if (!g.online) return false;
+    kpi_IOLockLock(g.lock);
+    BoEntry *bo = find_bo_locked(handle);
+    const bool wc = (bo != nullptr && bo->owner == owner && bo->write_combined);
+    kpi_IOLockUnlock(g.lock);
+    return wc;
+}
+
 bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = find_bo_locked(handle);
-    const bool ok = (bo != nullptr && bo->owner == owner && bo->kvaddr != nullptr);
-    if (ok) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+    bool ok = false;
+    if (bo != nullptr && bo->owner == owner) {
+        if (bo->write_combined) {
+            __asm__ volatile("dsb sy" ::: "memory");
+            ok = true;
+        } else if (bo->kvaddr != nullptr) {
+            cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+            ok = true;
+        }
+    }
     kpi_IOLockUnlock(g.lock);
     return ok;
 }
@@ -1202,14 +1225,20 @@ bool submit_cl_batch(const ClBatchReq &req, uintptr_t owner, uint64_t *elapsed_u
         kpi_IOLockUnlock(g.lock);
         return false;
     }
+    bool pre_wc = false;
     for (uint32_t i = 0; i < req.pre_sync_count; ++i) {
         BoEntry *bo = find_bo_locked(req.pre_sync_handles[i]);
         if (!bo || !owner_can_reference_bo_locked(*bo, owner, true)) {
             kpi_IOLockUnlock(g.lock);
             return false;
         }
-        if (bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+        if (bo->write_combined) {
+            pre_wc = true;
+        } else if (bo->kvaddr) {
+            cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+        }
     }
+    if (pre_wc) __asm__ volatile("dsb sy" ::: "memory");
     for (uint32_t i = 0; i < req.post_sync_count; ++i) {
         BoEntry *bo = find_bo_locked(req.post_sync_handles[i]);
         if (!bo || !owner_can_reference_bo_locked(*bo, owner, true)) {
@@ -1219,10 +1248,17 @@ bool submit_cl_batch(const ClBatchReq &req, uintptr_t owner, uint64_t *elapsed_u
     }
     const bool ok = submit_cl_locked(req.cl, elapsed_us);
     if (ok) {
+        bool post_wc = false;
         for (uint32_t i = 0; i < req.post_sync_count; ++i) {
             BoEntry *bo = find_bo_locked(req.post_sync_handles[i]);
-            if (bo && bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+            if (!bo) continue;
+            if (bo->write_combined) {
+                post_wc = true;
+            } else if (bo->kvaddr) {
+                cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+            }
         }
+        if (post_wc) __asm__ volatile("dsb sy" ::: "memory");
     }
     kpi_IOLockUnlock(g.lock);
     return ok;

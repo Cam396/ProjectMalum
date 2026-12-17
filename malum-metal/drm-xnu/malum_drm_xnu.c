@@ -33,7 +33,12 @@ enum {
     kSelSubmitTfu = 4,
     kSelSubmitCl = 5,
     kSelSubmitCsd = 6,
-    kSelCacheSync = 7, /* clean + invalidate one BO's CPU cache lines */
+    kSelCacheSync = 7,     /* clean + invalidate one BO's CPU cache lines */
+    kSelSubmitClBatch = 11 /* pre-sync + BCL/RCL + post-sync in one syscall */
+};
+
+enum {
+    kBoFlagWriteCombine = (1u << 0),
 };
 
 struct KDeviceInfo {
@@ -52,6 +57,13 @@ struct KTfuJobReq {
 struct KClJobReq {
     uint32_t bcl_start, bcl_end, rcl_start, rcl_end, qma, qms, qts;
 };
+struct KClBatchReq {
+    struct KClJobReq cl;
+    uint32_t pre_sync_count;
+    uint32_t post_sync_count;
+    uint32_t pre_sync_handles[32];
+    uint32_t post_sync_handles[4];
+};
 struct KCsdJobReq {
     uint32_t cfg[7];
     uint32_t cfg7;
@@ -63,6 +75,7 @@ struct bo {
     uint32_t handle; /* 0 = empty slot */
     uint32_t gpu_va;
     uint32_t size;
+    uint8_t write_combined;
     void *map;
     size_t map_len;
 };
@@ -283,15 +296,36 @@ static int get_param(struct drm_v3d_get_param *p) {
     }
 }
 
-/* BO memory is CPU-cacheable here (Linux maps v3d BOs write-combined) and V3D is not coherent with the
- * ARM caches, so every BO a job references is cleaned + invalidated before the job (CPU writes reach
- * RAM) and after it (CPU reads see GPU writes). Mesa lists those BOs in bo_handles, as Linux requires. */
+static inline void wc_barrier(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("dsb sy" ::: "memory");
+#else
+    __sync_synchronize();
+#endif
+}
+
+static int bo_is_wc(uint32_t handle) {
+    pthread_mutex_lock(&g.lock);
+    struct bo *b = bo_find(handle, 0);
+    int wc = (b && b->write_combined) ? 1 : 0;
+    pthread_mutex_unlock(&g.lock);
+    return wc;
+}
+
+/* Write-combined BOs are Normal Non-Cacheable and stay coherent with V3D via a single dsb sy; legacy
+ * copyback BOs require kernel dc civac before and after each job. */
 static void sync_bos(const uint32_t *handles, uint32_t count) {
+    int any_wc = 0;
     for (uint32_t i = 0; i < count; i++) {
         if (!handles[i]) continue;
+        if (bo_is_wc(handles[i])) {
+            any_wc = 1;
+            continue;
+        }
         uint64_t h = handles[i];
         IOConnectCallScalarMethod(g.conn, kSelCacheSync, &h, 1, NULL, NULL);
     }
+    if (any_wc) wc_barrier();
 }
 
 static int submit(uint32_t sel, const void *req, size_t req_len, const uint32_t *bos, uint32_t bo_count) {
@@ -303,6 +337,66 @@ static int submit(uint32_t sel, const void *req, size_t req_len, const uint32_t 
     return kr == KERN_SUCCESS ? 0 : fail(EIO);
 }
 
+static int submit_cl_coalesced(const struct KClJobReq *cl, const uint32_t *bos, uint32_t bo_count) {
+    uint32_t cached[32];
+    uint32_t n_cached = 0;
+    int any_wc = 0;
+    int overflow = 0;
+
+    for (uint32_t i = 0; i < bo_count; i++) {
+        uint32_t h = bos[i];
+        if (!h) continue;
+        if (bo_is_wc(h)) {
+            any_wc = 1;
+            continue;
+        }
+        int dup = 0;
+        for (uint32_t j = 0; j < n_cached; j++) {
+            if (cached[j] == h) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) continue;
+        if (n_cached < 32u) {
+            cached[n_cached++] = h;
+        } else {
+            overflow = 1;
+            break;
+        }
+    }
+
+    if (overflow) return submit(kSelSubmitCl, cl, sizeof(*cl), bos, bo_count);
+
+    if (any_wc) wc_barrier();
+    if (n_cached == 0u) {
+        uint64_t elapsed = 0;
+        uint32_t n_out = 1;
+        kern_return_t kr =
+            IOConnectCallMethod(g.conn, kSelSubmitCl, NULL, 0, cl, sizeof(*cl), &elapsed, &n_out, NULL, NULL);
+        if (any_wc) wc_barrier();
+        return kr == KERN_SUCCESS ? 0 : fail(EIO);
+    }
+
+    struct KClBatchReq batch;
+    memset(&batch, 0, sizeof(batch));
+    batch.cl = *cl;
+    batch.pre_sync_count = n_cached;
+    memcpy(batch.pre_sync_handles, cached, n_cached * sizeof(uint32_t));
+    if (n_cached <= 4u) {
+        batch.post_sync_count = n_cached;
+        memcpy(batch.post_sync_handles, cached, n_cached * sizeof(uint32_t));
+    }
+    uint64_t elapsed = 0;
+    uint32_t n_out = 1;
+    kern_return_t kr = IOConnectCallMethod(g.conn, kSelSubmitClBatch, NULL, 0, &batch, sizeof(batch),
+                                           &elapsed, &n_out, NULL, NULL);
+    if (kr != KERN_SUCCESS) return fail(EIO);
+    if (n_cached > 4u) sync_bos(cached, n_cached);
+    if (any_wc) wc_barrier();
+    return 0;
+}
+
 int drmIoctl(int fd, unsigned long request, void *arg) {
     if (!is_ours(fd)) return fail(EBADF);
     switch (request) {
@@ -311,15 +405,23 @@ int drmIoctl(int fd, unsigned long request, void *arg) {
 
     case DRM_IOCTL_V3D_CREATE_BO: {
         struct drm_v3d_create_bo *c = arg;
-        uint64_t in = c->size, out[3] = {0};
-        uint32_t n_out = 3;
-        if (IOConnectCallScalarMethod(g.conn, kSelCreateBo, &in, 1, out, &n_out) != KERN_SUCCESS)
-            return fail(ENOMEM);
+        uint64_t in[2] = {c->size, kBoFlagWriteCombine};
+        uint64_t out[4] = {0};
+        uint32_t n_out = 4;
+        uint8_t is_wc = 0;
+        if (IOConnectCallScalarMethod(g.conn, kSelCreateBo, in, 2, out, &n_out) == KERN_SUCCESS) {
+            is_wc = (n_out >= 4 && (out[3] & kBoFlagWriteCombine)) ? 1u : 0u;
+        } else {
+            n_out = 3;
+            if (IOConnectCallScalarMethod(g.conn, kSelCreateBo, in, 1, out, &n_out) != KERN_SUCCESS)
+                return fail(ENOMEM);
+        }
         pthread_mutex_lock(&g.lock);
         struct bo *b = bo_find((uint32_t)out[0], 1);
         if (b) {
             b->gpu_va = (uint32_t)out[1];
             b->size = (uint32_t)out[2];
+            b->write_combined = is_wc;
         }
         pthread_mutex_unlock(&g.lock);
         if (!b) {
@@ -360,8 +462,7 @@ int drmIoctl(int fd, unsigned long request, void *arg) {
         const struct drm_v3d_submit_cl *s = arg;
         if (s->flags & DRM_V3D_SUBMIT_EXTENSION) return fail(EINVAL); /* multisync not advertised */
         struct KClJobReq r = {s->bcl_start, s->bcl_end, s->rcl_start, s->rcl_end, s->qma, s->qms, s->qts};
-        return submit(kSelSubmitCl, &r, sizeof(r), (const uint32_t *)(uintptr_t)s->bo_handles,
-                      s->bo_handle_count);
+        return submit_cl_coalesced(&r, (const uint32_t *)(uintptr_t)s->bo_handles, s->bo_handle_count);
     }
 
     case DRM_IOCTL_V3D_SUBMIT_TFU: {
