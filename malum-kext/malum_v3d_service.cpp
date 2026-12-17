@@ -24,8 +24,11 @@ namespace ravyn::v3d_svc {
 namespace {
 
 inline constexpr uint32_t kSvcInstanceSize = 0x400u;
-inline constexpr uint32_t kUcInstanceSize  = 0x200u;
-inline constexpr uint32_t kUcTaskOffset    = 0x180u;
+inline constexpr uint32_t kUcInstanceSize = 0x200u;
+inline constexpr uint32_t kUcTaskOffset = 0x180u;
+inline constexpr uint32_t kBoMapWcFlag = 0x80000000u;
+inline constexpr uint32_t kMapCopybackCache = 0x00000300u;
+inline constexpr uint32_t kMapWriteCombineCache = 0x00000400u;
 
 CustomMetaClass g_svc_meta{};
 CustomMetaClass g_uc_meta{};
@@ -79,13 +82,18 @@ IOReturn uc_clientClose(void *self) noexcept {
 IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options,
                                 IOMemoryDescriptor **memory) noexcept {
     if (!memory || !v3d::is_online()) return kIOReturnBadArgument;
+    const bool is_fb = (type == 0xFB00u);
+    const bool want_wc = !is_fb && ((type & kBoMapWcFlag) != 0u);
+    const uint32_t handle = want_wc ? (type & ~kBoMapWcFlag) : type;
     IOMemoryDescriptor *md =
-        (type == 0xFB00u) ? display::retain_fb_memory() : v3d::retain_bo_memory(type, uc_owner(self));
+        is_fb ? display::retain_fb_memory() : v3d::retain_bo_memory(handle, uc_owner(self));
     if (!md) return kIOReturnNotFound;
     *memory = md;
     /* kIOMapCopybackCache (0x300) maps V3D BOs as Normal Cacheable WB RAM (SIMD memcpy-safe + fast CPU writes,
-     * flushed via dc civac in SUBMIT_CL_BATCH / CACHE_SYNC); keep default for HDMI FB (0xFB00). */
-    if (options) *options = (type == 0xFB00u) ? 0u : 0x00000300u;
+     * flushed via dc civac in SUBMIT_CL_BATCH / CACHE_SYNC); callers requesting kBoMapWcFlag receive
+     * kIOMapWriteCombineCache (0x400, Normal Non-Cacheable) so GPU jobs need only a DSB instead of per-job
+     * dc civac; keep default for HDMI FB (0xFB00). */
+    if (options) *options = is_fb ? 0u : (want_wc ? kMapWriteCombineCache : kMapCopybackCache);
     return kIOReturnSuccess;
 }
 

@@ -65,6 +65,7 @@ struct bo {
     uint32_t size;
     void *map;
     size_t map_len;
+    uint8_t wc_mapped; /* 1 when mapped via kBoMapWcFlag (kIOMapWriteCombineCache) */
 };
 
 static struct {
@@ -202,6 +203,24 @@ void malum_drm_close(int fd) {
 #ifndef MALUM_BO_CACHE
 #define MALUM_BO_CACHE 0x400u
 #endif
+#define kBoMapWcFlag 0x80000000u
+
+static inline void drm_cpu_dsb(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("dsb sy" ::: "memory");
+#else
+    __sync_synchronize();
+#endif
+}
+
+static int drm_force_sync(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *env = getenv("MALUM_DRM_FORCE_SYNC");
+        cached = (env && env[0] != '\0' && env[0] != '0') ? 1 : 0;
+    }
+    return cached;
+}
 
 void *malum_drm_mmap(void *addr, size_t length, int prot, int flags, int fd, uint64_t offset) {
     (void)addr;
@@ -222,16 +241,23 @@ void *malum_drm_mmap(void *addr, size_t length, int prot, int flags, int fd, uin
     if (!b->map) {
         mach_vm_address_t va = 0;
         mach_vm_size_t vs = 0;
-        /* 0x300 = kIOMapCopybackCache: Normal cacheable memory. The default mapping is Device memory, where Mesa's
-         * unaligned 16-byte NEON stores fault (SIGBUS, BUS_ADRALN). Same flag the Metal plug-in uses. */
-        if (IOConnectMapMemory64(g.conn, handle, mach_task_self(), &va, &vs,
-                                 kIOMapAnywhere | MALUM_BO_CACHE) != KERN_SUCCESS) {
+        uint8_t wc = 0;
+        /* Request an explicit write-combined mapping via kBoMapWcFlag so the kext sets kIOMapWriteCombineCache
+         * (0x400) without OR-ing against its default kIOMapCopybackCache (0x300). Fall back to the legacy
+         * cacheable mapping on older kexts. */
+        if (MALUM_BO_CACHE == 0x400u && (handle & kBoMapWcFlag) == 0u &&
+            IOConnectMapMemory64(g.conn, handle | kBoMapWcFlag, mach_task_self(), &va, &vs, kIOMapAnywhere) ==
+                KERN_SUCCESS) {
+            wc = 1;
+        } else if (IOConnectMapMemory64(g.conn, handle, mach_task_self(), &va, &vs,
+                                        kIOMapAnywhere | MALUM_BO_CACHE) != KERN_SUCCESS) {
             pthread_mutex_unlock(&g.lock);
             errno = ENOMEM;
             return (void *)-1;
         }
         b->map = (void *)va;
         b->map_len = (size_t)vs;
+        b->wc_mapped = wc;
     }
     void *p = (length <= b->map_len) ? b->map : (void *)-1;
     pthread_mutex_unlock(&g.lock);
@@ -283,15 +309,30 @@ static int get_param(struct drm_v3d_get_param *p) {
     }
 }
 
-/* BO memory is CPU-cacheable here (Linux maps v3d BOs write-combined) and V3D is not coherent with the
- * ARM caches, so every BO a job references is cleaned + invalidated before the job (CPU writes reach
- * RAM) and after it (CPU reads see GPU writes). Mesa lists those BOs in bo_handles, as Linux requires. */
+/* Write-combined BOs (mapped with kBoMapWcFlag) are Normal Non-Cacheable and already cleaned at creation time,
+ * so draining the ARM write-combine buffer with a DSB is sufficient and avoids per-job dc civac syscalls.
+ * Any BO that was not WC-mapped (or when MALUM_DRM_FORCE_SYNC=1) still receives kSelCacheSync before and after
+ * the job. */
 static void sync_bos(const uint32_t *handles, uint32_t count) {
+    const int force = drm_force_sync();
+    int synced_any = 0;
     for (uint32_t i = 0; i < count; i++) {
         if (!handles[i]) continue;
-        uint64_t h = handles[i];
-        IOConnectCallScalarMethod(g.conn, kSelCacheSync, &h, 1, NULL, NULL);
+        int need_sync = force;
+        if (!need_sync) {
+            pthread_mutex_lock(&g.lock);
+            struct bo *b = bo_find(handles[i], 0);
+            /* Unmapped GPU-only BOs were cleaned at create_bo() and never touched by the CPU. */
+            need_sync = (!b || (b->map != NULL && !b->wc_mapped));
+            pthread_mutex_unlock(&g.lock);
+        }
+        if (need_sync) {
+            uint64_t h = handles[i];
+            IOConnectCallScalarMethod(g.conn, kSelCacheSync, &h, 1, NULL, NULL);
+            synced_any = 1;
+        }
     }
+    if (!synced_any) drm_cpu_dsb();
 }
 
 static int submit(uint32_t sel, const void *req, size_t req_len, const uint32_t *bos, uint32_t bo_count) {
