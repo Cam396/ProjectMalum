@@ -140,6 +140,7 @@ SOURCES = [
     "rp1_msi.cpp",
     "serial_pl011.cpp",
     "header_rp1.cpp",
+    "osmetaclass_lock.cpp",
     "malum_pi5_entry.cpp",
 ]
 
@@ -191,6 +192,7 @@ COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
     "rp1_msi.cpp",
     "serial_pl011.cpp",
     "header_rp1.cpp",
+    "osmetaclass_lock.cpp",
     "malum_pi5_entry.cpp",
 })
 

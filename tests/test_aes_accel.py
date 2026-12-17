@@ -2,6 +2,7 @@
 
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -121,6 +122,7 @@ class TestAesAccel(unittest.TestCase):
                 str(cls.tmp_path),
                 str(TESTS / "aes_accel_driver.cpp"),
                 str(KEXT / "aes_accel.cpp"),
+                str(KEXT / "osmetaclass_lock.cpp"),
                 "-o",
                 str(cls.exe),
             ],
@@ -145,6 +147,51 @@ class TestAesAccel(unittest.TestCase):
 
     def test_metaclass_failure(self):
         self.run_case("metaclass_failure")
+
+    def test_osmetaclass_lock_order(self):
+        self.run_case("osmetaclass_lock_order")
+
+    def test_gen_vma2_kpi_wraps_osmetaclass_and_resolves_skextlock(self):
+        sys.path.insert(0, str(KEXT))
+        import gen_vma2_kpi
+
+        ld_names = {ld for ld, _ in gen_vma2_kpi.REQUIRED_KPIS}
+        self.assertIn("kpi_OSMetaClass_preModLoad_raw", ld_names)
+        self.assertIn("kpi_OSMetaClass_postModLoad_raw", ld_names)
+        self.assertNotIn("kpi_OSMetaClass_preModLoad", ld_names)
+        self.assertNotIn("kpi_OSMetaClass_postModLoad", ld_names)
+
+        # Build a minimal synthetic ARM64 image exercising find_oskext_s_kext_lock().
+        base = gen_vma2_kpi.VIRT_BASE
+        buf = bytearray(0x4000)
+        entry_va = base + 0x100
+        wrapper_va = base + 0x200
+        inner_va = base + 0x300
+        lock_va = base + 0x400
+        target_page = (base + 0x2000) & ~0xFFF
+        expected_lock_addr = target_page + 0xB08
+
+        def put(va: int, insn: int) -> None:
+            struct.pack_into("<I", buf, va - base, insn)
+
+        # _OSKextLoadKextWithIdentifier: B wrapper_va
+        put(entry_va, 0x14000000 | (((wrapper_va - entry_va) >> 2) & 0x3FFFFFF))
+        # wrapper: BL inner_va
+        put(wrapper_va, 0x94000000 | (((inner_va - wrapper_va) >> 2) & 0x3FFFFFF))
+        # inner: ADRP x27, target_page; LDR x0, [x27, #0xb08]; BL lock_va
+        adrp_va = inner_va + 8
+        page_delta = (target_page - (adrp_va & ~0xFFF)) >> 12
+        immlo = page_delta & 0x3
+        immhi = (page_delta >> 2) & 0x7FFFF
+        put(adrp_va, 0x90000000 | (immlo << 29) | (immhi << 5) | 27)
+        put(adrp_va + 4, 0xF9400000 | ((0xB08 >> 3) << 10) | (27 << 5) | 0)
+        put(adrp_va + 8, 0x94000000 | (((lock_va - (adrp_va + 8)) >> 2) & 0x3FFFFFF))
+
+        syms = {
+            "_OSKextLoadKextWithIdentifier": entry_va,
+            "_IORecursiveLockLock": lock_va,
+        }
+        self.assertEqual(gen_vma2_kpi.find_oskext_s_kext_lock(bytes(buf), syms), expected_lock_addr)
 
     def test_uid_key_matches_hw_crypt_software_reference(self):
         hw_crypt = (XLATE / "hw_crypt.S").read_text()

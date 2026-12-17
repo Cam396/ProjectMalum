@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "aes_accel.hpp"
 #include "aes_kpi_slots.hpp"
@@ -31,6 +32,8 @@ int g_register_calls = 0;
 void *g_registered_svc = nullptr;
 bool g_fail_premodload = false;
 int g_postmodload_rc = 0;
+int g_kext_lock_depth = 0;
+std::vector<std::string> g_lock_events;
 uint64_t g_alloc_buf[4096];
 size_t g_alloc_pos = 0;
 
@@ -67,6 +70,8 @@ void reset_mocks(const char *boot_args = "") {
     g_registered_svc = nullptr;
     g_fail_premodload = false;
     g_postmodload_rc = 0;
+    g_kext_lock_depth = 0;
+    g_lock_events.clear();
     g_alloc_pos = 0;
 }
 
@@ -121,12 +126,31 @@ void *kpi_IOMallocData(uint64_t size) {
     return p;
 }
 
-void *kpi_OSMetaClass_preModLoad(const char *) {
+static uint64_t g_fake_kext_lock_storage = 0;
+IORecursiveLock *kpi_OSKext_sKextLock = reinterpret_cast<IORecursiveLock *>(&g_fake_kext_lock_storage);
+void kpi_IORecursiveLockLock(IORecursiveLock *lock) {
+    assert(lock == kpi_OSKext_sKextLock);
+    ++g_kext_lock_depth;
+    g_lock_events.emplace_back("lock");
+}
+void kpi_IORecursiveLockUnlock(IORecursiveLock *lock) {
+    assert(lock == kpi_OSKext_sKextLock);
+    assert(g_kext_lock_depth > 0);
+    --g_kext_lock_depth;
+    g_lock_events.emplace_back("unlock");
+}
+void *kpi_OSMetaClass_preModLoad_raw(const char *) {
+    assert(g_kext_lock_depth == 1);
+    g_lock_events.emplace_back("preModLoad_raw");
     if (g_fail_premodload) return nullptr;
     static uint64_t tok = 1;
     return &tok;
 }
-int kpi_OSMetaClass_postModLoad(void *) { return g_postmodload_rc; }
+int kpi_OSMetaClass_postModLoad_raw(void *handle) {
+    if (handle) assert(g_kext_lock_depth == 1);
+    g_lock_events.emplace_back("postModLoad_raw");
+    return g_postmodload_rc;
+}
 void kpi_OSMetaClass_ctor(OSMetaClass *, const char *, const OSMetaClass *, uint32_t) {}
 void kpi_OSMetaClass_instanceConstructed(const OSMetaClass *) {}
 int kpi_OSKextLoadKextWithIdentifier(const char *) { return 0; }
@@ -410,11 +434,41 @@ void test_metaclass_failure() {
     g_fail_premodload = true;
     assert(!ravyn::aes::register_service());
     assert(g_start_calls == 0 && g_register_calls == 0);
+    assert(g_kext_lock_depth == 0);
 
     reset_mocks();
     g_postmodload_rc = -1;
     assert(!ravyn::aes::register_service());
     assert(g_start_calls == 0 && g_register_calls == 0);
+    assert(g_kext_lock_depth == 0);
+}
+
+void test_osmetaclass_lock_order() {
+    /* 1. preModLoad_raw failure must still unlock OSKext::sKextLock */
+    reset_mocks();
+    g_fail_premodload = true;
+    assert(!ravyn::aes::register_service());
+    assert(g_kext_lock_depth == 0);
+    assert((g_lock_events == std::vector<std::string>{"lock", "preModLoad_raw", "unlock"}));
+
+    /* 2. postModLoad_raw error must still unlock OSKext::sKextLock after postModLoad_raw */
+    reset_mocks();
+    g_postmodload_rc = -1;
+    assert(!ravyn::aes::register_service());
+    assert(g_kext_lock_depth == 0);
+    assert((g_lock_events == std::vector<std::string>{"lock", "preModLoad_raw", "postModLoad_raw", "unlock"}));
+
+    /* 3. Direct postModLoad(nullptr) must not spuriously unlock OSKext::sKextLock */
+    reset_mocks();
+    assert(kpi_OSMetaClass_postModLoad(nullptr) == 0);
+    assert(g_kext_lock_depth == 0);
+    assert((g_lock_events == std::vector<std::string>{"postModLoad_raw"}));
+
+    /* 4. Normal Stage 0b aes::register_service() holds sKextLock across preModLoad..postModLoad */
+    reset_mocks();
+    assert(ravyn::aes::register_service());
+    assert(g_kext_lock_depth == 0);
+    assert((g_lock_events == std::vector<std::string>{"lock", "preModLoad_raw", "postModLoad_raw", "unlock"}));
 }
 
 }  // namespace
@@ -434,6 +488,8 @@ int main(int argc, char **argv) {
         test_disable_boot_arg();
     } else if (mode == "metaclass_failure") {
         test_metaclass_failure();
+    } else if (mode == "osmetaclass_lock_order") {
+        test_osmetaclass_lock_order();
     } else {
         std::fprintf(stderr, "unknown mode: %s\n", argv[1]);
         return 2;
