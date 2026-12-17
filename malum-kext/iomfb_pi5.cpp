@@ -348,12 +348,6 @@ inline void convert_half_row(uint32_t *out, const uint64_t *in, uint32_t n) noex
         out[x] = convert_half_pixel(in[x], lut);
 }
 
-inline Rect rect_union(const Rect &a, const Rect &b) noexcept {
-    if (a.empty()) return b;
-    if (b.empty()) return a;
-    return Rect{umin(a.x0, b.x0), umin(a.y0, b.y0), umax(a.x1, b.x1), umax(a.y1, b.y1)};
-}
-
 /* t / 255 for t in [0, 255*255], exact. */
 inline uint32_t div255(uint32_t t) noexcept {
     return (t + 128u + ((t + 128u) >> 8)) >> 8;
