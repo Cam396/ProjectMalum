@@ -3,17 +3,45 @@
 #
 #   MESA_SRC=/path/to/mesa  MACOS_SDK=/path/to/MacOSX.sdk  WORK=/path/to/workdir  ./build_mesa_macos.sh
 #
-# MESA_SRC must be a git checkout (a detached worktree is made from its HEAD). MACOS_SDK is a macOS SDK
-# extracted from Apple's Command Line Tools; it is a local build input only and must never be committed.
+# MESA_SRC must be a git checkout containing MESA_SHA (defaults to MESA_CANARY_SHA beside this script;
+# floating refs such as main or HEAD are rejected). MACOS_SDK is a macOS SDK extracted from Apple's
+# Command Line Tools; it is a local build input only and must never be committed.
 # Output: $WORK/out/gallium_tri (a self-test that draws one triangle) and the static libraries in $WORK/build.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 : "${MESA_SRC:?set MESA_SRC}" "${MACOS_SDK:?set MACOS_SDK}" "${WORK:?set WORK}"
+
+if [ -z "${MESA_SHA:-}" ]; then
+    if [ -f "$HERE/MESA_CANARY_SHA" ]; then
+        MESA_SHA=$(tr -d "[:space:]" < "$HERE/MESA_CANARY_SHA")
+    else
+        echo "ERROR: set MESA_SHA to a pinned 40-char commit SHA (floating refs are disallowed)" >&2
+        exit 1
+    fi
+fi
+
+if ! [[ "$MESA_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "ERROR: MESA_SHA must be a 40-character lowercase hex commit SHA, got: '$MESA_SHA'" >&2
+    exit 1
+fi
+
+if ! git -C "$MESA_SRC" cat-file -e "${MESA_SHA}^{commit}" 2>/dev/null; then
+    echo "ERROR: pinned Mesa commit $MESA_SHA not found in $MESA_SRC" >&2
+    exit 1
+fi
+
 T=(-target arm64-apple-macos15.0 -isysroot "$MACOS_SDK")
 
 mkdir -p "$WORK/pc" "$WORK/out"
+git -C "$MESA_SRC" worktree prune
 if [ ! -d "$WORK/src" ]; then
-    git -C "$MESA_SRC" worktree add --detach "$WORK/src" HEAD
+    git -C "$MESA_SRC" worktree add --detach "$WORK/src" "$MESA_SHA"
+else
+    CURRENT_SHA=$(git -C "$WORK/src" rev-parse HEAD)
+    if [ "$CURRENT_SHA" != "$MESA_SHA" ]; then
+        echo "ERROR: existing $WORK/src is at $CURRENT_SHA, expected pinned $MESA_SHA (clean WORK or use a fresh dir)" >&2
+        exit 1
+    fi
 fi
 for patch in "$HERE"/mesa-patches/*.patch; do
     if git -C "$WORK/src" apply --reverse --check "$patch" 2>/dev/null; then
@@ -86,4 +114,4 @@ clang "${T[@]}" "${MESA_DEFS[@]}" -O2 -std=gnu11 -Wall -Wno-unused-function "${I
 clang "${T[@]}" -O2 -std=gnu11 -Wall "${INC[@]}" -c "$HERE/malum_drm_xnu.c" -o "$WORK/out/malum_drm_xnu.o"
 clang++ "${T[@]}" -fuse-ld=lld "$WORK/out/gallium_tri.o" "$WORK/out/malum_drm_xnu.o" "${LIBS[@]/#/$WORK/build/}" \
     -framework IOKit -framework CoreFoundation -lz -o "$WORK/out/gallium_tri"
-echo "built $WORK/out/gallium_tri"
+echo "built $WORK/out/gallium_tri (mesa=$MESA_SHA)"
