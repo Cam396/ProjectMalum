@@ -27,8 +27,10 @@ inline constexpr uint32_t kSvcInstanceSize = 0x400u;
 inline constexpr uint32_t kUcInstanceSize = 0x200u;
 inline constexpr uint32_t kUcTaskOffset = 0x180u;
 inline constexpr uint32_t kBoMapWcFlag = 0x80000000u;
-inline constexpr uint32_t kMapCopybackCache = 0x00000300u;
-inline constexpr uint32_t kMapWriteCombineCache = 0x00000400u;
+inline constexpr IOOptionBits kIOMapCopybackCache = 0x00000300u;
+inline constexpr IOOptionBits kIOMapWriteCombineCache = 0x00000400u;
+inline constexpr IOOptionBits kMapCopybackCache = kIOMapCopybackCache;
+inline constexpr IOOptionBits kMapWriteCombineCache = kIOMapWriteCombineCache;
 
 CustomMetaClass g_svc_meta{};
 CustomMetaClass g_uc_meta{};
@@ -97,10 +99,8 @@ IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options
         if (is_fb) {
             *options = 0u;
         } else {
-            constexpr IOOptionBits kIOMapCopybackCache = 0x00000300u;
-            constexpr IOOptionBits kIOMapWriteCombineCache = 0x00000400u;
             const bool is_wc = want_wc || v3d::is_bo_write_combined(handle, uc_owner(self));
-            *options = is_wc ? kIOMapWriteCombineCache : kIOMapCopybackCache;
+            *options = is_wc ? kMapWriteCombineCache : kMapCopybackCache;
         }
     }
     return kIOReturnSuccess;
