@@ -89,11 +89,20 @@ IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options
         is_fb ? display::retain_fb_memory() : v3d::retain_bo_memory(handle, uc_owner(self));
     if (!md) return kIOReturnNotFound;
     *memory = md;
-    /* kIOMapCopybackCache (0x300) maps V3D BOs as Normal Cacheable WB RAM (SIMD memcpy-safe + fast CPU writes,
-     * flushed via dc civac in SUBMIT_CL_BATCH / CACHE_SYNC); callers requesting kBoMapWcFlag receive
-     * kIOMapWriteCombineCache (0x400, Normal Non-Cacheable) so GPU jobs need only a DSB instead of per-job
-     * dc civac; keep default for HDMI FB (0xFB00). */
-    if (options) *options = is_fb ? 0u : (want_wc ? kMapWriteCombineCache : kMapCopybackCache);
+    /* Map write-combined BOs (either created with kBoFlagWriteCombine or mapped with kBoMapWcFlag)
+     * with kIOMapWriteCombineCache (0x400, Normal Non-Cacheable) so V3D and CPU stay coherent via dsb sy
+     * without per-job dc civac; keep kIOMapCopybackCache (0x300) for legacy BOs and default (0) for
+     * HDMI FB (0xFB00). */
+    if (options) {
+        if (is_fb) {
+            *options = 0u;
+        } else {
+            constexpr IOOptionBits kIOMapCopybackCache = 0x00000300u;
+            constexpr IOOptionBits kIOMapWriteCombineCache = 0x00000400u;
+            const bool is_wc = want_wc || v3d::is_bo_write_combined(handle, uc_owner(self));
+            *options = is_wc ? kIOMapWriteCombineCache : kIOMapCopybackCache;
+        }
+    }
     return kIOReturnSuccess;
 }
 
@@ -138,14 +147,25 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
                 args->scalarOutputCount < 3u || !args->scalarOutput) {
                 return kIOReturnBadArgument;
             }
+            uint32_t flags = 0u;
+            if (args->scalarInputCount >= 2u) {
+                if (args->scalarInput[1] > 0xffffffffULL) return kIOReturnBadArgument;
+                flags = static_cast<uint32_t>(args->scalarInput[1]);
+                if ((flags & ~v3d::kBoFlagsValidMask) != 0u) return kIOReturnBadArgument;
+            }
             v3d::BoCreateResult res{};
-            if (!v3d::create_bo(static_cast<size_t>(args->scalarInput[0]), uc_owner(self), res)) {
+            if (!v3d::create_bo(static_cast<size_t>(args->scalarInput[0]), uc_owner(self), res, flags)) {
                 return kIOReturnNoMemory;
             }
             args->scalarOutput[0] = res.handle;
             args->scalarOutput[1] = res.gpu_va;
             args->scalarOutput[2] = res.aligned_size;
-            args->scalarOutputCount = 3u;
+            if (args->scalarOutputCount >= 4u) {
+                args->scalarOutput[3] = res.flags;
+                args->scalarOutputCount = 4u;
+            } else {
+                args->scalarOutputCount = 3u;
+            }
             return kIOReturnSuccess;
         }
         case 3u: {  /* FREE_BO */

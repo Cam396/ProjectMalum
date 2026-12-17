@@ -483,7 +483,7 @@ class TestGpuM2PixelPaths(unittest.TestCase):
         self.assertIn("MALUM_DRM_FORCE_SYNC", drm)
 
         metal = (REPO_ROOT / "malum-metal/MalumV3DMetal.m").read_text()
-        self.assertIn("if (!_gpuEpoch && _colorTex && _cb && _colorTex->_boHandle)", metal)
+        self.assertIn("malum_gpu_needs_end_encoding_cache_sync(_gpuEpoch, _colorTex->_boHandle)", metal)
         self.assertIn("malum_gpu_flush()", metal)
         self.assertIn("if (gGpuWr < 0)", metal)
         self.assertIn("MALUM_DUMP_PPM", metal)

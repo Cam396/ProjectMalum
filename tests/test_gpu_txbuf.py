@@ -343,7 +343,7 @@ class TestGpuTxbufAndEndEncoding(unittest.TestCase):
         self.assertIn("mg_tx_write_all(", src)
         self.assertIn("mg_txbuf_init(&gGpuTx,", src)
         self.assertIn("mg_txbuf_msg(&gGpuTx,", src)
-        self.assertIn("mg_txbuf_append(&gGpuTx, gGpuBuf, need)", src)
+        self.assertIn("mg_txbuf_append(&gGpuTx, &h, sizeof h)", src)
         self.assertIn("mg_txbuf_flush(&gGpuTx)", src)
         self.assertIn("mg_txbuf_reset(&gGpuTx)", src)
         self.assertIn("malum_gpu_needs_end_encoding_cache_sync(_gpuEpoch, _colorTex->_boHandle)", src)

@@ -4416,6 +4416,7 @@ static void malum_gpu_tex_release(RavynV3DMTLTexture *tex) {
 static int malum_gpu_reply(struct mg_reply *r) {
     if (malum_gpu_flush()) return -1;
     struct mg_hdr h;
+    if (malum_gpu_flush()) return -1;
     if (malum_gpu_rd(&h, sizeof h)) return -1;
     if (h.magic != MG_MAGIC || h.type != MG_REPLY || h.len != sizeof *r || h.seq != gGpuSeq) {
         *__error() = MG_EPROTO;

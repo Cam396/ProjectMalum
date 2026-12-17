@@ -198,6 +198,18 @@ struct Rect {
     bool empty() const noexcept { return x0 >= x1 || y0 >= y1; }
 };
 
+inline Rect rect_union(const Rect &a, const Rect &b) noexcept {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    return Rect{umin(a.x0, b.x0), umin(a.y0, b.y0), umax(a.x1, b.x1), umax(a.y1, b.y1)};
+}
+
+/* Per-backbuffer layer-0 generation and last drawn cursor rect so cursor-only swaps in
+ * double-buffered mode repaint only the cursor dirty union instead of the full 1080p frame. */
+uint64_t g_l0_gen = 0u;
+uint64_t g_buf_gen[2] = {0u, 0u};
+Rect g_buf_cursor[2] = {};
+
 /* Cursor plane: surface (retained), where its top-left sits on screen, and the visible part. */
 struct Cursor {
     IOSurface *surf;
@@ -617,6 +629,7 @@ void program_swap(void *self, void *req) noexcept {
         if (IOSurface *s = at<IOSurface *>(req, off::kLayer0Surface)) {
             set_layer0(s);
             full = true;
+            if (++g_l0_gen == 0u) g_l0_gen = 1u;
         }
     }
     if (updates & 2u) {
@@ -651,6 +664,8 @@ void program_swap(void *self, void *req) noexcept {
                     ++g_window_full;
                 g_buf_dirty[g_back] = Rect{};
             }
+            g_buf_gen[g_back] = g_l0_gen;
+            g_buf_cursor[g_back] = g_cur.visible ? g_cur.screen : Rect{};
             wait_frame();
             if (g_out.flip) g_out.flip(g_back);
             g_back ^= 1u;
@@ -850,9 +865,13 @@ IOReturn mfb_do_power_state_change_gated(void *self) noexcept {
     if (desired && g_out.pixels) {
         /* Repaint whatever was last on screen. */
         if (g_out.lock) kpi_IOLockLock(g_out.lock);
-        compose(g_out.pixels +
-                    static_cast<size_t>(g_out.double_buffered ? (g_back ^ 1u) : 0u) * g_out.frame_bytes,
+        const uint32_t front = g_out.double_buffered ? (g_back ^ 1u) : 0u;
+        compose(g_out.pixels + static_cast<size_t>(front) * g_out.frame_bytes,
                 Rect{0u, 0u, g_out.width, g_out.height});
+        if (g_out.double_buffered) {
+            g_buf_gen[front] = g_l0_gen;
+            g_buf_cursor[front] = g_cur.visible ? g_cur.screen : Rect{};
+        }
         if (g_out.lock) kpi_IOLockUnlock(g_out.lock);
     }
     return kIOReturnSuccess;

@@ -42,6 +42,12 @@ struct ClBatchReq {
     uint32_t pre_sync_handles[32];
     uint32_t post_sync_handles[4];
 };
+static_assert(sizeof(ClJobReq) == 28u, "ClJobReq ABI size");
+static_assert(sizeof(ClBatchReq) == 180u, "ClBatchReq ABI size");
+static_assert(offsetof(ClBatchReq, pre_sync_count) == 28u, "ClBatchReq::pre_sync_count offset");
+static_assert(offsetof(ClBatchReq, post_sync_count) == 32u, "ClBatchReq::post_sync_count offset");
+static_assert(offsetof(ClBatchReq, pre_sync_handles) == 36u, "ClBatchReq::pre_sync_handles offset");
+static_assert(offsetof(ClBatchReq, post_sync_handles) == 164u, "ClBatchReq::post_sync_handles offset");
 
 struct CsdJobReq {
     uint32_t cfg[7];
@@ -82,10 +88,14 @@ struct DeviceInfo {
     uint64_t csd_jobs;
 };
 
+inline constexpr uint32_t kBoFlagWriteCombine = (1u << 0);
+inline constexpr uint32_t kBoFlagsValidMask = kBoFlagWriteCombine;
+
 struct BoCreateResult {
     uint32_t handle;
     uint32_t gpu_va;
     uint64_t aligned_size;
+    uint32_t flags;
 };
 
 bool init() noexcept;
@@ -98,12 +108,13 @@ void query_info(DeviceInfo &out) noexcept;
  * and can never be freed from user space. Note: all clients still share one GPU address space,
  * so a submitted control list can reach any mapped GPU VA; this is not a security boundary. */
 inline constexpr uintptr_t kKernelOwner = 0u;
-bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept;
+bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out, uint32_t flags = 0u) noexcept;
 bool import_iosurface(uint32_t surface_id, task_t task, uintptr_t owner, BoCreateResult &out) noexcept;
 bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult &out) noexcept;
 bool destroy_bo(uint32_t handle, uintptr_t owner) noexcept;
 uint32_t release_owner(uintptr_t owner) noexcept;
 IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept;
+bool is_bo_write_combined(uint32_t handle, uintptr_t owner) noexcept;
 bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept;
 
 bool submit_tfu(const TfuJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
