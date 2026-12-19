@@ -7,6 +7,11 @@ writes a base image a Mac built, with its own boot files on it.
 The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is used with its
 author's permission.
 
+Sven Guenther's macOS-host image builder (PR #33) contributed the offline APFS role tagger
+`apfs_isc.py`, the account's still-image wallpaper and SEP-less launchd overrides in
+`macos_account.py`, the measured CPU numbers behind the idle daemon list, and tests for the disk and
+partition checks.
+
 This is an experimental port. Use a spare drive and a Pi with nothing on it you need. Read the
 [security notes](../README.md#security) first.
 
