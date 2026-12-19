@@ -9,6 +9,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -111,6 +112,35 @@ class TestInstall(unittest.TestCase):
         os.remove(self.db / "groups/admin.plist")
         with self.assertRaisesRegex(ValueError, "no local directory"):
             self.install()
+
+    # The wallpaper and launchd override checks follow Sven Guenther's PR #33 test (1860236).
+    def test_still_image_wallpaper(self) -> None:
+        self.install()
+        home_index = self.data / "Users/cam" / acct.WALLPAPER_INDEX
+        self.assertEqual(home_index.read_bytes(), (self.data / acct.WALLPAPER_INDEX).read_bytes())
+        index = plistlib.loads(home_index.read_bytes())
+        self.assertEqual(index["SystemDefault"], index["AllSpacesAndDisplays"])
+        for space in ("Desktop", "Idle", "Linked"):
+            choice = index["AllSpacesAndDisplays"][space]["Content"]["Choices"][0]
+            self.assertEqual(choice["Provider"], "com.apple.wallpaper.choice.image")
+            config = plistlib.loads(choice["Configuration"])
+            self.assertEqual(config, {"type": "imageFile", "url": {"relative": acct.WALLPAPER_URL}})
+
+    def test_wallpaper_timestamps_are_utc(self) -> None:
+        when = datetime(2026, 12, 19, 10, 0, tzinfo=timezone(timedelta(hours=1)))
+        entry = acct.wallpaper_index(now=when)["AllSpacesAndDisplays"]["Desktop"]
+        self.assertEqual((entry["LastSet"], entry["LastUse"]), (datetime(2026, 12, 19, 9, 0),) * 2)
+
+    def test_sepless_overrides_merge_and_keep_explicit_settings(self) -> None:
+        launchd = self.data / "private/var/db/com.apple.xpc.launchd"
+        launchd.mkdir(parents=True)
+        (launchd / "disabled.plist").write_bytes(plistlib.dumps({"com.apple.rapportd": True}))
+        (launchd / "disabled.501.plist").write_bytes(plistlib.dumps({"com.apple.ScreenTimeAgent": False}))
+        self.install()
+        self.assertEqual(plistlib.loads((launchd / "disabled.plist").read_bytes()),
+                         {"com.apple.rapportd": True, "com.apple.AppSSODaemon": True})
+        self.assertEqual(plistlib.loads((launchd / "disabled.501.plist").read_bytes()),
+                         {"com.apple.ScreenTimeAgent": False})
 
     def test_rejects_a_foreign_record(self) -> None:
         other = Path(self.tmp.name) / "other.plist"

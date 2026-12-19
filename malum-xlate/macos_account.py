@@ -1,6 +1,8 @@
 """Create a local administrator in a macOS Data volume before first boot.
 
-From Pectin (github.com/Cosmo/pectin, 093ac1c) by Cosmo; used with permission.
+From Pectin (github.com/Cosmo/pectin, 093ac1c) by Cosmo; used with permission. The still-image
+wallpaper and the SEP-less launchd overrides are from Sven Guenther's PR #33
+(github.com/Cam396/ProjectMalum/pull/33, 1860236).
 
 The record is made by the unprivileged installer, so the password never reaches the root
 process. install() runs as root against a mounted Data volume.
@@ -12,6 +14,7 @@ import os
 import plistlib
 import re
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,6 +23,15 @@ PBKDF2_ITERATIONS = 210000
 RESERVED = {"root", "daemon", "nobody", "guest", "admin", "staff"}
 # loginwindow's /etc/kcpassword obfuscation. It is reversible; it is not encryption.
 KCPASSWORD_KEY = bytes.fromhex("7d895223d2bcddeaa3b91f")
+# A still image drawn on the CPU (WallpaperImageExtension) instead of the default Aerial video, whose decode
+# kept VTDecoderXPCService at 250-325% CPU on Sven's Pi. WallpaperAgent reads it only while it runs, and
+# build_nvme_image.IDLE_AGENTS disables com.apple.wallpaper.agent, so this is what it shows if re-enabled.
+WALLPAPER_URL = "file:///System/Library/Wallpapers/.default/DefaultAerial.jpg"
+WALLPAPER_INDEX = "Library/Application Support/com.apple.wallpaper/Store/Index.plist"
+# Crash-loop without a SEP. Sven's list also had mobileactivationd, which build_nvme_image.IDLE_DAEMONS already
+# disables, and DumpPanic, whose crash malum_pack.drop_product_util removes at the cause (it still saves panics).
+SEPLESS_DAEMONS = ("com.apple.AppSSODaemon",)
+SEPLESS_AGENTS = ("com.apple.ScreenTimeAgent",)
 
 
 def check_name(name: str) -> str:
@@ -92,6 +104,27 @@ def show_full_name(data: Path) -> None:
     _root_file(path, plistlib.dumps(prefs, fmt=plistlib.FMT_BINARY), 0o644)
 
 
+def wallpaper_index(url: str = WALLPAPER_URL, now: datetime | None = None) -> dict:
+    """com.apple.wallpaper's Store/Index.plist with one still image for every space and display."""
+    when = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
+    config = plistlib.dumps({"type": "imageFile", "url": {"relative": url}}, fmt=plistlib.FMT_BINARY)
+    choice = {"Configuration": config, "Files": [], "Provider": "com.apple.wallpaper.choice.image"}
+    entry = {"Content": {"Choices": [choice], "EncodedOptionValues": "$null", "Shuffle": "$null"},
+             "LastSet": when, "LastUse": when}
+    spaces = {"Desktop": entry, "Idle": entry, "Linked": entry, "Type": "individual"}
+    return {"AllSpacesAndDisplays": spaces, "Displays": {}, "Spaces": {}, "SystemDefault": spaces}
+
+
+def disable_sepless(data: Path, uid: int = UID) -> None:
+    """Add SEPLESS_DAEMONS and SEPLESS_AGENTS to launchd's disabled overrides; explicit settings stay."""
+    db = data / "private/var/db/com.apple.xpc.launchd"
+    for name, labels in (("disabled.plist", SEPLESS_DAEMONS), (f"disabled.{uid}.plist", SEPLESS_AGENTS)):
+        overrides = plistlib.loads((db / name).read_bytes()) if (db / name).exists() else {}
+        for label in labels:
+            overrides.setdefault(label, True)
+        _root_file(db / name, plistlib.dumps(overrides), 0o644)
+
+
 def install(data: Path, system: Path, account: Path, kcpassword_file: Path | None = None,
             ssh_key: str | None = None) -> str:
     """Add the user to the Data volume; returns the account name."""
@@ -118,11 +151,16 @@ def install(data: Path, system: Path, account: Path, kcpassword_file: Path | Non
         ssh.mkdir(mode=0o700, exist_ok=True)
         (ssh / "authorized_keys").write_text(ssh_key + "\n")
         (ssh / "authorized_keys").chmod(0o600)
+    wallpaper = plistlib.dumps(wallpaper_index(), fmt=plistlib.FMT_BINARY)
+    (home / WALLPAPER_INDEX).parent.mkdir(parents=True, exist_ok=True)
+    (home / WALLPAPER_INDEX).write_bytes(wallpaper)
     for path in [home, *home.rglob("*")]:
         os.lchown(path, UID, GID)
     home.chmod(0o750)
+    _root_file(data / WALLPAPER_INDEX, wallpaper, 0o644)
     _root_file(data / "private/var/db/.AppleSetupDone", b"", 0o644)
     show_full_name(data)
+    disable_sepless(data)
 
     if kcpassword_file:
         login = data / "Library/Preferences/com.apple.loginwindow.plist"
