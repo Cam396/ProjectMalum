@@ -38,7 +38,9 @@ The script refuses any label that matches its denylist, even if it appears in th
 
 The earlier `feat/daemon-diet` branch carried a wider, unmeasured list. These are candidates to add to `IDLE_*` only after a bench shows them in `ps` on the Pi: `backupd-helper`, `mediaanalysisd`, `photoanalysisd`, `photolibraryd`, `suggestd`, `siriknowledged`, `assistantd`, `BiomeAgent`, `triald`, `analyticsd`, `geod`, `cloudd`, `bird`, `sharingd`, `studentd`, `tipsd`, `gamecontrollerd`. The lists take launchd labels, so look up each one's `Label` key in its plist under `/System/Library/Launch{Daemons,Agents}` before adding it.
 
-`VTDecoderXPCService` (about 195% CPU peak on the Pi) is an on-demand XPC service inside `VideoToolbox.framework`, not a launchd job, so it cannot be disabled directly. Disabling its triggers (`imagent`, and the media analysers above) avoids most spawns.
+`VTDecoderXPCService` (about 195% CPU peak on the Pi; 250–325% in Sven Guenther's measurement, PR #33) is an on-demand XPC service inside `VideoToolbox.framework`, not a launchd job, so it cannot be disabled directly. Disabling its triggers (`imagent`, the Aerial video wallpaper, and the media analysers above) avoids most spawns; `macos_account.py` sets a still-image wallpaper for the account.
+
+Sven's measurements for labels already in the lists: `imagent` 408% CPU, `axassetsd` 181%, `rapportd` 137%. `coreauthd` (88%) is an authentication service, so `malum-quiet.sh` won't touch it; `build_nvme_image.py --disable-coreauth` disables `com.apple.CoreAuthentication.daemon` and `.agent` at build time for anyone who can do without GUI password prompts.
 
 ## Pi 5 bench protocol
 

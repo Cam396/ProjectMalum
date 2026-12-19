@@ -50,11 +50,19 @@ IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.appl
 # The same for per-user agents, disabled for the first account (uid 501) before it's created. WallpaperAgent's
 # extensions time out without a user keybag, so it only ever shows the fallback still. intelligenceplatformd
 # runs into its own per-process memory limit during first-boot indexing and gets jetsammed.
+# Measured by Sven Guenther on a Pi 5 desktop before disabling them (PR #33): imagent 408% CPU, axassetsd 181%,
+# rapportd 137%. VTDecoderXPCService (250-325%) is an XPC service of VideoToolbox, not a launchd job; the
+# Aerial video wallpaper started it (macos_account.WALLPAPER_INDEX picks a still image instead).
 IDLE_AGENTS = ("com.apple.rapportd", "com.apple.duetexpertd", "com.apple.parsecd",
                "com.apple.accessibility.axassetsd", "com.apple.intelligenceflowd",
                "com.apple.intelligenceplatformd", "com.apple.imagent",
                "com.apple.ap.promotedcontentd", "com.apple.ap.adprivacyd",
                "com.apple.wallpaper.agent")
+# Only with --disable-coreauth. coreauthd (both labels run it) used 88% CPU on Sven's Pi, but without it the
+# desktop can't ask for an administrator password (System Settings, installers); sudo and SSH still work.
+# Kept out of IDLE_* on purpose: malum-quiet.sh refuses authentication services.
+COREAUTH_DAEMONS = ("com.apple.CoreAuthentication.daemon",)
+COREAUTH_AGENTS = ("com.apple.CoreAuthentication.agent",)
 
 
 def run(*cmd: str) -> str:
@@ -255,20 +263,22 @@ def validate_ntp_server(server: str) -> bool:
 
 def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface | None,
                    hostname: str | None = None, timezone: str | None = None,
-                   ntp_server: str | None = None, enable_sshd: bool = False, graphics: bool = False) -> None:
+                   ntp_server: str | None = None, enable_sshd: bool = False, graphics: bool = False,
+                   disable_coreauth: bool = False) -> None:
     """graphics: a Metal bundle is installed, so WindowServer and DumpPanic stay enabled.
-    enable_sshd: turn on sshd without a root key (the account's own key is installed elsewhere)."""
+    enable_sshd: turn on sshd without a root key (the account's own key is installed elsewhere).
+    disable_coreauth: also disable COREAUTH_DAEMONS / COREAUTH_AGENTS."""
     launchd_db = data / "private/var/db/com.apple.xpc.launchd"
     disabled_path = launchd_db / "disabled.plist"
     disabled = plistlib.loads(disabled_path.read_bytes()) if disabled_path.exists() else {}
     if not graphics:
         disabled.update(DISABLED_SERVICES)
-    disabled.update(dict.fromkeys(IDLE_DAEMONS, True))
+    disabled.update(dict.fromkeys(IDLE_DAEMONS + (COREAUTH_DAEMONS if disable_coreauth else ()), True))
     if ntp_server:
         disabled["com.apple.timed"] = False
     user_path = launchd_db / "disabled.501.plist"
     user_disabled = plistlib.loads(user_path.read_bytes()) if user_path.exists() else {}
-    user_disabled.update(dict.fromkeys(IDLE_AGENTS, True))
+    user_disabled.update(dict.fromkeys(IDLE_AGENTS + (COREAUTH_AGENTS if disable_coreauth else ()), True))
     root_file(user_path, plistlib.dumps(user_disabled))
     if ssh_key or enable_sshd:
         disabled["com.openssh.sshd"] = False
@@ -338,6 +348,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--kcpassword", type=Path, help="automatic login for --account (from malum_install.py)")
     ap.add_argument("--user-ssh-key", type=Path, help="OpenSSH public key for --account (enables sshd)")
     ap.add_argument("--metal-bundle", type=Path, help="signed Metal bundle for Data/Library/GPUBundles")
+    ap.add_argument("--disable-coreauth", action="store_true",
+                    help="also disable CoreAuthentication (coreauthd); the desktop then can't ask for an "
+                         "administrator password, sudo and SSH still work")
     ap.add_argument("--receipt", type=Path, help="JSON object to complete with the layout and copy to BOOT")
     return ap
 
@@ -422,7 +435,8 @@ def main() -> None:
         data_mnt = mount(volume_with_role(c, "Data"))
         run("ditto", str(sys_mnt / "System/Library/Templates/Data"), str(data_mnt))
         provision_data(data_mnt, ssh_key, args.ip, args.hostname, args.timezone, ntp_server,
-                       enable_sshd=bool(user_key), graphics=bool(args.metal_bundle))
+                       enable_sshd=bool(user_key), graphics=bool(args.metal_bundle),
+                       disable_coreauth=args.disable_coreauth)
         if args.account:
             name = macos_account.install(data_mnt, sys_mnt, args.account, args.kcpassword, user_key)
             print(f"[NVME-IMG] created administrator {name} (uid {macos_account.UID})", flush=True)

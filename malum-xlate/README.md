@@ -235,6 +235,9 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   `IDLE_DAEMONS` and `IDLE_AGENTS` in `build_nvme_image.py`.
 - disables `WallpaperAgent` (uid 501), leaving WindowServer's plain background: its wallpaper extensions
   time out without a user keybag, so any wallpaper choice falls back to the 8 MB Golden Gate still.
+- with `--disable-coreauth`, also disables CoreAuthentication (`coreauthd`, 88% CPU on a Pi 5 desktop in
+  Sven Guenther's measurement). The desktop can then no longer ask for an administrator password; `sudo`
+  and SSH still work.
 - with `--root-ssh-key`, enables sshd with that key for root and `UsePAM no` (sshd drops the connection in
   PAM's account stage here).
 - adds a LaunchDaemon (`local.malum.netsetup`) that runs `networksetup -detectnewhardware` at boot, which
@@ -253,7 +256,9 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   writes `cmdline.txt` with `root=PARTUUID=` of the APFS partition. The kext uses that line to find
   root unless the kernel was packed with `--root-dev system`.
 - with `--account PLIST`, `--kcpassword FILE` and `--user-ssh-key KEY`, adds a pre-made administrator
-  (`malum_install.py` writes these files; see `macos_account.py`).
+  (`malum_install.py` writes these files; see `macos_account.py`). The account also gets a still-image
+  wallpaper choice (used if `WallpaperAgent` is re-enabled) and disabled overrides for `AppSSODaemon` and
+  its `ScreenTimeAgent`, which crash-loop without a SEP.
 
 Install the matching firmware and tryboot files as described above before the first NVMe boot.
 When the build prints `no single-user pass needed`, skip the rest of this section. With

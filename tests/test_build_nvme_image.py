@@ -80,6 +80,24 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertFalse((self.data / "private/var/root/.ssh").exists())
         self.assertEqual((self.data / "private/etc/ssh/sshd_config.d/000-malum.conf").read_text(), "UsePAM no\n")
 
+    def test_coreauth_is_opt_in(self) -> None:
+        user = self.data / "private/var/db/com.apple.xpc.launchd/disabled.501.plist"
+        with mock.patch("os.chown"):
+            bni.provision_data(self.data, None, None, ntp_server=None)
+        self.assertTrue(set(bni.COREAUTH_DAEMONS).isdisjoint(self.disabled()))
+        self.assertTrue(set(bni.COREAUTH_AGENTS).isdisjoint(plistlib.loads(user.read_bytes())))
+        self.assertFalse(bni.build_parser().parse_args([]).disable_coreauth)
+        with mock.patch("os.chown"):
+            bni.provision_data(self.data, None, None, ntp_server=None, disable_coreauth=True)
+        self.assertEqual({k: self.disabled()[k] for k in bni.COREAUTH_DAEMONS},
+                         {"com.apple.CoreAuthentication.daemon": True})
+        self.assertEqual({k: plistlib.loads(user.read_bytes())[k] for k in bni.COREAUTH_AGENTS},
+                         {"com.apple.CoreAuthentication.agent": True})
+        # The measured labels from PR #33 that launchd can disable are in the lists.
+        self.assertLessEqual({"com.apple.imagent", "com.apple.accessibility.axassetsd", "com.apple.rapportd"},
+                             set(bni.IDLE_AGENTS))
+        self.assertTrue(set(bni.COREAUTH_DAEMONS + bni.COREAUTH_AGENTS).isdisjoint(bni.IDLE_DAEMONS + bni.IDLE_AGENTS))
+
 
 class TestBootCommand(unittest.TestCase):
     GUID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
