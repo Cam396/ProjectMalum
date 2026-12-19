@@ -16,6 +16,7 @@
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
 #include "freeze_probe.hpp"
+#include "hdmi_audio_bcm2712.hpp"
 #include "wifi_bcm43455.hpp"
 #include "wifi_native.hpp"
 #include "xhci_rp1.hpp"
@@ -204,11 +205,10 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             stages.smc = ravyn::smc::start();
             ravyn::klog("[RAVYN-PI5] Stage 8c: RP1 40-pin header (GPIO/I2C/SPI/UART)...\n");
             stages.header = ravyn::header::start();
-            /* HDMI audio was removed until a clean-room version lands; the boot-arg is a no-op. */
-            int hdmi_audio_arg = 0;
-            if (kpi_PE_parse_boot_argn("malum_hdmi_audio", &hdmi_audio_arg, sizeof(hdmi_audio_arg)) &&
-                hdmi_audio_arg == 1) {
-                ravyn::klog("[RAVYN-AUDIO] HDMI audio is not built in this version\n");
+            /* Opt-in (malum_hdmi_audio=1): clean-room HDMI audio, see docs/CLEANROOM-HDMI-AUDIO.md. */
+            if (ravyn::hdmi_audio::enabled()) {
+                ravyn::klog("[RAVYN-PI5] Stage 8d: BCM2712 HDMI audio (IOAudioFamily)...\n");
+                stages.hdmi_audio = ravyn::hdmi_audio::register_device();
             }
             /* Same registers again: anything latched during RP1 bring-up shows up here. */
             ravyn::pcie2diag::log_state("after RP1 drivers");

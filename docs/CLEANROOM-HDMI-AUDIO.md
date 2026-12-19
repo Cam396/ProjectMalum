@@ -1,0 +1,43 @@
+# HDMI audio driver: clean-room provenance
+
+`malum-kext/hdmi_audio_hw.cpp`, `malum-kext/hdmi_audio_engine.cpp` and `malum-kext/hdmi_audio_calc.hpp` (plus the
+internal header they share) drive BCM2712 HDMI audio: the MAI audio formatter, Audio Clock Regeneration, the
+Audio InfoFrame in packet RAM, a cyclic DMA40 channel feeding IEC 60958 subframes, and an IOAudioFamily device
+and engine for CoreAudio. All of them are original MIT code written under a clean-room process.
+`malum-kext/hdmi_audio_bcm2712.hpp` is the interface the display driver and the boot entry point call.
+
+The driver is opt-in: boot with `malum_hdmi_audio=1`. `malum_hdmi_audio_thr=<value>` overrides the MAI FIFO
+threshold register for tuning.
+
+## Why
+- The previous HDMI audio driver (ported from Pectin in December 2026) was found to follow the Linux `vc4_hdmi`
+  and `bcm2835-dma` drivers, which are GPL-2.0, more closely than Malum (MIT) allows.
+- It was removed from `main` on 2026-12-18 and this rewrite replaces it.
+
+## Process
+1. **Specification.** One party (the specification writer) read the removed driver and the Linux sources and
+   wrote a functional specification in prose and tables, with no code: register map, required hardware state,
+   formulas, the InfoFrame and DMA contracts, the IOAudioFamily integration, error handling and test vectors.
+   Tuning values from the old drivers (FIFO thresholds, poll and stall periods, the playback sample offset) were
+   left out on purpose and replaced by the constraints a correct value has to meet, so the implementer chose
+   them independently.
+2. **Implementation.** A separate implementer wrote the new code in an isolated workspace with no access to the
+   removed driver, the Linux sources, the Malum repository or the network. Its only inputs were:
+   - the specification;
+   - the interface header;
+   - Malum's own helper headers (`vma2_kpi.hpp` with its generated slot table, `malum_platform.hpp`,
+     `board_info.hpp`, `firmware_fdt.hpp`).
+
+   Feedback to the implementer was limited to compiler errors, test results and references to sections of the
+   specification.
+3. **Verification.**
+   - The implementation was checked for copying against a list of identifiers, comment and log phrases and
+     code-shape fingerprints taken from the removed driver and the Linux sources, and for identifiers that occur
+     only in those sources.
+   - Function was checked with host tests built from the specification's test vectors
+     (`tests/hdmi_audio_calc_test.cpp`) and the kext build with its exact flags.
+4. **Integration.** The implementer's files were copied in unchanged apart from formatting with the
+   repository's clang-format style. The host test was renamed to `tests/hdmi_audio_calc_test.cpp`.
+
+The full record is kept by the maintainer: specification, isolation configuration, prompts, transcripts,
+workspace history, copy-check outputs and hash manifests. It is available on request for licensing review.

@@ -88,7 +88,8 @@ These are the kext's defaults. Your packed image can already set some, like `rav
 | `pi5_v3d_mmu_fatal` | `0` | `1` fails a job on any GPU MMU fault. At `0`, binning and rendering run past page-table-invalid faults (counted as `V3DSoftMmuFaults`); see `v3d_mmu_fault.hpp`. |
 | `pi5_v3d_selftest` | `1` | Runs TFU and compute diagnostics during GPU init. |
 | `malum_header` | `0` | `1` turns on the RP1 40-pin header drivers (GPIO, I²C1, SPI0, UART0..4) for the interfaces enabled in the firmware FDT. |
-| `malum_hdmi_audio` | `0` | Does nothing for now. HDMI audio was removed while it's reimplemented, and `1` only logs that it isn't built. |
+| `malum_hdmi_audio` | `0` | `1` publishes the HDMI audio output (stereo LPCM, 32-192 kHz as the TV's EDID allows) as a CoreAudio device. Clean-room driver, see [docs/CLEANROOM-HDMI-AUDIO.md](../docs/CLEANROOM-HDMI-AUDIO.md). |
+| `malum_hdmi_audio_thr` | `0` | Non-zero: raw value written to the MAI FIFO threshold register instead of the driver default, for tuning on the Pi. |
 | `malum_hotplug` | `1` | Polls both HDMI connectors. `0` keeps whatever was connected at boot, `2` reports connected at startup no matter what. |
 | `malum_dual_hdmi` | `1` | Publishes independent displays when it can. This also turns on display-directed swaps with one active sink. `0` skips registering the second display. |
 | `malum_scanout_buffers` | `3` | How many framebuffers each HDMI display flips between: `2`, `3` or `4`. With `2` a new frame can't start until the display has taken the last flip, which holds the desktop to every other refresh when a frame doesn't fit in what's left of one. With `3` or `4` there is always a free buffer and a flip replaces one the display hasn't taken yet. Each extra buffer costs one framebuffer of memory (about 8 MiB at 1080p); if it can't be allocated, fewer are used. `cmdline.txt` wins over the boot-args. |

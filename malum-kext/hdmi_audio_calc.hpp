@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Project Malum contributors
+#pragma once
+/* Pure computations for the BCM2712 HDMI audio driver (spec section 16 unit-testable surface).
+ *
+ * Everything here is constexpr, integer-only, and free of any hardware or KPI dependency so the
+ * host test in tests/test_calc.cpp can exercise every spec section 16 vector on a normal PC.
+ * Each function cites the spec section it implements. */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "firmware_fdt.hpp" /* firmware::Tree / FdtValue only depend on <stddef>/<stdint>. The
+                             * include must stay at file scope: included from inside this
+                             * namespace it would nest ravyn::firmware one level too deep, and
+                             * #pragma once would then hide it from every other file. */
+
+namespace ravyn::hdmi_audio::calc {
+
+/* ------------------------------------------------------------------ */
+/* Section 6.4: supported-rate table.                                   */
+/* ------------------------------------------------------------------ */
+
+struct rate_info {
+    uint32_t hz;           /* sample rate in Hz */
+    uint8_t cta_bit;       /* CTA-861 short-audio-descriptor rate bitmask index (spec 6.4) */
+    uint8_t mai_rate_code; /* HDMI_MAI_FMT[15:8] MAI sample-rate code (spec 6.4) */
+    uint8_t iec_fs_code;   /* IEC 60958-3 byte 3 [3:0] sampling-frequency code (spec 6.4) */
+    uint32_t hdmi_n;       /* HDMI 1.4b recommended ACR N (spec 6.4 / 11.4) */
+    uint32_t div_num;      /* numerator N of the exact 108 MHz / fs rational (spec 6.3) */
+    uint32_t div_den;      /* denominator M (1 <= M <= 256) */
+    uint32_t smp_value;    /* expected HDMI_MAI_SMP register word: (N << 8) | (M - 1) */
+};
+
+inline constexpr rate_info kRates[7] = {
+    /* hz      cta mai iec   N      num    den  smp          */
+    {32000u, 0u, 7u, 0x3u, 4096u, 3375u, 1u, 0x000D2F00u},      /* spec 6.4 row 1 */
+    {44100u, 1u, 8u, 0x0u, 6272u, 120000u, 49u, 0x01D4C030u},   /* spec 6.4 row 2 */
+    {48000u, 2u, 9u, 0x2u, 6144u, 2250u, 1u, 0x0008CA00u},      /* spec 6.4 row 3 */
+    {88200u, 3u, 11u, 0x8u, 12544u, 60000u, 49u, 0x00EA6030u},  /* spec 6.4 row 4 */
+    {96000u, 4u, 12u, 0xAu, 12288u, 1125u, 1u, 0x00046500u},    /* spec 6.4 row 5 */
+    {176400u, 5u, 14u, 0xCu, 25088u, 30000u, 49u, 0x00753030u}, /* spec 6.4 row 6 */
+    {192000u, 6u, 15u, 0xEu, 24576u, 1125u, 2u, 0x00046501u},   /* spec 6.4 row 7 */
+};
+
+inline constexpr size_t kRateCount = 7u;
+
+/* The MAI audio reference clock: 108 MHz (spec 6.1). */
+inline constexpr uint32_t kMaiRefClockHz = 108000000u;
+
+/* Find the table row for a sample rate; nullptr when unsupported (spec 6.4). */
+inline constexpr const rate_info *find_rate(uint32_t hz) noexcept {
+    for (size_t i = 0; i < kRateCount; ++i)
+        if (kRates[i].hz == hz) return &kRates[i];
+    return nullptr;
+}
+
+inline constexpr uint32_t gcd_u32(uint32_t a, uint32_t b) noexcept {
+    while (b != 0u) {
+        const uint32_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+/* HDMI_MAI_SMP for a sample rate computed from the spec 6.3 formula: reduce 108 MHz / fs to an
+ * exact rational N/M and pack (N << 8) | (M - 1). Returns 0 for a rate with no table row. */
+inline constexpr uint32_t smp_register_value(uint32_t hz) noexcept {
+    const rate_info *ri = find_rate(hz);
+    if (!ri) return 0u;
+    const uint32_t g = gcd_u32(kMaiRefClockHz, hz);
+    if (g == 0u) return 0u;
+    const uint32_t n = kMaiRefClockHz / g;
+    const uint32_t m = hz / g;
+    if (n == 0u || n > 0xFFFFFFu || m == 0u || m > 256u) return 0u;
+    return (n << 8) | (m - 1u);
+}
+
+/* True when the CTA-861 rate bitmask (spec 12.1) advertises this sample rate. */
+inline constexpr bool rate_in_mask(uint32_t rate_mask, uint32_t hz) noexcept {
+    const rate_info *ri = find_rate(hz);
+    return ri && ((rate_mask >> ri->cta_bit) & 1u) != 0u;
+}
+
+/* Default sample-rate selection (spec 12.1 step 5): prefer 48 kHz when the sink supports it,
+ * otherwise fall back in this documented order: 48k, 44.1k, 32k, 96k, 88.2k, 176.4k, 192k.
+ * Returns 0 when the mask advertises nothing. */
+inline constexpr uint32_t preferred_rate(uint32_t rate_mask) noexcept {
+    constexpr uint8_t kPreferenceOrder[7] = {2u, 1u, 0u, 4u, 3u, 5u, 6u}; /* cta_bit order */
+    for (size_t i = 0; i < kRateCount; ++i) {
+        const rate_info *ri = &kRates[kPreferenceOrder[i]];
+        if ((rate_mask >> ri->cta_bit) & 1u) return ri->hz;
+    }
+    return 0u;
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 11.4: Audio Clock Regeneration N and CTS.                    */
+/* ------------------------------------------------------------------ */
+
+/* CTS = floor((f_TMDS * N + 64 * fs) / (128 * fs)), 64-bit integer arithmetic (spec 11.4). */
+inline constexpr uint64_t acr_cts(uint64_t tmds_hz, uint32_t fs_hz, uint32_t n) noexcept {
+    if (fs_hz == 0u) return 0u;
+    return (tmds_hz * static_cast<uint64_t>(n) + 64ULL * fs_hz) / (128ULL * fs_hz);
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 11.1 / 11.2: TMDS character clock recovery from PHY and      */
+/* Rate Manager readback registers.                                      */
+/* ------------------------------------------------------------------ */
+
+struct phy_rm_readback {
+    uint32_t refclk;     /* HDMI_TX_PHY_PLL_REFCLK (spec 5.5) */
+    uint32_t post_kdiv;  /* HDMI_TX_PHY_PLL_POST_KDIV (spec 5.5) */
+    uint32_t vcoclk_div; /* HDMI_TX_PHY_PLL_VCOCLK_DIV (spec 5.5) */
+    uint32_t rm_offset;  /* HDMI_RM_OFFSET (spec 5.6) */
+};
+
+/* Field-meaning validity checks plus the 9.22 fixed-point VCO computation (spec 11.1/11.2).
+ * Returns the VCO frequency in Hz, or 0 when any field-meaning or VCO-window check fails. */
+inline constexpr uint64_t recover_vco_hz(const phy_rm_readback &rb) noexcept {
+    /* REFCLK_SEL_CMOS (bit 13) must be 1 and REFFRQ ([9:0]) must be 54 MHz (spec 11.2 item 1). */
+    if (!((rb.refclk >> 13) & 1u)) return 0u;
+    const uint32_t reffrq = rb.refclk & 0x3FFu;
+    if (reffrq != 54u) return 0u;
+    /* OFFSET_ONLY (bit 31) must be 1: static offset mode (spec 11.2 item 4). */
+    if (!(rb.rm_offset >> 31)) return 0u;
+    const uint64_t offset = rb.rm_offset & 0x7FFFFFFFu;
+    /* f_VCO = OFFSET * 2 * f_ref / 2^22 (spec 11.1). */
+    const uint64_t vco_hz = (offset * 2ULL * (static_cast<uint64_t>(reffrq) * 1000000ULL)) >> 22;
+    /* VC6 PLL operating window with +/-100 Hz rounding tolerance (spec 11.2 item 5). */
+    if (vco_hz < 7999999900ULL || vco_hz > 12000000100ULL) return 0u;
+    return vco_hz;
+}
+
+/* Recover the live TMDS character rate in Hz; 0 when any readback check fails (spec 11.1-11.3). */
+inline constexpr uint64_t recover_tmds_hz(const phy_rm_readback &rb) noexcept {
+    /* BYPASS_EN (bit 4) must be 0, KDIV ([1:0]) must be 1, CLK0_SEL ([3:2]) must be 2
+     * (spec 11.2 item 2). */
+    if ((rb.post_kdiv >> 4) & 1u) return 0u;
+    if ((rb.post_kdiv & 3u) != 1u) return 0u;
+    if (((rb.post_kdiv >> 2) & 3u) != 2u) return 0u;
+    /* VCODIV_EN (bit 10) must be 1 and VCODIV ([9:0]) must be >= 1 (spec 11.2 item 3). */
+    if (!(rb.vcoclk_div >> 10) || (rb.vcoclk_div & 0x3FFu) == 0u) return 0u;
+    const uint64_t vco_hz = recover_vco_hz(rb);
+    if (vco_hz == 0u) return 0u;
+    const uint64_t vcodiv = rb.vcoclk_div & 0x3FFu;
+    /* f_TMDS = f_VCO / (10 * VCODIV), rounded to nearest Hz in 64-bit integer arithmetic
+     * (spec 11.1): add half the denominator before dividing. */
+    const uint64_t den = 10ULL * vcodiv * (1ULL << 22);
+    const uint64_t half = den >> 1;
+    const uint64_t tmds = (vco_hz * (1ULL << 22) + half) / den;
+    /* HDMI TMDS character-rate bounds (spec 11.2 item 5). */
+    if (tmds < 25000000ULL || tmds > 600000000ULL) return 0u;
+    return tmds;
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 10.2 / 10.3: IEC 60958 consumer subframes.                   */
+/* ------------------------------------------------------------------ */
+
+/* Channel-status byte for frame `frame` of the 24-byte consumer channel-status block (spec 10.3).
+ * fs_code is the IEC 60958-3 sampling-frequency code (spec 6.4). */
+inline constexpr uint8_t channel_status_byte(uint32_t frame, uint8_t fs_code) noexcept {
+    switch ((frame / 8u) & 0x1Fu) {
+    case 0u:
+        return 0x04u; /* consumer, LPCM, copy permitted, no pre-emphasis, mode 0 */
+    case 3u:
+        return fs_code & 0xFu; /* sampling frequency, clock accuracy Level II */
+    case 4u:
+        return 0x02u; /* 20-bit max word length, 16-bit sample word */
+    default:
+        return 0x00u; /* bytes 1, 2 and 5..23 are zero */
+    }
+}
+
+/* C bit of the subframe for frame `frame`: bit (frame % 8) of the channel-status byte
+ * (spec 10.2 bit [30]). */
+inline constexpr uint32_t subframe_c_bit(uint32_t frame, uint8_t fs_code) noexcept {
+    return (channel_status_byte(frame, fs_code) >> (frame % 8u)) & 1u;
+}
+
+/* 4-bit preamble code (spec 10.2 bits [3:0]): B (block start) on channel 0 frame 0 of each
+ * 192-frame block, M on other channel-0 frames, W on every channel-1 frame. */
+inline constexpr uint32_t subframe_preamble(uint32_t frame, uint32_t channel) noexcept {
+    if (channel != 0u) return 0x4u;              /* W: right subframe */
+    return ((frame % 192u) == 0u) ? 0x8u : 0x2u; /* B: block start, else M: left */
+}
+
+/* Full 32-bit IEC 60958 subframe word (spec 10.2): preamble in [3:0], zero aux in [11:4],
+ * 16-bit sample in [27:12], V=0, U=0, channel-status C in [30], even parity over bits [31:4]
+ * in [31] (the preamble is excluded from parity). */
+inline constexpr uint32_t subframe_word(int16_t sample, uint32_t frame, uint32_t channel,
+                                        uint8_t fs_code) noexcept {
+    uint32_t word = subframe_preamble(frame, channel);
+    word |= (static_cast<uint32_t>(static_cast<uint16_t>(sample)) << 12);
+    word |= subframe_c_bit(frame, fs_code) << 30;
+    /* Even parity across bits [31:4]: set bit 31 so the popcount of bits [31:4] is even. */
+    const uint32_t ones = __builtin_popcount(word >> 4);
+    word |= (ones & 1u) << 31;
+    return word;
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 8.1 / 8.2: CTA-861 Audio InfoFrame bytes and Packet RAM      */
+/* word packing.                                                        */
+/* ------------------------------------------------------------------ */
+
+/* Fill the 14-byte 2-channel LPCM Audio InfoFrame: HB0=0x84, HB1=0x01, HB2=0x0A, PB0 checksum,
+ * PB1=0x01 (CT=0, CC=1), PB2..PB10 = 0 (spec 8.1). */
+inline constexpr void audio_infoframe_bytes(uint8_t out[14]) noexcept {
+    out[0] = 0x84u; /* InfoFrame type: Audio (0x80 + 0x04) */
+    out[1] = 0x01u; /* version 1 */
+    out[2] = 0x0Au; /* 10 payload bytes */
+    out[3] = 0u;    /* checksum, computed below */
+    out[4] = 0x01u; /* CT = 0 (refer to stream header), CC = 1 (2 channels) */
+    for (size_t i = 5; i < 14; ++i)
+        out[i] = 0u;
+    uint32_t sum = out[0] + out[1] + out[2] + out[4];
+    for (size_t i = 5; i < 14; ++i)
+        sum += out[i];
+    out[3] = static_cast<uint8_t>((256u - (sum & 0xFFu)) & 0xFFu);
+}
+
+/* Pack the InfoFrame into the nine 32-bit Packet RAM words of slot 4, alternating 3/4 bytes
+ * (spec 8.2). Words 4-8 must be zero: the hardware transmits the whole slot and non-zero
+ * trailing words corrupt the wire checksum. */
+inline constexpr void infoframe_packet_words(uint32_t out[9]) noexcept {
+    uint8_t bytes[14];
+    audio_infoframe_bytes(bytes);
+    out[0] = static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8) |
+             (static_cast<uint32_t>(bytes[2]) << 16);
+    out[1] = static_cast<uint32_t>(bytes[3]) | (static_cast<uint32_t>(bytes[4]) << 8) |
+             (static_cast<uint32_t>(bytes[5]) << 16) | (static_cast<uint32_t>(bytes[6]) << 24);
+    out[2] = static_cast<uint32_t>(bytes[7]) | (static_cast<uint32_t>(bytes[8]) << 8) |
+             (static_cast<uint32_t>(bytes[9]) << 16);
+    out[3] = static_cast<uint32_t>(bytes[10]) | (static_cast<uint32_t>(bytes[11]) << 8) |
+             (static_cast<uint32_t>(bytes[12]) << 16) | (static_cast<uint32_t>(bytes[13]) << 24);
+    for (size_t i = 4; i < 9; ++i)
+        out[i] = 0u; /* PB11..PB27 do not exist in a 14-byte InfoFrame: write zeros */
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 12.1: EDID CTA-861 short audio descriptor parsing.           */
+/* ------------------------------------------------------------------ */
+
+/* Parse the 16-bit stereo LPCM rate bitmask from a raw EDID. Returns 0 on any structural
+ * failure (spec 12.1): null EDID, length < 256, corrupt base header, bad base or CTA-extension
+ * checksum, no usable CTA block. */
+inline constexpr uint32_t parse_edid_lpcm_rates(const uint8_t *edid, size_t length) noexcept {
+    if (!edid || length < 256u) return 0u;
+    /* EDID v1.3/1.4 header: 00 FF FF FF FF FF FF 00 (spec 12.1 step 2). */
+    constexpr uint8_t kHeader[8] = {0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
+    for (size_t i = 0; i < 8u; ++i)
+        if (edid[i] != kHeader[i]) return 0u;
+    /* Base block checksum: bytes 0..127 sum mod 256 == 0 (spec 12.1 step 3). */
+    uint32_t base_sum = 0u;
+    for (size_t i = 0; i < 128u; ++i)
+        base_sum += edid[i];
+    if ((base_sum & 0xFFu) != 0u) return 0u;
+
+    uint32_t mask = 0u;
+    const size_t blocks = length / 128u; /* whole 128-byte blocks (spec 12.1 step 1) */
+    const size_t ext_count = edid[126];  /* extension count advertised in base byte 126 */
+    size_t ext_max = ext_count < blocks - 1u ? ext_count : blocks - 1u;
+    for (size_t i = 1; i <= ext_max; ++i) {
+        const uint8_t *ext = edid + i * 128u;
+        if (ext[0] != 0x02u) /* only CTA-861 extensions */
+            continue;
+        uint32_t ext_sum = 0u;
+        for (size_t j = 0; j < 128u; ++j)
+            ext_sum += ext[j];
+        if ((ext_sum & 0xFFu) != 0u) /* CTA block checksum must be 0 */
+            continue;
+        const uint8_t dtd_off = ext[2]; /* DTD start offset D (spec 12.1 step 4) */
+        if (dtd_off != 0u && (dtd_off < 4u || dtd_off > 127u))
+            continue;       /* unusable DTD offset: skip this block */
+        if (ext[3] & 0x40u) /* Basic Audio flag: 32/44.1/48 kHz LPCM */
+            mask |= 0x07u;
+        size_t p = 4u; /* walk the Data Block Collection */
+        while (p < dtd_off) {
+            const uint8_t hdr = ext[p];
+            ++p;
+            const uint8_t type = static_cast<uint8_t>(hdr >> 5);
+            const size_t len = hdr & 0x1Fu;
+            if (len > dtd_off - p) break;         /* truncated block: stop walking */
+            if (type == 1u && (len % 3u) == 0u) { /* Audio Data Block (spec 12.1 step 4) */
+                for (size_t k = 0; k < len; k += 3u) {
+                    const uint8_t b0 = ext[p + k], b1 = ext[p + k + 1u], b2 = ext[p + k + 2u];
+                    const uint8_t fmt = static_cast<uint8_t>((b0 >> 3) & 0x0Fu);
+                    const uint8_t channels = static_cast<uint8_t>(b0 & 0x07u);
+                    if (fmt != 1u) /* LPCM only */
+                        continue;
+                    if (channels < 1u) /* need at least 2 channels */
+                        continue;
+                    if (!(b2 & 0x01u)) /* need the 16-bit LPCM depth flag */
+                        continue;
+                    mask |= static_cast<uint32_t>(b1) & 0x7Fu;
+                }
+            }
+            p += len;
+        }
+    }
+    return mask;
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 13.5: integer-only IEEE-754 binary32 to int16 conversion.    */
+/* ------------------------------------------------------------------ */
+
+/* Convert a raw 32-bit float bit pattern to int16_t with pure integer bit manipulation
+ * (spec 13.5): magnitudes below 2^-15, +/-0, subnormals and NaN give 0; magnitudes >= 1.0
+ * clamp to +/-32767/-32768; otherwise the significand is scaled with an integer shift. */
+inline constexpr int16_t float_bits_to_int16(uint32_t u) noexcept {
+    const uint32_t sign = u >> 31;
+    const uint32_t biased_exp = (u >> 23) & 0xFFu;
+    const uint32_t frac = u & 0x7FFFFFu;
+    if (biased_exp < 112u) return 0;                /* |x| < 2^-15, includes +/-0 and subnormals */
+    if (biased_exp == 255u && frac != 0u) return 0; /* NaN (quiet or signaling) */
+    if (biased_exp >= 127u)
+        /* |x| >= 1.0, including +/-Inf: asymmetric clamp per spec 13.5 — the negative
+         * side reaches -32768, the positive side stops at +32767. */
+        return sign != 0u ? static_cast<int16_t>(-32768) : static_cast<int16_t>(32767);
+    /* 112 <= E <= 126: M = (0x800000 | F) >> (135 - E); the shift is in [9, 23]. The
+     * largest M reachable here is 0xFFFFFF >> 9 = 32767, so no clamp is needed. */
+    const int32_t magnitude = static_cast<int32_t>((0x800000u | frac) >> (135u - biased_exp));
+    return sign != 0u ? static_cast<int16_t>(-magnitude) : static_cast<int16_t>(magnitude);
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 5.7 / 5.8: DMA40 control-block construction and validation.  */
+/* ------------------------------------------------------------------ */
+
+struct cb_geometry {
+    uint64_t ring_phys;  /* sample ring physical base (spec 5.8) */
+    uint64_t ring_bytes; /* sample ring size in bytes */
+    uint64_t cb_phys;    /* 32-byte control block physical base */
+    uint64_t fifo_phys;  /* HDMI_MAI_DATA FIFO physical address */
+    uint32_t dreq;       /* peripheral DREQ line number */
+};
+
+struct cb_words {
+    uint32_t ti;       /* transfer information (spec 5.8 word 0) */
+    uint32_t src;      /* source address low (word 1) */
+    uint32_t srci;     /* source address high & flags (word 2) */
+    uint32_t dest;     /* destination address low (word 3) */
+    uint32_t desti;    /* destination address high & flags (word 4) */
+    uint32_t len;      /* total ring size in bytes (word 5) */
+    uint32_t next_cb;  /* self-referencing cyclic link, cb_phys >> 5 (word 6) */
+    uint32_t reserved; /* word 7 = 0 */
+};
+
+/* Validation invariants on CB construction (spec 5.8): non-zero addresses, alignment,
+ * 40-bit limits, DREQ range, 4 GiB-boundary and overlap checks. */
+inline constexpr bool cb_geometry_valid(const cb_geometry &g) noexcept {
+    if (g.ring_phys == 0u || g.cb_phys == 0u || g.fifo_phys == 0u) return false;
+    if ((g.fifo_phys & 3u) != 0u || g.fifo_phys >= (1ULL << 40)) return false;
+    if (g.dreq == 0u || g.dreq > 31u) return false;
+    if ((g.ring_phys & 15u) != 0u) /* 16-byte alignment for 128-bit source reads */
+        return false;
+    const uint64_t ring_end = g.ring_phys + g.ring_bytes;
+    if (ring_end > 0x1000000000ULL) /* ring must stay below the 64 GiB DMA limit (spec 5.8) */
+        return false;
+    /* The ring must not cross a 4 GiB boundary: even the end-of-ring pointer has to stay in the
+     * same 32-bit high-word window so SRCI readback cannot wrap at the boundary. */
+    if ((ring_end >> 32) != (g.ring_phys >> 32)) return false;
+    if ((g.cb_phys & 31u) != 0u || g.cb_phys + 32u > 0x1000000000ULL) return false;
+    /* The 32-byte CB must not overlap the sample ring. */
+    if (ring_end > g.cb_phys && g.cb_phys + 32u > g.ring_phys) return false;
+    return true;
+}
+
+/* Build the eight 32-bit control-block words (spec 5.8). Returns false when the geometry is
+ * invalid, in which case `out` is untouched. */
+inline constexpr bool build_cb(const cb_geometry &g, cb_words &out) noexcept {
+    if (!cb_geometry_valid(g)) return false;
+    out.ti = (1u << 2) | (g.dreq << 9) | (1u << 15); /* WAIT_RESP | PER_MAP | D_DREQ */
+    out.src = static_cast<uint32_t>(g.ring_phys & 0xFFFFFFFFULL);
+    out.srci = static_cast<uint32_t>(((g.ring_phys >> 32) & 0xFFu) | (1u << 12) | (2u << 13));
+    out.dest = static_cast<uint32_t>(g.fifo_phys & 0xFFFFFFFFULL);
+    out.desti = static_cast<uint32_t>((g.fifo_phys >> 32) & 0xFFu);
+    out.len = static_cast<uint32_t>(g.ring_bytes);
+    out.next_cb = static_cast<uint32_t>(g.cb_phys >> 5);
+    out.reserved = 0u;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 4.2: firmware Device Tree DMA route discovery (pure given    */
+/* the mapped FDT bytes; needs no KPI).                                 */
+/* ------------------------------------------------------------------ */
+
+struct dma_route {
+    uint32_t dreq;     /* peripheral DREQ line number from the dmas specifier cell */
+    uint32_t cs_flags; /* DT-cell bits mapping directly into DMA CS (spec 9.5: 0x30FF0000) */
+    uint32_t dma_ph;   /* DMA40 controller phandle */
+};
+
+/* DT node names per the Pi 5 firmware DTB (spec 4.1 note). */
+inline constexpr const char *const kFdtDmaNode = "/axi/dma@10600";
+
+inline constexpr const char *fdt_hdmi_node(uint32_t port) noexcept {
+    switch (port) {
+    case 0u:
+        return "/soc@107c000000/hdmi@7c701400";
+    case 1u:
+        return "/soc@107c000000/hdmi@7c706400";
+    default:
+        return nullptr;
+    }
+}
+
+inline constexpr const char *fdt_hdmi_compatible(uint32_t port) noexcept {
+    switch (port) {
+    case 0u:
+        return "brcm,bcm2712-hdmi0";
+    case 1u:
+        return "brcm,bcm2712-hdmi1";
+    default:
+        return nullptr;
+    }
+}
+
+/* True when the NUL-terminated FDT string property begins with `prefix` (spec 4.2 step 1:
+ * "compatible begins with"). */
+inline constexpr bool fdt_text_prefix(const firmware::FdtValue &v, const char *prefix) noexcept {
+    if (!v.bytes) return false;
+    size_t i = 0;
+    while (prefix[i]) {
+        if (i >= v.size || v.bytes[i] != static_cast<uint8_t>(prefix[i])) return false;
+        ++i;
+    }
+    return i < v.size && v.bytes[i] == 0u; /* NUL-terminated */
+}
+
+/* Discover the DMA40 route for `port` from the firmware FDT (spec 4.2): verify the DMA40
+ * controller node, the HDMI controller node and its `dmas` cell, channel-10 availability, and
+ * extract the DREQ plus the DT-cell bits that map into CS. Fails (returns false) rather than
+ * guessing a DREQ or claiming an unavailable channel. */
+inline constexpr bool parse_dma_route(firmware::Tree tree, uint32_t port, dma_route &out) noexcept {
+    const char *hdmi_path = fdt_hdmi_node(port);
+    if (!hdmi_path) return false; /* port >= 2 (spec 16.8) */
+
+    /* 1. DMA40 controller verification (spec 4.2 step 1). */
+    const auto compat = tree.get(kFdtDmaNode, "compatible");
+    if (!fdt_text_prefix(compat, "brcm,bcm2712-dma")) return false;
+    const auto cells = tree.get(kFdtDmaNode, "#dma-cells");
+    if (cells.size != 4u || firmware::load_be32(cells.bytes) != 1u) return false;
+    const auto chan_mask = tree.get(kFdtDmaNode, "brcm,dma-channel-mask");
+    if (chan_mask.size != 4u || !(firmware::load_be32(chan_mask.bytes) & (1u << 10)))
+        return false; /* channel 10 must be available to the OS */
+    const uint32_t dma_ph = tree.ph(kFdtDmaNode);
+    if (dma_ph == 0u) return false;
+
+    /* 2. HDMI controller and dmas cell discovery (spec 4.2 step 2). */
+    const auto hdmi_compat = tree.get(hdmi_path, "compatible");
+    if (!fdt_text_prefix(hdmi_compat, fdt_hdmi_compatible(port))) return false;
+    const auto dmas = tree.get(hdmi_path, "dmas");
+    if (dmas.size != 8u) return false; /* two big-endian 32-bit cells */
+    const uint32_t dma_ref = firmware::load_be32(dmas.bytes);
+    if (dma_ref != dma_ph) return false;
+    const uint32_t cell = firmware::load_be32(dmas.bytes + 4u);
+    const uint32_t dreq = cell & 0x1Fu; /* bits [4:0]: peripheral DREQ line number (spec 9.5) */
+    if (dreq == 0u || dreq > 31u) return false;
+
+    out.dreq = dreq;
+    /* Only QOS/PANIC_QOS ([23:16]) and WAIT_FOR_WRITES/DISDEBUG ([29:28]) map into CS
+     * (spec 9.5). */
+    out.cs_flags = cell & 0x30FF0000u;
+    out.dma_ph = dma_ph;
+    return true;
+}
+
+} // namespace ravyn::hdmi_audio::calc

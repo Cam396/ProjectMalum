@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Project Malum contributors
+#pragma once
+/* Internal contract between src/hdmi_audio_hw.cpp (hardware side: clock gate, MAI, ACR,
+ * InfoFrame packet RAM, DMA channel, sample ring, sink/link state machine, the five public
+ * interface functions) and src/hdmi_audio_engine.cpp (the IOAudioFamily device/engine), plus
+ * every register offset and bit value grouped by hardware block. */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "vma2_kpi.hpp"
+
+namespace ravyn::hdmi_audio {
+
+/* ------------------------------------------------------------------ */
+/* Section 4.1: physical base addresses of the BCM2712 register banks.  */
+/* ------------------------------------------------------------------ */
+inline constexpr uint64_t kDvpClockBase = 0x107C700000ULL;   /* spec 4.1: DVP clock & reset */
+inline constexpr uint64_t kHdMaiBase = 0x107C720000ULL;      /* spec 4.1: HD / MAI shared block */
+inline constexpr uint64_t kHdMaiWindowHdmi0 = 0x10ULL;       /* spec 4.1: MAI window +0x10 */
+inline constexpr uint64_t kHdMaiWindowHdmi1 = 0x30ULL;       /* spec 4.1: MAI window +0x30 */
+inline constexpr uint64_t kHdmiCoreBase0 = 0x107C701400ULL;  /* spec 4.1: HDMI0 core */
+inline constexpr uint64_t kHdmiCoreBase1 = 0x107C706400ULL;  /* spec 4.1: HDMI1 core */
+inline constexpr uint64_t kHdmiPhyBase0 = 0x107C701D00ULL;   /* spec 4.1: HDMI0 TX PHY */
+inline constexpr uint64_t kHdmiPhyBase1 = 0x107C706D00ULL;   /* spec 4.1: HDMI1 TX PHY */
+inline constexpr uint64_t kHdmiRmBase0 = 0x107C702000ULL;    /* spec 4.1: HDMI0 rate manager */
+inline constexpr uint64_t kHdmiRmBase1 = 0x107C707000ULL;    /* spec 4.1: HDMI1 rate manager */
+inline constexpr uint64_t kPacketRamBase0 = 0x107C703800ULL; /* spec 4.1: HDMI0 packet RAM */
+inline constexpr uint64_t kPacketRamBase1 = 0x107C708800ULL; /* spec 4.1: HDMI1 packet RAM */
+inline constexpr uint64_t kDma40Base = 0x1000010600ULL;      /* spec 4.1: DMA40 controller */
+inline constexpr uint32_t kDmaChannel10Offset = 0x400u;      /* spec 4.1/9.1: ch 10 = base + 4*0x100 */
+
+/* ------------------------------------------------------------------ */
+/* Section 5.1: DVP clock gate block.                                   */
+/* ------------------------------------------------------------------ */
+inline constexpr uint32_t kDvpMiscConfigOffset = 0x08u; /* spec 5.1: DVP_HT_RPI_MISC_CONFIG */
+inline constexpr uint32_t kDvpGateHdmi0Bit = 3u; /* spec 5.1: HDMI0 108 MHz audio clock gate (active low) */
+inline constexpr uint32_t kDvpGateHdmi1Bit = 4u; /* spec 5.1: HDMI1 108 MHz audio clock gate (active low) */
+
+/* ------------------------------------------------------------------ */
+/* Section 5.2: HD / MAI block registers (offsets from the MAI base).   */
+/* ------------------------------------------------------------------ */
+inline constexpr uint32_t kMaiCtl = 0x00u;               /* spec 5.2: HDMI_MAI_CTL */
+inline constexpr uint32_t kMaiCtlReset = 1u << 0;        /* spec 5.2: RESET */
+inline constexpr uint32_t kMaiCtlErrorf = 1u << 1;       /* spec 5.2: ERRORF (W1C) */
+inline constexpr uint32_t kMaiCtlErrore = 1u << 2;       /* spec 5.2: ERRORE (W1C) */
+inline constexpr uint32_t kMaiCtlEnable = 1u << 3;       /* spec 5.2: ENABLE */
+inline constexpr uint32_t kMaiCtlChnumShift = 4u;        /* spec 5.2: CHNUM [7:4] */
+inline constexpr uint32_t kMaiCtlParen = 1u << 8;        /* spec 5.2: PAREN (unused) */
+inline constexpr uint32_t kMaiCtlFlush = 1u << 9;        /* spec 5.2: FLUSH (W) */
+inline constexpr uint32_t kMaiCtlEmpty = 1u << 10;       /* spec 5.2: EMPTY (RO) */
+inline constexpr uint32_t kMaiCtlFull = 1u << 11;        /* spec 5.2: FULL (RO) */
+inline constexpr uint32_t kMaiCtlWholeSmp = 1u << 12;    /* spec 5.2: WHOLSMP */
+inline constexpr uint32_t kMaiCtlChalign = 1u << 13;     /* spec 5.2: CHALIGN */
+inline constexpr uint32_t kMaiCtlBusy = 1u << 14;        /* spec 5.2: BUSY (RO) */
+inline constexpr uint32_t kMaiCtlDlate = 1u << 15;       /* spec 5.2: DLATE (W1C) */
+inline constexpr uint32_t kMaiThr = 0x04u;               /* spec 5.2/7.1: HDMI_MAI_THR */
+inline constexpr uint32_t kMaiFmt = 0x08u;               /* spec 5.2: HDMI_MAI_FMT */
+inline constexpr uint32_t kMaiFmtSampleRateShift = 8u;   /* spec 5.2: SAMPLE_RATE [15:8] */
+inline constexpr uint32_t kMaiFmtAudioFormatShift = 16u; /* spec 5.2: AUDIO_FORMAT [23:16]; 2 = LPCM */
+inline constexpr uint32_t kMaiFmtLpcm = 2u;              /* spec 6.2 item 5: AUDIO_FORMAT = 2 (LPCM) */
+inline constexpr uint32_t kMaiData = 0x0Cu;              /* spec 5.2: HDMI_MAI_DATA (W) */
+inline constexpr uint32_t kMaiSmp = 0x10u;               /* spec 5.2/6.3: HDMI_MAI_SMP */
+
+/* ------------------------------------------------------------------ */
+/* Section 5.3: HDMI core block registers.                              */
+/* ------------------------------------------------------------------ */
+inline constexpr uint32_t kHdmiMaiChannelMap = 0x0A4u;            /* spec 5.3: HDMI_MAI_CHANNEL_MAP */
+inline constexpr uint32_t kHdmiMaiConfig = 0x0A8u;                /* spec 5.3: HDMI_MAI_CONFIG */
+inline constexpr uint32_t kHdmiMaiConfigChannelMaskShift = 0u;    /* spec 5.3: CHANNEL_MASK [15:0] */
+inline constexpr uint32_t kHdmiMaiConfigBitReverse = 1u << 26;    /* spec 5.3: BIT_REVERSE */
+inline constexpr uint32_t kHdmiMaiConfigFormatReverse = 1u << 27; /* spec 5.3: FORMAT_REVERSE */
+inline constexpr uint32_t kHdmiAudioPacketConfig = 0x0C0u;        /* spec 5.3: HDMI_AUDIO_PACKET_CONFIG */
+inline constexpr uint32_t kHdmiCeAMaskShift = 0u;                 /* spec 5.3: CEA_MASK [7:0] */
+inline constexpr uint32_t kHdmiForceAudioLayout = 1u << 8;        /* spec 5.3: FORCE_AUDIO_LAYOUT */
+inline constexpr uint32_t kHdmiAudioLayout = 1u << 9;             /* spec 5.3: AUDIO_LAYOUT */
+inline constexpr uint32_t kHdmiBFrameIdentifierShift = 10u;       /* spec 5.3: B_FRAME_IDENTIFIER [13:10] */
+inline constexpr uint32_t kHdmiForceBFrame = 1u << 18;            /* spec 5.3: FORCE_B_FRAME */
+inline constexpr uint32_t kHdmiForceSamplePresent = 1u << 19;     /* spec 5.3: FORCE_SAMPLE_PRESENT */
+inline constexpr uint32_t kHdmiZeroInactive = 1u << 24;       /* spec 5.3: ZERO_DATA_ON_INACTIVE_CHANNELS */
+inline constexpr uint32_t kHdmiZeroFlat = 1u << 29;           /* spec 5.3: ZERO_DATA_ON_SAMPLE_FLAT */
+inline constexpr uint32_t kHdmiRamPacketConfig = 0x0C4u;      /* spec 5.3: HDMI_RAM_PACKET_CONFIG */
+inline constexpr uint32_t kHdmiRamPacketEnableBit = 16u;      /* spec 5.3/8.3: RAM_PACKET_ENABLE */
+inline constexpr uint32_t kHdmiRamPacketStatus = 0x0CCu;      /* spec 5.3: HDMI_RAM_PACKET_STATUS (RO) */
+inline constexpr uint32_t kHdmiCrpCfg = 0x0D0u;               /* spec 5.3: HDMI_CRP_CFG */
+inline constexpr uint32_t kHdmiCrpExternalCts = 1u << 24;     /* spec 5.3: EXTERNAL_CTS_EN */
+inline constexpr uint32_t kHdmiCrpDisable = 1u << 25;         /* spec 5.3/6.5: DISABLE */
+inline constexpr uint32_t kHdmiCts0 = 0x0D4u;                 /* spec 5.3: HDMI_CTS_0 */
+inline constexpr uint32_t kHdmiCts1 = 0x0D8u;                 /* spec 5.3: HDMI_CTS_1 */
+inline constexpr uint32_t kHdmiSchedulerControl = 0x0E8u;     /* spec 5.3: HDMI_SCHEDULER_CONTROL */
+inline constexpr uint32_t kHdmiSchedulerModeHdmi = 1u << 0;   /* spec 5.3: MODE_HDMI */
+inline constexpr uint32_t kHdmiSchedulerHdmiActive = 1u << 1; /* spec 5.3/12.2: HDMI_ACTIVE */
+inline constexpr uint32_t kHdmiHotplug = 0x1C8u;              /* spec 5.3: HDMI_HOTPLUG (diagnostic only) */
+inline constexpr uint32_t kHdmiHotplugConnected = 1u << 0;    /* spec 12.2: CONNECTED */
+
+/* ------------------------------------------------------------------ */
+/* Section 5.4: HDMI packet RAM.                                        */
+/* ------------------------------------------------------------------ */
+inline constexpr uint32_t kPacketSlotStride = 0x24u;        /* spec 5.4: 9 x 32-bit words per slot */
+inline constexpr uint32_t kAudioInfoFrameType = 0x84u;      /* spec 8.1: Audio InfoFrame type byte */
+inline constexpr uint32_t kAudioInfoFrameSlot = 4u;         /* spec 8.2: slot = type - 0x80 */
+inline constexpr uint32_t kAudioInfoFrameSlotBit = 1u << 4; /* spec 8.2: enable-bit mask 0x10 */
+inline constexpr uint32_t kPacketSlotWords = 9u;            /* spec 5.4: 9 words per slot */
+
+/* ------------------------------------------------------------------ */
+/* Section 5.5: HDMI TX PHY readback registers (audio is read-only).    */
+/* ------------------------------------------------------------------ */
+inline constexpr uint32_t kPhyPllRefclk = 0x01Cu;       /* spec 5.5: PLL_REFCLK */
+inline constexpr uint32_t kPhyRefclkSelCmos = 1u << 13; /* spec 5.5/11.2: REFCLK_SEL_CMOS */
+inline constexpr uint32_t kPhyPostKdiv = 0x028u;        /* spec 5.5: PLL_POST_KDIV */
+inline constexpr uint32_t kPhyPostBypassEn = 1u << 4;   /* spec 5.5/11.2: BYPASS_EN */
+inline constexpr uint32_t kPhyVcoClkDiv = 0x02Cu;       /* spec 5.5: PLL_VCOCLK_DIV */
+inline constexpr uint32_t kPhyVcodivEn = 1u << 10;      /* spec 5.5/11.2: VCODIV_EN */
+inline constexpr uint32_t kPhyPllCfg = 0x044u;          /* spec 5.5: PLL_CFG (diagnostic) */
+inline constexpr uint32_t kPhyTmdsWordSel = 0x054u;     /* spec 5.5: TMDS_CLK_WORD_SEL (diagnostic) */
+
+/* ------------------------------------------------------------------ */
+/* Section 5.6: rate manager readback registers.                        */
+/* ------------------------------------------------------------------ */
+inline constexpr uint32_t kRmControl = 0x000u;      /* spec 5.6: HDMI_RM_CONTROL (diagnostic) */
+inline constexpr uint32_t kRmOffset = 0x018u;       /* spec 5.6: HDMI_RM_OFFSET */
+inline constexpr uint32_t kRmOffsetOnly = 1u << 31; /* spec 5.6/11.2: OFFSET_ONLY */
+inline constexpr uint32_t kRmFormat = 0x01Cu;       /* spec 5.6: HDMI_RM_FORMAT (diagnostic) */
+
+/* ------------------------------------------------------------------ */
+/* Section 5.7: DMA40 channel registers (offsets from the channel base).*/
+/* ------------------------------------------------------------------ */
+inline constexpr uint32_t kDmaCs = 0x000u;                /* spec 5.7: CS */
+inline constexpr uint32_t kDmaCsActive = 1u << 0;         /* spec 5.7: ACTIVE */
+inline constexpr uint32_t kDmaCsEnd = 1u << 1;            /* spec 5.7: END (W1C) */
+inline constexpr uint32_t kDmaCsInt = 1u << 2;            /* spec 5.7: INT (W1C) */
+inline constexpr uint32_t kDmaCsDreq = 1u << 3;           /* spec 5.7: DREQ (RO) */
+inline constexpr uint32_t kDmaCsProtShift = 8u;           /* spec 5.7: PROT [9:8], must be 3 */
+inline constexpr uint32_t kDmaCsProt = 3u << 8;           /* spec 5.7: non-secure/unprivileged normal */
+inline constexpr uint32_t kDmaCsErr = 1u << 10;           /* spec 5.7: ERR */
+inline constexpr uint32_t kDmaCsQosShift = 16u;           /* spec 5.7/9.5: QOS [19:16] */
+inline constexpr uint32_t kDmaCsPanicQosShift = 20u;      /* spec 5.7/9.5: PANIC_QOS [23:20] */
+inline constexpr uint32_t kDmaCsTransactions = 1u << 25;  /* spec 5.7: TRANSACTIONS (RO) */
+inline constexpr uint32_t kDmaCsWaitForWrites = 1u << 28; /* spec 5.7/9.5: WAIT_FOR_WRITES */
+inline constexpr uint32_t kDmaCsDisdebug = 1u << 29;      /* spec 5.7/9.5: DISDEBUG */
+inline constexpr uint32_t kDmaCsAbort = 1u << 30;         /* spec 5.7: ABORT (W) */
+inline constexpr uint32_t kDmaCsHalt = 1u << 31;          /* spec 5.7: HALT (W) */
+inline constexpr uint32_t kDmaCb = 0x004u;                /* spec 5.7: CB, physical address >> 5 */
+inline constexpr uint32_t kDmaDebug = 0x00Cu;             /* spec 5.7: DEBUG */
+inline constexpr uint32_t kDmaDebugReset = 1u << 23;      /* spec 5.7: RESET */
+inline constexpr uint32_t kDmaDebugErrorShift = 0u;       /* spec 5.7: [3:0] error flags */
+inline constexpr uint32_t kDmaTi = 0x010u;                /* spec 5.7: TI (RO active) */
+inline constexpr uint32_t kDmaSrc = 0x014u;               /* spec 5.7: SRC (RO active) */
+inline constexpr uint32_t kDmaSrci = 0x018u;              /* spec 5.7: SRCI (RO active) */
+inline constexpr uint32_t kDmaDest = 0x01Cu;              /* spec 5.7: DEST (RO active) */
+inline constexpr uint32_t kDmaDesti = 0x020u;             /* spec 5.7: DESTI (RO active) */
+inline constexpr uint32_t kDmaLen = 0x024u;               /* spec 5.7: LEN (RO active) */
+inline constexpr uint32_t kDmaNextCb = 0x028u;            /* spec 5.7: NEXT_CB (RO active) */
+
+/* ------------------------------------------------------------------ */
+/* Section 10.1: sample ring geometry.                                  */
+/* ------------------------------------------------------------------ */
+inline constexpr uint32_t kIecBlockSize = 192u; /* spec 10.2: IEC 60958 block = 192 frames */
+inline constexpr uint32_t kRingBlocks = 64u;    /* spec 10.1: 64 IEC blocks */
+inline constexpr uint32_t kRingFrames = kRingBlocks * kIecBlockSize; /* spec 10.1: 12,288 frames */
+inline constexpr uint32_t kRingBytes = kRingFrames * 2u * 4u;        /* spec 10.1: 98,304 bytes */
+inline constexpr uint32_t kCbSize = 32u;                             /* spec 5.8: 32-byte control block */
+inline constexpr uint32_t kDmaChannel = 10u;                         /* spec 9.1: DMA40 channel 10 */
+
+/* ------------------------------------------------------------------ */
+/* Section 12.3: atomic sink state word layout.                         */
+/* ------------------------------------------------------------------ */
+inline constexpr uint32_t kSinkReady = 1u << 0;       /* spec 12.3: READY */
+inline constexpr uint32_t kSinkInvalidated = 1u << 1; /* spec 12.3: INVALIDATED */
+inline constexpr uint32_t kSinkGenerationShift = 2u;  /* spec 12.3: generation [31:2] */
+
+/* ------------------------------------------------------------------ */
+/* Sections 3.2 / 7.3 / 15: boot arguments and capture limits.          */
+/* ------------------------------------------------------------------ */
+inline constexpr size_t kBootEdidMax = 256u;   /* spec 3.2: base + one CTA extension */
+inline constexpr size_t kMonitorNameMax = 32u; /* spec 3.2: 31 characters plus NUL */
+
+/* Bounded polling budgets (spec 8.3: "tens to ~100 ms"; implementer's choice). */
+inline constexpr uint32_t kPacketSlotPollIterations = 100u; /* spec 8.3: ~100 x 1 ms poll */
+inline constexpr uint32_t kDmaStartPollIterations = 200u;   /* spec 9.3: ~200 x 50 us poll */
+inline constexpr uint32_t kDmaDrainPollIterations = 200u;   /* spec 9.4: bounded AXI drain wait */
+inline constexpr uint32_t kDmaIdlePollIterations = 100u;    /* spec 9.4: bounded CB-clear wait */
+
+/* Watchdog timing (spec 13.4, implementer's choice; see NOTES.md): poll period 10 ms is well
+ * under half the 64 ms ring period at 192 kHz; stall threshold 50 ms is 5 poll periods and
+ * still below one ring period at the highest supported rate. */
+inline constexpr uint32_t kWatchdogPollMs = 10u;
+inline constexpr uint32_t kWatchdogStallMs = 50u;
+
+/* IOAudioEngine startEngine returns kIOReturnOffline = 0xe00002d7 on hardware start failure
+ * (spec 13.4 step 4: note vma2_kpi.hpp's kIOReturnOffline alias is 0xe00002d9 = NotAttached). */
+inline constexpr int32_t kOfflineReturn = static_cast<int32_t>(0xe00002d7U);
+
+/* kIOReturnNoResources = 0xe00002be per IOKit/IOReturn.h (spec 13.4 step 2: null engine work
+ * loop). vma2_kpi.hpp does not define this return code, so name it here. */
+inline constexpr int32_t kNoResourcesReturn = static_cast<int32_t>(0xe00002beU);
+
+/* IOAudioEngine sample offset (spec 13.1, implementer's choice; see NOTES.md): 512 frames
+ * covers the MAI FIFO frame depth (<= 32 frames), DMA40 burst prefetch (2 frames) and
+ * work-loop scheduling slack at 192 kHz (2.7 ms of lead), while staying ~4% of the
+ * 12,288-frame ring. */
+inline constexpr uint32_t kSampleOffsetFrames = 512u;
+
+/* ------------------------------------------------------------------ */
+/* Hardware-side API implemented by src/hdmi_audio_hw.cpp.              */
+/* ------------------------------------------------------------------ */
+
+/* FDT/DMA/queue preparation performed by register_device() before the IOAudioFamily objects
+ * are built. Returns true when the hardware is claimed and the DMA ring is live. */
+bool hw_prepare() noexcept;
+
+/* Start the audio hardware path at `rate_hz` (spec 6.2 + 8.4 + 9.3 + 10.3). Returns
+ * kIOReturnSuccess on success; on failure the hardware is left quiescent. */
+int32_t hw_start_stream(uint32_t rate_hz) noexcept;
+
+/* Stop the audio hardware path (spec 6.5 + 9.4 + 8.4 restore). Returns kIOReturnSuccess when
+ * the DMA channel reached idle, kIOReturnIOError when it is stuck (ring stays pinned). */
+int32_t hw_stop_stream() noexcept;
+
+/* Read the live DMA40 playback frame index (spec 10.4). True and sets `frame` when the
+ * channel is active and the source pointer is inside the ring. */
+bool hw_dma_frame_index(uint32_t &frame) noexcept;
+
+/* Spec 11.3: true while the live HDMI_RM_OFFSET and HDMI_TX_PHY_PLL_VCOCLK_DIV match the
+ * snapshots taken at stream start. */
+bool hw_clocks_unchanged() noexcept;
+
+/* Spec 14.9: log the DMA40 register dump, plus the MAI/packet registers when HDMI is active
+ * and the link is still ready. */
+void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept;
+
+/* Virtual address of the IEC 60958 subframe ring (two uint32_t words per frame), or nullptr. */
+uint32_t *hw_ring_base() noexcept;
+
+/* True when a boot sink was captured and the link is ready (spec 12.2 condition 1). */
+bool hw_link_ready() noexcept;
+
+/* The current atomic sink state word (spec 12.3), for stream-start / watchdog snapshots. */
+uint32_t hw_sink_state() noexcept;
+
+/* Sink product name captured at boot ("HDMI" fallback); valid once a sink is ready. */
+const char *hw_sink_name() noexcept;
+
+/* CTA-861 16-bit stereo LPCM rate bitmask parsed from the boot EDID (spec 12.1). */
+uint32_t hw_sink_rate_mask() noexcept;
+
+/* Raw malum_hdmi_audio_thr boot-arg override for HDMI_MAI_THR (spec 7.3); 0 = use default. */
+uint32_t hw_thr_override() noexcept;
+
+/* Build the default HDMI_MAI_THR word for a stepping (spec 7.2): C0 uses 6-bit fields at
+ * shifts 0/8/16/24, D0 uses 7-bit fields at shifts 0/7/15/23 (spec 7.1). */
+uint32_t hw_thr_default_word(bool d0) noexcept;
+
+/* Write `frame` IEC 60958 silence frames into the DMA ring at [first, first+count) for the
+ * given channel-status fs code (spec 10.3 / 13.3 erase path). */
+void hw_ring_write_silence(uint32_t first, uint32_t count, uint8_t fs_code) noexcept;
+
+/* Engine-side entry point implemented by src/hdmi_audio_engine.cpp: builds the IOAudioFamily
+ * metaclasses/vtables, constructs, attaches, starts and publishes the IOAudioDevice. */
+bool engine_register_device(const char *compatible) noexcept;
+
+} // namespace ravyn::hdmi_audio

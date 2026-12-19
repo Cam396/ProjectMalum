@@ -61,9 +61,10 @@ Below, About This Mac on the Pi next to Settings › About on the simulated iPho
 
 ## Known problems
 
-- No sound. HDMI audio was removed for now while it's reimplemented. Until it's back, videos with sound in
-  Safari (YouTube included) won't play unless there's some output device. The
-  [null output device](malum-audio/README.md#null-output-device) gives them one that discards the audio.
+- Sound is off by default. HDMI audio is back as a clean-room rewrite, but it's opt-in (`malum_hdmi_audio=1`)
+  until it's been tested on more TVs. Without an output device, videos with sound in Safari (YouTube
+  included) won't play; the [null output device](malum-audio/README.md#null-output-device) gives them one
+  that discards the audio.
 - On the macOS desktop, glass and blur materials (menu bar, Dock, popovers) can draw in the wrong place or not
   at all on the GPU path. In the iOS Simulator they draw correctly.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.

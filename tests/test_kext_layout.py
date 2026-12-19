@@ -88,6 +88,8 @@ class TestKextLayout(unittest.TestCase):
             "boot_device.cpp",
             "sysinfo_pi5.cpp",
             "bluetooth_cyw43455.cpp",
+            "hdmi_audio_hw.cpp",
+            "hdmi_audio_engine.cpp",
             "header_rp1.cpp",
             "wifi_native.cpp",
             "malum_pi5_entry.cpp",
