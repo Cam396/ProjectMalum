@@ -82,6 +82,12 @@ class TestEligible(unittest.TestCase):
         sd_os = info(Internal=True, BusProtocol="Secure Digital", OSInternalMedia=True)
         self.assertEqual(drv.eligible(sd_os, "disk4", set()), "internal disk")
 
+    def test_missing_internal_flag_counts_as_internal(self) -> None:
+        # Fail closed if diskutil leaves Internal out. From Sven Guenther's PR #33 (1860236).
+        disk = info()
+        del disk["Internal"]
+        self.assertEqual(drv.eligible(disk, "disk4", set()), "internal disk")
+
     def test_image_test_mode_accepts_only_disk_images(self) -> None:
         self.assertEqual(drv.eligible(info(), "disk4", set(), images_only=True), "not a disk image (test mode)")
         image = info(BusProtocol="Disk Image", VirtualOrPhysical="Virtual")

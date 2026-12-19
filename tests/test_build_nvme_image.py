@@ -104,6 +104,42 @@ class TestBootCommand(unittest.TestCase):
         self.assertFalse(args.require_group)
 
 
+# The attach and partition cases are from Sven Guenther's PR #33 (github.com/Cam396/ProjectMalum/pull/33,
+# 1860236), where they tested his parse_hdiutil_attach_disk and validate_partition_for_container.
+class TestAttachedImage(unittest.TestCase):
+    @staticmethod
+    def disk_list(*contents: str) -> dict:
+        parts = [{"DeviceIdentifier": f"disk6s{i}", "Content": c} for i, c in enumerate(contents, 1)]
+        return {"AllDisksAndPartitions": [{"DeviceIdentifier": "disk6", "Partitions": parts}]}
+
+    def test_whole_disk_skips_the_synthesized_apfs_container(self) -> None:
+        # hdiutil can list the container disk macOS synthesizes before the image's own GPT disk.
+        entities = [
+            {"dev-entry": "/dev/disk10", "content-hint": bni.APFS_CONTAINER_HINT},
+            {"dev-entry": "/dev/disk10s1", "content-hint": "41504653-0000-11AA-AA11-00306543ECAC"},
+            {"dev-entry": "/dev/disk6", "content-hint": "GUID_partition_scheme"},
+            {"dev-entry": "/dev/disk6s1", "content-hint": "Microsoft Basic Data"},
+        ]
+        self.assertEqual(bni.whole_disk(entities), "/dev/disk6")
+        self.assertEqual(bni.whole_disk([{"dev-entry": "/dev/disk8", "content-hint": ""}]), "/dev/disk8")
+
+    def test_apfs_partition_must_be_the_only_apfs_partition(self) -> None:
+        with mock.patch.object(bni, "plist", return_value=self.disk_list("EFI", "Apple_APFS")):
+            self.assertEqual(bni.apfs_partition("/dev/disk6"), "/dev/disk6s2")
+        for contents in (("EFI", "Microsoft Basic Data"), ("Apple_APFS", "Apple_APFS")):
+            with mock.patch.object(bni, "plist", return_value=self.disk_list(*contents)):
+                with self.assertRaises(SystemExit, msg=str(contents)):
+                    bni.apfs_partition("/dev/disk6")
+
+    def test_isc_partition_by_name_or_type(self) -> None:
+        for isc in ("Apple_APFS_ISC", bni.ISC_TYPE):
+            with mock.patch.object(bni, "plist", return_value=self.disk_list("EFI", "Apple_APFS", isc)):
+                self.assertEqual(bni.isc_partition("/dev/disk6"), "/dev/disk6s3")
+        with mock.patch.object(bni, "plist", return_value=self.disk_list("EFI", "Apple_APFS", "Microsoft Basic Data")):
+            with self.assertRaises(SystemExit):
+                bni.isc_partition("/dev/disk6")
+
+
 @unittest.skipUnless(os.geteuid() == 0, "chowns to root")
 class TestProvisionData(unittest.TestCase):
     def setUp(self) -> None:
