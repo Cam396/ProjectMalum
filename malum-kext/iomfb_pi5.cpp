@@ -224,7 +224,24 @@ uint64_t g_compose_us = 0u;
 uint64_t g_window_start_us = 0u;
 uint32_t g_window_swaps = 0u;
 uint32_t g_window_full = 0u;
+/* Last layer 0 composed, by surface and lock seed: an unchanged one is not recomposed, but at least every
+ * kMaxSkips swaps in case a writer doesn't bump the seed. */
+const void *g_comp_surf = nullptr;
+uint32_t g_comp_seed = 0u;
+uint32_t g_skips = 0u;
+inline constexpr uint32_t kMaxSkips = 60u;
 bool g_logged_fourcc = false;
+
+/* Forget the last composed layer 0, so the next swap recomposes it even when its surface and seed are unchanged.
+ * Called wherever the output is set up or its mode changes: what is on screen is then no longer what was
+ * composed from that surface. Takes the lock program_swap holds around g_comp_surf, so not from inside it. */
+void invalidate_composed() noexcept {
+    if (g_out.lock) kpi_IOLockLock(g_out.lock);
+    g_comp_surf = nullptr;
+    g_comp_seed = 0u;
+    g_skips = 0u;
+    if (g_out.lock) kpi_IOLockUnlock(g_out.lock);
+}
 
 /* ------------------------------------------------------------ drawing */
 
@@ -575,7 +592,13 @@ void program_swap(void *self, void *req) noexcept {
     if (updates & 1u) {
         if (IOSurface *s = at<IOSurface *>(req, off::kLayer0Surface)) {
             set_layer0(s);
-            full = true;
+            const uint32_t seed = kpi_IOSurface_getLockSeed(s);
+            full = s != g_comp_surf || seed != g_comp_seed || ++g_skips > kMaxSkips;
+            if (full) {
+                g_comp_surf = s;
+                g_comp_seed = seed;
+                g_skips = 0u;
+            }
         }
     }
     if (updates & 2u) {
@@ -672,6 +695,7 @@ bool mfb_start_hardware(void *self) noexcept {
 IOReturn mfb_set_digital_out_mode(void *self, uint32_t color_id, uint32_t timing_id) noexcept {
     klog("[MALUM-IOMFB] set_digital_out_mode(color %u, timing %u)\n", color_id, timing_id);
     if (timing_id != kTimingId || color_id != kColorId) return kIOReturnUnsupported;
+    invalidate_composed();
     at<uint32_t>(self, off::kDisplayWidth) = g_out.width;
     at<uint32_t>(self, off::kDisplayHeight) = g_out.height;
     kpi_IORegistryEntry_setPropU64(self, "DisplayWidth", g_out.width, 32u);
@@ -803,6 +827,7 @@ IOReturn mfb_do_power_state_change_gated(void *self) noexcept {
     klog("[MALUM-IOMFB] display power %s\n", desired ? "on" : "off");
     vcall<uint64_t>(self, kpi::kSlotMfbPowerstateNotify, true, desired);
     if (g_blank_on_power_off || desired) (void)mbox::blank_screen(!desired);
+    if (desired) invalidate_composed();
     if (desired && g_out.pixels) {
         /* Repaint whatever was last on screen. */
         if (g_out.lock) kpi_IOLockLock(g_out.lock);
@@ -1059,6 +1084,7 @@ bool mfb_start(void *self, IOService *provider) noexcept {
          * connected; until then WindowServer sees "hotplug state not active" and never swaps. */
         const IOReturn mode = vcall<IOReturn>(self, kpi::kSlotMfbSetDigitalOutMode, kColorId, kTimingId);
         if (mode == kIOReturnSuccess) {
+            invalidate_composed();
             vcall<void>(self, kpi::kSlotMfbHotPlugNotify, static_cast<uint64_t>(1u));
         }
         klog("[MALUM-IOMFB] digital out mode -> 0x%x, hotplug %s\n", static_cast<uint32_t>(mode),
@@ -1080,6 +1106,7 @@ void start_thread(void *) noexcept {
 IOService *start(IOService *provider, const Scanout &scanout) noexcept {
     if (g_self || !provider || !scanout.pixels || !scanout.width || !scanout.height) return nullptr;
     g_out = scanout;
+    invalidate_composed();
     g_provider = provider;
     g_has_edid = scanout.edid != nullptr;
     if (g_has_edid) {
