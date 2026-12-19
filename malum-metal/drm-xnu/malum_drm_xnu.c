@@ -66,6 +66,7 @@ struct bo {
     uint32_t size;
     void *map;
     size_t map_len;
+    int synced; /* cleaned once since creation */
 };
 
 static struct {
@@ -121,6 +122,14 @@ static int fail(int e) {
     errno = e;
     return -1;
 }
+
+/* CPU cache mode of mapped BOs, as IOKit map options: 0x300 kIOMapCopybackCache (Normal cacheable) or 0x400
+ * kIOMapWriteCombineCache (Normal non-cacheable). V3D does not snoop the CPU caches, and Mesa reads back what the GPU wrote
+ * without any cache maintenance, so a cacheable mapping returns stale lines (a triangle that is missing or half there);
+ * the default is Device memory, which faults on Mesa's unaligned NEON stores. */
+#ifndef MALUM_BO_CACHE
+#define MALUM_BO_CACHE 0x400u
+#endif
 
 int malum_drm_open(void) {
     pthread_mutex_lock(&g.lock);
@@ -196,14 +205,6 @@ void malum_drm_close(int fd) {
 }
 
 /* MMAP_BO hands out offset = handle << 16; malum_drm_mmap() turns it back into a handle. */
-/* CPU cache mode of mapped BOs, as IOKit map options: 0x300 kIOMapCopybackCache (Normal cacheable) or 0x400
- * kIOMapWriteCombineCache (Normal non-cacheable). V3D does not snoop the CPU caches, and Mesa reads back what the GPU wrote
- * without any cache maintenance, so a cacheable mapping returns stale lines (a triangle that is missing or half there);
- * the default is Device memory, which faults on Mesa's unaligned NEON stores. */
-#ifndef MALUM_BO_CACHE
-#define MALUM_BO_CACHE 0x400u
-#endif
-
 void *malum_drm_mmap(void *addr, size_t length, int prot, int flags, int fd, uint64_t offset) {
     (void)addr;
     (void)prot;
@@ -284,18 +285,31 @@ static int get_param(struct drm_v3d_get_param *p) {
     }
 }
 
-/* BO memory is CPU-cacheable here (Linux maps v3d BOs write-combined) and V3D is not coherent with the
- * ARM caches, so every BO a job references is cleaned + invalidated before the job (CPU writes reach
- * RAM) and after it (CPU reads see GPU writes). Mesa lists those BOs in bo_handles, as Linux requires. */
+/* V3D is not coherent with the ARM caches. Every BO a job references is cleaned + invalidated before the job
+ * (CPU writes reach RAM) and after it (CPU reads see GPU writes); Mesa lists those BOs in bo_handles, as Linux
+ * requires. With write-combined mappings the CPU holds no cached copies, so each BO is cleaned once instead,
+ * for lines the kernel left when it cleared it, and a barrier drains pending writes before each job. */
+static const int sync_once = MALUM_BO_CACHE == 0x400u;
+static struct malum_drm_stats stats;
+
 static void sync_bos(const uint32_t *handles, uint32_t count) {
+    if (sync_once) __asm__ volatile("dsb sy" ::: "memory");
     for (uint32_t i = 0; i < count; i++) {
         if (!handles[i]) continue;
+        if (sync_once) {
+            pthread_mutex_lock(&g.lock);
+            struct bo *b = bo_find(handles[i], 0);
+            int skip = b && b->synced;
+            if (b) b->synced = 1;
+            pthread_mutex_unlock(&g.lock);
+            if (skip) continue;
+        }
         uint64_t h = handles[i];
         IOConnectCallScalarMethod(g.conn, kSelCacheSync, &h, 1, NULL, NULL);
+        stats.synced++;
     }
 }
 
-static struct malum_drm_stats stats;
 static uint64_t jobs_total;
 
 uint64_t malum_drm_jobs_total(void) {
