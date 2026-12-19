@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <IOKit/IOKitLib.h>
@@ -294,12 +295,34 @@ static void sync_bos(const uint32_t *handles, uint32_t count) {
     }
 }
 
+static struct malum_drm_stats stats;
+static uint64_t jobs_total;
+
+uint64_t malum_drm_jobs_total(void) {
+    return __atomic_load_n(&jobs_total, __ATOMIC_RELAXED);
+}
+
+void malum_drm_take_stats(struct malum_drm_stats *out) {
+    *out = stats;
+    memset(&stats, 0, sizeof(stats));
+}
+
 static int submit(uint32_t sel, const void *req, size_t req_len, const uint32_t *bos, uint32_t bo_count) {
     uint64_t elapsed = 0;
     uint32_t n_out = 1;
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     sync_bos(bos, bo_count);
+    uint64_t t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     kern_return_t kr = IOConnectCallMethod(g.conn, sel, NULL, 0, req, req_len, &elapsed, &n_out, NULL, NULL);
+    uint64_t t2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     sync_bos(bos, bo_count);
+    uint64_t t3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    stats.jobs[sel == kSelSubmitCl ? 0 : sel == kSelSubmitTfu ? 1 : 2]++;
+    __atomic_add_fetch(&jobs_total, 1, __ATOMIC_RELAXED);
+    stats.bos += bo_count;
+    stats.gpu_us += elapsed;
+    stats.call_us += (t2 - t1) / 1000;
+    stats.sync_us += (t1 - t0 + t3 - t2) / 1000;
     return kr == KERN_SUCCESS ? 0 : fail(EIO);
 }
 
