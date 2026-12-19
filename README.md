@@ -26,6 +26,8 @@ the app are drawn by the Pi's GPU through our Metal driver.
   `malum_usb=apple` runs it on RP1 MSI-X interrupts (ported from Pectin, where Cosmo runs USB drives and boots
   through it) and `malum_usb=apple-poll` on the older polled path. On Malum only the polled path has been
   tested, with a keyboard and mouse. Details in [docs/APPLE-USB-STACK.md](docs/APPLE-USB-STACK.md).
+- HDMI TVs that overscan: System Settings > Displays has an Underscan slider, and `malum_underscan` sets it
+  at boot. See [docs/OVERSCAN.md](docs/OVERSCAN.md).
 - Gigabit Ethernet as `en0`.
 - SD card and NVMe (PCIe Gen 1 to 3) as the system disk.
 - Metal on the GPU: WindowServer composites on the V3D and the 3D benchmark below runs on it. Other Metal
