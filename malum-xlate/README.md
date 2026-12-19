@@ -319,6 +319,16 @@ Some differences are expected and are not emulation bugs:
 
 Anything reported as `values` for an instruction the shim emulates is a wrong result delivered to the application.
 
+insncheck runs with the default FPCR. `insncheck/fpcheck.c` goes further for FEAT_FRINTTS and FEAT_JSCVT: on the Mac it runs every FRINT32/64 Z/X form (scalar and vector) and FJCVTZS natively and through the shim's emulation code (`el0_translate.h`) for every FPCR.RMode with FZ off and on, and compares Vd or Wd, NZCV and FPSR. `insncheck/trapbench.c` times a trapped FRINT32Z or FJCVTZS on the system under test, from a normal text page and from a MAP_JIT page, against a native control, to compare shim builds.
+
+```bash
+# On an Apple Silicon Mac:
+clang -O2 -I malum-xlate malum-xlate/insncheck/fpcheck.c malum-xlate/insncheck/fprun.s -o build/work/fpcheck
+build/work/fpcheck            # prints PASS, or the first mismatches and a count per form
+clang -O2 malum-xlate/insncheck/trapbench.c malum-xlate/insncheck/tbrun.s -o build/work/trapbench
+# Copy build/work/trapbench to the system under test and run it there with the trap census off.
+```
+
 ## Notes
 
 - With `HCR_EL2.VM = 0`, macOS owns the MMU, page tables, exceptions and physical RAM directly, at the

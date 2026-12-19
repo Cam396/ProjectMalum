@@ -127,22 +127,30 @@ static inline int sha3_emulate(arm_saved_state64_t *ss, uint32_t w) {
 }
 
 /* FEAT_FRINTTS (ARMv8.5), scalar and vector: FRINT32Z / FRINT32X / FRINT64Z / FRINT64X Sd|Dd, Sn|Dn
- *   0001_1110_0t_1_0100_oo_10000_nnnnn_ddddd   (mask 0xff3e7c00, match 0x1e284000)
- *   t (bit 22): 0 single, 1 double. oo (16:15): bit 15 set = X (FPCR rounding mode), clear = Z (toward
- *   zero); bit 16 set = 64-bit integer range, clear = 32-bit.
- * JavaScriptCore's arm64e JIT emits these unconditionally (every Apple core has them); the A76 does not.
+ *   0001_1110_00t_1_0100_oo_10000_nnnnn_ddddd   (mask 0xffbe7c00, match 0x1e284000)
+ *   t (bit 22): 0 single, 1 double; bit 23 set (half precision, reserved) is unallocated. oo (16:15): bit 15
+ *   set = X (FPCR rounding mode), clear = Z (toward zero); bit 16 set = 64-bit integer range, clear = 32-bit.
+ * JavaScriptCore's arm64e JIT emits these unconditionally; the A76 does not have them. Its
+ * MacroAssemblerARM64::collectCPUFeatures reads hw.optional.arm.FEAT_FRINTTS and FEAT_JSCVT, but only the
+ * DotProd result is ever consulted, so masking the sysctls changes nothing. branchConvertDoubleToInt32 emits
+ * fcvtzs, frint32z d31 and an fcmp for every checked double-to-int32 conversion.
  * Rounds to an integral value; NaN, infinity and results outside the 32/64-bit integer range give -2^31 or -2^63
  * and set FPSR.IOC. All four forms set FPSR.IXC when the result differs from the input (the Z forms
- * too: an M1 does, checked with insncheck).
+ * too). With FPCR.FZ a subnormal input is flushed: the result is a zero of the same sign and FPSR.IDC is set
+ * instead. Checked against an M1 for every FPCR.RMode, with FZ on and off (insncheck/fpcheck.c).
  * Integer-only: the shim is built with -mgeneral-regs-only. */
 #define CTX_FPSR_OFF 0x340u
 #define CTX_FPCR_OFF 0x344u
+#define FPSR_IOC 0x01u
+#define FPSR_IXC 0x10u
+#define FPSR_IDC 0x80u
+#define FPCR_FZ (1u << 24)
 
 /* Round the IEEE value b (fb fraction bits, eb exponent bits) to an integral value of the same format.
- * lim: 31 or 63. rmode: FPCR.RMode (0 nearest-even, 1 +inf, 2 -inf, 3 zero). *flags gets IOC (bit 0) and
- * IXC (bit 4) as the instruction would raise them (IXC only meaningful for the X forms). */
+ * lim: 31 or 63. rmode: FPCR.RMode (0 nearest-even, 1 +inf, 2 -inf, 3 zero). fz: FPCR.FZ. *flags gets the
+ * FPSR bits the instruction raises (IOC, IXC or IDC). */
 static inline uint64_t frint_core(uint64_t b, uint32_t fb, uint32_t eb, uint32_t lim, uint32_t rmode,
-                                  uint32_t *flags) {
+                                  uint32_t fz, uint32_t *flags) {
     const uint64_t one = 1u;
     const uint32_t tb = 1u + eb + fb;
     const uint64_t sign = (b >> (tb - 1u)) & 1u;
@@ -153,15 +161,19 @@ static inline uint64_t frint_core(uint64_t b, uint32_t fb, uint32_t eb, uint32_t
     const uint64_t minv = (one << (tb - 1u)) | ((uint64_t)(bias + (int64_t)lim) << fb); /* -2^lim */
     *flags = 0u;
     if (ef == emax) {
-        *flags = 1u; /* NaN or infinity */
+        *flags = FPSR_IOC; /* NaN or infinity */
         return minv;
+    }
+    if (ef == 0u && frac != 0u && fz) {
+        *flags = FPSR_IDC; /* subnormal input flushed to zero */
+        return sign << (tb - 1u);
     }
     const int64_t e = (int64_t)ef - bias;
     const uint64_t mant = (ef ? (one << fb) : 0u) | frac;
     if (e >= (int64_t)fb) {
         /* already integral; only the range can fail. -2^lim itself is in range. */
         if (e > (int64_t)lim || (e == (int64_t)lim && !(sign && frac == 0u))) {
-            *flags = 1u;
+            *flags = FPSR_IOC;
             return minv;
         }
         return b;
@@ -192,10 +204,10 @@ static inline uint64_t frint_core(uint64_t b, uint32_t fb, uint32_t eb, uint32_t
     }
     ip += (uint64_t)up;
     if ((!sign && ip > (one << lim) - 1u) || (sign && ip > (one << lim))) {
-        *flags = 1u;
+        *flags = FPSR_IOC;
         return minv;
     }
-    if (inexact) *flags = 0x10u;
+    if (inexact) *flags = FPSR_IXC;
     if (ip == 0u) return sign << (tb - 1u); /* keeps the sign of zero */
     const uint32_t p = 63u - (uint32_t)__builtin_clzll(ip);
     const uint64_t rf = (ip << (fb - p)) & ((one << fb) - 1u);
@@ -203,12 +215,12 @@ static inline uint64_t frint_core(uint64_t b, uint32_t fb, uint32_t eb, uint32_t
 }
 
 static inline int frint_emulate(arm_saved_state64_t *ss, uint32_t w) {
-    /* scalar: 0001_1110_0t_1_0100_oo_10000_nnnnn_ddddd  (mask 0xff3e7c00, match 0x1e284000)
+    /* scalar: 0001_1110_00t_1_0100_oo_10000_nnnnn_ddddd  (mask 0xffbe7c00, match 0x1e284000)
      *   t (bit 22) double, oo (16:15): bit 15 X, bit 16 64-bit range.
      * vector: 0QU0_1110_0s_1_0000_1111_b_10_nnnnn_ddddd (mask 0x9fbfec00, match 0x0e21e800)
      *   Q (30) 128-bit, U (29) X, s (22) 64-bit lanes, b (12) 64-bit range. s=1 with Q=0 is reserved. */
     uint32_t dbl, xform, lim, lanes;
-    if ((w & 0xff3e7c00u) == 0x1e284000u) {
+    if ((w & 0xffbe7c00u) == 0x1e284000u) {
         dbl = (w >> 22) & 1u;
         xform = (w >> 15) & 1u;
         lim = ((w >> 16) & 1u) ? 63u : 31u;
@@ -227,21 +239,22 @@ static inline int frint_emulate(arm_saved_state64_t *ss, uint32_t w) {
     volatile uint32_t *fpsr = (volatile uint32_t *)((uint8_t *)ss + CTX_FPSR_OFF);
     const uint32_t fpcr = *(const volatile uint32_t *)((const uint8_t *)ss + CTX_FPCR_OFF);
     const uint32_t rmode = xform ? ((fpcr >> 22) & 3u) : 3u;
+    const uint32_t fz = (fpcr & FPCR_FZ) != 0u;
     uint64_t v[2], r[2] = {0u, 0u};
     uint32_t fl = 0u, f1 = 0u;
     read_qreg(ss, (w >> 5) & 31u, v);
     if (lanes == 0u) {
-        r[0] = dbl ? frint_core(v[0], 52u, 11u, lim, rmode, &fl)
-                   : frint_core(v[0] & 0xffffffffu, 23u, 8u, lim, rmode, &fl);
+        r[0] = dbl ? frint_core(v[0], 52u, 11u, lim, rmode, fz, &fl)
+                   : frint_core(v[0] & 0xffffffffu, 23u, 8u, lim, rmode, fz, &fl);
     } else if (dbl) {
         for (uint32_t i = 0; i < 2u; ++i) {
-            r[i] = frint_core(v[i], 52u, 11u, lim, rmode, &f1);
+            r[i] = frint_core(v[i], 52u, 11u, lim, rmode, fz, &f1);
             fl |= f1;
         }
     } else {
         for (uint32_t i = 0; i < lanes; ++i) {
             uint64_t e = (v[i >> 1] >> (32u * (i & 1u))) & 0xffffffffu;
-            r[i >> 1] |= frint_core(e, 23u, 8u, lim, rmode, &f1) << (32u * (i & 1u));
+            r[i >> 1] |= frint_core(e, 23u, 8u, lim, rmode, fz, &f1) << (32u * (i & 1u));
             fl |= f1;
         }
     }
@@ -253,24 +266,29 @@ static inline int frint_emulate(arm_saved_state64_t *ss, uint32_t w) {
 
 /* FEAT_JSCVT: FJCVTZS Wd, Dn. Returns Wd: the low 32 bits of the value truncated toward zero (0 for
  * NaN, infinity and |x| >= 2^84). *z gets NZCV.Z: set only when the conversion is exact and fits in
- * int32 (no fraction, no overflow, not -0.0, not NaN/infinity). *flags gets the FPSR bits: IOC (bit 0)
- * for NaN, infinity or a value outside int32, otherwise IXC (bit 4) when there is a fraction, including
- * subnormals. -0.0 raises nothing. Matches an M1 (insncheck). */
-static inline uint32_t fjcvtzs_core(uint64_t bits, uint32_t *z, uint32_t *flags) {
+ * int32 (no fraction, no overflow, not -0.0, not NaN/infinity). *flags gets the FPSR bits: IOC
+ * for NaN, infinity or a value outside int32, otherwise IXC when there is a fraction, including
+ * subnormals. -0.0 raises nothing. With FPCR.FZ (fz) a subnormal is flushed to a zero of its sign and
+ * raises IDC instead of IXC: result 0, Z set for a positive one, as for +0.0. Matches an M1
+ * (insncheck/fpcheck.c). */
+static inline uint32_t fjcvtzs_core(uint64_t bits, uint32_t fz, uint32_t *z, uint32_t *flags) {
     const uint32_t sign = (uint32_t)(bits >> 63);
     const int32_t exp = (int32_t)((bits >> 52) & 0x7ffu) - 1023;
     const uint64_t frac = bits & 0x000fffffffffffffULL;
     *z = 0u;
     *flags = 0u;
     if (exp == 1024 || exp >= 84) {
-        *flags = 1u; /* NaN/infinity, or every integer bit below 2^32 is zero and it overflows */
+        *flags = FPSR_IOC; /* NaN/infinity, or every integer bit below 2^32 is zero and it overflows */
         return 0u;
     }
     if (exp < 0) {
         if ((bits << 1) == 0ULL) {
             *z = sign ? 0u : 1u; /* +0.0 exact; -0.0 is not, and raises nothing */
+        } else if (exp == -1023 && fz) {
+            *flags = FPSR_IDC; /* subnormal flushed to a zero of its sign: exact for +, like 0.0 */
+            *z = sign ? 0u : 1u;
         } else {
-            *flags = 0x10u; /* 0 < |x| < 1, subnormals included */
+            *flags = FPSR_IXC; /* 0 < |x| < 1, subnormals included */
         }
         return 0u;
     }
@@ -278,15 +296,39 @@ static inline uint32_t fjcvtzs_core(uint64_t bits, uint32_t *z, uint32_t *flags)
     /* Only the low 32 bits of the magnitude matter for Wd; a uint64 shift keeps them. */
     const uint64_t mag = (exp >= 52) ? (mant << (exp - 52)) : (mant >> (52 - exp));
     const int has_frac = (exp < 52) && ((mant & ((1ULL << (52 - exp)) - 1ULL)) != 0ULL);
-    /* In int32 range iff |x| < 2^31, or x == -2^31 exactly. */
-    const int in_range = (exp < 31) || (exp == 31 && sign && frac == 0ULL);
+    /* In int32 range iff the truncated value is: |x| < 2^31, or -2^31 - 1 < x <= -2^31 (a fraction below
+     * -2^31 truncates to -2^31 and only raises IXC). */
+    const int in_range = (exp < 31) || (exp == 31 && sign && (frac >> 21) == 0ULL);
     if (!in_range) {
-        *flags = 1u;
+        *flags = FPSR_IOC;
     } else if (has_frac) {
-        *flags = 0x10u;
+        *flags = FPSR_IXC;
     }
     *z = (!has_frac && in_range) ? 1u : 0u;
     return sign ? (uint32_t)(0u - (uint32_t)mag) : (uint32_t)mag;
+}
+
+/* FJCVTZS Wd, Dn (mask 0xfffffc00, match 0x1e7e0000) on the saved context: Wd, NZCV = 0Z00, FPSR flags. */
+static inline int fjcvtzs_emulate(arm_saved_state64_t *ss, uint32_t w) {
+    if ((w & 0xfffffc00u) != 0x1e7e0000u || !neon_state_ok(ss)) return SHIM_UNHANDLED;
+    const uint32_t fpcr = *(const volatile uint32_t *)((const uint8_t *)ss + CTX_FPCR_OFF);
+    uint64_t qv[2];
+    uint32_t zflag = 0u, fl = 0u;
+    read_qreg(ss, (w >> 5) & 31u, qv);
+    const uint32_t res = fjcvtzs_core(qv[0], (fpcr & FPCR_FZ) != 0u, &zflag, &fl);
+    set_reg(ss, w & 31u, (uint64_t)res);
+    ss->cpsr = (ss->cpsr & ~0xf0000000u) | (zflag ? 0x40000000u : 0u);
+    *(volatile uint32_t *)((uint8_t *)ss + CTX_FPSR_OFF) |= fl;
+    ss->pc += 4ULL;
+    return SHIM_HANDLED;
+}
+
+/* The shim's first check on every trapped word: FEAT_FRINTTS and FEAT_JSCVT, the steady-state traps from
+ * JavaScriptCore's JIT and runtime (Safari: about 13k FRINTTS a second). Neither overlaps any Tier 1 or
+ * other Tier 3 encoding, so handling them before those decoders changes no other result. */
+static inline int fp_fast_emulate(arm_saved_state64_t *ss, uint32_t w) {
+    if ((w & 0xfffffc00u) == 0x1e7e0000u) return fjcvtzs_emulate(ss, w);
+    return frint_emulate(ss, w);
 }
 
 static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
