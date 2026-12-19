@@ -126,12 +126,39 @@ static void check_affine(void) {
     }
 }
 
+// A render pass whose pipelines store nothing still writes its attachments.
+// One in an MTLBuffer (RenderBox's icon layers) must be copied back after
+// the pass, or the next upload of that buffer puts the stale host bytes over
+// the GPU's result: stripes and noise in the Dock's icons after the
+// read-only writeback skip. Its other mirrors stay as they are.
+static void check_writeback(void) {
+    int a, b, c;
+    const void *out[8];
+    // colour 0 and its resolve in buffer a, colour 1 in a texture, depth in
+    // buffer b, stencil (not stored) in buffer c
+    const void *parent[] = {&a, NULL, &a, &b, &c};
+    const uint8_t stored[] = {1, 1, 1, 1, 0};
+    assert(malum_stored_parents(parent, stored, 5, out) == 2 && out[0] == &a && out[1] == &b);
+    const uint8_t none[] = {0, 1, 0, 0, 0};
+    assert(malum_stored_parents(parent, none, 5, out) == 0);
+    const void *textures[] = {NULL, NULL};
+    assert(malum_stored_parents(textures, stored, 2, out) == 0);
+    // a read-only pass: nothing, or only its attachments' buffers
+    assert(malum_pass_writeback(0, 0, 0) == MALUM_WB_NONE);
+    assert(malum_pass_writeback(0, 0, 1) == MALUM_WB_ATTACHMENTS);
+    // a pass storing to memory, or the "rpwb" switch: every mirror
+    assert(malum_pass_writeback(1, 0, 0) == MALUM_WB_ALL && malum_pass_writeback(1, 0, 2) == MALUM_WB_ALL);
+    assert(malum_pass_writeback(0, 1, 0) == MALUM_WB_ALL && malum_pass_writeback(0, 1, 1) == MALUM_WB_ALL);
+}
+
 int main(void) {
+    check_writeback();
     check_fetch();
     check_args();
     check_union();
     check_indices();
     check_affine();
-    puts("PASS mirror ranges: fetch extents, argument sizes, unions, index bounds, pointer bounds");
+    puts("PASS mirror ranges: fetch extents, argument sizes, unions, index bounds, pointer bounds, "
+         "attachment writebacks");
     return 0;
 }

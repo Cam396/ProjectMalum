@@ -116,3 +116,33 @@ static inline int malum_base_vertex(uint32_t imin, uint32_t imax, int64_t base, 
     *kmax = (uint64_t)b;
     return 1;
 }
+
+// The buffers a render pass writes through its attachments: textures made with
+// -[MTLBuffer newTextureWithDescriptor:offset:bytesPerRow:] are stored to by
+// the pass's tile stores whatever its pipelines do. parent[i] is attachment
+// i's buffer (NULL: not a buffer's texture), stored[i] whether the pass
+// stores it. Writes each buffer once, in attachment order, to out (room for
+// n) and returns how many.
+static inline unsigned malum_stored_parents(const void *const *parent, const uint8_t *stored, unsigned n,
+                                            const void **out) {
+    unsigned k = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        if (!parent[i] || !stored[i]) continue;
+        unsigned j = 0;
+        while (j < k && out[j] != parent[i])
+            ++j;
+        if (j == k) out[k++] = parent[i];
+    }
+    return k;
+}
+
+// What a finished render pass copies back from its mirrors to host memory:
+// every mirror when a pipeline stored to memory (or the "rpwb" switch asks
+// for that), else only the buffers its attachments are stored to. A mirror
+// the pass only read stays as uploaded, as host memory may hold newer CPU
+// writes that a copy back would revert.
+enum { MALUM_WB_NONE, MALUM_WB_ATTACHMENTS, MALUM_WB_ALL };
+static inline int malum_pass_writeback(int pipelines_write, int rpwb_off, unsigned stored_parents) {
+    if (pipelines_write || rpwb_off) return MALUM_WB_ALL;
+    return stored_parents ? MALUM_WB_ATTACHMENTS : MALUM_WB_NONE;
+}

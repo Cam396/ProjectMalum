@@ -10381,6 +10381,31 @@ static int rv_end_color_pass(struct mfrp_pass *pass, MalumV3DTexture *root, uint
     return mfrp_pass_end_mip(pass, mip ? &chain : NULL, *stored, us, err, errSize);
 }
 
+/* The MTLBuffers holding attachments a render pass stores to (malum_stored_parents): the pass
+ * writes them even when no pipeline writes memory, and only a writeback of the buffer's mirror
+ * brings that to host memory. Without it the next pass that uses the buffer uploads the stale host
+ * bytes over the GPU's result (RenderBox's icon layers: stripes and noise in Dock icons). */
+#define RV_ATT_SLOTS (2 * MFRP_MAX_RTS + 2)
+static unsigned rv_stored_attachment_buffers(MalumV3DTexture *const colors[MFRP_MAX_RTS],
+                                             MalumV3DTexture *const resolves[MFRP_MAX_RTS],
+                                             MalumV3DTexture *const zs[2], const struct mfrp_pass_desc *pd,
+                                             const void *out[RV_ATT_SLOTS]) {
+    const void *parent[RV_ATT_SLOTS];
+    uint8_t stored[RV_ATT_SLOTS];
+    unsigned n = 0;
+    for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
+        parent[n] = colors[i] ? (__bridge const void *)colors[i]->_parentBuf : NULL;
+        stored[n++] = pd->color[i].store;
+        parent[n] = resolves[i] ? (__bridge const void *)resolves[i]->_parentBuf : NULL;
+        stored[n++] = pd->color[i].resolve;
+    }
+    parent[n] = zs[0] ? (__bridge const void *)zs[0]->_parentBuf : NULL;
+    stored[n++] = pd->depth.store;
+    parent[n] = zs[1] ? (__bridge const void *)zs[1]->_parentBuf : NULL;
+    stored[n++] = pd->stencil.store;
+    return malum_stored_parents(parent, stored, n, out);
+}
+
 static void rv_app_sampler(struct mfcs_sampler *ms, id so) {
     memset(ms, 0, sizeof(*ms));
     if (!so || !malum_is_cls(so, "MalumV3DSamplerState")) return;
@@ -11543,9 +11568,14 @@ RV_TILE_SETTERS
     mfrp_set_async(async);
     const BOOL passWrites = _passWrites;
     _passWrites = NO;
+    /* attachments in MTLBuffers: written by every pass, whatever its pipelines (RenderBox's
+     * icon layers) - their buffers are written back even after a read-only pass */
+    const void *attBufs[RV_ATT_SLOTS];
+    const unsigned nAttBufs = rv_stored_attachment_buffers(_colorTexs, _resolveTexs, _zsTexs, &_pd, attBufs);
+    const int wb = malum_pass_writeback(passWrites, rv_off("rpwb"), nAttBufs);
     /* Ranged (apprange) only without a writeback after the pass: that compares whole mirrors with
      * host memory, so they must hold all of it. */
-    const BOOL ranged = _mir.ranged && !passWrites && !rv_off("rpwb");
+    const BOOL ranged = _mir.ranged && wb == MALUM_WB_NONE;
     if (ranged)
         rv_mirror_upload_ranged(&_mir, 1, async);
     else
@@ -11559,7 +11589,7 @@ RV_TILE_SETTERS
     // moves when the pass is done (rv_render_barrier: before -commit returns,
     // any CPU access, blit, event or barrier).
     MalumV3DTexture *root = rv_tex_root(_colorTexs[0]);
-    const BOOL mirOK = !_mir.n || (async && !passWrites && !rv_off("rpwb"));
+    const BOOL mirOK = !_mir.n || (async && wb == MALUM_WB_NONE);
     const BOOL surfOK = root && (!root->_iosurface || (async && !gIsWindowServer));
     const uint32_t queuedBefore = _cb ? __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) : 0;
     if (mirOK && _cb && surfOK && !root->_parentBuf && !_resolveTexs[0] && _pd.color[0].store)
@@ -11572,8 +11602,13 @@ RV_TILE_SETTERS
     if (ok) {
         /* A read-only pass stored nothing, and host memory may already hold newer CPU writes
          * (SimMetalHost: the simulated app's next frame), which a memcmp writeback would revert. */
-        if (passWrites || rv_off("rpwb")) {
+        if (wb == MALUM_WB_ALL) {
             rv_mirror_writeback(&_mir);
+        } else if (wb == MALUM_WB_ATTACHMENTS) {
+            /* only the attachments' buffers: the pass's other mirrors were read, and host memory
+             * may hold newer CPU writes to them */
+            for (unsigned i = 0; i < nAttBufs; ++i)
+                rv_buf_writeback((__bridge MalumV3DBuffer *)attBufs[i]);
         } else if (_mir.n && rv_on_word("rpwbdiag")) {
             /* a diagnostic only: a memcmp of every mirror the pass uploaded, which used to run on
              * every read-only pass until 48 had stale chunks */
