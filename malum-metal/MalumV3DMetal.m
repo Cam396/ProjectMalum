@@ -6773,12 +6773,14 @@ static NSUInteger rv_lvl_w(MalumV3DTexture *t, NSUInteger level) {
  * These kernels run from QuartzCore's AIR (rv_ws_air_cs_make, the function's library name and
  * constants); a compute kernel is never executed on the CPU. */
 
-/* A texture an AIR compute kernel binds that lives in host memory only (no BO, IOSurface or
- * buffer behind it - WindowServer keeps textures under 64x64 there, which includes CoreImage's
- * small blur intermediates): a GPU mirror BO kept on the texture, refreshed from the contents
- * before the dispatch and copied back after it (the kernel may write it). */
+/* A texture an AIR compute kernel binds that has no GPU memory of its own: host memory only (no
+ * BO or buffer behind it - WindowServer keeps textures under 64x64 there, which includes
+ * CoreImage's small blur intermediates), or an IOSurface the kernel would not import (it logs
+ * why; IOSurface buffers take the same path, rv_buf_gpu). A GPU mirror BO kept on the texture,
+ * refreshed from the contents before the dispatch and copied back after it (the kernel may
+ * write it). */
 static BOOL rv_cs_tex_mirror(struct mfcs_texture *mt, MalumV3DTexture *t) {
-    if (!t || !t->_contents || t->_iosurface || t->_parentBuf || t->_boHandle || !gDev.conn) return NO;
+    if (!t || !t->_contents || t->_parentBuf || t->_boHandle || !gDev.conn) return NO;
     if (rv_tex_imgs(t, 0) > 1) return NO; /* textures of several images always have a BO */
     const NSUInteger len = t->_pitch * malum_blocks(t->_height, malum_block_side(t->_pixelFormat));
     if (!len || len > t->_bytesLen) return NO;
@@ -6802,6 +6804,18 @@ static BOOL rv_cs_tex_mirror(struct mfcs_texture *mt, MalumV3DTexture *t) {
         t->_csMirVa = (uint32_t)out3[1];
         t->_csMirMap = (void *)(uintptr_t)addr;
         t->_csMirLen = len;
+        if (t->_iosurface) {
+            static int sLogs = 0;
+            if (sLogs < 16) {
+                ++sLogs;
+                char m[160];
+                snprintf(m, sizeof(m),
+                         "IOSurface %u (%lux%lu pf %lu) was not imported: compute uses a mirror",
+                         (unsigned)IOSurfaceGetID(t->_iosurface), (unsigned long)t->_width,
+                         (unsigned long)t->_height, (unsigned long)t->_pixelFormat);
+                malum_public_log(m);
+            }
+        }
     }
     mfrp_wait_resource(t->_csMirH);
     memcpy(t->_csMirMap, t->_contents, len);
@@ -7102,8 +7116,13 @@ MALUM_COMMAND_ERRORS("compute command encoder")
         if (!mt->va) mt->handle = 0;
         if (!mt->va && rv_cs_tex_mirror(mt, t)) texMir |= 1u << i;
         if (!mt->va) {
-            snprintf(emsg, sizeof(emsg), "texture %d (%lux%lu pf %lu) has no GPU memory", i,
-                     (unsigned long)t->_width, (unsigned long)t->_height, (unsigned long)t->_pixelFormat);
+            /* the kernel log says why a buffer or import was refused */
+            const char *why = t->_parentBuf   ? "its buffer has none"
+                              : t->_iosurface ? "IOSurface not imported, no mirror"
+                                              : "no buffer, no mirror";
+            snprintf(emsg, sizeof(emsg), "texture %d (%lux%lu pf %lu) has no GPU memory (%s, surface %u)", i,
+                     (unsigned long)t->_width, (unsigned long)t->_height, (unsigned long)t->_pixelFormat, why,
+                     t->_iosurface ? (unsigned)IOSurfaceGetID(t->_iosurface) : 0u);
             goto fail;
         }
         mt->width = (uint32_t)t->_width;

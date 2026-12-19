@@ -573,7 +573,7 @@ void update_perf_stats() noexcept {
     const uint64_t til_pct = pct(d_cl + d_tfu);
 
     const auto display_stats = display::primary_scanout_stats();
-    auto *dict = kpi_OSDictionary_withCapacity(37u);
+    auto *dict = kpi_OSDictionary_withCapacity(39u);
     if (!dict) return;
     auto put_u64 = [dict](const char *key, uint64_t val) noexcept {
         if (OSObject *n = kpi_OSNumber_withNumber(val, 64u)) {
@@ -587,6 +587,8 @@ void update_perf_stats() noexcept {
     put_u64("In use system memory", cur.alloc_bytes);
     put_u64("Alloc system memory", cur.alloc_bytes);
     put_u64("In use system memory (driver)", cur.alloc_bytes);
+    put_u64("V3DBuffers", cur.live_buffers);
+    put_u64("V3DBufferFailures", cur.buffer_failures);
     put_u64("MalumPrimaryFlipsArmed", display_stats.armed);
     put_u64("MalumPrimaryFlipsConfirmed", display_stats.confirmed);
     put_u64("MalumPrimaryFlipsUncertain", display_stats.uncertain);

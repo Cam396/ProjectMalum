@@ -153,6 +153,53 @@ enum BoKind : uint8_t {
     kBoKindPhys = 2,
 };
 
+/* Why the last buffer could not be made or imported (g.lock). A client only sees
+ * kIOReturnNoMemory / kIOReturnNotFound, so the reason goes to the log. */
+enum class BoFailure : uint8_t {
+    kNone,
+    kOffline,
+    kSize,
+    kHandles,
+    kSlots,
+    kAddress,
+    kPages,
+    kUnwired,
+    kMemory,
+    kSurfaceRoot,
+    kSurface,
+    kDescriptor,
+};
+
+const char *bo_failure_name(BoFailure why) noexcept {
+    switch (why) {
+    case BoFailure::kNone:
+        return "unknown";
+    case BoFailure::kOffline:
+        return "GPU offline";
+    case BoFailure::kSize:
+        return "size out of range";
+    case BoFailure::kHandles:
+        return "handles exhausted";
+    case BoFailure::kSlots:
+        return "buffer table full";
+    case BoFailure::kAddress:
+        return "no GPU address range";
+    case BoFailure::kPages:
+        return "physical pages not resolved";
+    case BoFailure::kUnwired:
+        return "surface memory could not be wired";
+    case BoFailure::kMemory:
+        return "no memory";
+    case BoFailure::kSurfaceRoot:
+        return "no IOSurfaceRoot";
+    case BoFailure::kSurface:
+        return "surface not found for this task";
+    case BoFailure::kDescriptor:
+        return "surface has no memory descriptor";
+    }
+    return "unknown";
+}
+
 using BufferPages = PageArena<kV3dPtEntries, kMaxFreeSpans>;
 using BufferIndex = AddressIndex<BufferPages, kMaxBos>;
 static_assert(BufferIndex::extent == kV3dPtEntries * PageTable::unit);
@@ -228,6 +275,9 @@ struct State {
     BoEntry *bos;
     int16_t *handle_hint;   /* direct-mapped (handle & (kMaxBos-1)) -> slot hint */
     uint32_t bo_active_end; /* exclusive upper bound of used slots in bos[] */
+    uint32_t live_bos;      /* written under lock, read atomically by query_perf_stats */
+    BoFailure bo_failure;   /* lock */
+    uint64_t bo_failures;   /* client CREATE/IMPORT requests that failed */
     IOSurfaceRoot *surface_root;
     DisplayMapping primary, secondary;
     /* Scanout telemetry: TFU jobs whose output is the HDMI framebuffer BO, i.e. the
@@ -802,22 +852,28 @@ void publish_page_edits() noexcept {
     g.mappings.publish();
 }
 
+BoEntry *bo_failed_locked(BoFailure why) noexcept {
+    g.bo_failure = why;
+    return nullptr;
+}
+
 // The caller owns the backing until all page entries have been installed.
 // Under g.lock, a failed mapping leaves neither a handle nor a VA reservation.
 template <class Runs> BoEntry *install_buffer_locked(BoKind kind, size_t bytes, Runs runs) noexcept {
-    if (!g.online || !bytes || bytes > kV3dPtEntries * PageTable::unit) return nullptr;
+    if (!g.online) return bo_failed_locked(BoFailure::kOffline);
+    if (!bytes || bytes > kV3dPtEntries * PageTable::unit) return bo_failed_locked(BoFailure::kSize);
     // Memory types share the handle namespace. Never wrap into a stale handle.
-    if (!g.next_handle) return nullptr;
+    if (!g.next_handle) return bo_failed_locked(BoFailure::kHandles);
     const int slot = alloc_bo_slot_locked();
-    if (slot < 0) return nullptr;
+    if (slot < 0) return bo_failed_locked(BoFailure::kSlots);
     const auto pages = static_cast<uint32_t>(1 + (bytes - 1) / PageTable::unit);
     const auto range = g.pages.take(pages);
-    if (!range.first) return nullptr;
+    if (!range.first) return bo_failed_locked(BoFailure::kAddress);
     const bool ready = PageTable{g.pt}.populate(range, bytes, runs);
     publish_page_edits();
     if (!ready) {
         g.pages.give(range);
-        return nullptr;
+        return bo_failed_locked(BoFailure::kPages);
     }
 
     auto &entry = g.bos[slot];
@@ -831,6 +887,7 @@ template <class Runs> BoEntry *install_buffer_locked(BoKind kind, size_t bytes, 
     entry.size_bytes = bytes;
     register_bo_slot_locked(slot, entry.handle);
     g.addresses->assign(range, slot);
+    __atomic_add_fetch(&g.live_bos, 1u, __ATOMIC_RELAXED);
     return &entry;
 }
 
@@ -877,19 +934,20 @@ BoEntry *map_iosurface_locked(IOSurface *surf) noexcept {
     IOMemoryDescriptor *md = kpi_IOSurface_getMemoryDescriptor(surf);
     if (!md) {
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
-        return nullptr;
+        return bo_failed_locked(BoFailure::kDescriptor);
     }
 
     const size_t raw_len = static_cast<size_t>(kpi_IOMemoryDescriptor_getLength(md));
     if (raw_len == 0u || raw_len > (256u * 1024u * 1024u)) {
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
-        return nullptr;
+        return bo_failed_locked(BoFailure::kSize);
     }
     const bool prepared = kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) == kIOReturnSuccess;
     auto *bo = map_descriptor_locked(kBoKindIOSurface, md, raw_len);
     if (!bo) {
         if (prepared) kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
+        if (!prepared && g.bo_failure == BoFailure::kPages) g.bo_failure = BoFailure::kUnwired;
         return nullptr;
     }
     bo->prepared = prepared;
@@ -905,12 +963,13 @@ BoEntry *map_iosurface_locked(IOSurface *surf) noexcept {
 }
 
 BoEntry *import_iosurface_locked(uint32_t surface_id, task_t task) noexcept {
-    if (!g.online || !g.bos || !surface_id) return nullptr;
+    if (!g.online || !g.bos) return bo_failed_locked(BoFailure::kOffline);
+    if (!surface_id) return bo_failed_locked(BoFailure::kSurface);
     IOSurfaceRoot *root = get_surface_root_locked();
-    if (!root) return nullptr;
+    if (!root) return bo_failed_locked(BoFailure::kSurfaceRoot);
 
     IOSurface *surf = kpi_IOSurfaceRoot_lookupSurface(root, surface_id, task);
-    if (!surf) return nullptr;
+    if (!surf) return bo_failed_locked(BoFailure::kSurface);
 
     return map_iosurface_locked(surf);
 }
@@ -956,6 +1015,7 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
     if (g.handle_hint && g.handle_hint[handle & (kMaxBos - 1u)] == static_cast<int16_t>(slot)) {
         g.handle_hint[handle & (kMaxBos - 1u)] = -1;
     }
+    __atomic_sub_fetch(&g.live_bos, 1u, __ATOMIC_RELAXED);
     mem_zero(bo, sizeof(BoEntry));
     while (g.bo_active_end > 0u && !g.bos[g.bo_active_end - 1u].used) {
         --g.bo_active_end;
@@ -1457,13 +1517,32 @@ void query_info(DeviceInfo &out) noexcept {
     out.throttled = tel.throttled;
 }
 
+/* What the allocator held when a client's buffer request failed (g.lock). */
+struct BoShortfall {
+    BoFailure why;
+    uint32_t live, frontier, holes;
+};
+
+BoShortfall bo_shortfall_locked(BoFailure why) noexcept {
+    return {why, __atomic_load_n(&g.live_bos, __ATOMIC_RELAXED), g.pages.frontier, g.pages.used};
+}
+
+// Rate-limited like failed waits: the first 32, then every 256th.
+void log_bo_failure(const char *request, uint64_t arg, const BoShortfall &s) noexcept {
+    const uint64_t n = __atomic_add_fetch(&g.bo_failures, 1u, __ATOMIC_RELAXED);
+    if (n > 32u && (n % 256u) != 0u) return;
+    klog("[malum:gpu] %s %llu failed: %s (%u buffers, VA frontier page 0x%x, %u holes; %llu failures)\n",
+         request, static_cast<unsigned long long>(arg), bo_failure_name(s.why), s.live, s.frontier, s.holes,
+         static_cast<unsigned long long>(n));
+}
+
 bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept {
     if (!g.online || owner == kKernelOwner) return false;
     void *kv = nullptr;
     IOBufferMemoryDescriptor *mem = alloc_bo_memory(req_size, &kv);
-    if (!mem) return false;
     kpi_IOLockLock(g.lock);
-    BoEntry *bo = map_bo_memory_locked(req_size, mem, kv);
+    g.bo_failure = req_size == 0u || req_size > kMaxBoBytes ? BoFailure::kSize : BoFailure::kMemory;
+    BoEntry *bo = mem ? map_bo_memory_locked(req_size, mem, kv) : nullptr;
     const bool ok = (bo != nullptr);
     if (ok) {
         bo->owner = owner;
@@ -1471,14 +1550,19 @@ bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept {
         out.gpu_va = bo->gpu_va;
         out.aligned_size = bo->size_bytes;
     }
+    const auto shortfall = bo_shortfall_locked(g.bo_failure);
     kpi_IOLockUnlock(g.lock);
-    if (!ok) free_bo_memory(mem);
+    if (!ok) {
+        if (mem) free_bo_memory(mem);
+        log_bo_failure("CREATE_BUFFER bytes", req_size, shortfall);
+    }
     return ok;
 }
 
 bool import_iosurface(uint32_t surface_id, task_t task, uintptr_t owner, BoCreateResult &out) noexcept {
     if (!g.online || owner == kKernelOwner) return false;
     kpi_IOLockLock(g.lock);
+    g.bo_failure = BoFailure::kNone;
     BoEntry *bo = import_iosurface_locked(surface_id, task);
     const bool ok = (bo != nullptr);
     if (ok) {
@@ -1487,7 +1571,9 @@ bool import_iosurface(uint32_t surface_id, task_t task, uintptr_t owner, BoCreat
         out.gpu_va = bo->gpu_va;
         out.aligned_size = bo->size_bytes;
     }
+    const auto shortfall = bo_shortfall_locked(g.bo_failure);
     kpi_IOLockUnlock(g.lock);
+    if (!ok) log_bo_failure("IMPORT_SURFACE id", surface_id, shortfall);
     return ok;
 }
 
@@ -3205,6 +3291,8 @@ void query_perf_stats(PerfStats &out) noexcept {
     out.csd_us = __atomic_load_n(&g.busy_csd_us, __ATOMIC_RELAXED);
     out.tfu_us = __atomic_load_n(&g.busy_tfu_us, __ATOMIC_RELAXED);
     out.alloc_bytes = __atomic_load_n(&g.bo_alloc_bytes, __ATOMIC_RELAXED);
+    out.live_buffers = __atomic_load_n(&g.live_bos, __ATOMIC_RELAXED);
+    out.buffer_failures = __atomic_load_n(&g.bo_failures, __ATOMIC_RELAXED);
     out.soft_faults = __atomic_load_n(&g.soft.total, __ATOMIC_RELAXED);
     out.soft_fault_jobs = __atomic_load_n(&g.soft.jobs, __ATOMIC_RELAXED);
     out.soft_muted_jobs = __atomic_load_n(&g.soft.muted, __ATOMIC_RELAXED);

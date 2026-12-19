@@ -37,6 +37,8 @@ struct PerfStats {
     uint64_t csd_us;
     uint64_t tfu_us;
     uint64_t alloc_bytes;
+    uint64_t live_buffers;    /* BO table entries of every kind (allocations, imports, scanout) */
+    uint64_t buffer_failures; /* client CREATE_BUFFER / IMPORT_SURFACE requests refused */
     uint64_t recoveries;
     uint64_t failed_resets;
     uint64_t mmu_fault_jobs; /* v2 jobs lost to a GPU MMU fault */
@@ -52,8 +54,10 @@ void query_info(DeviceInfo &out) noexcept;
 void query_perf_stats(PerfStats &out) noexcept;
 /* BO ownership: every user-client BO records an opaque owner id (the user client's address).
  * Free, map and cache-sync only succeed for the owner; release_owner frees everything a client
- * left behind when it closes. Driver-internal BOs (OOM overflow, scanout FB) use kKernelOwner
- * and can never be freed from user space. Note: all clients still share one GPU address space,
+ * left behind when it closes. Nothing is shared between clients: each IMPORT_SURFACE makes the
+ * importer its own entry holding its own IOSurface reference and descriptor wiring, so freeing one
+ * client's import leaves every other import of that surface intact. Driver-internal BOs (OOM
+ * overflow, scanout FB) use kKernelOwner and can never be freed from user space. Note: all clients still share one GPU address space,
  * so a submitted control list can reach any mapped GPU VA; this is not a security boundary. */
 inline constexpr uintptr_t kKernelOwner = 0u;
 bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept;
