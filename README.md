@@ -1,16 +1,19 @@
 # Project Malum
 
-Malum runs the real Apple silicon build of macOS 27.2.1 (`26B131`) on a Raspberry Pi 5, no VM. XNU and
-macOS userspace run straight on the Pi's four Cortex-A76 cores at EL1/EL0, and our drivers handle the BCM2712
-and RP1 hardware.
+Malum runs the real Apple silicon build of macOS 27.2.1 (`26B131`) on a Raspberry Pi 5, bare metal, with no
+host OS or VM software. XNU and macOS userspace run straight on the Pi's four Cortex-A76 cores at EL1/EL0, and
+our drivers handle the BCM2712 and RP1 hardware.
 
 You get the desktop over HDMI with a USB keyboard and mouse, Ethernet, and a Metal driver for the VideoCore VII
-GPU. Plenty is still broken (list below). Read the [security section](#security) before putting it on anything
-you care about.
+GPU. Xcode runs, and so does the iOS Simulator. Plenty is still broken (list below). Read the
+[security section](#security) before putting it on anything you care about.
 
 [Roadmap](ROADMAP.md) · [Porting guide](docs/MACOS-27-PI5-PORTING-GUIDE.md) · [Pectin](https://github.com/Cosmo/pectin) (Cosmo's experiments repo) · [Sponsor](https://github.com/sponsors/Cam396)
 
-![macOS 27.2.1 desktop on a Raspberry Pi 5](docs/assets/pi5-macos27-desktop.png)
+![Xcode and the iOS Simulator running an iPhone app, next to About This Mac showing a Raspberry Pi 5 with a BCM2712](docs/assets/malum-xcode-ios-sim.webp)
+
+Xcode on the Pi, with a SwiftUI app running on a simulated iPhone 18 Pro Max (iOS 27.3). The glass panels in
+the app are drawn by the Pi's GPU through our Metal driver.
 
 > [!IMPORTANT]
 > Use a real Pi 5 power supply (the official 27 W USB-C one or better). On a weak supply, such as a PC's USB
@@ -31,13 +34,34 @@ you care about.
   sensors.
 - Opt-in, less tested: Wi-Fi (about 2 MB/s, or `malum_wifi=native` for the real Wi-Fi menu) and Bluetooth
   (`malum_bt=1`).
+- Xcode and the iOS Simulator (iOS 27.3). A simulated iPhone boots and runs apps, including Settings and
+  SwiftUI apps with Liquid Glass. It's slow, and it needs a lot of the simulated device's daemons turned off.
+
+![macOS 27.2.1 desktop on a Raspberry Pi 5](docs/assets/pi5-macos27-desktop.png)
+
+### iOS Simulator
+
+<img src="docs/assets/malum-ios-sim-settings.webp" alt="iOS Settings in the Simulator on the Pi" width="300" align="right">
+
+The Simulator's iPhone runs on the same GPU path as the desktop: its Core Animation and RenderBox shaders go
+through `malum-air2v3d` like WindowServer's do. The glass, the blur and the search field in Settings all draw
+correctly now. Until `fba74e9`, every `read()` in the Simulator's shaders returned the texture's first pixel,
+because its frameworks call it without a read sampler and the compiler took the wrong operand as the
+coordinate.
+
+Below, About This Mac on the Pi next to Settings › About on the simulated iPhone.
+
+<br clear="right">
+
+![About This Mac showing a Raspberry Pi 5, next to iOS Settings › About in the Simulator](docs/assets/malum-about-mac-ios.webp)
 
 ## Known problems
 
 - No sound. HDMI audio was removed for now while it's reimplemented. Until it's back, videos with sound in
   Safari (YouTube included) won't play unless there's some output device. The
   [null output device](malum-audio/README.md#null-output-device) gives them one that discards the audio.
-- Glass and blur materials (menu bar, Dock, popovers) can draw in the wrong place or not at all on the GPU path.
+- On the macOS desktop, glass and blur materials (menu bar, Dock, popovers) can draw in the wrong place or not
+  at all on the GPU path. In the iOS Simulator they draw correctly.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.
@@ -72,6 +96,7 @@ pile of custom system registers. The Cortex-A76 has none of that.
 | SD card | 82 to 83 MiB/s reads |
 | NVMe | 90 MB/s read, 40 MB/s write at Gen 3 (slow, being worked on) |
 | Ethernet | 920 Mbps receive, 865 Mbps transmit |
+| Instruction traps during boot | about 1.7 million, down from about 59 million, now that corecrypto's PAC instructions are rewritten instead of emulated on every call ([details](malum-xlate/README.md#preserving-the-userspace-corecrypto-self-test-on-26b131)) |
 
 ![The Metal 3D benchmark running on the Pi's V3D GPU](docs/assets/malum-v3d-3d-hw.png)
 
