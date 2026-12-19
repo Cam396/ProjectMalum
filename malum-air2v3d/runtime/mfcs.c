@@ -7119,6 +7119,7 @@ static void rp_pool_put(struct mf_job_pool *pool) {
 static struct mf_bo *g_rp_bo_pool[RP_BO_POOL_MAX];
 static uint32_t g_rp_bo_pool_n = 0;
 static uint64_t g_rp_bo_pool_bytes = 0;
+static bool rp_reclaim_locked(void);
 
 static struct mf_bo *rp_bo_take_locked(uint32_t size, bool need_map, const char *tag) {
     uint32_t best = RP_BO_POOL_MAX;
@@ -7146,7 +7147,9 @@ static struct mf_bo *rp_bo_take_locked(uint32_t size, bool need_map, const char 
         g_rp_bo_pool[--g_rp_bo_pool_n] = NULL;
         return b;
     }
-    return mf_bo_create_ex(&g_dev, size, tag, need_map);
+    struct mf_bo *bo = mf_bo_create_ex(&g_dev, size, tag, need_map);
+    if (!bo && rp_reclaim_locked()) bo = mf_bo_create_ex(&g_dev, size, tag, need_map);
+    return bo;
 }
 
 static void rp_bo_give_locked(struct mf_bo *bo) {
@@ -7337,6 +7340,59 @@ static void shadow_cache_unpin_locked(struct shadow_cache_ent *ent) {
         rp_bo_give_locked(ent->dst.bo);
         free(ent);
     }
+}
+
+/* The kernel refused a buffer: give back what this process only keeps for reuse, so a retry can
+ * succeed and the memory is there for the next request. Finished passes are retired (their uploads,
+ * shadows and pools come free), unpinned shadows are dropped, then the BO pool and the idle job pools
+ * are destroyed. Returns whether anything was given back. Other processes' caches stay theirs. */
+static uint64_t g_rp_reclaims, g_rp_reclaimed_bytes;
+static bool rp_reclaim_locked(void) {
+    uint64_t freed = 0; /* pooled and job-pool bytes (shadows go through the pool) */
+    bool any = in_flight_count != 0;
+    while (in_flight_count)
+        rp_retire_locked();
+    for (uint32_t i = 0; i < g_shadow_cache_n;) {
+        if (g_shadow_cache[i]->pins == 0) {
+            shadow_cache_remove_at_locked(i);
+            any = true;
+        } else {
+            i++;
+        }
+    }
+    while (g_rp_bo_pool_n) {
+        struct mf_bo *b = g_rp_bo_pool[--g_rp_bo_pool_n];
+        g_rp_bo_pool[g_rp_bo_pool_n] = NULL;
+        g_rp_bo_pool_bytes -= b->size;
+        freed += b->size;
+        mf_bo_destroy(&g_dev, b);
+    }
+    for (unsigned i = 0; i < RP_POOL_SLOTS; i++) {
+        struct mf_job_pool *p = g_rp_pools[i];
+        if (!p || g_rp_pool_busy[i]) continue;
+        const struct mf_bo *bos[] = {p->bcl, p->rcl, p->indirect, p->tile_alloc, p->tile_state};
+        for (unsigned j = 0; j < sizeof(bos) / sizeof(bos[0]); j++)
+            freed += bos[j] ? bos[j]->size : 0;
+        mf_job_pool_finish(&g_dev, p);
+        free(p);
+        g_rp_pools[i] = NULL;
+    }
+    __atomic_add_fetch(&g_rp_reclaims, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_rp_reclaimed_bytes, freed, __ATOMIC_RELAXED);
+    return any || freed;
+}
+
+int mfrp_reclaim(void) {
+    /* never waits for the lock: the caller may hold it already, or another thread is using the caches */
+    if (!g_ok || pthread_mutex_trylock(&g_lock) != 0) return 0;
+    const bool any = rp_reclaim_locked();
+    pthread_mutex_unlock(&g_lock);
+    return any;
+}
+
+void mfrp_reclaim_stats(uint64_t *reclaims, uint64_t *bytes) {
+    if (reclaims) *reclaims = __atomic_load_n(&g_rp_reclaims, __ATOMIC_RELAXED);
+    if (bytes) *bytes = __atomic_load_n(&g_rp_reclaimed_bytes, __ATOMIC_RELAXED);
 }
 
 /* One shadow copy. With 'queued' (rp_ordered, a GPU-only destination) it joins

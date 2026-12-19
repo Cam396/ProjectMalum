@@ -492,6 +492,12 @@ int mfrp_resource_busy(uint32_t handle);
 void mfrp_set_async(int on);
 /* Cross from tracked desktop passes to an engine without resource bindings. */
 void mfrp_desktop_barrier(void);
+/* Out of GPU memory: retire finished passes and free this process's cached GPU memory (shadow
+ * copies, pooled upload / scratch buffers, idle job pools) so a refused allocation can be retried.
+ * Skips (0) when the lock is held; 1 if anything was given back. */
+int mfrp_reclaim(void);
+/* reclaims so far and the pooled bytes they gave back */
+void mfrp_reclaim_stats(uint64_t *reclaims, uint64_t *bytes);
 /* Finish encoding. A queued pass owns all its scratch until retirement. */
 int mfrp_pass_end(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t err_size);
 /* As above, for a single image of a private 2D mip chain. The caller publishes

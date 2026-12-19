@@ -39,6 +39,9 @@ struct PerfStats {
     uint64_t alloc_bytes;
     uint64_t live_buffers;    /* BO table entries of every kind (allocations, imports, scanout) */
     uint64_t buffer_failures; /* client CREATE_BUFFER / IMPORT_SURFACE requests refused */
+    uint64_t va_bytes;        /* GPU address window used up to the frontier, holes included */
+    uint64_t va_holes;        /* free ranges below the frontier */
+    uint64_t va_lost_bytes;   /* released addresses the allocator could not record (must stay 0) */
     uint64_t recoveries;
     uint64_t failed_resets;
     uint64_t mmu_fault_jobs; /* v2 jobs lost to a GPU MMU fault */

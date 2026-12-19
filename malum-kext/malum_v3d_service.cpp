@@ -589,6 +589,9 @@ void update_perf_stats() noexcept {
     put_u64("In use system memory (driver)", cur.alloc_bytes);
     put_u64("V3DBuffers", cur.live_buffers);
     put_u64("V3DBufferFailures", cur.buffer_failures);
+    put_u64("V3DAddressBytes", cur.va_bytes);
+    put_u64("V3DAddressHoles", cur.va_holes);
+    put_u64("V3DAddressLostBytes", cur.va_lost_bytes);
     put_u64("MalumPrimaryFlipsArmed", display_stats.armed);
     put_u64("MalumPrimaryFlipsConfirmed", display_stats.confirmed);
     put_u64("MalumPrimaryFlipsUncertain", display_stats.uncertain);

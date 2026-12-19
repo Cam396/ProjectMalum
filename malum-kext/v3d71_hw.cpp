@@ -143,7 +143,11 @@ inline constexpr uint32_t kCsdQueuedCfg0 = 0x00930u;
 inline constexpr uint32_t kCsdQueuedCfg7 = 0x0094cu;
 
 inline constexpr uint32_t kMaxBos = 8192u;
-inline constexpr uint32_t kMaxFreeSpans = 512u;
+/* One hole per buffer at most (v3d_page_arena.hpp), so a release is always recorded. With 512,
+ * a desktop running the iOS Simulator filled the table; each release after that dropped its
+ * addresses, the 4 GiB window filled up while 0.5 GiB was in use, and every buffer larger than
+ * the holes left was refused until a reboot. 64 KiB. */
+inline constexpr uint32_t kMaxFreeSpans = kMaxBos;
 inline constexpr size_t kMaxBoBytes =
     1024u * 1024u * 1024u; /* one buffer (Geekbench's Feature Matching: 547 MB) */
 
@@ -3293,6 +3297,12 @@ void query_perf_stats(PerfStats &out) noexcept {
     out.alloc_bytes = __atomic_load_n(&g.bo_alloc_bytes, __ATOMIC_RELAXED);
     out.live_buffers = __atomic_load_n(&g.live_bos, __ATOMIC_RELAXED);
     out.buffer_failures = __atomic_load_n(&g.bo_failures, __ATOMIC_RELAXED);
+    const uint32_t frontier = __atomic_load_n(&g.pages.frontier, __ATOMIC_RELAXED);
+    out.va_bytes = static_cast<uint64_t>(frontier > BufferPages::base ? frontier - BufferPages::base : 0u) *
+                   PageTable::unit;
+    out.va_holes = __atomic_load_n(&g.pages.used, __ATOMIC_RELAXED);
+    out.va_lost_bytes =
+        static_cast<uint64_t>(__atomic_load_n(&g.pages.lost, __ATOMIC_RELAXED)) * PageTable::unit;
     out.soft_faults = __atomic_load_n(&g.soft.total, __ATOMIC_RELAXED);
     out.soft_fault_jobs = __atomic_load_n(&g.soft.jobs, __ATOMIC_RELAXED);
     out.soft_muted_jobs = __atomic_load_n(&g.soft.muted, __ATOMIC_RELAXED);

@@ -517,6 +517,11 @@ _Static_assert(sizeof(MalumVertex) == offsetof(MalumMeshVertex, u), "Compact ver
     NSUInteger _rvImgs, _rvDepth, _rvBaseSlice;
     NSUInteger _ioPlane;           /* retained IOSurface root owns the selected plane */
     mach_vm_address_t _ownedBoMap; /* never set on texture views, imports or scanout wrappers */
+    /* wanted a BO, got host memory (the kernel refused): rv_tex_reback tries again, not before
+     * _rvBoRetryNs; once it moved into a BO, _rvHostMem is the old host memory (freed in dealloc) */
+    uint8_t _rvBoMissed;
+    uint64_t _rvBoRetryNs;
+    void *_rvHostMem;
 }
 - (NSUInteger)width;
 - (NSUInteger)height;
@@ -1499,6 +1504,7 @@ static void malum_note_present_reject(MalumV3DTexture *t, const char *where) {
                       (unsigned)IOSurfaceGetID(t->_iosurface), gDisplay.mode.width, gDisplay.mode.height);
 }
 
+static uint32_t rv_tex_reback(MalumV3DTexture *tex);
 static inline uint32_t malum_tex_ensure_gpu_va(MalumV3DTexture *tex) {
     if (!tex) return 0u;
     if (tex->_gpuVa) return tex->_gpuVa;
@@ -1516,6 +1522,8 @@ static inline uint32_t malum_tex_ensure_gpu_va(MalumV3DTexture *tex) {
             return va;
         }
     }
+    /* made in host memory because the kernel refused its BO: ask again */
+    if (tex->_rvBoMissed) return rv_tex_reback(tex);
     return 0u;
 }
 
@@ -4478,6 +4486,81 @@ static inline void rv_heap_unlock(int *l) {
 }
 static int gRvMapLock;
 static void rv_heap_release_range(MalumV3DHeap *h, NSUInteger off);
+/* MALUM_CREATE_BUFFER. When the kernel refuses, this process gives back the GPU memory it only
+ * keeps for reuse (mfrp_reclaim: shadow copies, pooled scratch, idle job pools) and asks again. */
+static BOOL rv_create_bo(mach_port_t conn, uint64_t bytes, uint64_t out3[3]) {
+    for (int attempt = 0;; ++attempt) {
+        uint64_t in1 = bytes;
+        uint32_t oc = 3;
+        out3[0] = out3[1] = out3[2] = 0;
+        if (IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc) == KERN_SUCCESS &&
+            out3[0])
+            return YES;
+        if (attempt || !mfrp_reclaim()) return NO;
+    }
+}
+static int gRvRebackLock;
+/* A texture made in host memory because the kernel refused its BO (a transient shortage) moves into
+ * a BO the next time the GPU needs it, so one refusal does not leave it without GPU memory for good.
+ * At most every 100 ms per texture while the kernel keeps refusing. The host memory stays until
+ * -dealloc: a caller may still hold a pointer into it. Returns the GPU address, 0 if none yet. */
+static uint32_t rv_tex_reback(MalumV3DTexture *t) {
+    if (!t || t->_gpuVa || !t->_rvBoMissed || !t->_contents || !gDev.conn) return t ? t->_gpuVa : 0u;
+    const uint64_t now = rv_uptime_ns();
+    if (now < __atomic_load_n(&t->_rvBoRetryNs, __ATOMIC_RELAXED)) return 0u;
+    rv_heap_lock(&gRvRebackLock);
+    if (t->_gpuVa || !t->_rvBoMissed) {
+        rv_heap_unlock(&gRvRebackLock);
+        return t->_gpuVa;
+    }
+    t->_rvBoRetryNs = now + 100000000ull;
+    const NSUInteger bytes = t->_allocationBytes ? t->_allocationBytes : 4096u;
+    uint64_t out3[3];
+    if (rv_create_bo(gDev.conn, bytes, out3)) {
+        mach_vm_address_t addr = 0;
+        mach_vm_size_t sz = 0;
+        if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,
+                                 kIOMapAnywhere | 0x300u) == KERN_SUCCESS &&
+            addr && sz >= bytes) {
+            if (t->_csMirH) {
+                /* the compute mirror it ran from meanwhile is not needed any more */
+                mfrp_wait_resource(t->_csMirH);
+                if (t->_csMirMap)
+                    IOConnectUnmapMemory64(gDev.conn, t->_csMirH, mach_task_self(),
+                                           (mach_vm_address_t)(uintptr_t)t->_csMirMap);
+                uint64_t fh = t->_csMirH;
+                IOConnectCallScalarMethod(gDev.conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+                t->_csMirH = t->_csMirVa = 0;
+                t->_csMirMap = NULL;
+                t->_csMirLen = 0;
+            }
+            memcpy((void *)(uintptr_t)addr, t->_contents, bytes);
+            rv_cs_mark(t->_contents, 0);
+            t->_rvHostMem = t->_contents;
+            t->_ownedBoMap = addr;
+            t->_contents = (void *)(uintptr_t)addr;
+            t->_boHandle = (uint32_t)out3[0];
+            t->_rvBoMissed = 0;
+            rv_tex_mark_cpu_wrote(t); /* the GPU reads it from memory first */
+            __atomic_store_n(&t->_gpuVa, (uint32_t)out3[1], __ATOMIC_RELEASE);
+            static int sLogs = 0;
+            if (sLogs < 16) {
+                ++sLogs;
+                char m[160];
+                snprintf(m, sizeof(m),
+                         "texture %lux%lu pf %lu moved into GPU memory after a refused allocation",
+                         (unsigned long)t->_width, (unsigned long)t->_height, (unsigned long)t->_pixelFormat);
+                malum_public_log(m);
+            }
+        } else {
+            if (addr) IOConnectUnmapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), addr);
+            uint64_t fh = out3[0];
+            IOConnectCallScalarMethod(gDev.conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+        }
+    }
+    rv_heap_unlock(&gRvRebackLock);
+    return t->_gpuVa;
+}
 /* The CPU's view of a buffer, mapped when first asked for; NULL if there is none. */
 static void *rv_buf_cpu(MalumV3DBuffer *b) {
     if (b && b->_iosurface && (gIsWindowServer || rv_async_passes())) mfrp_desktop_barrier();
@@ -4549,9 +4632,8 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
     if (!self) return nil;
     _device = dev; _conn = conn; _length = len ? len : 4096;
     if (gDev.useHwBo && _conn) {
-        uint64_t in1 = _length, out3[3] = {0, 0, 0};
-        uint32_t oc = 3;
-        if (IOConnectCallScalarMethod(_conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc) == KERN_SUCCESS) {
+        uint64_t out3[3] = {0, 0, 0};
+        if (rv_create_bo(_conn, _length, out3)) {
             _boHandle = (uint32_t)out3[0]; _gpuVa = (uint32_t)out3[1];
             if (noMap && _boHandle && _gpuVa) {
                 _rvNoMap = YES;
@@ -4792,11 +4874,8 @@ static BOOL rv_buf_gpu(MalumV3DBuffer *b, uint32_t *handle, uint32_t *va) {
          * them on the CPU), so a GPU job that binds one - a QuartzCore pass run from its AIR,
          * a CoreImage kernel - needs the mirror as much as an application's buffer does */
         if (!b->_mirHandle && (gDev.useHwBo || gDev.isWindowServer) && gDev.conn) {
-            uint64_t in1 = b->_length, out3[3] = {0, 0, 0};
-            uint32_t oc = 3;
-            if (IOConnectCallScalarMethod(gDev.conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc) ==
-                    KERN_SUCCESS &&
-                out3[0]) {
+            uint64_t out3[3] = {0, 0, 0};
+            if (rv_create_bo(gDev.conn, b->_length, out3)) {
                 mach_vm_address_t addr = 0;
                 mach_vm_size_t sz = 0;
                 if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,
@@ -5085,6 +5164,10 @@ static void rv_mirror_note_draw(struct rv_mirror_set *ms, unsigned t, const stru
     if (_iosurface) { IOSurfaceUnlock(_iosurface, _ioLockOpts, NULL); CFRelease(_iosurface); _iosurface = NULL; }
     else if (_parentBuf) { [_parentBuf release]; _parentBuf = nil; _contents = NULL; }
     else if (_contents && !hadBo) { free(_contents); _contents = NULL; }
+    if (_rvHostMem) {
+        free(_rvHostMem);
+        _rvHostMem = NULL;
+    } /* host memory before rv_tex_reback */
     if (_label) [_label release];
     [super dealloc];
 }
@@ -5197,8 +5280,14 @@ static void rv_mirror_note_draw(struct rv_mirror_set *ms, unsigned t, const stru
         return [self retain];
     uint8_t *basePtr = NULL;
     NSUInteger basePitch = 0, baseW = 0, baseH = 0;
-    if (!malum_tex_level(root, absBase, &basePtr, &basePitch, &baseW, &baseH)) return nil;
-    (void)malum_tex_ensure_gpu_va(root); /* an IOSurface root is imported once, by the root */
+    /* an IOSurface root is imported once, by the root; one in host memory after a refused BO moves
+     * into GPU memory now or never: the view keeps pointers into the memory it sees here */
+    (void)malum_tex_ensure_gpu_va(root);
+    rv_heap_lock(&gRvRebackLock);
+    root->_rvBoMissed = 0;
+    const BOOL haveLevel = malum_tex_level(root, absBase, &basePtr, &basePitch, &baseW, &baseH);
+    rv_heap_unlock(&gRvRebackLock);
+    if (!haveLevel) return nil;
     /* the view's first slice in the root; its images follow on every level as in the root */
     const NSUInteger absSlice = _rvKind == RV_TEX_3D ? 0 : _rvBaseSlice + sl.location;
     basePtr += absSlice * basePitch * baseH;
@@ -6785,11 +6874,8 @@ static BOOL rv_cs_tex_mirror(struct mfcs_texture *mt, MalumV3DTexture *t) {
     const NSUInteger len = t->_pitch * malum_blocks(t->_height, malum_block_side(t->_pixelFormat));
     if (!len || len > t->_bytesLen) return NO;
     if (!t->_csMirH) {
-        uint64_t in1 = len, out3[3] = {0, 0, 0};
-        uint32_t oc = 3;
-        if (IOConnectCallScalarMethod(gDev.conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc) != KERN_SUCCESS ||
-            !out3[0])
-            return NO;
+        uint64_t out3[3] = {0, 0, 0};
+        if (!rv_create_bo(gDev.conn, len, out3)) return NO;
         mach_vm_address_t addr = 0;
         mach_vm_size_t sz = 0;
         if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,
@@ -14729,9 +14815,8 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
           (pf == 63u /* RG16Uint render targets */ && w >= 8 && h >= 8 && bytes <= 16u * 1024u * 1024u) ||
           ((pf == 1u || pf == 10u || pf == 11u) && w >= 8 && h >= 8 && bytes <= 4u * 1024u * 1024u)));
     if (wantHwBo && gDev.conn) {
-        uint64_t in1 = bytes, out3[3] = {0, 0, 0};
-        uint32_t oc = 3;
-        if (IOConnectCallScalarMethod(gDev.conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc) == KERN_SUCCESS) {
+        uint64_t out3[3] = {0, 0, 0};
+        if (rv_create_bo(gDev.conn, bytes, out3)) {
             tex->_boHandle = (uint32_t)out3[0];
             tex->_gpuVa = (uint32_t)out3[1];
             mach_vm_address_t addr = 0;
@@ -14754,6 +14839,19 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
     if (!tex->_contents) {
         [tex release];
         return nil;
+    }
+    if (wantHwBo && gDev.conn && tex->_rvYccOrder != 3) {
+        /* the kernel refused its BO: it moves into one when the GPU next needs it (rv_tex_reback) */
+        tex->_rvBoMissed = 1;
+        tex->_rvBoRetryNs = rv_uptime_ns() + 100000000ull;
+        static int sLogs = 0;
+        if (sLogs < 16) {
+            ++sLogs;
+            char m[160];
+            snprintf(m, sizeof(m), "texture %lux%lu pf %lu (%lu bytes): no GPU memory, host memory for now",
+                     (unsigned long)w, (unsigned long)h, (unsigned long)pf, (unsigned long)bytes);
+            malum_public_log(m);
+        }
     }
     texture_resource_id(tex);
     return rv_tex_swizzled(tex, desc);

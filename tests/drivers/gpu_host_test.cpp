@@ -225,6 +225,71 @@ static void pages() {
     assert(arena.frontier == arena.base);
 }
 
+// A desktop with the iOS Simulator keeps about a thousand buffers and frees
+// them in no order. With room for 512 holes the releases past the 512th were
+// dropped, the 4 GiB window filled while 0.6 GiB was live and large buffers
+// were refused for good. One hole per buffer slot always records them.
+template <uint32_t Capacity> static uint32_t churn(unsigned live_target, unsigned steps, unsigned *failed) {
+    using namespace ravyn::v3d;
+    static PageRange holes[Capacity];
+    static PageRange live[1024];
+    PageArena<1u << 20, Capacity> arena{};
+    arena.reset(holes);
+    unsigned n = 0;
+    uint32_t seed = 4021;
+    auto next = [&] {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return seed;
+    };
+    *failed = 0;
+    for (unsigned step = 0; step < steps; ++step) {
+        if (n && (n >= live_target || next() % 4 == 0)) {
+            const auto i = next() % n;
+            arena.give(live[i]);
+            live[i] = live[--n];
+            continue;
+        }
+        const uint32_t pages = next() % 10 < 9 ? 1 + next() % 64 : 256 + next() % 1792;
+        const auto r = arena.take(pages);
+        if (!r.first) {
+            ++*failed;
+            continue;
+        }
+        live[n++] = r;
+    }
+    while (n)
+        arena.give(live[--n]);
+    if (!arena.lost) assert(arena.frontier == arena.base && !arena.used);
+    return arena.lost;
+}
+
+// Free every other one of 'count' buffers, then the rest: one hole per freed buffer at first.
+template <uint32_t Capacity> static uint32_t alternate(unsigned count) {
+    using namespace ravyn::v3d;
+    static PageRange holes[Capacity];
+    static PageRange live[2048];
+    PageArena<1u << 20, Capacity> arena{};
+    arena.reset(holes);
+    for (unsigned i = 0; i < count; ++i)
+        live[i] = arena.take(1);
+    for (unsigned i = 0; i < count; i += 2)
+        arena.give(live[i]);
+    for (unsigned i = 1; i < count; i += 2)
+        arena.give(live[i]);
+    if (!arena.lost) assert(arena.frontier == arena.base && !arena.used);
+    return arena.lost;
+}
+
+static void page_churn() {
+    unsigned failed = 0;
+    assert(churn<8192>(1000, 400000, &failed) == 0 && failed == 0);
+    assert(alternate<8192>(2048) == 0);
+    // the old table size drops the releases past its 512th hole
+    assert(alternate<512>(1100) == (550u - 512u) * 16u);
+}
+
 static void jobs() {
     using namespace ravyn;
     using namespace v3d_svc;
@@ -536,6 +601,7 @@ int main() {
     jobs();
     page_table();
     pages();
+    page_churn();
     addresses();
     timing();
     transfer();
