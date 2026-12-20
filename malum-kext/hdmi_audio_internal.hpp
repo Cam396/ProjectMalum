@@ -12,7 +12,7 @@
 #include "hdmi_audio_calc.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::hdmi_audio {
+namespace malum::hdmi_audio {
 
 /* ------------------------------------------------------------------ */
 /* Section 4.1: physical base addresses of the BCM2712 register banks.  */
@@ -203,6 +203,20 @@ inline constexpr int32_t kNoResourcesReturn = static_cast<int32_t>(0xe00002beU);
  * 12,288-frame ring. */
 inline constexpr uint32_t kSampleOffsetFrames = 512u;
 
+/* Periodic diagnostic cadence and per-stream individual log caps (spec 14 items 12-13,
+ * implementer's choices; see NOTES.md "Round-7 fixes"):
+ * - one "[MALUM-AUDIO] periodic:" line per kPeriodicWrapCadence counted wraps OR per
+ *   kPeriodicTimeCadenceS seconds since stream start, whichever comes first;
+ * - the first kBackwardStepLogCap rejected backward steps are logged individually with
+ *   the raw 40-bit DMA source address A, k and L, then only counted for the periodic
+ *   line; the same cap applies to individual late-tick logs (kLateTickLogCap);
+ * - the first kControlLogCap accepted volume/mute value changes per control are logged. */
+inline constexpr uint32_t kPeriodicWrapCadence = 64u;
+inline constexpr uint32_t kPeriodicTimeCadenceS = 10u;
+inline constexpr uint32_t kBackwardStepLogCap = 8u;
+inline constexpr uint32_t kLateTickLogCap = 8u;
+inline constexpr uint32_t kControlLogCap = 8u;
+
 /* ------------------------------------------------------------------ */
 /* Hardware-side API implemented by src/hdmi_audio_hw.cpp.              */
 /* ------------------------------------------------------------------ */
@@ -220,8 +234,10 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept;
 int32_t hw_stop_stream() noexcept;
 
 /* Read the live DMA40 playback frame index (spec 10.4). True and sets `frame` when the
- * channel is active and the source pointer is inside the ring. */
-bool hw_dma_frame_index(uint32_t &frame) noexcept;
+ * channel is active and the source pointer is inside the ring; also sets `source_addr`
+ * to the raw 40-bit DMA source address A = SRC | ((SRCI & 0xFF) << 32) (spec 10.4 step 2,
+ * retained for the backward-step diagnostic logs). */
+bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr) noexcept;
 
 /* Spec 11.3: true while the live HDMI_RM_OFFSET and HDMI_TX_PHY_PLL_VCOCLK_DIV match the
  * snapshots taken at stream start. */
@@ -261,4 +277,4 @@ void hw_ring_write_silence(uint32_t first, uint32_t count, uint8_t fs_code) noex
  * metaclasses/vtables, constructs, attaches, starts and publishes the IOAudioDevice. */
 bool engine_register_device(const char *compatible) noexcept;
 
-} // namespace ravyn::hdmi_audio
+} // namespace malum::hdmi_audio

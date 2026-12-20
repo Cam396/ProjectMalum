@@ -47,6 +47,14 @@ threshold register for tuning.
    the HD block base instead of the port's MAI window, and the LPCM format code sat in the wrong field. The
    implementer got the serial log plus section numbers and fixed both (round 6). New host tests check every MAI
    register address against the port window and the format word for every rate.
+   With playback running, Core Audio kept re-anchoring and reported loop timestamps that did not increase.
+   The loop count was also about three times too high. The cause was the loop tracking rule, which counted
+   any backward step of the polled DMA position as a ring wrap. The specification writer replaced it with
+   forward-distance wrap detection and strictly increasing loop timestamps, and added a periodic rate
+   diagnostic. Following the owner's request, the same revisions specified a software volume and mute control
+   (177 steps, 0 to -66.2 dB) and the Malum names (`malum::hdmi_audio`, `[MALUM-AUDIO]`,
+   `MalumHdmiAudioDevice` / `MalumHdmiAudioEngine`). The implementer made both changes (round 7), and the
+   host tests cover the wrap, timestamp and gain rules.
 
 The full record is kept by the maintainer: specification, isolation configuration, prompts, transcripts,
 workspace history, copy-check outputs and hash manifests. It is available on request for licensing review.

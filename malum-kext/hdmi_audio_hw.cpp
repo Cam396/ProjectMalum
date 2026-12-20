@@ -14,7 +14,7 @@
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::hdmi_audio {
+namespace malum::hdmi_audio {
 
 namespace {
 
@@ -185,6 +185,8 @@ void mai_reset_and_flush() noexcept {
 
 bool enabled() noexcept {
     int platform_gate = 0;
+    /* Kernel ABI: the platform-gate boot arg keeps its historical "ravyn_pi5"
+     * spelling (spec 15) — the only surviving "ravyn" in src/ and tests/. */
     kpi_PE_parse_boot_argn("ravyn_pi5", &platform_gate, static_cast<int>(sizeof(platform_gate)));
     int audio_gate = 0;
     kpi_PE_parse_boot_argn("malum_hdmi_audio", &audio_gate, static_cast<int>(sizeof(audio_gate)));
@@ -200,13 +202,13 @@ void capture_boot_sink(uint32_t port, const uint8_t *edid, size_t length, uint32
     if (!enabled()) return;
     if (port >= 2u || edid == nullptr || length > kBootEdidMax) return;
     if (hvs_version != 0x53u && hvs_version != 0x54u) {
-        klog("[RAVYN-AUDIO] boot sink rejected: unsupported HVS revision 0x%x on port %u\n", hvs_version,
+        klog("[MALUM-AUDIO] boot sink rejected: unsupported HVS revision 0x%x on port %u\n", hvs_version,
              port);
         return;
     }
     const uint32_t mask = calc::parse_edid_lpcm_rates(edid, length);
     if (mask == 0u) {
-        klog("[RAVYN-AUDIO] boot sink rejected: no 16-bit stereo LPCM rates in EDID (port %u, HVS 0x%x)\n",
+        klog("[MALUM-AUDIO] boot sink rejected: no 16-bit stereo LPCM rates in EDID (port %u, HVS 0x%x)\n",
              port, hvs_version);
         return;
     }
@@ -232,7 +234,7 @@ void capture_boot_sink(uint32_t port, const uint8_t *edid, size_t length, uint32
     /* Publish ready with release ordering so other threads observe all captured metadata
      * (spec 3.2). Boot transition: READY set, INVALIDATED clear, generation 0 (spec 12.3). */
     __atomic_store_n(&g_sink.state, kSinkReady, __ATOMIC_RELEASE);
-    klog("[RAVYN-AUDIO] boot sink captured: port %u HVS 0x%x rate mask 0x%02x monitor \"%s\"\n", port,
+    klog("[MALUM-AUDIO] boot sink captured: port %u HVS 0x%x rate mask 0x%02x monitor \"%s\"\n", port,
          hvs_version, mask, g_sink.monitor);
 }
 
@@ -243,7 +245,7 @@ void capture_boot_sink(uint32_t port, const uint8_t *edid, size_t length, uint32
 void invalidate_link() noexcept {
     const uint32_t old = __atomic_load_n(&g_sink.state, __ATOMIC_ACQUIRE);
     if ((old & kSinkReady) != 0u && (old & kSinkInvalidated) == 0u)
-        klog("[RAVYN-AUDIO] HDMI link invalidated from ready state (state word 0x%08x)\n", old);
+        klog("[MALUM-AUDIO] HDMI link invalidated from ready state (state word 0x%08x)\n", old);
     __atomic_fetch_or(&g_sink.state, kSinkInvalidated, __ATOMIC_RELEASE);
 }
 
@@ -258,7 +260,7 @@ void reconnect_sink(uint32_t port, const uint8_t *edid, size_t length) noexcept 
     const bool same_edid = edid != nullptr && length == g_sink.edid_len && length <= kBootEdidMax &&
                            mem_equal(g_sink.edid, edid, length);
     if (!same_port || !same_edid) {
-        klog("[RAVYN-AUDIO] reconnect on port %u with different EDID: staying offline\n", port);
+        klog("[MALUM-AUDIO] reconnect on port %u with different EDID: staying offline\n", port);
         invalidate_link();
         return;
     }
@@ -272,7 +274,7 @@ void reconnect_sink(uint32_t port, const uint8_t *edid, size_t length) noexcept 
         next = (expected & ~kSinkInvalidated) | ((gen + 1u) << kSinkGenerationShift);
     } while (!__atomic_compare_exchange_n(&g_sink.state, &expected, next, false, __ATOMIC_ACQUIRE,
                                           __ATOMIC_ACQUIRE));
-    klog("[RAVYN-AUDIO] sink reconnected on port %u with matching EDID: generation %u\n", port,
+    klog("[MALUM-AUDIO] sink reconnected on port %u with matching EDID: generation %u\n", port,
          next >> kSinkGenerationShift);
 }
 
@@ -282,7 +284,7 @@ void reconnect_sink(uint32_t port, const uint8_t *edid, size_t length) noexcept 
 
 bool hw_prepare() noexcept {
     if (!sink_ready_now()) {
-        klog("[RAVYN-AUDIO] prepare failed: no boot sink captured (state word 0x%08x)\n",
+        klog("[MALUM-AUDIO] prepare failed: no boot sink captured (state word 0x%08x)\n",
              __atomic_load_n(&g_sink.state, __ATOMIC_ACQUIRE));
         return false;
     }
@@ -293,7 +295,7 @@ bool hw_prepare() noexcept {
     /* --- Spec 4.2 step 0: read /chosen "firmware-fdt" (16-byte OSData). --- */
     IORegistryEntry *chosen = kpi_IOBSDRegistryEntryForDeviceTree("/chosen");
     if (!chosen) {
-        klog("[RAVYN-AUDIO] prepare failed: no /chosen BSD registry entry for the device tree\n");
+        klog("[MALUM-AUDIO] prepare failed: no /chosen BSD registry entry for the device tree\n");
         return false;
     }
     OSObject *prop = kpi_IORegistryEntry_copyProperty(chosen, "firmware-fdt");
@@ -301,7 +303,7 @@ bool hw_prepare() noexcept {
      * takes the raw pointer re-expressed as its OSObject base (single inheritance, no offset). */
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(chosen));
     if (!prop) {
-        klog("[RAVYN-AUDIO] prepare failed: /chosen has no \"firmware-fdt\" property\n");
+        klog("[MALUM-AUDIO] prepare failed: /chosen has no \"firmware-fdt\" property\n");
         return false;
     }
     const void *prop_bytes = kpi_OSData_getBytesNoCopy(prop);
@@ -313,7 +315,7 @@ bool hw_prepare() noexcept {
     }
     kpi_OSObject_release(prop);
     if (!firmware::range_valid(fdt_pa, fdt_len)) {
-        klog("[RAVYN-AUDIO] prepare failed: firmware FDT range invalid (pa 0x%llx len %llu)\n",
+        klog("[MALUM-AUDIO] prepare failed: firmware FDT range invalid (pa 0x%llx len %llu)\n",
              static_cast<uint64_t>(fdt_pa), static_cast<uint64_t>(fdt_len));
         return false;
     }
@@ -326,12 +328,12 @@ bool hw_prepare() noexcept {
         (fdt_off + fdt_len + kHostPageSize - 1u) & ~static_cast<uint64_t>(kHostPageSize - 1u);
     const uintptr_t fdt_va = kpi_ml_io_map(fdt_page, map_len);
     if (fdt_va == 0u) {
-        klog("[RAVYN-AUDIO] prepare failed: cannot map firmware FDT at 0x%llx\n", fdt_pa);
+        klog("[MALUM-AUDIO] prepare failed: cannot map firmware FDT at 0x%llx\n", fdt_pa);
         return false;
     }
     auto *fdt_copy = static_cast<uint8_t *>(kpi_IOMallocData(static_cast<size_t>(fdt_len) + 8u));
     if (!fdt_copy) {
-        klog("[RAVYN-AUDIO] prepare failed: cannot allocate FDT copy buffer\n");
+        klog("[MALUM-AUDIO] prepare failed: cannot allocate FDT copy buffer\n");
         return false;
     }
     mem_zero(fdt_copy, static_cast<size_t>(fdt_len) + 8u);
@@ -351,7 +353,7 @@ bool hw_prepare() noexcept {
     const bool route_ok = calc::parse_dma_route(tree, g_hw.port, route);
     kpi_IOFreeData(fdt_copy, static_cast<size_t>(fdt_len) + 8u);
     if (!route_ok) {
-        klog("[RAVYN-AUDIO] prepare failed: FDT DMA40 route discovery failed for port %u "
+        klog("[MALUM-AUDIO] prepare failed: FDT DMA40 route discovery failed for port %u "
              "(controller, hdmi node, dmas cell or channel mask)\n",
              g_hw.port);
         return false;
@@ -366,7 +368,7 @@ bool hw_prepare() noexcept {
         !g_mmio.rm.map(g_hw.port == 1u ? kHdmiRmBase1 : kHdmiRmBase0, 0x80u) ||
         !g_mmio.packet.map(g_hw.port == 1u ? kPacketRamBase1 : kPacketRamBase0, 0x200u) ||
         !g_mmio.dma.map(kDma40Base, 0x600u)) {
-        klog("[RAVYN-AUDIO] prepare failed: MMIO mapping failed (dvp/hd/hdmi/phy/rm/packet/dma)\n");
+        klog("[MALUM-AUDIO] prepare failed: MMIO mapping failed (dvp/hd/hdmi/phy/rm/packet/dma)\n");
         return false;
     }
 
@@ -375,16 +377,16 @@ bool hw_prepare() noexcept {
     const uint32_t hotplug = g_mmio.hdmi.rd32(kHdmiHotplug);
     const uint32_t sched = g_mmio.hdmi.rd32(kHdmiSchedulerControl);
     const uint32_t ram_cfg = g_mmio.hdmi.rd32(kHdmiRamPacketConfig);
-    klog("[RAVYN-AUDIO] prepare: HOTPLUG=0x%x SCHEDULER=0x%x RAM_PACKET_CONFIG=0x%x\n", hotplug, sched,
+    klog("[MALUM-AUDIO] prepare: HOTPLUG=0x%x SCHEDULER=0x%x RAM_PACKET_CONFIG=0x%x\n", hotplug, sched,
          ram_cfg);
     if ((sched & kHdmiSchedulerHdmiActive) == 0u) {
-        klog("[RAVYN-AUDIO] prepare failed: HDMI scheduler not active (HDMI_HOTPLUG=0x%x, "
+        klog("[MALUM-AUDIO] prepare failed: HDMI scheduler not active (HDMI_HOTPLUG=0x%x, "
              "HDMI_SCHEDULER_CONTROL=0x%x, HDMI_RAM_PACKET_CONFIG=0x%x)\n",
              hotplug, sched, ram_cfg);
         return false;
     }
     if ((ram_cfg & (1u << kHdmiRamPacketEnableBit)) == 0u) {
-        klog("[RAVYN-AUDIO] prepare failed: packet RAM globally disabled "
+        klog("[MALUM-AUDIO] prepare failed: packet RAM globally disabled "
              "(HDMI_RAM_PACKET_CONFIG=0x%x, HDMI_HOTPLUG=0x%x, SCHEDULER=0x%x)\n",
              ram_cfg, hotplug, sched);
         return false;
@@ -394,7 +396,7 @@ bool hw_prepare() noexcept {
     const uint32_t cs = dma_rd(kDmaCs);
     const uint32_t cb = dma_rd(kDmaCb);
     if (!dma_idle()) {
-        klog("[RAVYN-AUDIO] prepare failed: DMA40 channel 10 busy or faulted (CS=0x%08x CB=0x%08x "
+        klog("[MALUM-AUDIO] prepare failed: DMA40 channel 10 busy or faulted (CS=0x%08x CB=0x%08x "
              "DEBUG=0x%08x)\n",
              cs, cb, dma_rd(kDmaDebug));
         return false;
@@ -403,7 +405,7 @@ bool hw_prepare() noexcept {
     /* --- Spec 10.1: allocate the pinned DMA region: 98,304-byte sample ring followed by
      * the 32-byte control block, 16 KiB host page aligned. --- */
     if (!g_ring.alloc(kRingBytes + kCbSize, kHostPageSize)) {
-        klog("[RAVYN-AUDIO] prepare failed: DMA ring allocation failed (%u bytes)\n", kRingBytes + kCbSize);
+        klog("[MALUM-AUDIO] prepare failed: DMA ring allocation failed (%u bytes)\n", kRingBytes + kCbSize);
         return false;
     }
     g_hw.ring_phys = g_ring.phys;
@@ -421,7 +423,7 @@ bool hw_prepare() noexcept {
     geom.dreq = g_hw.dreq;
     calc::cb_words cbw = {};
     if (!calc::build_cb(geom, cbw)) {
-        klog("[RAVYN-AUDIO] prepare failed: DMA control block geometry invalid (ring 0x%llx cb 0x%llx "
+        klog("[MALUM-AUDIO] prepare failed: DMA control block geometry invalid (ring 0x%llx cb 0x%llx "
              "fifo 0x%llx dreq %u)\n",
              static_cast<uint64_t>(geom.ring_phys), static_cast<uint64_t>(geom.cb_phys),
              static_cast<uint64_t>(geom.fifo_phys), geom.dreq);
@@ -443,12 +445,12 @@ bool hw_prepare() noexcept {
     uint32_t thr = 0u;
     kpi_PE_parse_boot_argn("malum_hdmi_audio_thr", &thr, static_cast<int>(sizeof(thr)));
     if (thr != 0u)
-        klog("[RAVYN-AUDIO] boot-arg override malum_hdmi_audio_thr=0x%08x will be written to "
+        klog("[MALUM-AUDIO] boot-arg override malum_hdmi_audio_thr=0x%08x will be written to "
              "HDMI_MAI_THR\n",
              thr);
 
     g_hw.prepared = true;
-    klog("[RAVYN-AUDIO] prepare ok: port %u compatible \"%s\" DREQ %u FIFO phys 0x%llx ring phys 0x%llx\n",
+    klog("[MALUM-AUDIO] prepare ok: port %u compatible \"%s\" DREQ %u FIFO phys 0x%llx ring phys 0x%llx\n",
          g_hw.port, g_hw.compatible ? g_hw.compatible : "?", g_hw.dreq, static_cast<uint64_t>(g_hw.fifo_phys),
          static_cast<uint64_t>(g_hw.ring_phys));
     return true;
@@ -460,7 +462,7 @@ bool hw_prepare() noexcept {
 
 int32_t hw_start_stream(uint32_t rate_hz) noexcept {
     if (!g_hw.prepared) {
-        klog("[RAVYN-AUDIO] start rejected: no DMA ring (hardware not prepared)\n");
+        klog("[MALUM-AUDIO] start rejected: no DMA ring (hardware not prepared)\n");
         return kOfflineReturn;
     }
     const uint32_t state0 = __atomic_load_n(&g_sink.state, __ATOMIC_ACQUIRE);
@@ -480,40 +482,40 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
     const uint32_t rm_format = g_mmio.rm.rd32(kRmFormat);
     calc::phy_rm_readback rb = {refclk, post_kdiv, vcoclk, rm_offset};
     const uint64_t tmds_hz = calc::recover_tmds_hz(rb);
-    klog("[RAVYN-AUDIO] start attempt: rate %u Hz, EDID rate mask 0x%02x, HOTPLUG=0x%x, "
+    klog("[MALUM-AUDIO] start attempt: rate %u Hz, EDID rate mask 0x%02x, HOTPLUG=0x%x, "
          "SCHEDULER=0x%x, RAM_PACKET_CONFIG=0x%x, RAM_PACKET_STATUS=0x%x\n",
          rate_hz, g_sink.rate_mask, hotplug, sched, ram_cfg, ram_status);
-    klog("[RAVYN-AUDIO] start diagnostics: PHY REFCLK=0x%x POST_KDIV=0x%x VCOCLK_DIV=0x%x "
+    klog("[MALUM-AUDIO] start diagnostics: PHY REFCLK=0x%x POST_KDIV=0x%x VCOCLK_DIV=0x%x "
          "PLL_CFG=0x%x WORD_SEL=0x%x | RM CONTROL=0x%x OFFSET=0x%x FORMAT=0x%x | TMDS=%llu Hz\n",
          refclk, post_kdiv, vcoclk, pll_cfg, word_sel, rm_control, rm_offset, rm_format, tmds_hz);
 
     if (!sink_ready_now()) {
-        klog("[RAVYN-AUDIO] start rejected: sink not ready (state word 0x%08x)\n", state0);
+        klog("[MALUM-AUDIO] start rejected: sink not ready (state word 0x%08x)\n", state0);
         return kOfflineReturn;
     }
     if (g_hw.dma_stuck) {
-        klog("[RAVYN-AUDIO] start rejected: DMA40 channel 10 stuck from an earlier stop\n");
+        klog("[MALUM-AUDIO] start rejected: DMA40 channel 10 stuck from an earlier stop\n");
         return kOfflineReturn;
     }
     const calc::rate_info *ri = calc::find_rate(rate_hz);
     if (!ri || !calc::rate_in_mask(g_sink.rate_mask, rate_hz)) {
-        klog("[RAVYN-AUDIO] start rejected: unsupported PCM rate %u Hz (EDID mask 0x%02x)\n", rate_hz,
+        klog("[MALUM-AUDIO] start rejected: unsupported PCM rate %u Hz (EDID mask 0x%02x)\n", rate_hz,
              g_sink.rate_mask);
         return kOfflineReturn;
     }
     /* Spec 9.2: both initial preparation and stream startup must verify the channel is idle. */
     if (!dma_idle()) {
-        klog("[RAVYN-AUDIO] start rejected: DMA40 channel 10 busy or faulted (CS=0x%08x CB=0x%08x "
+        klog("[MALUM-AUDIO] start rejected: DMA40 channel 10 busy or faulted (CS=0x%08x CB=0x%08x "
              "DEBUG=0x%08x)\n",
              dma_rd(kDmaCs), dma_rd(kDmaCb), dma_rd(kDmaDebug));
         return kOfflineReturn;
     }
     if ((sched & kHdmiSchedulerHdmiActive) == 0u) {
-        klog("[RAVYN-AUDIO] start rejected: HDMI scheduler inactive (SCHEDULER=0x%x)\n", sched);
+        klog("[MALUM-AUDIO] start rejected: HDMI scheduler inactive (SCHEDULER=0x%x)\n", sched);
         return kOfflineReturn;
     }
     if (tmds_hz == 0u) {
-        klog("[RAVYN-AUDIO] start rejected: invalid PHY/RM readback, recovered TMDS rate is 0\n");
+        klog("[MALUM-AUDIO] start rejected: invalid PHY/RM readback, recovered TMDS rate is 0\n");
         return kOfflineReturn;
     }
 
@@ -535,7 +537,7 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
     /* Spec 6.2 item 1: MAI must be idle (ENABLE == 0) before taking ownership. */
     const uint32_t mai_ctl = mai_rd(kMaiCtl);
     if ((mai_ctl & kMaiCtlEnable) != 0u) {
-        klog("[RAVYN-AUDIO] start rejected: MAI already enabled by another owner (HDMI_MAI_CTL=0x%08x)\n",
+        klog("[MALUM-AUDIO] start rejected: MAI already enabled by another owner (HDMI_MAI_CTL=0x%08x)\n",
              mai_ctl);
         restore_dvp_gate();
         return kOfflineReturn;
@@ -543,7 +545,7 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
 
     /* Spec 8.4 takeover: park packet RAM slot 4, save the firmware words. */
     if ((g_mmio.hdmi.rd32(kHdmiRamPacketConfig) & (1u << kHdmiRamPacketEnableBit)) == 0u) {
-        klog("[RAVYN-AUDIO] start rejected: packet RAM globally disabled (bit 16 clear)\n");
+        klog("[MALUM-AUDIO] start rejected: packet RAM globally disabled (bit 16 clear)\n");
         restore_dvp_gate();
         return kOfflineReturn;
     }
@@ -554,7 +556,7 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
             g_mmio.hdmi.wr32(kHdmiRamPacketConfig,
                              g_mmio.hdmi.rd32(kHdmiRamPacketConfig) | kAudioInfoFrameSlotBit);
         }
-        klog("[RAVYN-AUDIO] start failed: InfoFrame slot 4 did not go idle (CONFIG=0x%x STATUS=0x%x, "
+        klog("[MALUM-AUDIO] start failed: InfoFrame slot 4 did not go idle (CONFIG=0x%x STATUS=0x%x, "
              "was enabled: %d)\n",
              g_mmio.hdmi.rd32(kHdmiRamPacketConfig), g_mmio.hdmi.rd32(kHdmiRamPacketStatus),
              g_hw.snap_infoframe_was_enabled ? 1 : 0);
@@ -563,7 +565,7 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
     }
     /* Spec 8.4 step 4: re-verify link and clock after taking the slot. */
     if (!link_and_clock_unchanged(state0)) {
-        klog("[RAVYN-AUDIO] start aborted: link or clock changed during InfoFrame takeover\n");
+        klog("[MALUM-AUDIO] start aborted: link or clock changed during InfoFrame takeover\n");
         infoframe_restore();
         restore_dvp_gate();
         return kOfflineReturn;
@@ -573,7 +575,7 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
     for (uint32_t w = 0; w < kPacketSlotWords; ++w)
         g_hw.saved_infoframe_words[w] = slot[w];
     g_hw.snap_infoframe_taken = true;
-    klog("[RAVYN-AUDIO] InfoFrame slot 4 acquired (firmware had it enabled: %s)\n",
+    klog("[MALUM-AUDIO] InfoFrame slot 4 acquired (firmware had it enabled: %s)\n",
          g_hw.snap_infoframe_was_enabled ? "yes" : "no");
 
     /* Spec 6.2 items 2-10: program MAI, HDMI input, packet config and ACR. Reset/flush
@@ -612,7 +614,7 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
         slot[w] = words[w];
     g_mmio.hdmi.wr32(kHdmiRamPacketConfig, g_mmio.hdmi.rd32(kHdmiRamPacketConfig) | kAudioInfoFrameSlotBit);
     if (!wait_slot_active()) {
-        klog("[RAVYN-AUDIO] start failed: InfoFrame slot 4 did not start (CONFIG=0x%x STATUS=0x%x)\n",
+        klog("[MALUM-AUDIO] start failed: InfoFrame slot 4 did not start (CONFIG=0x%x STATUS=0x%x)\n",
              g_mmio.hdmi.rd32(kHdmiRamPacketConfig), g_mmio.hdmi.rd32(kHdmiRamPacketStatus));
         infoframe_restore();
         restore_dvp_gate();
@@ -621,7 +623,7 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
 
     /* Spec 12.3: final pre-kick checkpoint (link, clock, state word). */
     if (!link_and_clock_unchanged(state0)) {
-        klog("[RAVYN-AUDIO] start aborted: link or clock changed before DMA kick\n");
+        klog("[MALUM-AUDIO] start aborted: link or clock changed before DMA kick\n");
         infoframe_restore();
         restore_dvp_gate();
         return kOfflineReturn;
@@ -641,7 +643,7 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
         kpi_IODelay(50u);
     }
     if (!active) {
-        klog("[RAVYN-AUDIO] start failed: DMA40 channel 10 did not enter active state without error "
+        klog("[MALUM-AUDIO] start failed: DMA40 channel 10 did not enter active state without error "
              "(CS=0x%08x CB=0x%08x DEBUG=0x%08x)\n",
              dma_rd(kDmaCs), dma_rd(kDmaCb), dma_rd(kDmaDebug));
         /* Spec 9.3 step 4: run the stop/abort procedure. */
@@ -653,7 +655,7 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
     }
 
     g_hw.owned = true;
-    klog("[RAVYN-AUDIO] stream started: port %u DMA channel %u PCM %u Hz TMDS %llu Hz CTS %llu\n", g_hw.port,
+    klog("[MALUM-AUDIO] stream started: port %u DMA channel %u PCM %u Hz TMDS %llu Hz CTS %llu\n", g_hw.port,
          kDmaChannel, rate_hz, tmds_hz, cts);
     return kIOReturnSuccess;
 }
@@ -687,7 +689,7 @@ int32_t hw_stop_stream() noexcept {
     if (!idle) {
         /* Spec 9.4 stuck-channel invariant: refuse future starts, never free the ring. */
         g_hw.dma_stuck = true;
-        klog("[RAVYN-AUDIO] DMA40 channel 10 stuck on stop (CS=0x%08x CB=0x%08x DEBUG=0x%08x); "
+        klog("[MALUM-AUDIO] DMA40 channel 10 stuck on stop (CS=0x%08x CB=0x%08x DEBUG=0x%08x); "
              "sample ring stays pinned for the rest of the boot\n",
              dma_rd(kDmaCs), dma_rd(kDmaCb), dma_rd(kDmaDebug));
         return kIOReturnIOError;
@@ -698,10 +700,10 @@ int32_t hw_stop_stream() noexcept {
     if (same_link) {
         if (g_hw.snap_infoframe_taken) {
             if (!infoframe_restore()) {
-                klog("[RAVYN-AUDIO] InfoFrame restore timed out or link changed during parking; "
+                klog("[MALUM-AUDIO] InfoFrame restore timed out or link changed during parking; "
                      "aborting restore\n");
             } else {
-                klog("[RAVYN-AUDIO] InfoFrame slot 4 restored to firmware state (was enabled: %s)\n",
+                klog("[MALUM-AUDIO] InfoFrame slot 4 restored to firmware state (was enabled: %s)\n",
                      g_hw.snap_infoframe_was_enabled ? "yes" : "no");
             }
             g_hw.snap_infoframe_taken = false;
@@ -718,7 +720,7 @@ int32_t hw_stop_stream() noexcept {
 /* Spec 10.4: playback position from the live DMA40 source pointer.     */
 /* ------------------------------------------------------------------ */
 
-bool hw_dma_frame_index(uint32_t &frame) noexcept {
+bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr) noexcept {
     if (!g_hw.prepared || !g_mmio.dma.valid()) return false;
     const uint32_t cs = dma_rd(kDmaCs);
     if ((cs & (kDmaCsActive | kDmaCsErr)) != kDmaCsActive)
@@ -726,6 +728,7 @@ bool hw_dma_frame_index(uint32_t &frame) noexcept {
     const uint32_t src_lo = dma_rd(kDmaSrc);
     const uint32_t srci = dma_rd(kDmaSrci);
     const uint64_t addr = static_cast<uint64_t>(src_lo) | ((static_cast<uint64_t>(srci & 0xFFu)) << 32);
+    source_addr = addr; /* raw 40-bit source address A, retained for diagnostics (spec 10.4 step 2) */
     const uint64_t end = g_hw.ring_phys + kRingBytes;
     if (addr < g_hw.ring_phys || addr > end) return false; /* out of ring: position unavailable */
     uint64_t k = (addr - g_hw.ring_phys) / 8u;             /* 8 bytes per stereo frame */
@@ -763,15 +766,15 @@ bool hw_clocks_unchanged() noexcept {
 
 /* Spec 14.9: watchdog fault / transport dump. */
 void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept {
-    klog("[RAVYN-AUDIO] fault stop: %s (last polled frame %u)\n", reason, last_frame);
+    klog("[MALUM-AUDIO] fault stop: %s (last polled frame %u)\n", reason, last_frame);
     if (g_mmio.dma.valid()) {
-        klog("[RAVYN-AUDIO] DMA40 ch10: CS=0x%08x CB=0x%08x DEBUG=0x%08x TI=0x%08x SRC=0x%08x "
+        klog("[MALUM-AUDIO] DMA40 ch10: CS=0x%08x CB=0x%08x DEBUG=0x%08x TI=0x%08x SRC=0x%08x "
              "SRCI=0x%08x LEN=0x%08x NEXT_CB=0x%08x\n",
              dma_rd(kDmaCs), dma_rd(kDmaCb), dma_rd(kDmaDebug), dma_rd(kDmaTi), dma_rd(kDmaSrc),
              dma_rd(kDmaSrci), dma_rd(kDmaLen), dma_rd(kDmaNextCb));
     }
     if (hdmi_active() && sink_ready_now() && g_mmio.hd.valid()) {
-        klog("[RAVYN-AUDIO] MAI/packet: CTL=0x%08x THR=0x%08x FMT=0x%08x SMP=0x%08x "
+        klog("[MALUM-AUDIO] MAI/packet: CTL=0x%08x THR=0x%08x FMT=0x%08x SMP=0x%08x "
              "RAM_PACKET_STATUS=0x%08x\n",
              mai_rd(kMaiCtl), mai_rd(kMaiThr), mai_rd(kMaiFmt), mai_rd(kMaiSmp),
              g_mmio.hdmi.rd32(kHdmiRamPacketStatus));
@@ -825,4 +828,4 @@ bool register_device() noexcept {
     return engine_register_device(g_hw.compatible);
 }
 
-} // namespace ravyn::hdmi_audio
+} // namespace malum::hdmi_audio

@@ -11,11 +11,11 @@
 #include "hdmi_audio_calc.hpp"
 
 /* The test bodies below sit in an anonymous namespace at global scope, while the
- * headers nest their names one or two levels deep (ravyn::hdmi_audio::calc,
- * ravyn::firmware). File-scope aliases make the unqualified `calc::` /
+ * headers nest their names one or two levels deep (malum::hdmi_audio::calc,
+ * malum::firmware). File-scope aliases make the unqualified `calc::` /
  * `firmware::` references inside resolve without re-indenting the whole file. */
-namespace calc = ravyn::hdmi_audio::calc;
-namespace firmware = ravyn::firmware;
+namespace calc = malum::hdmi_audio::calc;
+namespace firmware = malum::firmware;
 
 namespace {
 
@@ -712,6 +712,287 @@ void test_fdt_route() {
     report_bool(name, false, calc::parse_dma_route(tree, 2u, routem));
 }
 
+/* ------------------------------------------------------------------ */
+/* Spec 16.9: loop-tracking, timestamp clamp, current-frame, rate.       */
+/* All position vectors use N = 12,288 (N/2 = 6,144, late-tick          */
+/* cross-check tolerance N/4 = 3,072).                                  */
+/* ------------------------------------------------------------------ */
+
+void test_loop_tracking() {
+    constexpr uint32_t N = 12288u;
+    char name[64];
+
+    /* 16.9 table 1: forward-distance classification (normal tick, E < N/2). */
+    struct fwd_row {
+        const char *name;
+        uint32_t last;
+        uint32_t k;
+        uint32_t d;
+        calc::normal_tick_class cls;
+        bool wraps;     /* the engine emits exactly one wrap timestamp */
+        uint32_t new_l; /* L after the tick: k on progress/wrap, unchanged otherwise */
+        uint32_t b;     /* backward distance on a reject (0 elsewhere) */
+    };
+    static const fwd_row fwd_rows[] = {
+        {"16.9 fwd no-progress", 500u, 500u, 0u, calc::normal_tick_class::no_progress, false, 500u, 0u},
+        {"16.9 fwd progress", 500u, 1200u, 700u, calc::normal_tick_class::progress, false, 1200u, 0u},
+        {"16.9 fwd progress+wrap", 12000u, 200u, 488u, calc::normal_tick_class::wrap, true, 200u, 0u},
+        {"16.9 fwd exact-wrap N-1->0", 12287u, 0u, 1u, calc::normal_tick_class::wrap, true, 0u, 0u},
+        {"16.9 fwd upper-bound N/2-1", 1000u, 7143u, 6143u, calc::normal_tick_class::progress, false, 7143u,
+         0u},
+        {"16.9 fwd exact-N/2 boundary", 1000u, 7144u, 6144u, calc::normal_tick_class::reject, false, 1000u,
+         6144u},
+        {"16.9 fwd small-backward", 1000u, 990u, 12278u, calc::normal_tick_class::reject, false, 1000u, 10u},
+        {"16.9 fwd backward-across-0", 5u, 12285u, 12280u, calc::normal_tick_class::reject, false, 5u, 8u},
+    };
+    for (const auto &r : fwd_rows) {
+        const calc::normal_tick_class cls = calc::classify_normal_tick(r.last, r.k, N);
+        std::snprintf(name, sizeof(name), "%s: d", r.name);
+        report(name, r.d, calc::forward_distance(r.last, r.k, N));
+        std::snprintf(name, sizeof(name), "%s: class", r.name);
+        report(name, static_cast<uint64_t>(r.cls), static_cast<uint64_t>(cls));
+        std::snprintf(name, sizeof(name), "%s: wraps", r.name);
+        report_bool(name, r.wraps, cls == calc::normal_tick_class::wrap);
+        /* The engine publishes L <- k only on genuine progress (progress or wrap);
+         * no-progress and reject leave L untouched. */
+        const bool advances =
+            cls == calc::normal_tick_class::progress || cls == calc::normal_tick_class::wrap;
+        std::snprintf(name, sizeof(name), "%s: new L", r.name);
+        report(name, r.new_l, advances ? r.k : r.last);
+        std::snprintf(name, sizeof(name), "%s: b", r.name);
+        report(name, r.b,
+               cls == calc::normal_tick_class::reject ? (N - calc::forward_distance(r.last, r.k, N)) : 0u);
+    }
+
+    /* 16.9 table 2: late-tick resolution (E >= N/2). */
+    struct late_row {
+        const char *name;
+        uint32_t last;
+        uint32_t k;
+        uint64_t E;
+        bool no_progress; /* d == 0: the engine takes the no-progress path */
+        uint64_t q;
+        uint64_t a_adv;
+        bool accept;
+        uint64_t w; /* wraps delivered; 0 when the reading is rejected */
+        uint32_t new_l;
+    };
+    static const late_row late_rows[] = {
+        {"16.9 late 0-wrap", 2000u, 10000u, 8000u, false, 0u, 8000u, true, 0u, 10000u},
+        {"16.9 late 1-wrap", 8000u, 3712u, 8000u, false, 0u, 8000u, true, 1u, 3712u},
+        {"16.9 late 2-wrap", 10000u, 2000u, 16600u, false, 1u, 16576u, true, 2u, 2000u},
+        {"16.9 late stalled-DMA", 4000u, 4000u, 7680u, true, 0u, 0u, false, 0u, 4000u},
+        {"16.9 late backward-glitch", 2000u, 1900u, 6500u, false, 0u, 12188u, false, 0u, 2000u},
+    };
+    for (const auto &r : late_rows) {
+        const uint32_t d = calc::forward_distance(r.last, r.k, N);
+        if (r.no_progress) {
+            std::snprintf(name, sizeof(name), "%s: d == 0 (no progress)", r.name);
+            report_bool(name, true, d == 0u);
+            continue;
+        }
+        std::snprintf(name, sizeof(name), "%s: q", r.name);
+        const uint64_t q = calc::late_tick_revolutions(r.E, d, N);
+        report(name, r.q, q);
+        std::snprintf(name, sizeof(name), "%s: A_adv", r.name);
+        const uint64_t a_adv = q * N + d;
+        report(name, r.a_adv, a_adv);
+        std::snprintf(name, sizeof(name), "%s: accept", r.name);
+        const bool accepted = calc::late_tick_accept(a_adv, r.E, N);
+        report_bool(name, r.accept, accepted);
+        std::snprintf(name, sizeof(name), "%s: w", r.name);
+        const uint64_t w = accepted ? (q + ((r.k < r.last) ? 1u : 0u)) : 0u;
+        report(name, r.w, w);
+        std::snprintf(name, sizeof(name), "%s: new L", r.name);
+        report(name, r.new_l, accepted ? r.k : r.last);
+    }
+
+    /* 16.9 table 3: loop timestamp clamp (strictly increasing, never in the future). */
+    struct clamp_row {
+        const char *name;
+        uint64_t t_prev;
+        uint64_t t_now;
+        uint64_t t_raw;
+        uint64_t expected;
+    };
+    static const clamp_row clamp_rows[] = {
+        {"16.9 clamp normal-back-calc", 1000000u, 2000000u, 1800000u, 1800000u},
+        {"16.9 clamp earlier-than-previous", 1000000u, 2000000u, 950000u, 1000001u},
+        {"16.9 clamp equal-to-previous", 1000000u, 2000000u, 1000000u, 1000001u},
+        {"16.9 clamp future", 1000000u, 2000000u, 2050000u, 2000000u},
+        {"16.9 clamp degenerate now==prev", 1000000u, 1000000u, 999000u, 1000000u},
+    };
+    for (const auto &r : clamp_rows) {
+        std::snprintf(name, sizeof(name), "%s", r.name);
+        report(name, r.expected, calc::clamp_wrap_timestamp(r.t_prev, r.t_now, r.t_raw));
+    }
+
+    /* 16.9 table 4: current-frame selection (kSlotAudioCurrentFrame). */
+    struct cur_row {
+        const char *name;
+        uint32_t last;
+        uint32_t k;
+        bool live;
+        uint32_t expected;
+    };
+    static const cur_row cur_rows[] = {
+        {"16.9 cur normal-advance", 1000u, 1300u, true, 1300u},
+        {"16.9 cur equal-to-L", 1000u, 1000u, true, 1000u},
+        {"16.9 cur backward-glitch", 1000u, 950u, true, 1000u},
+        {"16.9 cur jump->=N/2", 1000u, 7144u, true, 1000u},
+        {"16.9 cur wrapped-ahead-of-watchdog", 12000u, 100u, true, 12000u},
+        {"16.9 cur unreadable-or-inactive", 1000u, 0u, false, 1000u},
+    };
+    for (const auto &r : cur_rows) {
+        std::snprintf(name, sizeof(name), "%s", r.name);
+        report(name, r.expected, calc::select_current_frame(r.last, r.k, r.live, N));
+    }
+
+    /* 16.9 table 5: measured ring consumption rate (row 6 forces the 128-bit path). */
+    struct rate_row {
+        const char *name;
+        uint64_t frames;
+        uint64_t dt_ns;
+        uint64_t expected;
+    };
+    static const rate_row rate_rows[] = {
+        {"16.9 rate 480k-in-10s", 480000u, 10000000000ull, 48000u},
+        {"16.9 rate 960k-in-5s", 960000u, 5000000000ull, 192000u},
+        {"16.9 rate 44.1k-in-1s", 44100u, 1000000000ull, 44100u},
+        {"16.9 rate 480005-in-10s", 480005u, 10000000000ull, 48001u},
+        {"16.9 rate dt-zero", 1000u, 0u, 0u},
+        {"16.9 rate 128-bit-overflow", 48000000000ull, 1000000000000000ull, 48000u},
+    };
+    for (const auto &r : rate_rows) {
+        std::snprintf(name, sizeof(name), "%s", r.name);
+        report(name, r.expected, calc::consumption_rate(r.frames, r.dt_ns));
+    }
+
+    /* Direct shift-subtract 128/64 divider vectors. */
+    {
+        uint64_t rem = 0xDEADu;
+        std::snprintf(name, sizeof(name), "16.9 div 100/7 quotient");
+        report(name, 14u, calc::div_u128_by_u64(0u, 100u, 7u, &rem));
+        std::snprintf(name, sizeof(name), "16.9 div 100/7 remainder");
+        report(name, 2u, rem);
+        std::snprintf(name, sizeof(name), "16.9 div 2^64/2 (top-bit numerator)");
+        report(name, 9223372036854775808ull, calc::div_u128_by_u64(1u, 0u, 2u, nullptr));
+        std::snprintf(name, sizeof(name), "16.9 div (2*2^64+5)/2^63 quotient");
+        report(name, 4u, calc::div_u128_by_u64(2u, 5u, 1ull << 63, nullptr));
+    }
+
+    /* Overflow-safe E and back-calculated nanoseconds (spec 13.4 step 4; no 16.x table,
+     * sanity vectors for the split-whole-seconds arithmetic). */
+    {
+        std::snprintf(name, sizeof(name), "13.4 E 3.5s@48k");
+        report(name, 168000u, calc::expected_frames(3500000000ull, 48000u));
+        std::snprintf(name, sizeof(name), "13.4 E 10^15 ns@192k (64-bit overflow row)");
+        report(name, 192000000000ull, calc::expected_frames(1000000000000000ull, 192000u));
+        std::snprintf(name, sizeof(name), "13.4 E sub-second remainder");
+        report(name, 24000u, calc::expected_frames(500000000ull, 48000u));
+        std::snprintf(name, sizeof(name), "13.4 frames->ns one ring @48k");
+        report(name, 256000000ull, calc::frames_to_nanoseconds(12288u, 48000u));
+        std::snprintf(name, sizeof(name), "13.4 frames->ns 5s+100f @48k");
+        report(name, 5002083333ull, calc::frames_to_nanoseconds(48000u * 5u + 100u, 48000u));
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Spec 16.10: software volume and mute vectors.                         */
+/* ------------------------------------------------------------------ */
+
+void test_volume_mute() {
+    char name[64];
+
+    /* 16.10 table 1: volume step -> Q0.16 gain mapping. The bottom-step row
+     * (v=1), octave-boundary rows (v=16/48/88/96/144/152/160), and all 16
+     * base-table rows at q=0 (v=161..176). */
+    struct gain_row {
+        uint32_t v;
+        uint32_t expected;
+    };
+    static const gain_row gain_rows[] = {
+        {0u, 0u},       {1u, 33u},      {16u, 64u},     {48u, 256u},    {88u, 1448u},
+        {96u, 2048u},   {144u, 16384u}, {152u, 23171u}, {160u, 32768u}, {161u, 34219u},
+        {162u, 35734u}, {163u, 37316u}, {164u, 38968u}, {165u, 40693u}, {166u, 42495u},
+        {167u, 44376u}, {168u, 46341u}, {169u, 48393u}, {170u, 50535u}, {171u, 52773u},
+        {172u, 55109u}, {173u, 57549u}, {174u, 60097u}, {175u, 62757u}, {176u, 65536u},
+    };
+    for (const auto &r : gain_rows) {
+        std::snprintf(name, sizeof(name), "16.10 gain v=%u", r.v);
+        report(name, r.expected, calc::volume_gain(r.v));
+    }
+
+    /* Strict monotonicity g(v-1) < g(v) for every v in [1, 176] (spec 13.9 / 16.10).
+     * This covers every row of the 16-entry base table through the 11 octaves. */
+    bool monotonic = true;
+    for (uint32_t v = 1u; v <= 176u; ++v) {
+        if (calc::volume_gain(v - 1u) >= calc::volume_gain(v)) {
+            monotonic = false;
+            break;
+        }
+    }
+    report_bool("16.10 strict monotonicity over all 177 steps", true, monotonic);
+
+    /* 16.10 table 2: sample scaling with symmetric round-half-away-from-zero and
+     * saturation (5 samples x 6 gains: unity, -3 dB, -6 dB, -30 dB, the bottom
+     * step's 33, and the muted/silent gain 0). */
+    struct scale_row {
+        int16_t s;
+        int16_t exp_65536; /* vol 176, unity */
+        int16_t exp_46341; /* vol 168, -3 dB */
+        int16_t exp_32768; /* vol 160, -6 dB */
+        int16_t exp_2048;  /* vol 96, -30 dB */
+        int16_t exp_33;    /* vol 1, -66.0 dB */
+        int16_t exp_0;     /* vol 0 or muted */
+    };
+    static const scale_row scale_rows[] = {
+        {0, 0, 0, 0, 0, 0, 0},
+        {1, 1, 1, 1, 0, 0, 0},
+        {-1, -1, -1, -1, 0, 0, 0},
+        {32767, 32767, 23170, 16384, 1024, 16, 0},
+        {-32768, -32768, -23171, -16384, -1024, -17, 0},
+    };
+    for (const auto &r : scale_rows) {
+        const uint32_t gains[6] = {65536u, 46341u, 32768u, 2048u, 33u, 0u};
+        const int16_t expected[6] = {r.exp_65536, r.exp_46341, r.exp_32768, r.exp_2048, r.exp_33, r.exp_0};
+        for (size_t i = 0; i < 6u; ++i) {
+            std::snprintf(name, sizeof(name), "16.10 scale s=%d g=%u", static_cast<int>(r.s), gains[i]);
+            report(name, static_cast<uint64_t>(static_cast<int32_t>(expected[i])),
+                   static_cast<uint64_t>(static_cast<int32_t>(calc::scale_sample(r.s, gains[i]))));
+        }
+    }
+
+    /* Muted silence still carries valid IEC 60958 framing (16.10 bullet 1, matching
+     * 16.4): scaled-to-zero samples encode as ordinary silence subframes. */
+    std::snprintf(name, sizeof(name), "16.10 muted subframe frame0 ch0 @48k");
+    report(name, 0x00000008u, calc::subframe_word(0, 0u, 0u, 0x2u));
+    std::snprintf(name, sizeof(name), "16.10 muted subframe frame2 ch0 @48k");
+    report(name, 0xC0000002u, calc::subframe_word(0, 2u, 0u, 0x2u));
+
+    /* Spec 16.10 volume-while-muted: the engine keeps one atomic word — bits
+     * [16:0] the unmuted Q0.16 gain, bit [31] the mute bit. A volume change
+     * replaces the gain field and preserves the mute bit (the stored level
+     * updates but the output stays silent); a mute change replaces only the
+     * mute bit and preserves the gain field. Model both rules here:
+     * vol 160, mute, then set 168 -> stored gain 46341 while still muted;
+     * unmute then applies the stored 46341, not 32768. */
+    {
+        uint32_t word = calc::volume_gain(160u);               /* 32768, unmuted */
+        word |= 0x80000000u;                                   /* mute */
+        word = (word & 0x80000000u) | calc::volume_gain(168u); /* volume while muted */
+        report_bool("16.10 volume-while-muted keeps the mute bit", (word & 0x80000000u) != 0u, true);
+        report("16.10 volume-while-muted stores the new gain", calc::volume_gain(168u), word & 0x1FFFFu);
+        word &= ~0x80000000u; /* unmute */
+        report("16.10 unmute applies the stored gain", calc::volume_gain(168u), word);
+    }
+
+    /* The remaining 16.10 bullets (handler BadArgument rejection for volume -1/177
+     * and mute -1/2, and the initial-value flush) are engine-level behaviours of
+     * the value-change handlers in src/hdmi_audio_engine.cpp, exercised on
+     * hardware; their pure math (volume_gain, scale_sample) is covered above. */
+}
+
 } // namespace
 
 int main() {
@@ -725,6 +1006,8 @@ int main() {
     test_float_conversion();
     test_control_block();
     test_fdt_route();
+    test_loop_tracking();
+    test_volume_mute();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures != 0 ? 1 : 0;
 }

@@ -12,10 +12,10 @@
 
 #include "firmware_fdt.hpp" /* firmware::Tree / FdtValue only depend on <stddef>/<stdint>. The
                              * include must stay at file scope: included from inside this
-                             * namespace it would nest ravyn::firmware one level too deep, and
+                             * namespace it would nest malum::firmware one level too deep, and
                              * #pragma once would then hide it from every other file. */
 
-namespace ravyn::hdmi_audio::calc {
+namespace malum::hdmi_audio::calc {
 
 /* ------------------------------------------------------------------ */
 /* Section 6.4: supported-rate table.                                   */
@@ -513,4 +513,170 @@ inline constexpr bool parse_dma_route(firmware::Tree tree, uint32_t port, dma_ro
     return true;
 }
 
-} // namespace ravyn::hdmi_audio::calc
+/* ------------------------------------------------------------------ */
+/* Section 13.4 step 4: watchdog loop tracking (revision 5 rule).       */
+/* ------------------------------------------------------------------ */
+
+/* Modular forward distance from the last accepted position `last` (L) to the read
+ * position `now` (k): d = (k - L + N) mod N. The unsigned 32-bit wraparound makes the
+ * intermediate k - L + N exact for L, k < N: when k < L the wraparound yields
+ * N + k - L directly; when k >= L the value is k - L + N, whose reduction mod N is
+ * k - L. `ring` must be non-zero. */
+inline constexpr uint32_t forward_distance(uint32_t last, uint32_t now, uint32_t ring) noexcept {
+    return (now - last + ring) % ring;
+}
+
+/* Expected frame advance for a nanosecond interval at `fs_hz` (spec 13.4 step 4):
+ * E = floor(dt_ns * fs / 10^9). dt_ns * fs overflows 64 bits for long intervals
+ * (e.g. 10^15 ns at 192 kHz), so dt_ns is split into whole seconds S and the
+ * sub-second remainder R: E = S * fs + floor(R * fs / 10^9). Both products fit
+ * 64 bits for any realistic stream uptime. */
+inline constexpr uint64_t expected_frames(uint64_t dt_ns, uint32_t fs_hz) noexcept {
+    const uint64_t whole_s = dt_ns / 1000000000ULL;
+    const uint64_t rem_ns = dt_ns % 1000000000ULL;
+    return whole_s * fs_hz + (rem_ns * fs_hz) / 1000000000ULL;
+}
+
+/* Back-calculate the nanoseconds equivalent of `frames` frames at `fs_hz`:
+ * floor(frames * 10^9 / fs), overflow-safe by splitting frames into whole seconds'
+ * worth of frames and the sub-second remainder (spec 13.4 loop-timestamp clamping
+ * rule: the wrap timestamp is t_now minus this many nanoseconds). */
+inline constexpr uint64_t frames_to_nanoseconds(uint64_t frames, uint32_t fs_hz) noexcept {
+    const uint64_t whole_s = frames / fs_hz; /* whole seconds' worth of frames */
+    const uint64_t rem_f = frames % fs_hz;   /* sub-second remainder */
+    return whole_s * 1000000000ULL + (rem_f * 1000000000ULL) / fs_hz;
+}
+
+/* Normal-tick classification (spec 13.4 step 4, E < N/2): d = 0 is no progress;
+ * 0 < d < N/2 is genuine forward progress (a ring wrap occurred iff k < L);
+ * d >= N/2 is an apparent backward step — noise or a read racing a control-block
+ * reload — that is neither a wrap nor progress. */
+enum class normal_tick_class : uint8_t { no_progress, progress, wrap, reject };
+
+inline constexpr normal_tick_class classify_normal_tick(uint32_t last, uint32_t k, uint32_t ring) noexcept {
+    const uint32_t d = forward_distance(last, k, ring);
+    if (d == 0u) return normal_tick_class::no_progress;
+    if (d < (ring >> 1)) return (k < last) ? normal_tick_class::wrap : normal_tick_class::progress;
+    return normal_tick_class::reject;
+}
+
+/* Late-tick resolution (spec 13.4 step 4, E >= N/2): the non-negative number of extra
+ * complete ring revolutions q that brings the unwrapped candidate advance q*N + d
+ * closest to E. If E <= d then q = 0, else q = floor((E - d + N/2) / N). */
+inline constexpr uint64_t late_tick_revolutions(uint64_t E, uint32_t d, uint32_t ring) noexcept {
+    return (E <= d) ? 0u : (E - d + (ring >> 1)) / ring;
+}
+
+/* Late-tick consistency cross-check: accept the reading only when
+ * |q*N + d - E| <= N/4 (a quarter ring period — wide enough to absorb clock
+ * tolerance, work-loop jitter and DMA burst quantization, narrow enough to reject
+ * backward-glitch reads and grossly mismatched rates). */
+inline constexpr bool late_tick_accept(uint64_t a_adv, uint64_t E, uint32_t ring) noexcept {
+    const uint64_t tol = ring >> 2;
+    return (a_adv >= E) ? ((a_adv - E) <= tol) : ((E - a_adv) <= tol);
+}
+
+/* Loop timestamp clamping (spec 13.4 clamping rule — strictly increasing, never in
+ * the future): CoreAudio HAL's HALS_IORawClock treats any non-increasing or future
+ * loop timestamp as a broken IO timeline and blocks playback indefinitely. If
+ * t_now <= t_prev use t_now; otherwise
+ * t_wrap = min(t_now, max(t_raw, t_prev + 1)). */
+inline constexpr uint64_t clamp_wrap_timestamp(uint64_t t_prev, uint64_t t_now, uint64_t t_raw) noexcept {
+    if (t_now <= t_prev) return t_now;
+    const uint64_t floor_ts = t_prev + 1u;
+    const uint64_t raised = (t_raw > floor_ts) ? t_raw : floor_ts;
+    return (t_now < raised) ? t_now : raised;
+}
+
+/* Current-frame selection (spec 13.3 kSlotAudioCurrentFrame): return the live DMA40
+ * position k only when it is a small forward advance within the same loop
+ * (d < N/2 AND k >= L, meaning k neither stepped backward nor wrapped past frame 0
+ * ahead of the watchdog's loop-count increment); otherwise return the published
+ * last accepted position L. `live` is false when the stream is inactive or the live
+ * position is unreadable. Pure read-only selection: never writes L, never calls
+ * takeTimeStamp, never touches watchdog state. */
+inline constexpr uint32_t select_current_frame(uint32_t last, uint32_t k, bool live, uint32_t ring) noexcept {
+    if (!live) return last;
+    const uint32_t d = forward_distance(last, k, ring);
+    return (d < (ring >> 1) && k >= last) ? k : last;
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 14 item 12: measured ring consumption rate.                  */
+/* ------------------------------------------------------------------ */
+
+/* 128-bit / 64-bit unsigned division by 128 shift-subtract steps: the freestanding
+ * kernel has no __udivti3 (64-bit multiply/divide link fine). `n_hi:n_lo` is the
+ * 128-bit numerator, `d` the divisor — must be non-zero and < 2^63 so the
+ * shift-subtract remainder cannot overflow 64 bits. Returns the quotient (which
+ * must fit 64 bits; only a diagnostic consumes it); the remainder is stored
+ * through `rem` when non-null. */
+inline constexpr uint64_t div_u128_by_u64(uint64_t n_hi, uint64_t n_lo, uint64_t d, uint64_t *rem) noexcept {
+    uint64_t quo = 0u;
+    uint64_t r = 0u;
+    for (int i = 127; i >= 0; --i) {
+        const uint64_t bit = (i >= 64) ? ((n_hi >> (i - 64)) & 1u) : ((n_lo >> i) & 1u);
+        r = (r << 1) | bit;
+        if (r >= d) {
+            r -= d;
+            quo |= (1ULL << i);
+        }
+    }
+    if (rem) *rem = r;
+    return quo;
+}
+
+/* Measured ring consumption rate in frames per second (spec 14 item 12):
+ * floor((U * 10^9 + floor(dt_ns / 2)) / dt_ns), or 0 when dt_ns = 0. The
+ * U * 10^9 product overflows 64 bits for streams older than ~4.4 days at 48 kHz
+ * (spec 16.9 row 6 exercises it), so the numerator is formed in 128 bits and
+ * divided with the shift-subtract helper. */
+inline constexpr uint64_t consumption_rate(uint64_t frames, uint64_t dt_ns) noexcept {
+    if (dt_ns == 0u) return 0u;
+    const __uint128_t num =
+        static_cast<__uint128_t>(frames) * 1000000000ULL + static_cast<__uint128_t>(dt_ns >> 1);
+    return div_u128_by_u64(static_cast<uint64_t>(num >> 64), static_cast<uint64_t>(num), dt_ns, nullptr);
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 13.9: software volume and mute.                               */
+/* ------------------------------------------------------------------ */
+
+/* Octave-base table for the Q0.16 gain mapping (spec 13.9): B[r] =
+ * round(65536 * 2^(-r/16)) for r in {0..15} (16 semitone steps per octave,
+ * 1.5 dB per step; 11 octaves span the full -66.2266 dB .. 0 dB range). */
+inline constexpr uint32_t kOctaveBases[16] = {65536u, 62757u, 60097u, 57549u, 55109u, 52773u, 50535u, 48393u,
+                                              46341u, 44376u, 42495u, 40693u, 38968u, 37316u, 35734u, 34219u};
+
+/* Q0.16 gain for volume step v in [0, 176] (spec 13.9): v = 0 gives 0 (silent bottom
+ * step), v = 176 gives 65536 (exact unity). For 1 <= v <= 176: a = 176 - v,
+ * q = a / 16, r = a mod 16, and g = B[r] right-shifted by q with round-half-up.
+ * Values outside [0, 176] return 0. Strictly monotonically increasing over the
+ * whole range (spec 16.10). */
+inline constexpr uint32_t volume_gain(uint32_t v) noexcept {
+    if (v == 0u || v > 176u) return 0u;
+    const uint32_t a = 176u - v; /* 0..175 */
+    const uint32_t q = a >> 4;   /* 0..10 */
+    const uint32_t r = a & 15u;
+    const uint32_t b = kOctaveBases[r];
+    if (q == 0u) return b;
+    return (b + (1u << (q - 1))) >> q; /* round-half-up */
+}
+
+/* Apply Q0.16 gain g in [0, 65536] to an int16 sample s (spec 13.9 sample scaling):
+ * g = 0 gives 0 (muted or silent bottom step); g = 65536 gives s bit-exactly
+ * (including -32768 and +32767); otherwise the signed 64-bit product s * g (64-bit
+ * so s = -32768 cannot overflow a 32-bit product) divided by 65536 with symmetric
+ * round-half-away-from-zero, then clamped to [-32768, +32767]. */
+inline constexpr int16_t scale_sample(int16_t s, uint32_t g) noexcept {
+    if (g == 0u) return 0;
+    if (g >= 65536u) return s; /* bit-exact passthrough */
+    const int64_t p = static_cast<int64_t>(s) * static_cast<int64_t>(g);
+    const int64_t mag = (p >= 0) ? ((p + 32768) >> 16) : ((-p + 32768) >> 16);
+    const int64_t y = (p >= 0) ? mag : -mag;
+    if (y > 32767) return 32767;
+    if (y < -32768) return -32768;
+    return static_cast<int16_t>(y);
+}
+
+} // namespace malum::hdmi_audio::calc

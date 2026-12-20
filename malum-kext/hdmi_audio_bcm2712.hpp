@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::hdmi_audio {
+namespace malum::hdmi_audio {
 
 /* True when the boot-arg malum_hdmi_audio=1 is set. Default off: every other function is then a no-op
  * and register_device() returns false without touching hardware. */
@@ -30,4 +30,4 @@ void reconnect_sink(uint32_t port, const uint8_t *edid, size_t length) noexcept;
  * IOAudioFamily device and engine. Returns true when the device was published. */
 bool register_device() noexcept;
 
-} // namespace ravyn::hdmi_audio
+} // namespace malum::hdmi_audio

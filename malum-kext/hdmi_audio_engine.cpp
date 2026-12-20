@@ -13,7 +13,7 @@
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::hdmi_audio {
+namespace malum::hdmi_audio {
 
 /* FDT-verified HDMI controller compatible string for the IORegistry "compatible" property
  * and the IOAudioDevice model name (spec 13.1); set by engine_register_device(). */
@@ -88,11 +88,36 @@ struct engine_state {
     bool timer_armed = false;
     bool active = false;             /* atomic: stream actively running */
     bool post_fault_restart = false; /* watchdog faulted while clients remained (13.6) */
-    uint32_t last_polled_frame = 0;
-    uint32_t cached_frame = 0;    /* atomic: last frame index seen by the watchdog */
+
+    /* Spec 13.4 step 4 loop tracking. L is published by the watchdog (its exclusive
+     * owner) with __ATOMIC_RELEASE and read lock-free by kSlotAudioCurrentFrame with
+     * __ATOMIC_ACQUIRE, so a concurrent caller never sees a small wrapped L paired
+     * with the previous loop count. */
+    uint32_t last_polled_frame = 0;  /* L: last accepted frame position (atomic) */
+    uint64_t t_L = 0;                /* timestamp of the last accepted position */
+    uint64_t t_prev = 0;             /* previous loop timestamp; t_start is the first */
+    uint64_t t_stream_start = 0;     /* t_0: stream-start timestamp */
+    uint64_t last_progress_mach = 0; /* stall-timer reference (spec 13.4 step 5) */
+    uint64_t consumed_frames = 0;    /* U: unwrapped consumed-frame count */
+    uint64_t counted_wraps = 0;      /* wraps delivered to IOAudioFamily */
+    uint32_t rejected_steps = 0;     /* rejected backward steps (normal + late tick) */
+    uint32_t max_backward = 0;       /* largest backward distance b = N - d seen */
+    uint32_t backward_log_count = 0; /* per-stream individual backward-step log state */
+    uint32_t late_ticks = 0;         /* late-tick diagnostic counter (13.4) */
+    uint32_t late_log_count = 0;     /* per-stream individual late-tick log state */
+    uint32_t diag_wrap_bucket = 0;   /* periodic diagnostic cadence state (14 item 12) */
+    uint32_t diag_time_bucket = 0;
+
+    /* Spec 13.9: single atomic gain-and-mute word — bits [16:0] the unmuted Q0.16
+     * gain (0..65536), bit [31] the mute bit. Value-change handlers store with
+     * RELEASE; the clip override loads once per call with ACQUIRE, so no clip call
+     * ever sees a torn gain/mute combination. Initial state: unity gain, unmuted. */
+    uint32_t gain_mute_word = 65536u;
+    uint32_t volume_log_count = 0; /* per-control bounded change-log state (14 item 13) */
+    uint32_t mute_log_count = 0;
+
     uint32_t snap_sink_state = 0; /* sink state word captured at start (12.3) */
     uint64_t stall_mach = 0;      /* stall threshold in Mach absolute time */
-    uint64_t last_progress_mach = 0;
 };
 
 engine_state *g_eng = nullptr;
@@ -129,8 +154,52 @@ void fault_stop(engine_state *es, const char *reason) noexcept {
     es->post_fault_restart = true;
     hw_dump_transport(reason, es->last_polled_frame); /* spec 14.9 DMA/MAI dump */
     const int32_t rc = kpi_IOAudioEngine_stopAudioEngine(es->engine_obj);
-    klog("[RAVYN-AUDIO] fault stop: stopAudioEngine returned 0x%x, engine state %u\n", rc,
+    klog("[MALUM-AUDIO] fault stop: stopAudioEngine returned 0x%x, engine state %u\n", rc,
          kpi_IOAudioEngine_getState(es->engine_obj));
+}
+
+/* Deliver exactly one loop-wrap timestamp for a wrap at position offset `m_frames`
+ * frames before t_now (spec 13.4 step 4): back-calculate the nanoseconds, convert to
+ * Mach absolute time, clamp strictly increasing / never in the future
+ * (calc::clamp_wrap_timestamp), then hand it to IOAudioFamily with the loop-count
+ * increment enabled. Must run BEFORE the watchdog publishes the new wrapped L so a
+ * concurrent getCurrentSampleFrame caller never sees the small wrapped L paired with
+ * the previous loop count (spec 13.3 ownership rule). */
+void emit_wrap_timestamp(engine_state *es, uint64_t t_now, uint64_t m_frames) noexcept {
+    const calc::rate_info *ri = calc::find_rate(es->sample_rate_hz);
+    const uint32_t fs = ri ? ri->hz : 48000u;
+    const uint64_t dt_ns = calc::frames_to_nanoseconds(m_frames, fs);
+    uint64_t dt_mach = 0;
+    kpi_nanoseconds_to_absolutetime(dt_ns, &dt_mach);
+    const uint64_t t_raw = (t_now >= dt_mach) ? (t_now - dt_mach) : 0u;
+    /* No const: takeTimeStamp's timestamp parameter is a non-const out-pointer the
+     * engine writes the loop timestamp back through. */
+    uint64_t t_wrap = calc::clamp_wrap_timestamp(es->t_prev, t_now, t_raw);
+    es->t_prev = t_wrap;
+    ++es->counted_wraps;
+    kpi_IOAudioEngine_takeTimeStamp(es->engine_obj, true, &t_wrap);
+}
+
+/* Spec 14 item 12: one periodic playback-rate and position-tracking diagnostic line
+ * while a stream runs, at the bounded cadence documented in NOTES.md — one line per
+ * kPeriodicWrapCadence counted wraps OR per kPeriodicTimeCadenceS seconds since
+ * stream start, whichever comes first. The single fixed prefix after "[MALUM-AUDIO]"
+ * is "periodic: ". */
+void maybe_periodic_diagnostic(engine_state *es, uint64_t t_now) noexcept {
+    uint64_t elapsed_ns = 0;
+    kpi_absolutetime_to_nanoseconds(t_now - es->t_stream_start, &elapsed_ns);
+    constexpr uint64_t kNsPerSecond = 1000000000ULL;
+    const bool wrap_hit = es->counted_wraps >= kPeriodicWrapCadence &&
+                          (es->counted_wraps / kPeriodicWrapCadence) != es->diag_wrap_bucket;
+    const bool time_hit = elapsed_ns >= kPeriodicTimeCadenceS * kNsPerSecond &&
+                          (elapsed_ns / kNsPerSecond) != es->diag_time_bucket;
+    if (!wrap_hit && !time_hit) return;
+    if (wrap_hit) es->diag_wrap_bucket = static_cast<uint32_t>(es->counted_wraps / kPeriodicWrapCadence);
+    if (time_hit) es->diag_time_bucket = static_cast<uint32_t>(elapsed_ns / kNsPerSecond);
+    klog("[MALUM-AUDIO] periodic: wraps=%llu elapsed=%llu ns rate=%llu fps rejected=%u "
+         "max_back=%u late_ticks=%u\n",
+         es->counted_wraps, elapsed_ns, calc::consumption_rate(es->consumed_frames, elapsed_ns),
+         es->rejected_steps, es->max_backward, es->late_ticks);
 }
 
 void watchdog_tick(engine_state *es) noexcept {
@@ -142,22 +211,89 @@ void watchdog_tick(engine_state *es) noexcept {
     const bool clock_ok = hw_clocks_unchanged();
     if (link_ok && clock_ok) {
         uint32_t k = 0;
-        if (hw_dma_frame_index(k) && k != es->last_polled_frame) {
-            es->last_progress_mach = t_now;
-            if (k < es->last_polled_frame) {
-                /* Ring wrap: back-calculate the loop-wrap timestamp for IOAudioFamily /
-                 * CoreAudio HAL clock tracking (spec 13.4 step 4). */
-                const calc::rate_info *ri = calc::find_rate(es->sample_rate_hz);
-                const uint64_t dt_ns = ri ? (static_cast<uint64_t>(k) * 1000000000ULL) / ri->hz : 0ULL;
-                uint64_t dt_mach = 0;
-                kpi_nanoseconds_to_absolutetime(dt_ns, &dt_mach);
-                /* No const: takeTimeStamp's timestamp parameter is a non-const out-pointer
-                 * the engine writes the loop timestamp back through. */
-                uint64_t t_wrap = (t_now >= dt_mach) ? (t_now - dt_mach) : t_now;
-                kpi_IOAudioEngine_takeTimeStamp(es->engine_obj, true, &t_wrap);
+        uint64_t a = 0; /* raw 40-bit DMA source address A (spec 10.4 step 2) */
+        if (hw_dma_frame_index(k, a)) {
+            const uint32_t L = es->last_polled_frame;
+            constexpr uint32_t N = kRingFrames;
+            /* Elapsed time since the last accepted position -> nominal expected frame
+             * advance E (spec 13.4 step 4; overflow-safe split inside the calc). */
+            uint64_t dt_ns = 0;
+            kpi_absolutetime_to_nanoseconds(t_now - es->t_L, &dt_ns);
+            const calc::rate_info *ri = calc::find_rate(es->sample_rate_hz);
+            const uint32_t fs = ri ? ri->hz : 48000u;
+            const uint64_t E = calc::expected_frames(dt_ns, fs);
+
+            if (E < (N >> 1)) {
+                /* Normal tick: forward-distance wrap detection (spec 13.4 step 4). */
+                const calc::normal_tick_class cls = calc::classify_normal_tick(L, k, N);
+                switch (cls) {
+                case calc::normal_tick_class::no_progress:
+                    /* d = 0: do not update L, t_L, U or the last-progress timestamp;
+                     * the stall timer keeps advancing. */
+                    break;
+                case calc::normal_tick_class::progress:
+                case calc::normal_tick_class::wrap: {
+                    es->last_progress_mach = t_now;
+                    es->t_L = t_now;
+                    if (cls == calc::normal_tick_class::wrap) {
+                        /* Ring wrap (k < L): exactly one wrap timestamp, back-calculated
+                         * from m = k and delivered BEFORE publishing the new L. */
+                        emit_wrap_timestamp(es, t_now, k);
+                    }
+                    es->consumed_frames += calc::forward_distance(L, k, N); /* U += d */
+                    __atomic_store_n(&es->last_polled_frame, k, __ATOMIC_RELEASE);
+                    break;
+                }
+                case calc::normal_tick_class::reject: {
+                    /* Apparent backward step (d >= N/2): noise or a read racing a
+                     * control-block reload — neither wrap nor progress. L, t_L, U and
+                     * the stall timer are untouched. */
+                    ++es->rejected_steps;
+                    const uint32_t b = N - calc::forward_distance(L, k, N); /* 1..6144 */
+                    if (b > es->max_backward) es->max_backward = b;
+                    if (es->backward_log_count < kBackwardStepLogCap) {
+                        es->backward_log_count++;
+                        klog("[MALUM-AUDIO] backward step rejected: A=0x%010llx k=%u L=%u b=%u\n", a, k, L,
+                             b);
+                    }
+                    break;
+                }
+                }
+            } else {
+                /* Late tick (E >= N/2): elapsed-time disambiguation (spec 13.4 step 4).
+                 * Forward distance alone cannot separate a genuine advance of >= N/2
+                 * frames (or full revolutions) from an apparent backward step. */
+                ++es->late_ticks;
+                const uint32_t d = calc::forward_distance(L, k, N);
+                if (d == 0u) {
+                    /* d = 0: no progress. A genuinely stalled channel always reads k = L,
+                     * so refusing to infer wraps here guarantees it can never invent one. */
+                } else {
+                    const uint64_t q = calc::late_tick_revolutions(E, d, N);
+                    const uint64_t a_adv = q * N + d; /* unwrapped candidate advance */
+                    const bool accepted = calc::late_tick_accept(a_adv, E, N);
+                    uint64_t w = 0u; /* wraps delivered; only computed when accepted (16.9) */
+                    if (accepted) {
+                        w = q + ((k < L) ? 1u : 0u); /* exact wrap count */
+                        for (uint64_t i = 1u; i <= w; ++i)
+                            emit_wrap_timestamp(es, t_now, (w - i) * N + k); /* oldest first */
+                        es->consumed_frames += a_adv;                        /* U += A_adv */
+                        es->t_L = t_now;
+                        es->last_progress_mach = t_now;
+                        __atomic_store_n(&es->last_polled_frame, k, __ATOMIC_RELEASE);
+                    } else {
+                        /* |A_adv - E| > N/4: reject without inventing wraps or advancing
+                         * L; the stall timer keeps running. */
+                        ++es->rejected_steps;
+                    }
+                    if (es->late_log_count < kLateTickLogCap) {
+                        es->late_log_count++;
+                        klog("[MALUM-AUDIO] late tick: dt_ns=%llu E=%llu L=%u k=%u w=%llu %s\n", dt_ns, E, L,
+                             k, w, accepted ? "accepted" : "rejected");
+                    }
+                }
             }
-            es->last_polled_frame = k;
-            __atomic_store_n(&es->cached_frame, k, __ATOMIC_RELAXED);
+            maybe_periodic_diagnostic(es, t_now);
         }
     } else {
         fault_stop(es, link_ok ? "clock changed under the running stream" : "link lost");
@@ -218,14 +354,14 @@ bool dev_init_hardware(void *self, IOService *provider) noexcept {
     /* Construct the IOAudioEngine subclass instance (spec 2.3 step 5). */
     void *engine = kpi_IOMallocData(0x118u);
     if (!engine) {
-        klog("[RAVYN-AUDIO] engine construction failed: no memory for the 0x118-byte instance\n");
+        klog("[MALUM-AUDIO] engine construction failed: no memory for the 0x118-byte instance\n");
         return false;
     }
     mem_zero(engine, 0x118u);
     kpi_IOAudioEngine_ctor(engine, g_eng_meta.as_meta());
     install_vptr(engine, g_eng_vtable);
     kpi_OSMetaClass_instanceConstructed(g_eng_meta.as_meta());
-    klog("[RAVYN-AUDIO] IOAudioEngine instance constructed\n");
+    klog("[MALUM-AUDIO] IOAudioEngine instance constructed\n");
 
     /* Spec 2.3 step 6 / 13.3 step 4: the mandatory init before the engine reaches any
      * other IOKit call. The C2 base ctor does not allocate the IORegistryEntry registry
@@ -234,7 +370,7 @@ bool dev_init_hardware(void *self, IOService *provider) noexcept {
      * pointer and dereferences +0x8, so skipping init faults at FAR 0x8 (the round-4
      * panic). On failure: log, drop the creation reference, return false. */
     if (!kpi_IOAudioEngine_init(engine, nullptr)) {
-        klog("[RAVYN-AUDIO] engine init failed: dropping the creation reference\n");
+        klog("[MALUM-AUDIO] engine init failed: dropping the creation reference\n");
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(engine));
         return false;
     }
@@ -254,7 +390,7 @@ bool dev_init_hardware(void *self, IOService *provider) noexcept {
         kpi_IOAudioDevice_activateAudioEngine(self, reinterpret_cast<IOAudioEngine *>(engine));
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(engine));
     if (act != kIOReturnSuccess) {
-        klog("[RAVYN-AUDIO] activateAudioEngine failed: 0x%x\n", act);
+        klog("[MALUM-AUDIO] activateAudioEngine failed: 0x%x\n", act);
         return false;
     }
     return true;
@@ -297,11 +433,52 @@ void eng_free(void *self) noexcept {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Spec 13.9: software volume / mute value-change handlers. IOAudioFamily */
+/* invokes both serialized on the engine's IOWorkLoop; the clip override  */
+/* may run concurrently on another thread, hence the single atomic state   */
+/* word published here with RELEASE (spec 13.9 concurrency rule).         */
+/* ------------------------------------------------------------------ */
+
+int32_t volume_change_handler(OSObject *target, IOAudioControl *control, int32_t oldValue,
+                              int32_t newValue) noexcept {
+    (void)control;
+    engine_state *es = state_for(target);
+    if (!es) return kIOReturnError;
+    if (newValue < 0 || newValue > 176) return kIOReturnBadArgument; /* reject without changing state */
+    const uint32_t g = calc::volume_gain(static_cast<uint32_t>(newValue));
+    uint32_t word = __atomic_load_n(&es->gain_mute_word, __ATOMIC_RELAXED);
+    word = (word & 0x80000000u) | g; /* keep the mute bit, replace the gain field */
+    __atomic_store_n(&es->gain_mute_word, word, __ATOMIC_RELEASE);
+    if (es->volume_log_count < kControlLogCap) {
+        es->volume_log_count++;
+        klog("[MALUM-AUDIO] volume change %d -> %d (Q0.16 gain %u)\n", oldValue, newValue, g);
+    }
+    return kIOReturnSuccess;
+}
+
+int32_t mute_change_handler(OSObject *target, IOAudioControl *control, int32_t oldValue,
+                            int32_t newValue) noexcept {
+    (void)control;
+    engine_state *es = state_for(target);
+    if (!es) return kIOReturnError;
+    if (newValue != 0 && newValue != 1) return kIOReturnBadArgument; /* reject without changing state */
+    uint32_t word = __atomic_load_n(&es->gain_mute_word, __ATOMIC_RELAXED);
+    word = (word & 0x1FFFFu) | ((newValue != 0) ? 0x80000000u : 0u); /* keep the gain */
+    __atomic_store_n(&es->gain_mute_word, word, __ATOMIC_RELEASE);
+    if (es->mute_log_count < kControlLogCap) {
+        es->mute_log_count++;
+        klog("[MALUM-AUDIO] mute change %d -> %d (%s)\n", oldValue, newValue,
+             newValue != 0 ? "muted" : "unmuted");
+    }
+    return kIOReturnSuccess;
+}
+
 bool eng_init_hardware(void *self, IOService *provider) noexcept {
     engine_state *es = state_for(self);
     if (!es) return false;
     if (!kpi_IOAudioEngine_initHardware(self, provider)) return false;
-    klog("[RAVYN-AUDIO] engine initHardware: rate %u Hz, buffer %u frames, offset %u frames\n",
+    klog("[MALUM-AUDIO] engine initHardware: rate %u Hz, buffer %u frames, offset %u frames\n",
          es->sample_rate_hz, kRingFrames, kSampleOffsetFrames);
 
     kpi_IOAudioEngine_setDescription(self, hw_sink_name());
@@ -315,13 +492,13 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
     IOBufferMemoryDescriptor *buf =
         kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kRingFrames * 2u * 2u, kHostPageSize);
     if (!buf) {
-        klog("[RAVYN-AUDIO] engine initHardware: PCM buffer allocation failed\n");
+        klog("[MALUM-AUDIO] engine initHardware: PCM buffer allocation failed\n");
         return false;
     }
     es->pcm_desc = buf;
     es->pcm_va = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(buf);
     if (!es->pcm_va) {
-        klog("[RAVYN-AUDIO] engine initHardware: PCM buffer virtual address unavailable\n");
+        klog("[MALUM-AUDIO] engine initHardware: PCM buffer virtual address unavailable\n");
         return false;
     }
     mem_zero(es->pcm_va, kRingFrames * 2u * 2u);
@@ -329,13 +506,13 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
     /* Output stream: direction 0, starting channel ID 1, name = sink name (spec 13.1). */
     IOAudioStream *stream = kpi_IOAudioStream_alloc(&kpi_gMetaClass_IOAudioStream);
     if (!stream) {
-        klog("[RAVYN-AUDIO] engine initHardware: IOAudioStream allocation failed\n");
+        klog("[MALUM-AUDIO] engine initHardware: IOAudioStream allocation failed\n");
         return false;
     }
     es->stream = stream;
     if (!kpi_IOAudioStream_initWithAudioEngine(stream, reinterpret_cast<IOAudioEngine *>(self), 0u, 1u,
                                                hw_sink_name(), nullptr)) {
-        klog("[RAVYN-AUDIO] engine initHardware: IOAudioStream init failed\n");
+        klog("[MALUM-AUDIO] engine initHardware: IOAudioStream init failed\n");
         return false;
     }
     kpi_IOAudioStream_setSampleBuffer(stream, es->pcm_va, kRingFrames * 2u * 2u);
@@ -359,20 +536,66 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
                                 false);
 
     if (kpi_IOAudioEngine_addAudioStream(self, stream) != kIOReturnSuccess) {
-        klog("[RAVYN-AUDIO] engine initHardware: addAudioStream failed\n");
+        klog("[MALUM-AUDIO] engine initHardware: addAudioStream failed\n");
         return false;
     }
-    klog("[RAVYN-AUDIO] IOAudioStream attached: %u rate entries, format 'lpcm'/'sint' 16-bit stereo\n",
+    klog("[MALUM-AUDIO] IOAudioStream attached: %u rate entries, format 'lpcm'/'sint' 16-bit stereo\n",
          advertised);
+
+    /* Spec 13.9: master software output volume and mute controls. Initialize the
+     * driver's gain/mute state word to unity gain / unmuted BEFORE creating the
+     * controls. Neither creation nor attachment is fatal: log and continue with the
+     * remaining defaults. Per control, in order: create (nullptr = log + skip),
+     * register the value-change handler with the engine instance as target, attach
+     * via addDefaultAudioControl (log non-success return code), then unconditionally
+     * drop the caller's creation reference (on success the engine retains the
+     * control; on failure the release disposes of the orphan). */
+    __atomic_store_n(&es->gain_mute_word, 65536u, __ATOMIC_RELEASE);
+
+    IOAudioControl *vol = kpi_IOAudioLevelControl_createVolumeControl(
+        176 /* initialValue: unity */, 0 /* minValue: silent */, 176 /* maxValue: unity */,
+        -4340226 /* minDB: -66.2266 dB in IOFixed 16.16 */, 0 /* maxDB: 0.0 dB */, 0u /* channelID: all */,
+        "All", 0u /* cntrlID: volume */, 0x6F757470u /* 'outp' */);
+    if (!vol) {
+        klog("[MALUM-AUDIO] engine initHardware: volume control creation failed "
+             "(continuing with unity gain)\n");
+    } else {
+        kpi_IOAudioControl_setValueChangeHandler(vol, volume_change_handler,
+                                                 reinterpret_cast<OSObject *>(self));
+        const int32_t arc = kpi_IOAudioEngine_addDefaultAudioControl(self, vol);
+        if (arc != kIOReturnSuccess)
+            klog("[MALUM-AUDIO] engine initHardware: volume control attachment failed: 0x%x\n", arc);
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(vol));
+    }
+
+    IOAudioControl *mute =
+        kpi_IOAudioToggleControl_createMuteControl(false /* initialValue: unmuted */, 0u /* channelID: all */,
+                                                   "All", 1u /* cntrlID: mute */, 0x6F757470u /* 'outp' */);
+    if (!mute) {
+        klog("[MALUM-AUDIO] engine initHardware: mute control creation failed "
+             "(continuing unmuted)\n");
+    } else {
+        kpi_IOAudioControl_setValueChangeHandler(mute, mute_change_handler,
+                                                 reinterpret_cast<OSObject *>(self));
+        const int32_t arc = kpi_IOAudioEngine_addDefaultAudioControl(self, mute);
+        if (arc != kIOReturnSuccess)
+            klog("[MALUM-AUDIO] engine initHardware: mute control attachment failed: 0x%x\n", arc);
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(mute));
+    }
     return true;
 }
 
 uint32_t eng_current_frame(void *self) noexcept {
     engine_state *es = state_for(self);
     if (!es) return 0u;
+    /* Spec 13.3: lock-free atomic loads only (this override may run concurrently on
+     * any thread, including real-time CoreAudio threads); never writes L, never calls
+     * takeTimeStamp, never touches watchdog state. */
+    const uint32_t last = __atomic_load_n(&es->last_polled_frame, __ATOMIC_ACQUIRE);
     uint32_t k = 0;
-    if (__atomic_load_n(&es->active, __ATOMIC_ACQUIRE) && hw_dma_frame_index(k)) return k;
-    return __atomic_load_n(&es->cached_frame, __ATOMIC_RELAXED);
+    uint64_t a = 0;
+    const bool live = __atomic_load_n(&es->active, __ATOMIC_ACQUIRE) && hw_dma_frame_index(k, a);
+    return calc::select_current_frame(last, k, live, kRingFrames);
 }
 
 bool eng_hi_res(void *self) noexcept {
@@ -383,14 +606,14 @@ bool eng_hi_res(void *self) noexcept {
 int32_t eng_start_client(void *self, IOAudioEngineUserClient *client) noexcept {
     engine_state *es = state_for(self);
     if (es) {
-        klog("[RAVYN-AUDIO] startClient: engine state %u, device power state %u, pending power state "
+        klog("[MALUM-AUDIO] startClient: engine state %u, device power state %u, pending power state "
              "%u\n",
              kpi_IOAudioEngine_getState(self),
              es->device_obj ? kpi_IOAudioDevice_getPowerState(es->device_obj) : 0u,
              es->device_obj ? kpi_IOAudioDevice_getPendingPowerState(es->device_obj) : 0u);
     }
     const int32_t rc = kpi_IOAudioEngine_startClient(self, client);
-    klog("[RAVYN-AUDIO] startClient: returned 0x%x\n", rc);
+    klog("[MALUM-AUDIO] startClient: returned 0x%x\n", rc);
     return rc;
 }
 
@@ -406,11 +629,11 @@ int32_t eng_increment_clients(void *self) noexcept {
         const int32_t r2 = kpi_IOAudioEngine_startAudioEngine(self);
         if (r2 != kIOReturnSuccess) {
             kpi_IOAudioEngine_decrementActiveUserClients(self); /* roll back */
-            klog("[RAVYN-AUDIO] post-fault restart failed: 0x%x\n", r2);
+            klog("[MALUM-AUDIO] post-fault restart failed: 0x%x\n", r2);
             return r2;
         }
         es->post_fault_restart = false;
-        klog("[RAVYN-AUDIO] post-fault restart succeeded\n");
+        klog("[MALUM-AUDIO] post-fault restart succeeded\n");
     }
     return r;
 }
@@ -423,36 +646,46 @@ int32_t eng_start_engine(void *self) noexcept {
     /* Spec 13.4 step 2: lazily create the watchdog timer on the engine work loop. */
     IOWorkLoop *wl = kpi_IOAudioEngine_getWorkLoop(self);
     if (!wl) {
-        klog("[RAVYN-AUDIO] startEngine: no work loop on the engine\n");
+        klog("[MALUM-AUDIO] startEngine: no work loop on the engine\n");
         return kNoResourcesReturn; /* 0xe00002be kIOReturnNoResources */
     }
     IOTimerEventSource *timer =
         kpi_IOTimerEventSource_create(0xFFu /* kIOTimerEventSourceOptionsPriorityWorkLoop */,
                                       reinterpret_cast<OSObject *>(self), watchdog_trampoline);
     if (!timer) {
-        klog("[RAVYN-AUDIO] startEngine: watchdog timer creation failed\n");
+        klog("[MALUM-AUDIO] startEngine: watchdog timer creation failed\n");
         return kIOReturnNoMemory;
     }
     es->timer = timer;
     es->timer_armed = true;
     if (kpi_IOWorkLoop_addEventSource(wl, reinterpret_cast<IOEventSource *>(timer)) != kIOReturnSuccess) {
-        klog("[RAVYN-AUDIO] startEngine: failed to add the watchdog timer to the work loop\n");
+        klog("[MALUM-AUDIO] startEngine: failed to add the watchdog timer to the work loop\n");
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(timer));
         es->timer = nullptr;
         es->timer_armed = false;
         return kNoResourcesReturn;
     }
 
-    /* Spec 13.4 step 3: reset frame tracking and zero the PCM buffer. */
-    es->last_polled_frame = 0u;
-    es->cached_frame = 0u;
+    /* Spec 13.4 step 3: reset the loop tracking and zero the PCM buffer. L is
+     * published atomically with release ordering so a concurrent
+     * getCurrentSampleFrame never sees a stale wrapped position. */
+    __atomic_store_n(&es->last_polled_frame, 0u, __ATOMIC_RELEASE);
+    es->consumed_frames = 0u; /* U */
+    es->counted_wraps = 0u;
+    es->rejected_steps = 0u;
+    es->max_backward = 0u;
+    es->backward_log_count = 0u;
+    es->late_ticks = 0u;
+    es->late_log_count = 0u;
+    es->diag_wrap_bucket = 0u;
+    es->diag_time_bucket = 0u;
     if (es->pcm_va) mem_zero(es->pcm_va, kRingFrames * 2u * 2u);
 
     /* Spec 13.4 step 4: start the hardware. On failure return 0xe00002d7 (kIOReturnOffline
      * per IOKit/IOReturn.h; note vma2_kpi.hpp's kIOReturnOffline alias is 0xe00002d9). */
     const int32_t hw_rc = hw_start_stream(es->sample_rate_hz);
     if (hw_rc != kIOReturnSuccess) {
-        klog("[RAVYN-AUDIO] startEngine: hardware start failed: 0x%x\n", hw_rc);
+        klog("[MALUM-AUDIO] startEngine: hardware start failed: 0x%x\n", hw_rc);
         kpi_IOWorkLoop_removeEventSource(wl, reinterpret_cast<IOEventSource *>(timer));
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(timer));
         es->timer = nullptr;
@@ -460,15 +693,24 @@ int32_t eng_start_engine(void *self) noexcept {
         return kOfflineReturn;
     }
 
-    /* Spec 13.4 step 5: initial loop-0 anchor timestamp. */
-    kpi_IOAudioEngine_takeTimeStamp(self, false, nullptr);
+    /* Spec 13.4 step 5: initial loop-0 anchor timestamp. Sample t_start, hand its
+     * address to takeTimeStamp with the loop-count increment disabled, then t_start
+     * becomes t_prev (the first previous loop timestamp), t_L, the last-progress
+     * reference and the stream-start timestamp t_0. */
+    uint64_t t_start = kpi_mach_absolute_time();
+    kpi_IOAudioEngine_takeTimeStamp(self, false, &t_start);
+    es->t_prev = t_start;
+    es->t_L = t_start;
+    es->last_progress_mach = t_start;
+    es->t_stream_start = t_start;
 
-    /* Spec 13.4 step 6: last-progress timestamp, stall threshold conversion, arm. */
-    es->last_progress_mach = kpi_mach_absolute_time();
+    /* Spec 13.4 step 6: convert the stall threshold to Mach absolute time, snapshot
+     * the sink state word, and arm the watchdog for the poll period. On arm failure,
+     * stop the hardware and return the error. */
     kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(kWatchdogStallMs) * 1000000ULL, &es->stall_mach);
     es->snap_sink_state = hw_sink_state();
     if (kpi_IOTimerEventSource_setTimeoutMS(timer, kWatchdogPollMs) != kIOReturnSuccess) {
-        klog("[RAVYN-AUDIO] startEngine: watchdog timer arm failure\n");
+        klog("[MALUM-AUDIO] startEngine: watchdog timer arm failure\n");
         hw_stop_stream();
         kpi_IOWorkLoop_removeEventSource(wl, reinterpret_cast<IOEventSource *>(timer));
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(timer));
@@ -480,7 +722,7 @@ int32_t eng_start_engine(void *self) noexcept {
     /* Spec 13.4 step 7: mark armed, clear post-fault restart, publish active state. */
     es->post_fault_restart = false;
     __atomic_store_n(&es->active, true, __ATOMIC_RELEASE);
-    klog("[RAVYN-AUDIO] startEngine: stream active at %u Hz, watchdog poll %u ms, stall %u ms\n",
+    klog("[MALUM-AUDIO] startEngine: stream active at %u Hz, watchdog poll %u ms, stall %u ms\n",
          es->sample_rate_hz, kWatchdogPollMs, kWatchdogStallMs);
     return kIOReturnSuccess;
 }
@@ -509,21 +751,21 @@ int32_t format_change(void *self, const _IOAudioStreamFormat *format,
     if (format) {
         const audio_stream_format *f = reinterpret_cast<const audio_stream_format *>(format);
         if (!formats_match(*f, kStereoFormat)) {
-            klog("[RAVYN-AUDIO] format rejected: not the 2-channel 16-bit LE LPCM format\n");
+            klog("[MALUM-AUDIO] format rejected: not the 2-channel 16-bit LE LPCM format\n");
             return kIOReturnUnsupported;
         }
     }
     if (rate) {
         const audio_sample_rate *r = reinterpret_cast<const audio_sample_rate *>(rate);
         if (r->fraction != 0u || r->whole_hz == 0u || !calc::rate_in_mask(hw_sink_rate_mask(), r->whole_hz)) {
-            klog("[RAVYN-AUDIO] rate rejected: %u Hz + fraction %u (sink mask 0x%02x)\n", r->whole_hz,
+            klog("[MALUM-AUDIO] rate rejected: %u Hz + fraction %u (sink mask 0x%02x)\n", r->whole_hz,
                  r->fraction, hw_sink_rate_mask());
             return kIOReturnUnsupported;
         }
         if (r->whole_hz != es->sample_rate_hz) {
             if (es->timer_armed) return kIOReturnBusy; /* rate change while running (spec 13.7) */
             es->sample_rate_hz = r->whole_hz;
-            klog("[RAVYN-AUDIO] configured sample rate changed to %u Hz\n", r->whole_hz);
+            klog("[MALUM-AUDIO] configured sample rate changed to %u Hz\n", r->whole_hz);
         }
     }
     return kIOReturnSuccess;
@@ -560,6 +802,12 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
     if (!ring) return kIOReturnError;
     const uint8_t fs_code = current_fs_code(es);
 
+    /* Spec 13.9: load the atomic gain-and-mute word ONCE per clip call (ACQUIRE) so no
+     * call sees a torn gain/mute state. Bits [16:0] the unmuted Q0.16 gain, bit [31]
+     * the mute bit; a muted word yields effective gain 0. */
+    const uint32_t gwm = __atomic_load_n(&es->gain_mute_word, __ATOMIC_ACQUIRE);
+    const uint32_t g = (gwm >> 31) ? 0u : (gwm & 0x1FFFFu);
+
     auto *pcm = static_cast<int16_t *>(sample_buf);
     for (uint32_t fidx = first_sample_frame; fidx < first_sample_frame + num_sample_frames; ++fidx) {
         /* Copy the two raw float bit patterns with mem_copy: no FP loads, no strict-aliasing
@@ -569,11 +817,17 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
         mem_copy(&right_bits, static_cast<const uint8_t *>(mix_buf) + 8u * fidx + 4u, 4u);
         const int16_t left = calc::float_bits_to_int16(left_bits);
         const int16_t right = calc::float_bits_to_int16(right_bits);
-        pcm[2u * fidx] = left;
-        pcm[2u * fidx + 1u] = right;
-        /* IEC 60958 subframes into the uncached DMA ring (spec 13.5). */
-        ring[2u * fidx] = calc::subframe_word(left, fidx, 0u, fs_code);
-        ring[2u * fidx + 1u] = calc::subframe_word(right, fidx, 1u, fs_code);
+        /* Software volume and mute scaling (spec 13.9), applied after the float32->int16
+         * conversion and before IEC 60958 packing: the SAME scaled samples feed both the
+         * PCM buffer and the DMA ring subframes. */
+        const int16_t left_scaled = calc::scale_sample(left, g);
+        const int16_t right_scaled = calc::scale_sample(right, g);
+        pcm[2u * fidx] = left_scaled;
+        pcm[2u * fidx + 1u] = right_scaled;
+        /* IEC 60958 subframes into the uncached DMA ring (spec 13.5): valid B/M/W
+         * preambles, channel-status bits and even parity even when scaled to 0. */
+        ring[2u * fidx] = calc::subframe_word(left_scaled, fidx, 0u, fs_code);
+        ring[2u * fidx + 1u] = calc::subframe_word(right_scaled, fidx, 1u, fs_code);
     }
     platform::dsb_sy(); /* one barrier after the loop (spec 13.5) */
     return kIOReturnSuccess;
@@ -604,32 +858,32 @@ bool engine_register_device(const char *compatible) noexcept {
 
     /* Spec 2.3 step 1: load com.apple.iokit.IOAudioFamily and verify it returns 0. */
     const int kext_rc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOAudioFamily");
-    klog("[RAVYN-AUDIO] IOAudioFamily load returned %d\n", kext_rc);
+    klog("[MALUM-AUDIO] IOAudioFamily load returned %d\n", kext_rc);
     if (kext_rc != 0) return false;
 
     /* Spec 2.3 step 2: verify runtime class instance sizes against macOS 27 ARM64. */
     const uint32_t dev_size = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOAudioDevice);
     const uint32_t eng_size = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOAudioEngine);
     const uint32_t strm_size = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOAudioStream);
-    klog("[RAVYN-AUDIO] class sizes: IOAudioDevice=0x%x IOAudioEngine=0x%x IOAudioStream=0x%x\n", dev_size,
+    klog("[MALUM-AUDIO] class sizes: IOAudioDevice=0x%x IOAudioEngine=0x%x IOAudioStream=0x%x\n", dev_size,
          eng_size, strm_size);
     if (dev_size != 0xe0u || eng_size != 0x118u || strm_size != 0x150u) {
-        klog("[RAVYN-AUDIO] unexpected IOAudioFamily class sizes; aborting registration\n");
+        klog("[MALUM-AUDIO] unexpected IOAudioFamily class sizes; aborting registration\n");
         return false;
     }
 
     /* Spec 2.3 step 3: bracket subclass metaclass registration. */
     void *load_handle = kpi_OSMetaClass_preModLoad("com.apple.iokit.IOAudioFamily");
     if (!load_handle) {
-        klog("[RAVYN-AUDIO] preModLoad failed\n");
+        klog("[MALUM-AUDIO] preModLoad failed\n");
         return false;
     }
     const bool meta_ok =
-        g_dev_meta.init("RavynHdmiAudioDevice", &kpi_gMetaClass_IOAudioDevice, 0xe0u, null_alloc_factory) &&
-        g_eng_meta.init("RavynHdmiAudioEngine", &kpi_gMetaClass_IOAudioEngine, 0x118u, null_alloc_factory);
+        g_dev_meta.init("MalumHdmiAudioDevice", &kpi_gMetaClass_IOAudioDevice, 0xe0u, null_alloc_factory) &&
+        g_eng_meta.init("MalumHdmiAudioEngine", &kpi_gMetaClass_IOAudioEngine, 0x118u, null_alloc_factory);
     kpi_OSMetaClass_postModLoad(load_handle);
     if (!meta_ok) {
-        klog("[RAVYN-AUDIO] subclass metaclass registration failed\n");
+        klog("[MALUM-AUDIO] subclass metaclass registration failed\n");
         return false;
     }
 
@@ -637,7 +891,7 @@ bool engine_register_device(const char *compatible) noexcept {
     g_dev_vtable = clone_vtable(kpi_vtable_IOAudioDevice, kpi::kVtableSlotsIOAudioDevice);
     g_eng_vtable = clone_vtable(kpi_vtable_IOAudioEngine, kpi::kVtableSlotsIOAudioEngine);
     if (!g_dev_vtable || !g_eng_vtable) {
-        klog("[RAVYN-AUDIO] vtable clone allocation failed\n");
+        klog("[MALUM-AUDIO] vtable clone allocation failed\n");
         return false;
     }
     set_vslot(g_dev_vtable, kpi::kSlotDtorD0, dev_dtor);
@@ -658,19 +912,19 @@ bool engine_register_device(const char *compatible) noexcept {
     set_vslot(g_eng_vtable, kpi::kSlotAudioFormatExtended, eng_format_extended);
     set_vslot(g_eng_vtable, kpi::kSlotAudioClip, eng_clip);
     set_vslot(g_eng_vtable, kpi::kSlotAudioErase, eng_erase);
-    klog("[RAVYN-AUDIO] IOAudioDevice/IOAudioEngine vtables patched (%u / %u slots)\n",
+    klog("[MALUM-AUDIO] IOAudioDevice/IOAudioEngine vtables patched (%u / %u slots)\n",
          kpi::kVtableSlotsIOAudioDevice, kpi::kVtableSlotsIOAudioEngine);
 
     /* Engine control block (the IOAudioEngine instance itself is fixed-size). */
     auto *es = static_cast<engine_state *>(kpi_IOMallocData(sizeof(engine_state)));
     if (!es) {
-        klog("[RAVYN-AUDIO] engine control block allocation failed\n");
+        klog("[MALUM-AUDIO] engine control block allocation failed\n");
         return false;
     }
     mem_zero(es, sizeof(engine_state));
     es->sample_rate_hz = calc::preferred_rate(hw_sink_rate_mask());
     if (es->sample_rate_hz == 0u) {
-        klog("[RAVYN-AUDIO] engine control block: sink advertises no LPCM rate\n");
+        klog("[MALUM-AUDIO] engine control block: sink advertises no LPCM rate\n");
         return false;
     }
     g_eng = es;
@@ -678,7 +932,7 @@ bool engine_register_device(const char *compatible) noexcept {
     /* Spec 3.5: obtain IOResources, construct/initialize/attach/start/publish. */
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources) {
-        klog("[RAVYN-AUDIO] IOResources unavailable\n");
+        klog("[MALUM-AUDIO] IOResources unavailable\n");
         return false;
     }
     /* Typed from the start: kpi_IOService_attach/detach/registerService take
@@ -686,7 +940,7 @@ bool engine_register_device(const char *compatible) noexcept {
      * pointer unchanged (implicit conversion). */
     IOService *device = reinterpret_cast<IOService *>(kpi_IOMallocData(0xe0u));
     if (!device) {
-        klog("[RAVYN-AUDIO] IOAudioDevice instance allocation failed\n");
+        klog("[MALUM-AUDIO] IOAudioDevice instance allocation failed\n");
         return false;
     }
     mem_zero(device, 0xe0u);
@@ -698,21 +952,21 @@ bool engine_register_device(const char *compatible) noexcept {
     install_vptr(device, g_dev_vtable);
     kpi_OSMetaClass_instanceConstructed(g_dev_meta.as_meta());
     if (!kpi_IOAudioDevice_init(device, nullptr)) {
-        klog("[RAVYN-AUDIO] IOAudioDevice init failed\n");
+        klog("[MALUM-AUDIO] IOAudioDevice init failed\n");
         ok = false;
     } else if (!kpi_IOService_attach(device, resources)) {
-        klog("[RAVYN-AUDIO] IOAudioDevice attach to IOResources failed\n");
+        klog("[MALUM-AUDIO] IOAudioDevice attach to IOResources failed\n");
         ok = false;
     } else {
         attached = true;
-        kpi_IORegistryEntry_setName(device, "RavynHdmiAudioDevice", kpi_gIOServicePlane);
+        kpi_IORegistryEntry_setName(device, "MalumHdmiAudioDevice", kpi_gIOServicePlane);
         kpi_IORegistryEntry_setPropStr(device, "compatible", compatible ? compatible : "brcm,bcm2712-hdmi");
         if (!kpi_IOAudioDevice_start(device, resources)) {
-            klog("[RAVYN-AUDIO] IOAudioDevice start failed\n");
+            klog("[MALUM-AUDIO] IOAudioDevice start failed\n");
             ok = false;
         } else {
             kpi_IOService_registerService(device, 0u);
-            klog("[RAVYN-AUDIO] IOAudioDevice registered: compatible \"%s\", sink \"%s\"\n",
+            klog("[MALUM-AUDIO] IOAudioDevice registered: compatible \"%s\", sink \"%s\"\n",
                  compatible ? compatible : "?", hw_sink_name());
         }
     }
@@ -729,4 +983,4 @@ bool engine_register_device(const char *compatible) noexcept {
     return ok;
 }
 
-} // namespace ravyn::hdmi_audio
+} // namespace malum::hdmi_audio

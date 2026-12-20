@@ -977,3 +977,9 @@ struct alignas(8) CustomMetaClass {
 };
 
 } // namespace ravyn
+
+/* Forward bridge for the Ravyn -> Malum rename (chore/rename-malum-2): the clean-room HDMI audio sources
+ * (hdmi_audio_*) are already written against malum::. Drop this block when the rename lands. */
+namespace malum {
+using namespace ravyn;
+} // namespace malum
