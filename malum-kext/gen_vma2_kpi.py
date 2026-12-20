@@ -338,6 +338,12 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOAudioStream_addAvailableFormat",
      "__ZN13IOAudioStream18addAvailableFormatEPK20_IOAudioStreamFormatPK18_IOAudioSampleRateS5_PKPFiPKvPvjjS2_PS_Ej"),
     ("kpi_IOAudioStream_setFormat", "__ZN13IOAudioStream9setFormatEPK20_IOAudioStreamFormatb"),
+    # IOAudioFamily controls (HDMI audio software volume / mute)
+    ("kpi_IOAudioLevelControl_createVolumeControl", "__ZN19IOAudioLevelControl19createVolumeControlEiiiiijPKcjj"),
+    ("kpi_IOAudioToggleControl_createMuteControl", "__ZN20IOAudioToggleControl17createMuteControlEbjPKcjj"),
+    ("kpi_IOAudioControl_setValueChangeHandler", "__ZN14IOAudioControl21setValueChangeHandlerEPFiP8OSObjectPS_iiES1_"),
+    ("kpi_IOAudioControl_getIntValue", "__ZN14IOAudioControl11getIntValueEv"),
+    ("kpi_IOAudioEngine_addDefaultAudioControl", "__ZN13IOAudioEngine22addDefaultAudioControlEP14IOAudioControl"),
     # IO80211 / IOSkywalk / CoreCapture (native macOS Wi-Fi menu)
     ("kpi_IO80211Controller_ctor", "__ZN17IO80211ControllerC2EPK11OSMetaClass"),
     ("kpi_IO80211Controller_alloc", "__ZN17IO80211ControllernwEm"),
