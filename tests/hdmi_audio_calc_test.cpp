@@ -114,6 +114,51 @@ void test_rate_table() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Spec 4.1 / 5.2: MAI register window addressing and the HDMI_MAI_FMT */
+/* word (the two pure parts the round-6 hardware fix depends on).      */
+/* ------------------------------------------------------------------ */
+
+void test_mai_window() {
+    char name[80];
+    /* Spec 4.1: the shared HD / MAI block base, the per-port window offsets and the
+     * 0x14-byte window size. */
+    constexpr uint64_t kBase = 0x107C720000ULL;
+    const uint64_t windows[2] = {0x10ULL, 0x30ULL};
+    /* Spec 5.2: the five HDMI_MAI_* register offsets, all relative to the port window. */
+    const uint32_t regs[5] = {0x00u, 0x04u, 0x08u, 0x0Cu, 0x10u}; /* CTL, THR, FMT, DATA, SMP */
+
+    for (uint32_t port = 0; port < 2u; ++port) {
+        const uint64_t window_base = kBase + windows[port];
+        for (size_t r = 0; r < 5u; ++r) {
+            const uint64_t addr = calc::mai_reg_addr(port, regs[r]);
+            std::snprintf(name, sizeof(name), "4.1/5.2 port %u reg 0x%02x address", port, regs[r]);
+            report(name, window_base + regs[r], addr);
+            std::snprintf(name, sizeof(name), "4.1/5.2 port %u reg 0x%02x in window", port, regs[r]);
+            report_bool(name, addr >= window_base && addr + 4u <= window_base + calc::kMaiWindowSize, true);
+        }
+        /* Spec 5.2 DATA row: the HDMI_MAI_DATA address — the DMA destination FIFO port —
+         * already includes the window: 0x10_7C72_001C for HDMI0, 0x10_7C72_003C for HDMI1. */
+        std::snprintf(name, sizeof(name), "5.2 DATA fifo address port %u", port);
+        report(name, (port == 0u) ? 0x107C72001CULL : 0x107C72003CULL, calc::mai_reg_addr(port, 0x0Cu));
+    }
+    /* port >= 2 has no MAI window. */
+    report("4.1 port 2 has no MAI window", 0ULL, calc::mai_reg_addr(2u, 0x00u));
+
+    /* Spec 5.2 / 6.4: the HDMI_MAI_FMT word for every supported rate: AUDIO_FORMAT = 2
+     * (LPCM) in [23:16], the 6.4 MAI rate code in [15:8], nothing else set. */
+    for (size_t r = 0; r < calc::kRateCount; ++r) {
+        const uint32_t fmt = calc::fmt_register_value(calc::kRates[r].hz);
+        std::snprintf(name, sizeof(name), "5.2 FMT %u Hz AUDIO_FORMAT", calc::kRates[r].hz);
+        report(name, 2u, (fmt >> 16) & 0xFFu);
+        std::snprintf(name, sizeof(name), "5.2/6.4 FMT %u Hz SAMPLE_RATE", calc::kRates[r].hz);
+        report(name, calc::kRates[r].mai_rate_code, (fmt >> 8) & 0xFFu);
+        std::snprintf(name, sizeof(name), "5.2 FMT %u Hz exact word", calc::kRates[r].hz);
+        report(name, (2u << 16) | (static_cast<uint32_t>(calc::kRates[r].mai_rate_code) << 8), fmt);
+    }
+    report("5.2 FMT unknown rate", 0u, calc::fmt_register_value(48001u));
+}
+
+/* ------------------------------------------------------------------ */
 /* Spec 16.2: ACR N and CTS vectors.                                    */
 /* ------------------------------------------------------------------ */
 
@@ -671,6 +716,7 @@ void test_fdt_route() {
 
 int main() {
     test_rate_table();
+    test_mai_window();
     test_acr_cts();
     test_tmds_recovery();
     test_subframes();

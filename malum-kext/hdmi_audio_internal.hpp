@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hdmi_audio_calc.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::hdmi_audio {
@@ -16,20 +17,20 @@ namespace ravyn::hdmi_audio {
 /* ------------------------------------------------------------------ */
 /* Section 4.1: physical base addresses of the BCM2712 register banks.  */
 /* ------------------------------------------------------------------ */
-inline constexpr uint64_t kDvpClockBase = 0x107C700000ULL;   /* spec 4.1: DVP clock & reset */
-inline constexpr uint64_t kHdMaiBase = 0x107C720000ULL;      /* spec 4.1: HD / MAI shared block */
-inline constexpr uint64_t kHdMaiWindowHdmi0 = 0x10ULL;       /* spec 4.1: MAI window +0x10 */
-inline constexpr uint64_t kHdMaiWindowHdmi1 = 0x30ULL;       /* spec 4.1: MAI window +0x30 */
-inline constexpr uint64_t kHdmiCoreBase0 = 0x107C701400ULL;  /* spec 4.1: HDMI0 core */
-inline constexpr uint64_t kHdmiCoreBase1 = 0x107C706400ULL;  /* spec 4.1: HDMI1 core */
-inline constexpr uint64_t kHdmiPhyBase0 = 0x107C701D00ULL;   /* spec 4.1: HDMI0 TX PHY */
-inline constexpr uint64_t kHdmiPhyBase1 = 0x107C706D00ULL;   /* spec 4.1: HDMI1 TX PHY */
-inline constexpr uint64_t kHdmiRmBase0 = 0x107C702000ULL;    /* spec 4.1: HDMI0 rate manager */
-inline constexpr uint64_t kHdmiRmBase1 = 0x107C707000ULL;    /* spec 4.1: HDMI1 rate manager */
-inline constexpr uint64_t kPacketRamBase0 = 0x107C703800ULL; /* spec 4.1: HDMI0 packet RAM */
-inline constexpr uint64_t kPacketRamBase1 = 0x107C708800ULL; /* spec 4.1: HDMI1 packet RAM */
-inline constexpr uint64_t kDma40Base = 0x1000010600ULL;      /* spec 4.1: DMA40 controller */
-inline constexpr uint32_t kDmaChannel10Offset = 0x400u;      /* spec 4.1/9.1: ch 10 = base + 4*0x100 */
+inline constexpr uint64_t kDvpClockBase = 0x107C700000ULL;           /* spec 4.1: DVP clock & reset */
+inline constexpr uint64_t kHdMaiBase = calc::kHdMaiBlockBase;        /* spec 4.1: HD / MAI shared block */
+inline constexpr uint64_t kHdMaiWindowHdmi0 = calc::kMaiWindowHdmi0; /* spec 4.1: MAI window +0x10 */
+inline constexpr uint64_t kHdMaiWindowHdmi1 = calc::kMaiWindowHdmi1; /* spec 4.1: MAI window +0x30 */
+inline constexpr uint64_t kHdmiCoreBase0 = 0x107C701400ULL;          /* spec 4.1: HDMI0 core */
+inline constexpr uint64_t kHdmiCoreBase1 = 0x107C706400ULL;          /* spec 4.1: HDMI1 core */
+inline constexpr uint64_t kHdmiPhyBase0 = 0x107C701D00ULL;           /* spec 4.1: HDMI0 TX PHY */
+inline constexpr uint64_t kHdmiPhyBase1 = 0x107C706D00ULL;           /* spec 4.1: HDMI1 TX PHY */
+inline constexpr uint64_t kHdmiRmBase0 = 0x107C702000ULL;            /* spec 4.1: HDMI0 rate manager */
+inline constexpr uint64_t kHdmiRmBase1 = 0x107C707000ULL;            /* spec 4.1: HDMI1 rate manager */
+inline constexpr uint64_t kPacketRamBase0 = 0x107C703800ULL;         /* spec 4.1: HDMI0 packet RAM */
+inline constexpr uint64_t kPacketRamBase1 = 0x107C708800ULL;         /* spec 4.1: HDMI1 packet RAM */
+inline constexpr uint64_t kDma40Base = 0x1000010600ULL;              /* spec 4.1: DMA40 controller */
+inline constexpr uint32_t kDmaChannel10Offset = 0x400u; /* spec 4.1/9.1: ch 10 = base + 4*0x100 */
 
 /* ------------------------------------------------------------------ */
 /* Section 5.1: DVP clock gate block.                                   */

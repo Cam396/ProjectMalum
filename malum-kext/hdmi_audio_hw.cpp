@@ -88,6 +88,17 @@ void dma_wr(uint32_t off, uint32_t val) noexcept {
     g_mmio.dma.wr32(kDmaChannel10Offset + off, val);
 }
 
+/* Spec 4.1/5.2: every HDMI_MAI_* access goes through the active port's MAI window.
+ * calc::mai_reg_addr returns the full physical address (block base + window offset + the
+ * register's 5.2 offset); the hd MmioRegion is mapped at the block base, so the region
+ * offset is the address minus the block base. */
+uint32_t mai_rd(uint32_t reg) noexcept {
+    return g_mmio.hd.rd32(static_cast<uint32_t>(calc::mai_reg_addr(g_hw.port, reg) - kHdMaiBase));
+}
+void mai_wr(uint32_t reg, uint32_t val) noexcept {
+    g_mmio.hd.wr32(static_cast<uint32_t>(calc::mai_reg_addr(g_hw.port, reg) - kHdMaiBase), val);
+}
+
 /* Spec 9.2: a DMA40 channel is idle iff CB == 0 and (CS & (ACTIVE|TRANSACTIONS|ERR)) == 0. */
 bool dma_idle() noexcept {
     const uint32_t cb = dma_rd(kDmaCb);
@@ -162,8 +173,8 @@ void restore_dvp_gate() noexcept {
 
 /* Spec 6.5 step 2: MAI back to reset with ENABLE clear, FIFO flushed, sticky flags cleared. */
 void mai_reset_and_flush() noexcept {
-    g_mmio.hd.wr32(kMaiCtl, kMaiCtlReset | kMaiCtlFlush | kMaiCtlDlate | kMaiCtlErrorf | kMaiCtlErrore);
-    g_mmio.hd.wr32(kMaiCtl, 0u);
+    mai_wr(kMaiCtl, kMaiCtlReset | kMaiCtlFlush | kMaiCtlDlate | kMaiCtlErrorf | kMaiCtlErrore);
+    mai_wr(kMaiCtl, 0u);
 }
 
 } // namespace
@@ -397,7 +408,10 @@ bool hw_prepare() noexcept {
     }
     g_hw.ring_phys = g_ring.phys;
     g_hw.cb_phys = g_ring.phys + kRingBytes;
-    g_hw.fifo_phys = (g_hw.port == 1u) ? 0x107C72003CULL : 0x107C72001CULL;
+    /* Spec 5.2 DATA row: the DMA destination is the port's HDMI_MAI_DATA FIFO port; its
+     * address already includes the window (0x10_7C72_001C for HDMI0, 0x10_7C72_003C for
+     * HDMI1). */
+    g_hw.fifo_phys = calc::mai_reg_addr(g_hw.port, kMaiData);
 
     calc::cb_geometry geom = {};
     geom.ring_phys = g_hw.ring_phys;
@@ -519,7 +533,7 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
     }
 
     /* Spec 6.2 item 1: MAI must be idle (ENABLE == 0) before taking ownership. */
-    const uint32_t mai_ctl = g_mmio.hd.rd32(kMaiCtl);
+    const uint32_t mai_ctl = mai_rd(kMaiCtl);
     if ((mai_ctl & kMaiCtlEnable) != 0u) {
         klog("[RAVYN-AUDIO] start rejected: MAI already enabled by another owner (HDMI_MAI_CTL=0x%08x)\n",
              mai_ctl);
@@ -565,13 +579,14 @@ int32_t hw_start_stream(uint32_t rate_hz) noexcept {
     /* Spec 6.2 items 2-10: program MAI, HDMI input, packet config and ACR. Reset/flush
      * precedes ENABLE=1; the relative order of the independent config registers is free. */
     mai_reset_and_flush();
-    g_mmio.hd.wr32(kMaiSmp, calc::smp_register_value(rate_hz));
-    g_mmio.hd.wr32(kMaiCtl, (2u << kMaiCtlChnumShift) | kMaiCtlWholeSmp | kMaiCtlChalign | kMaiCtlEnable);
-    g_mmio.hd.wr32(kMaiFmt,
-                   (static_cast<uint32_t>(ri->mai_rate_code) << kMaiFmtSampleRateShift) | kMaiFmtLpcm);
+    mai_wr(kMaiSmp, calc::smp_register_value(rate_hz));
+    mai_wr(kMaiCtl, (2u << kMaiCtlChnumShift) | kMaiCtlWholeSmp | kMaiCtlChalign | kMaiCtlEnable);
+    /* Spec 5.2/6.2/6.4: AUDIO_FORMAT = 2 (LPCM) in bits [23:16], the MAI rate code in
+     * bits [15:8]. */
+    mai_wr(kMaiFmt, calc::fmt_register_value(rate_hz));
     uint32_t thr = hw_thr_override();
     if (thr == 0u) thr = hw_thr_default_word(g_hw.hvs == 0x54u);
-    g_mmio.hd.wr32(kMaiThr, thr);
+    mai_wr(kMaiThr, thr);
     g_mmio.hdmi.wr32(kHdmiMaiConfig, kHdmiMaiConfigBitReverse | kHdmiMaiConfigFormatReverse | 0x3u);
     g_mmio.hdmi.wr32(kHdmiMaiChannelMap, 0x10u);
     g_mmio.hdmi.wr32(kHdmiAudioPacketConfig,
@@ -758,8 +773,8 @@ void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept {
     if (hdmi_active() && sink_ready_now() && g_mmio.hd.valid()) {
         klog("[RAVYN-AUDIO] MAI/packet: CTL=0x%08x THR=0x%08x FMT=0x%08x SMP=0x%08x "
              "RAM_PACKET_STATUS=0x%08x\n",
-             g_mmio.hd.rd32(kMaiCtl), g_mmio.hd.rd32(kMaiThr), g_mmio.hd.rd32(kMaiFmt),
-             g_mmio.hd.rd32(kMaiSmp), g_mmio.hdmi.rd32(kHdmiRamPacketStatus));
+             mai_rd(kMaiCtl), mai_rd(kMaiThr), mai_rd(kMaiFmt), mai_rd(kMaiSmp),
+             g_mmio.hdmi.rd32(kHdmiRamPacketStatus));
     }
 }
 

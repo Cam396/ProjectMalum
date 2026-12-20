@@ -96,6 +96,47 @@ inline constexpr uint32_t preferred_rate(uint32_t rate_mask) noexcept {
 }
 
 /* ------------------------------------------------------------------ */
+/* Section 4.1 / 5.2: HD / MAI shared-block addressing and the          */
+/* HDMI_MAI_FMT word.                                                  */
+/* ------------------------------------------------------------------ */
+
+/* Spec 4.1: both HDMI ports share one HD / MAI block mapping, and inside it each port owns
+ * a 0x14-byte MAI register window: +0x10 for HDMI0, +0x30 for HDMI1. Every HDMI_MAI_*
+ * offset of the spec 5.2 table is relative to the port's window, not to the block base —
+ * applying a 5.2 offset to the block base lands one window early (block base + 0x10 is
+ * HDMI0's window base, i.e. the real HDMI_MAI_CTL). */
+inline constexpr uint64_t kHdMaiBlockBase = 0x107C720000ULL; /* spec 4.1: HD / MAI shared block */
+inline constexpr uint64_t kMaiWindowHdmi0 = 0x10ULL;         /* spec 4.1: HDMI0 MAI window offset */
+inline constexpr uint64_t kMaiWindowHdmi1 = 0x30ULL;         /* spec 4.1: HDMI1 MAI window offset */
+inline constexpr uint64_t kMaiWindowSize = 0x14ULL;          /* spec 4.1: window size, 5 x 32-bit registers */
+
+/* MAI register address for `port`: block base + the port's window offset + the register's
+ * spec 5.2 offset. Returns 0 for port >= 2 (no window). */
+inline constexpr uint64_t mai_reg_addr(uint32_t port, uint32_t reg) noexcept {
+    uint64_t window;
+    switch (port) {
+    case 0u:
+        window = kMaiWindowHdmi0;
+        break;
+    case 1u:
+        window = kMaiWindowHdmi1;
+        break;
+    default:
+        return 0u;
+    }
+    return kHdMaiBlockBase + window + reg;
+}
+
+/* The HDMI_MAI_FMT word for a sample rate (spec 5.2 / 6.2 / 6.4): AUDIO_FORMAT = 2 (LPCM)
+ * in bits [23:16], the spec 6.4 MAI rate code in bits [15:8], every other bit clear.
+ * Returns 0 for a rate with no table row. */
+inline constexpr uint32_t fmt_register_value(uint32_t hz) noexcept {
+    const rate_info *ri = find_rate(hz);
+    if (!ri) return 0u;
+    return (2u << 16) | (static_cast<uint32_t>(ri->mai_rate_code) << 8);
+}
+
+/* ------------------------------------------------------------------ */
 /* Section 11.4: Audio Clock Regeneration N and CTS.                    */
 /* ------------------------------------------------------------------ */
 

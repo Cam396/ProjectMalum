@@ -43,6 +43,10 @@ threshold register for tuning.
    the same loop. The specification writer added the init requirement and the disposal rules to the
    specification as ABI facts taken from the kernelcache, and the implementer got the panic log plus section
    numbers and made the fix (round 5). `tests/test_hdmi_audio_lifecycle.py` checks the ordering in the source.
+   The next boot registered the device, but the first playback stalled: the MAI registers were addressed from
+   the HD block base instead of the port's MAI window, and the LPCM format code sat in the wrong field. The
+   implementer got the serial log plus section numbers and fixed both (round 6). New host tests check every MAI
+   register address against the port window and the format word for every rate.
 
 The full record is kept by the maintainer: specification, isolation configuration, prompts, transcripts,
 workspace history, copy-check outputs and hash manifests. It is available on request for licensing review.
