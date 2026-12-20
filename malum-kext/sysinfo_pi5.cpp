@@ -113,6 +113,23 @@ void publish_product_name(const IORegistryPlane *dt_plane) noexcept {
          have_name ? name : "(unchanged)", soc ? soc : "(unchanged)", rev);
 }
 
+/* The vmapple device tree Malum boots with says effective-production-status-ap = 0, i.e. a
+ * dev-fused Apple prototype. A Raspberry Pi 5 is shipping silicon, and user space reads this property
+ * (IODeviceTree:/chosen) to tell prototypes from production hardware: Geekbench, for one, marks the
+ * result as a prototype and the Geekbench Browser silently drops it. Say 1 like any shipping Mac.
+ * Only the effective AP value user space reads changes; certificate-production-status and the SEP
+ * values stay as booted. Boot-arg malum_devfused=1 keeps the vmapple value. */
+void publish_production_status(IORegistryEntry *chosen) noexcept {
+    int devfused = 0;
+    if (kpi_PE_parse_boot_argn("malum_devfused", &devfused, sizeof(devfused)) && devfused == 1) {
+        klog("[RAVYN-SYSINFO] malum_devfused=1: effective-production-status-ap left as booted\n");
+        return;
+    }
+    const uint32_t production = 1u;
+    set_data(chosen, "effective-production-status-ap", &production, sizeof(production));
+    klog("[RAVYN-SYSINFO] effective-production-status-ap=1 (shipping BCM2712)\n");
+}
+
 } // namespace
 
 void publish() noexcept {
@@ -148,6 +165,7 @@ void publish() noexcept {
     klog("[RAVYN-SYSINFO] dram-vendor-id=%u (%s) system-firmware-version=\"%s\"\n", mr5,
          dram_vendor ? dram_vendor : (have_mr5 ? "unlisted JEDEC ID" : "readmr unavailable"), ver);
 
+    publish_production_status(chosen);
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(chosen));
     publish_product_name(dt_plane);
 }

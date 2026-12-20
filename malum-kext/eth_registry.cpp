@@ -159,6 +159,10 @@ void register_timesync_ethernet_stub() noexcept {
     kpi_IORegistryEntry_setPropU64(eth, "IOMaxTransferUnit", 1500ULL, 32u);
     if (have_mac) (void)set_mac_property(eth, mac);
     kpi_IORegistryEntry_setPropBool(eth, "IOBuiltin", true);
+    /* isPrimary() already answers true; the registry property is what user space matches on
+     * (IOPropertyMatch {IOPrimaryInterface: true} under IOEthernetInterface is the usual way to find
+     * the machine's own MAC). Without it that match finds nothing on Malum. */
+    kpi_IORegistryEntry_setPropBool(eth, "IOPrimaryInterface", true);
     if (!kpi_IOService_attach(eth, ctrl)) return;
     kpi_IOService_start(eth, ctrl);
     kpi_IOService_registerService(eth, 0u);
