@@ -22,7 +22,8 @@ class TestTranslation(unittest.TestCase):
             include = XLATE
             if synthetic:
                 include = work
-                shutil.copy(XLATE / "el0_translate.h", work)
+                for header in ("el0_translate.h", "flagm_emulate.h"):
+                    shutil.copy(XLATE / header, work)
                 (work / "corecrypto_pages.h").write_text(pages.render_header(data))
             exe = work / "el0_translate"
             subprocess.run([
