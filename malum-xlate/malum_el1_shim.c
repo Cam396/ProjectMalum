@@ -409,6 +409,58 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
 }
 
 /*
+ * x86_64 (Rosetta 2) threads all run on one CPU.
+ *
+ * Rosetta's translated code assumes the x86 memory model (TSO), which Apple cores provide in hardware and the
+ * A76 does not: on four cores a translated message-passing litmus test sees forbidden orderings. Threads that
+ * never run at the same time cannot observe each other's reordering, so every translated thread is bound to
+ * the same CPU. Translated code traps here within microseconds of starting (CFINV/RMIF follow nearly every
+ * flag-setting x86 instruction), so the first trap binds the thread; native threads only pay one load.
+ *
+ * thread_bind() binds the current thread; AST_URGENT|AST_PREEMPT makes ast_taken_user block it on the way
+ * back to EL0, and thread_select/thread_setrun then put it on the bound CPU before it runs another x86
+ * instruction. (AST_PREEMPT alone goes through csw_check, which would keep it here.)
+ * Offsets and addresses are vma2 26B131: thread_bind, thread->bound_processor, the translated flag tested by
+ * the EL0 vectors, machine.CpuDatap, cpu_data.cpu_pending_ast and the packed CPU number.
+ */
+#define VMA2_THREAD_BIND_VA 0xfffffe0009f5fa5cULL
+#define VMA2_CPU_TO_PROCESSOR_VA 0xfffffe000a09b8d8ULL
+#define VMA2_THREAD_TRANSLATED_OFF 0x120u
+#define VMA2_THREAD_BOUND_PROCESSOR_OFF 0x270u
+#define VMA2_THREAD_CPU_NUMBER_OFF 0x190u
+#define VMA2_THREAD_CPUDATAP_OFF 0x198u
+#define VMA2_CPU_PENDING_AST_OFF 0x4cu
+#define VMA2_AST_PREEMPT_URGENT 0x5u
+#define TRANSLATED_CPU 3 /* highest CPU present at or below this one; CPU 0 takes most interrupts */
+
+typedef uint64_t (*thread_bind_fn_t)(uint64_t processor);
+typedef uint64_t (*cpu_to_processor_fn_t)(int cpu);
+
+static void bind_translated_thread(void) {
+    uint64_t th;
+    __asm__ volatile("mrs %0, tpidr_el1" : "=r"(th));
+    if ((*(const volatile uint64_t *)(th + VMA2_THREAD_TRANSLATED_OFF) & 1ULL) == 0ULL) return;
+    if (*(const volatile uint64_t *)(th + VMA2_THREAD_BOUND_PROCESSOR_OFF) != 0ULL) return;
+
+    uint64_t proc = 0;
+    int cpu = TRANSLATED_CPU;
+    for (; cpu >= 0; cpu--) {
+        proc = ((cpu_to_processor_fn_t)VMA2_CPU_TO_PROCESSOR_VA)(cpu);
+        if (proc != 0ULL) break;
+    }
+    if (proc == 0ULL) return;
+    (void)((thread_bind_fn_t)VMA2_THREAD_BIND_VA)(proc);
+
+    uint64_t daif;
+    __asm__ volatile("mrs %0, daif\nmsr daifset, #2" : "=r"(daif)::"memory");
+    if ((int)*(const volatile uint16_t *)(th + VMA2_THREAD_CPU_NUMBER_OFF) != cpu) {
+        uint64_t cdp = *(const volatile uint64_t *)(th + VMA2_THREAD_CPUDATAP_OFF);
+        *(volatile uint32_t *)(cdp + VMA2_CPU_PENDING_AST_OFF) |= VMA2_AST_PREEMPT_URGENT;
+    }
+    __asm__ volatile("msr daif, %0" ::"r"(daif) : "memory");
+}
+
+/*
  * Entry point placed at 0xfffffe000a864100 in __TEXT_EXEC trailing space.
  * Returns 0 if handled (sleh_synchronous returns immediately to EL0),
  * returns 1 if not handled (fall through to normal XNU SIGILL).
@@ -421,6 +473,8 @@ __attribute__((section(".text.entry"))) int ravyn_arm64e_el1_shim(arm_saved_stat
 
     uint64_t pc = ss->pc;
     if ((pc & 3ULL) != 0ULL) return 1;
+
+    bind_translated_thread();
 
     struct shim_note note = {0u, CENSUS_NO_READ, 0u};
     int rc = shim_translate(ss, pc, &note);
