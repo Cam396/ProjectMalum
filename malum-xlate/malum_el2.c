@@ -33,6 +33,7 @@
 #define HCR_TWI   (1ULL << 13)
 #define HCR_TWE   (1ULL << 14)
 #define HCR_TSC   (1ULL << 19)
+#define HCR_TID1 (1ULL << 16)
 #define HCR_TIDCP (1ULL << 20)
 #define HCR_RW    (1ULL << 31)
 
@@ -192,6 +193,11 @@ static void el2_setup_cpu(uint64_t cpu_id) {
     uint64_t midr = 0;
     __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
     uint64_t hcr = HCR_RW | HCR_TIDCP | HCR_TSC;
+#ifdef MALUM_ROSETTA_AIDR
+    /* Trap AIDR_EL1/REVIDR_EL1 reads (TID1) so EL1 sees the AIDR bits the vma2 kernel's
+     * static_if init checks before it lets exec accept x86_64 (Rosetta 2). */
+    hcr |= HCR_TID1;
+#endif
 #ifdef TARGET_PI5
     /* Each PSCI CPU_ON must inherit the same counter rate as the packed Apple DeviceTree. */
     uint64_t hz = read_cntfrq();
@@ -323,6 +329,26 @@ void el2_handle_sync(TrapFrame *tf) {
     if (ec == 0x18u) {
         uint32_t is_read = iss & 1u;
         uint32_t rt      = (iss >> 5) & 31u;
+#ifdef MALUM_ROSETTA_AIDR
+        {
+            uint32_t op0 = (iss >> 20) & 3u, op2 = (iss >> 17) & 7u, op1 = (iss >> 14) & 7u;
+            uint32_t crn = (iss >> 10) & 15u, crm = (iss >> 1) & 15u;
+            if (is_read && op0 == 3u && crn == 0u && crm == 0u &&
+                ((op1 == 1u && op2 == 7u) || (op1 == 0u && op2 == 6u))) {
+                uint64_t v = 0;
+                if (op1 == 1u) {
+                    /* AIDR_EL1: bits 9, 19, 20, 23 = the four keys of the kernel's x86_64 exec gate.
+                     * The A76 has none of these features (no hardware TSO); Rosetta runs anyway. */
+                    v = 0x980200ULL;
+                } else {
+                    __asm__ volatile("mrs %0, revidr_el1" : "=r"(v));
+                }
+                if (rt < 31) tf->x[rt] = v;
+                tf->elr += 4;
+                return;
+            }
+        }
+#endif
         if (g_sysreg_logs < 24) {
             g_sysreg_logs++;
             uart_puts("[EL2 SYSREG] ");

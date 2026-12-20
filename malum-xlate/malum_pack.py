@@ -317,6 +317,7 @@ def main():
         "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror", "-mcpu=cortex-a76",
         "-DTARGET_PI5", f"-DMALUM_UART_BASE={uart_pa:#x}ULL", "-Wl,-T," + str(ld_script),
         *(["-DMALUM_EL2_RAMDISK_CHECK"] if args.el2_ramdisk_check else []),
+        *(["-DMALUM_ROSETTA_AIDR"] if os.environ.get("MALUM_EL2_ROSETTA_AIDR") == "1" else []),
         str(SRC / "malum_el2.S"), str(SRC / "malum_el2.c"),
         "-o", str(WORK / "vma2_el2_pi5.elf")
     ], check=True)
