@@ -413,6 +413,38 @@ def ensure_text_crypter_stub(kc: bytearray, *, allow_already_patched: bool = Fal
     return True
 
 
+# Translated (Rosetta 2) threads: every EL0 exception vector reads, and the return to EL0 writes, two
+# Apple IMPDEF registers, S3_6_C15_C8_3 and S3_6_C15_C2_5. The A76 has neither, so with HCR_EL2.TIDCP
+# each access traps to EL2, which reads 0 and ignores the write: four EL2 round trips per syscall,
+# fault or shim trap of an x86_64 process. Do the same inline: MRS -> MOV x0, #0, MSR -> NOP.
+def _sysreg_x0(is_read: int, op1: int, crn: int, crm: int, op2: int) -> int:
+    return 0xD5100000 | (is_read << 21) | (1 << 19) | (op1 << 16) | (crn << 12) | (crm << 8) | (op2 << 5)
+
+
+TRANSLATED_IMPDEF_SITES = tuple(
+    [(va, _sysreg_x0(1, 6, 15, 8, 3), 0xD2800000)
+     for va in (0xFFFFFE0009ECDB54, 0xFFFFFE0009ECDD94, 0xFFFFFE0009ECDFD8, 0xFFFFFE0009ECE21C)]
+    + [(va + 0xC, _sysreg_x0(1, 6, 15, 2, 5), 0xD2800000)
+       for va in (0xFFFFFE0009ECDB54, 0xFFFFFE0009ECDD94, 0xFFFFFE0009ECDFD8, 0xFFFFFE0009ECE21C)]
+    + [(0xFFFFFE0009ECE94C, _sysreg_x0(0, 6, 15, 8, 3), 0xD503201F),
+       (0xFFFFFE0009ECE954, _sysreg_x0(0, 6, 15, 2, 5), 0xD503201F)]
+)
+
+
+def ensure_translated_impdef_inline(kc: bytearray, *, allow_already_patched: bool = False) -> int:
+    """Inline the translated-thread IMPDEF accesses; return how many sites this call patched."""
+    n = 0
+    for va, orig, new in TRANSLATED_IMPDEF_SITES:
+        got = rd32(kc, va)
+        if got == new and allow_already_patched:
+            continue
+        if got != orig:
+            raise RuntimeError(f"unexpected instruction at {va:#x}: {got:#010x} != {orig:#010x}")
+        wr32(kc, va, new)
+        n += 1
+    return n
+
+
 HW_CRYPT_VA = 0xFFFFFE00089A88E0
 HW_CRYPT_SIZE = 0x1E0
 HW_CRYPT_CALLS = {  # nop slot -> corecrypto AES-256 routine
@@ -698,6 +730,7 @@ def one_time_patches(
     patch(halt_va, 0xD503237F, HALT_PSCI)  # pacibsp
     # AppleFairplayTextCrypter::start -> false instead of a 30 s FairPlayIOKit wait per IOResources pass
     ensure_text_crypter_stub(kc)
+    ensure_translated_impdef_inline(kc)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -750,6 +783,8 @@ def main(argv: list[str] | None = None) -> None:
         tc_patched = ensure_text_crypter_stub(kc, allow_already_patched=True)
         print(f"[EL1-SHIM] AppleFairplayTextCrypter::start @ {TEXT_CRYPTER_START_VA:#x}: "
               f"{'patched' if tc_patched else 'already patched'} (return false)")
+        n = ensure_translated_impdef_inline(kc, allow_already_patched=True)
+        print(f"[EL1-SHIM] translated-thread IMPDEF accesses: {n} of {len(TRANSLATED_IMPDEF_SITES)} sites newly inlined")
         if csr_override is not None:
             patch_csr_config(kc, csr_override, reinject=True)
         active_csr = read_csr_config(kc)
