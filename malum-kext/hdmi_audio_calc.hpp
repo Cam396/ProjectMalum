@@ -379,6 +379,14 @@ struct cb_geometry {
     uint64_t cb_phys;    /* 32-byte control block physical base */
     uint64_t fifo_phys;  /* HDMI_MAI_DATA FIFO physical address */
     uint32_t dreq;       /* peripheral DREQ line number */
+    /* Revision-7 DMA40 transfer attributes decoded from the FDT dmas cell
+     * (spec 5.8 / 9.5; see decode_dmas_cell below). The defaults match the
+     * BCM2712 Pi DT cells (0x41FA000A / 0x41FA0011) except the multi-beat
+     * burst, which the two spec 16.8 variants exercise explicitly. */
+    bool wait_resp = true;    /* TI[2]: cell bit 27 clear -> wait for AXI write response */
+    bool wide_source = false; /* SRCI[14:13]: cell bit 24 -> 128-bit source reads (SIZE_128) */
+    bool wide_dest = false;   /* DESTI[14:13]: cell bit 25 -> 128-bit destination writes */
+    bool burst = false;       /* SRCI/DESTI[11:8]: cell bit 30 -> 4-beat bursts (BURST_LENGTH = 3) */
 };
 
 struct cb_words {
@@ -413,14 +421,21 @@ inline constexpr bool cb_geometry_valid(const cb_geometry &g) noexcept {
 }
 
 /* Build the eight 32-bit control-block words (spec 5.8). Returns false when the geometry is
- * invalid, in which case `out` is untouched. */
+ * invalid, in which case `out` is untouched. The transfer attributes (wait_resp, wide_source,
+ * wide_dest, burst) are the spec 9.5 mappings of the FDT dmas cell flags: TI[2] = WAIT_RESP,
+ * SRCI[14:13] = 2 (SIZE_128) for wide source reads, DESTI[14:13] = 2 for wide destination
+ * writes, and BURST_LENGTH = 3 (4-beat bursts) in BOTH SRCI[11:8] and DESTI[11:8] when the
+ * cell sets bit 30. */
 inline constexpr bool build_cb(const cb_geometry &g, cb_words &out) noexcept {
     if (!cb_geometry_valid(g)) return false;
-    out.ti = (1u << 2) | (g.dreq << 9) | (1u << 15); /* WAIT_RESP | PER_MAP | D_DREQ */
+    out.ti = ((g.wait_resp ? (1u << 2) : 0u) | (g.dreq << 9) | (1u << 15));
     out.src = static_cast<uint32_t>(g.ring_phys & 0xFFFFFFFFULL);
-    out.srci = static_cast<uint32_t>(((g.ring_phys >> 32) & 0xFFu) | (1u << 12) | (2u << 13));
+    const uint32_t burst = g.burst ? (3u << 8) : 0u; /* 4-beat burst when cell bit 30 is set */
+    out.srci = static_cast<uint32_t>(((g.ring_phys >> 32) & 0xFFu) | (1u << 12) |
+                                     (g.wide_source ? (2u << 13) : 0u) | burst);
     out.dest = static_cast<uint32_t>(g.fifo_phys & 0xFFFFFFFFULL);
-    out.desti = static_cast<uint32_t>((g.fifo_phys >> 32) & 0xFFu);
+    out.desti =
+        static_cast<uint32_t>(((g.fifo_phys >> 32) & 0xFFu) | (g.wide_dest ? (2u << 13) : 0u) | burst);
     out.len = static_cast<uint32_t>(g.ring_bytes);
     out.next_cb = static_cast<uint32_t>(g.cb_phys >> 5);
     out.reserved = 0u;
@@ -436,7 +451,27 @@ struct dma_route {
     uint32_t dreq;     /* peripheral DREQ line number from the dmas specifier cell */
     uint32_t cs_flags; /* DT-cell bits mapping directly into DMA CS (spec 9.5: 0x30FF0000) */
     uint32_t dma_ph;   /* DMA40 controller phandle */
+    bool wide_source;  /* cell bit 24: 128-bit source reads -> CB SRCI[14:13] = 2 */
+    bool wide_dest;    /* cell bit 25: 128-bit destination writes -> CB DESTI[14:13] = 2 */
+    bool no_wait_resp; /* cell bit 27: omit the AXI write-response wait -> CB TI[2] = 0 */
+    bool burst;        /* cell bit 30: 4-beat bursts -> CB SRCI/DESTI[11:8] = 3 */
 };
+
+/* Decode one 32-bit DT `dmas` request specifier cell (spec 9.5). Bits [4:0] are the peripheral
+ * DREQ line, bits [23:16] + [29:28] (QOS, PANIC_QOS, WAIT_FOR_WRITES, DISDEBUG) map directly
+ * into DMA40 CS, and bits [24], [25], [27] and [30] are transfer-attribute flags that map into
+ * the DMA40 control block (SRCI, DESTI, TI), never into CS. */
+inline constexpr dma_route decode_dmas_cell(uint32_t cell) noexcept {
+    return dma_route{
+        /* dreq       */ cell & 0x1Fu,
+        /* cs_flags   */ cell & 0x30FF0000u,
+        /* dma_ph     */ 0u,
+        /* wide_source*/ ((cell >> 24) & 1u) != 0u,
+        /* wide_dest  */ ((cell >> 25) & 1u) != 0u,
+        /* no_wait_resp*/ ((cell >> 27) & 1u) != 0u,
+        /* burst      */ ((cell >> 30) & 1u) != 0u,
+    };
+}
 
 /* DT node names per the Pi 5 firmware DTB (spec 4.1 note). */
 inline constexpr const char *const kFdtDmaNode = "/axi/dma@10600";
@@ -505,10 +540,14 @@ inline constexpr bool parse_dma_route(firmware::Tree tree, uint32_t port, dma_ro
     const uint32_t dreq = cell & 0x1Fu; /* bits [4:0]: peripheral DREQ line number (spec 9.5) */
     if (dreq == 0u || dreq > 31u) return false;
 
+    /* Spec 9.5: only QOS/PANIC_QOS ([23:16]) and WAIT_FOR_WRITES/DISDEBUG ([29:28]) map into
+     * CS; bits [24], [25], [27] and [30] are control-block transfer attributes. */
     out.dreq = dreq;
-    /* Only QOS/PANIC_QOS ([23:16]) and WAIT_FOR_WRITES/DISDEBUG ([29:28]) map into CS
-     * (spec 9.5). */
     out.cs_flags = cell & 0x30FF0000u;
+    out.wide_source = ((cell >> 24) & 1u) != 0u;
+    out.wide_dest = ((cell >> 25) & 1u) != 0u;
+    out.no_wait_resp = ((cell >> 27) & 1u) != 0u;
+    out.burst = ((cell >> 30) & 1u) != 0u;
     out.dma_ph = dma_ph;
     return true;
 }
@@ -677,6 +716,243 @@ inline constexpr int16_t scale_sample(int16_t s, uint32_t g) noexcept {
     if (y > 32767) return 32767;
     if (y < -32768) return -32768;
     return static_cast<int16_t>(y);
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 7.1 / 7.2: MAI FIFO threshold tuple, validation and the       */
+/* stepping-specific packing of HDMI_MAI_THR.                            */
+/* ------------------------------------------------------------------ */
+
+struct thr_fields {
+    uint32_t panic_low;  /* FIFO fill level at/below which MAI asserts panic (entries) */
+    uint32_t panic_high; /* FIFO fill level at/above which panic deasserts (entries) */
+    uint32_t dreq_low;   /* FIFO fill level at/below which MAI asserts normal DREQ */
+    uint32_t dreq_high;  /* FIFO fill level at/above which normal DREQ deasserts */
+};
+
+/* Default threshold tuple, derived from first principles (spec 7.2 constraint 4; full
+ * justification in NOTES.md "Round-8 fixes"):
+ * - PANICLOW = 8: at 192 kHz the MAI drains 384,000 subframes/s (2.6 us per subframe), so
+ *   8 entries hold ~21 us of panic buffer — enough to cover worst-case AXI/memory latency
+ *   without underflowing (ERRORE) while staying well clear of 0.
+ * - PANICHIGH = 16 (~42 us of lead): panic deasserts a full 8 entries above the assert
+ *   level, giving hysteresis that survives one full drain-to-refill cycle.
+ * - DREQLOW = 24: normal DREQ refills the FIFO before it drains to the panic watermark,
+ *   leaving 16 entries (8 frames) of normal-operating slack.
+ * - DREQHIGH = 28 = 32 - B with B = 4: the Pi DT dmas cell sets the multi-beat burst flag
+ *   (spec 9.5 bit 30), so each destination burst writes 4 FIFO entries; ending the DREQ
+ *   hysteresis at 32 - B guarantees an in-flight 4-word burst can always complete below
+ *   the 32-entry physical FIFO ceiling. DREQHIGH = 48 (the old round-7 default) can never
+ *   be reached, so DREQ stays asserted forever and the unpaced DMA overruns the FIFO.
+ * All four fields satisfy 1 <= PANICLOW <= PANICHIGH <= DREQLOW <= DREQHIGH <= 32 - B. */
+inline constexpr thr_fields thr_default() noexcept {
+    return {8u, 16u, 24u, 28u};
+}
+
+/* Validate a threshold tuple (spec 7.2 hard constraints 1-3): the chain
+ * 1 <= PANICLOW <= PANICHIGH <= DREQLOW <= DREQHIGH <= 32 - B implies both the ordering /
+ * hysteresis constraints (PANICLOW <= PANICHIGH, DREQLOW <= DREQHIGH, PANIC* <= DREQ*) and
+ * the non-zero panic margin. `burst_words` is the destination burst length B in {1, 4}
+ * words. Any tuple with DREQHIGH >= 32 (e.g. the old DREQHIGH = 48) is rejected. */
+inline constexpr bool thr_valid(const thr_fields &t, uint32_t burst_words) noexcept {
+    if (burst_words != 1u && burst_words != 4u) return false;
+    const uint32_t ceiling = 32u - burst_words; /* 31 for B = 1, 28 for B = 4 */
+    return t.panic_low >= 1u && t.panic_low <= t.panic_high && t.panic_high <= t.dreq_low &&
+           t.dreq_low <= t.dreq_high && t.dreq_high <= ceiling;
+}
+
+/* Pack a threshold tuple into the stepping-specific HDMI_MAI_THR layout (spec 7.1):
+ * C0 (hvs 0x53) uses 6-bit fields at shifts 0/8/16/24; D0 (hvs 0x54) uses 7-bit fields at
+ * shifts 0/7/15/23. Field order is DREQLOW | DREQHIGH | PANICLOW | PANICHIGH. */
+inline constexpr uint32_t thr_pack(const thr_fields &t, bool d0) noexcept {
+    if (d0) return (t.panic_high << 23) | (t.panic_low << 15) | (t.dreq_high << 7) | t.dreq_low;
+    return (t.panic_high << 24) | (t.panic_low << 16) | (t.dreq_high << 8) | t.dreq_low;
+}
+
+/* Unpack an HDMI_MAI_THR word with the stepping-specific layout (exact inverse of
+ * thr_pack: the aggregate initializer follows the thr_fields member order
+ * {panic_low, panic_high, dreq_low, dreq_high}, so the DREQ fields come last here). */
+inline constexpr thr_fields thr_unpack(uint32_t word, bool d0) noexcept {
+    if (d0) return {(word >> 15) & 0x7Fu, (word >> 23) & 0x7Fu, word & 0x7Fu, (word >> 7) & 0x7Fu};
+    return {(word >> 16) & 0x3Fu, (word >> 24) & 0x3Fu, word & 0x3Fu, (word >> 8) & 0x3Fu};
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 13.4 step 4: raw-motion tracking, stall vs position-source    */
+/* classification, and the non-aliasing raw-rate probe.                  */
+/* ------------------------------------------------------------------ */
+
+/* Raw-motion detection (spec 13.4 step 4): a readable tick shows raw DMA motion when its
+ * (A, L_rem) tuple differs from the previous tick's snapshot. On the first readable tick
+ * of a stream there is no snapshot yet, so motion is (A != P_ring || L_rem != B_ring) —
+ * a channel parked at the ring head with the full remaining count has not moved. */
+inline constexpr bool raw_moved(uint64_t a, uint32_t len, bool first, uint64_t a_prev, uint32_t len_prev,
+                                uint64_t ring_phys, uint32_t ring_bytes) noexcept {
+    if (first) return a != ring_phys || len != ring_bytes;
+    return a != a_prev || len != len_prev;
+}
+
+/* Position-source fault trigger 1 (spec 13.4): the consecutive-rejected-reading counter
+ * reaches its configurable threshold (default 5 — a transient CB-reload race or bus-read
+ * glitch produces at most 1-2 rejected ticks; 5 consecutive rejections (~50 ms at the
+ * 10 ms poll period) eliminates single-glitch false positives). */
+inline constexpr bool reject_count_fault(uint32_t consecutive_rejects, uint32_t threshold) noexcept {
+    return consecutive_rejects >= threshold;
+}
+
+/* Single-wrap forward byte advance between two raw 40-bit source addresses inside the
+ * ring (spec 10.4 probe): dB = (A_i - A_{i-1} + B_ring) mod B_ring. Unsigned wraparound
+ * makes the expression exact for both orderings (A_i < A_{i-1} yields B_ring - d). */
+inline constexpr uint64_t probe_delta_bytes(uint64_t a_prev, uint64_t a_now, uint32_t ring_bytes) noexcept {
+    return (a_now - a_prev + ring_bytes) % ring_bytes;
+}
+
+/* Non-aliasing raw-rate probe rate (spec 10.4): R_raw = 0 when dt_ns = 0, else
+ * floor((floor(dB / 8) * 10^9 + floor(dt_ns / 2)) / dt_ns) — the same rounded-to-nearest
+ * 64/128-bit division shape as consumption_rate, with the frame count floor(dB / 8). */
+inline constexpr uint64_t raw_rate_frames_per_s(uint64_t delta_b, uint64_t dt_ns) noexcept {
+    return consumption_rate(delta_b / 8u, dt_ns);
+}
+
+/* Burst-derived probe byte floor (spec 10.4): B_burst = (1 + BURST_LENGTH) x B_beat is
+ * the byte advance of a single DMA40 source burst. BURST_LENGTH is the CB field value
+ * (3 = 4-beat burst when the FDT dmas cell sets bit 30, 0 = 1-beat otherwise) and
+ * B_beat is the source read width in bytes (16 with SIZE_128 / SRCI[14:13] = 2, else 4).
+ * The probe requires the wrapped byte advance to STRICTLY exceed 2 x B_burst — 128
+ * bytes in the Pi DT configuration (BURST_LENGTH = 3 + SIZE_128), 32 bytes when
+ * BURST_LENGTH = 0 with SIZE_128 — replacing the obsolete flat 64-byte floor. */
+inline constexpr uint64_t probe_floor_bytes(uint32_t burst_length, uint32_t beat_bytes) noexcept {
+    return 2ULL * (static_cast<uint64_t>(burst_length) + 1ULL) * static_cast<uint64_t>(beat_bytes);
+}
+
+/* Position-source fault trigger 2 (spec 13.4 / 10.4): the deliberate-delay probe
+ * measures a valid measurement (dt_ns > 0) whose wrapped byte advance STRICTLY
+ * exceeds the burst-derived floor min_bytes = 2 x B_burst (probe_floor_bytes; 128
+ * bytes with BURST_LENGTH = 3 and SIZE_128) AND whose implied frame rate
+ * R_raw > factor * fs (default factor 4: normal consumption tracks fs within a few
+ * hundred ppm, unpaced DMA40 runs at 20x-1000x fs). */
+inline constexpr bool probe_runaway(uint64_t delta_b, uint64_t dt_ns, uint32_t fs_hz, uint64_t min_bytes,
+                                    uint32_t rate_factor) noexcept {
+    if (delta_b <= min_bytes || dt_ns == 0u) return false;
+    return raw_rate_frames_per_s(delta_b, dt_ns) > static_cast<uint64_t>(rate_factor) * fs_hz;
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 13.4 revision 7.2: deferred position-source fault.            */
+/* ------------------------------------------------------------------ */
+
+/* The recorded deferred position-source fault (spec 13.4 / 14 item 14, revision 7.2):
+ * the explicit fault reason, the measured raw rate R_raw, the probe byte advance dB,
+ * the measured probe duration T_probe (dt_ns) and the consecutive-rejected-reading
+ * count at detection. Recorded once while the one-shot first-start capture runs;
+ * raised through the normal fault path only after the diagnostic flush. */
+struct deferred_position_fault {
+    bool pending = false;         /* a detection has been recorded for this start */
+    const char *reason = nullptr; /* explicit fault reason (which trigger detected it) */
+    uint32_t rejects = 0;         /* consecutive-rejected-reading count at detection */
+    uint64_t db = 0;              /* probe byte advance dB (bytes) */
+    uint64_t dt_ns = 0;           /* measured probe duration T_probe (ns) */
+    uint64_t rate = 0;            /* measured raw rate R_raw (frames/s) */
+};
+
+/* The deferral decision (spec 13.4 revision 7.2): a detected position-source fault
+ * (first-tick probe, consecutive-rejects trigger or reject-path probe) is deferred
+ * only while the one-shot 20-poll first-start capture is running — the first engine
+ * start after boot, which is exactly the window in which the capture has not yet
+ * been flushed (diag_done false): the detection is recorded once and the fault is
+ * raised only after the diag lines and summary have been flushed, so a broken
+ * transport on tick 1 still delivers the full capture. Every later start in the
+ * same boot (capture already flushed or complete) raises position-source faults
+ * immediately (revision 7.1 behaviour). DMA stall, link loss, clock change and
+ * timer-rearm failure are never deferred: they flush any partial capture first and
+ * fault immediately, without consulting this decision. Returns true when the
+ * detection is recorded and the fault waits for the flush. */
+inline constexpr bool defer_position_fault(bool one_shot_capture_running) noexcept {
+    return one_shot_capture_running;
+}
+
+/* Record one position-source fault detection into the deferral record (spec 13.4
+ * revision 7.2): first detection wins — a later position-source trigger in the same
+ * capture window preserves the first recorded detection. A no-op once a detection
+ * has been recorded. */
+inline constexpr void record_deferred_position_fault(deferred_position_fault &rec, const char *reason,
+                                                     uint32_t rejects, uint64_t db, uint64_t dt_ns,
+                                                     uint64_t rate) noexcept {
+    if (rec.pending) return;
+    rec.pending = true;
+    rec.reason = reason;
+    rec.rejects = rejects;
+    rec.db = db;
+    rec.dt_ns = dt_ns;
+    rec.rate = rate;
+}
+
+/* ------------------------------------------------------------------ */
+/* Section 14 item 14: one-shot first-start diagnostic summary math.     */
+/* ------------------------------------------------------------------ */
+
+struct diag_move_stats {
+    uint64_t total_bytes; /* total wrapped byte movement across the captured polls */
+    uint32_t min_bytes;
+    uint32_t mean_bytes;
+    uint32_t max_bytes;
+    uint32_t min_frames; /* floor(dB / 8) per poll sample */
+    uint32_t mean_frames;
+    uint32_t max_frames;
+};
+
+/* Per-poll-sample movement summary (spec 14 item 14 summary item 1): compute the
+ * single-wrap movement dB_i = (A_i - A_{i-1} + B_ring) mod B_ring between consecutive
+ * polled source addresses, then total and min/mean/max in bytes and in frames.
+ * Fewer than 2 samples give zeroed min/mean/max with total_bytes = 0. */
+inline constexpr diag_move_stats diag_movement_summary(const uint64_t *addresses, uint32_t count,
+                                                       uint32_t ring_bytes) noexcept {
+    diag_move_stats s = {};
+    if (count < 2u) return s;
+    uint32_t min_b = 0xFFFFFFFFu, max_b = 0u;
+    uint32_t min_f = 0xFFFFFFFFu, max_f = 0u;
+    uint64_t sum_b = 0u, sum_f = 0u;
+    for (uint32_t i = 1u; i < count; ++i) {
+        const uint32_t db =
+            static_cast<uint32_t>(probe_delta_bytes(addresses[i - 1u], addresses[i], ring_bytes));
+        const uint32_t df = db / 8u;
+        sum_b += db;
+        sum_f += df;
+        if (db < min_b) min_b = db;
+        if (db > max_b) max_b = db;
+        if (df < min_f) min_f = df;
+        if (df > max_f) max_f = df;
+    }
+    s.total_bytes = sum_b;
+    s.min_bytes = min_b;
+    s.max_bytes = max_b;
+    s.mean_bytes = static_cast<uint32_t>(sum_b / (count - 1u));
+    s.min_frames = min_f;
+    s.max_frames = max_f;
+    s.mean_frames = static_cast<uint32_t>(sum_f / (count - 1u));
+    return s;
+}
+
+/* Burst-implied consumption rate (spec 14 item 14 summary item 2): over the total span
+ * dt_ns = t_7 - t_0 of the 8-sample back-to-back burst, report bytes/s and frames/s
+ * (both 0 when dt_ns = 0). */
+inline constexpr void diag_burst_rate(uint64_t delta_b, uint64_t dt_ns, uint64_t *bytes_per_s,
+                                      uint64_t *frames_per_s) noexcept {
+    if (dt_ns == 0u) {
+        *bytes_per_s = 0u;
+        *frames_per_s = 0u;
+        return;
+    }
+    *bytes_per_s = (delta_b * 1000000000ULL + (dt_ns >> 1)) / dt_ns;
+    *frames_per_s = raw_rate_frames_per_s(delta_b, dt_ns);
+}
+
+/* BUSY/FULL/EMPTY change detection (spec 14 item 14 summary item 3): fold every captured
+ * HDMI_MAI_CTL word into an OR and an AND; a bit took both values across samples exactly
+ * when the OR and AND disagree. The result's bit 14 = BUSY changed, bit 11 = FULL changed,
+ * bit 10 = EMPTY changed (other bits may also be set; the summary only reads those three). */
+inline constexpr uint32_t ctl_flag_change_mask(uint32_t or_all, uint32_t and_all) noexcept {
+    return or_all ^ and_all;
 }
 
 } // namespace malum::hdmi_audio::calc

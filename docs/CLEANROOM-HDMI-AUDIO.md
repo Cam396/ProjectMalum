@@ -55,6 +55,14 @@ threshold register for tuning.
    (177 steps, 0 to -66.2 dB) and the Malum names (`malum::hdmi_audio`, `[MALUM-AUDIO]`,
    `MalumHdmiAudioDevice` / `MalumHdmiAudioEngine`). The implementer made both changes (round 7), and the
    host tests cover the wrap, timestamp and gain rules.
+   On the next boot the engine stopped 0.4 s after starting, and nothing was audible. The DMA source pointer
+   and remaining length still agreed with each other, while the MAI FIFO read full and overflowed and the
+   DMA request stayed asserted. From that evidence the specification writer established that the MAI FIFO
+   holds 32 entries, so the implementer's default refill threshold of 48 could never be reached and the
+   transfer ran unpaced. The revised specification bounds the thresholds by the FIFO size and applies the
+   device tree's burst flag. It also separates a stalled DMA from a moving DMA whose position cannot be
+   trusted, measures the transfer rate over a 750 us window, and adds a one-shot start diagnostic that
+   logs the raw DMA and MAI registers. The implementer chose new thresholds and made the changes (round 8).
 
 The full record is kept by the maintainer: specification, isolation configuration, prompts, transcripts,
 workspace history, copy-check outputs and hash manifests. It is available on request for licensing review.

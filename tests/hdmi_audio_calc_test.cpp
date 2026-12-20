@@ -484,12 +484,71 @@ void test_control_block() {
     report_bool("16.8 valid CB geometry", true, calc::build_cb(geom, cbw));
     report("16.8 TI", 0x00009404u, cbw.ti);
     report("16.8 SRC", 0x00000000u, cbw.src);
-    report("16.8 SRCI", 0x00005001u, cbw.srci);
+    /* Default transfer attributes: wait_resp only -> SRCI carries just the ring
+     * high byte and INC (no SIZE_128, no burst). */
+    report("16.8 SRCI", 0x00001001u, cbw.srci);
     report("16.8 DEST", 0x7C72001Cu, cbw.dest);
     report("16.8 DESTI", 0x00000010u, cbw.desti);
     report("16.8 LEN", 0x00018000u, cbw.len);
     report("16.8 NEXT_CB", 0x08000C00u, cbw.next_cb);
     report("16.8 RESERVED", 0u, cbw.reserved);
+
+    /* Spec 16.8 variant 1: the real BCM2712 Pi DT dmas cell 0x41FA000A — WIDE_SOURCE
+     * (bit 24) and BURST (bit 30) set. SRCI gains SIZE_128 [14:13] = 2 and BOTH
+     * SRCI and DESTI gain BURST_LENGTH = 3 [11:8] (4-beat bursts). */
+    {
+        calc::cb_geometry g = {0x100000000ULL,
+                               0x18000ULL,
+                               0x100018000ULL,
+                               0x107C72001CULL,
+                               10u,
+                               true /* wait_resp */,
+                               true /* wide_source */,
+                               false /* wide_dest */,
+                               true /* burst */};
+        calc::cb_words w = {};
+        report_bool("16.8 Pi-cell CB builds", true, calc::build_cb(g, w));
+        report("16.8 Pi-cell TI (wait_resp)", 0x00009404u, w.ti);
+        report("16.8 Pi-cell SRCI (SIZE_128 + 4-beat burst)", 0x00005301u, w.srci);
+        report("16.8 Pi-cell DESTI (4-beat burst)", 0x00000310u, w.desti);
+        report("16.8 Pi-cell SRC", 0x00000000u, w.src);
+        report("16.8 Pi-cell DEST", 0x7C72001Cu, w.dest);
+    }
+    /* Spec 16.8 variant 2: the same cell with bit 30 clear (0x01FA000A) — burst
+     * off but WIDE_SOURCE still on: SRCI = 0x5001, DESTI = 0x10. */
+    {
+        calc::cb_geometry g = {0x100000000ULL,
+                               0x18000ULL,
+                               0x100018000ULL,
+                               0x107C72001CULL,
+                               10u,
+                               true /* wait_resp */,
+                               true /* wide_source */,
+                               false /* wide_dest */,
+                               false /* burst */};
+        calc::cb_words w = {};
+        report_bool("16.8 no-burst CB builds", true, calc::build_cb(g, w));
+        report("16.8 no-burst SRCI (SIZE_128, no burst)", 0x00005001u, w.srci);
+        report("16.8 no-burst DESTI", 0x00000010u, w.desti);
+    }
+    /* WIDE_DEST (cell bit 25) maps into DESTI[14:13] = 2; a clear WAIT_FOR_WRITES
+     * (cell bit 27) clears TI[2]. */
+    {
+        calc::cb_geometry g = {0x100000000ULL,
+                               0x18000ULL,
+                               0x100018000ULL,
+                               0x107C72001CULL,
+                               10u,
+                               false /* no wait_resp */,
+                               false /* wide_source */,
+                               true /* wide_dest */,
+                               false /* burst */};
+        calc::cb_words w = {};
+        report_bool("16.8 attribute CB builds", true, calc::build_cb(g, w));
+        report("16.8 no-wait-resp TI", 0x00009400u, w.ti);
+        report("16.8 wide-dest DESTI (SIZE_128 write)", 0x00004010u, w.desti);
+        report("16.8 plain SRCI", 0x00001001u, w.srci);
+    }
 
     struct invalid_case {
         const char *name;
@@ -517,6 +576,74 @@ void test_control_block() {
     /* Ring crossing a 4 GiB boundary. */
     const calc::cb_geometry crosses = {0xFFFFF000ULL, 0x18000ULL, 0x100018000ULL, 0x107C72001CULL, 10u};
     report_bool("16.8 ring crosses 4 GiB boundary", false, calc::cb_geometry_valid(crosses));
+}
+
+/* ------------------------------------------------------------------ */
+/* Spec 16.8: MAI FIFO threshold bounds and the stepping-specific       */
+/* HDMI_MAI_THR packing (round 8: the DREQHIGH <= 32 - B ceiling and   */
+/* the C0/D0 field layouts; the old round-7 default word 0x20103018    */
+/* from the Pi log must unpack to a tuple validation rejects).         */
+/* ------------------------------------------------------------------ */
+
+void test_thresholds() {
+    /* The implementer's default tuple (spec 7.2 constraint 4, justification in
+     * NOTES.md "Round-8 fixes"): 8 / 16 / 24 / 28 satisfies
+     * 1 <= PANICLOW <= PANICHIGH <= DREQLOW <= DREQHIGH <= 32 - B. */
+    const calc::thr_fields def = calc::thr_default();
+    report("16.8 thr_default panic_low", 8u, def.panic_low);
+    report("16.8 thr_default panic_high", 16u, def.panic_high);
+    report("16.8 thr_default dreq_low", 24u, def.dreq_low);
+    report("16.8 thr_default dreq_high", 28u, def.dreq_high);
+    report_bool("16.8 default tuple valid at B=4", true, calc::thr_valid(def, 4u));
+    report_bool("16.8 default tuple valid at B=1", true, calc::thr_valid(def, 1u));
+
+    /* C0 (hvs_version 0x53): 6-bit fields at shifts 0/8/16/24 in the order
+     * DREQLOW | DREQHIGH | PANICLOW | PANICHIGH. */
+    report("16.8 C0 pack default", 0x10081C18u, calc::thr_pack(def, false));
+    const calc::thr_fields c0 = calc::thr_unpack(0x10081C18u, false);
+    report("16.8 C0 unpack panic_low", def.panic_low, c0.panic_low);
+    report("16.8 C0 unpack panic_high", def.panic_high, c0.panic_high);
+    report("16.8 C0 unpack dreq_low", def.dreq_low, c0.dreq_low);
+    report("16.8 C0 unpack dreq_high", def.dreq_high, c0.dreq_high);
+
+    /* D0 (hvs_version 0x54): 7-bit fields at shifts 0/7/15/23. */
+    report("16.8 D0 pack default", 0x08040E18u, calc::thr_pack(def, true));
+    const calc::thr_fields d0 = calc::thr_unpack(0x08040E18u, true);
+    report("16.8 D0 unpack panic_low", def.panic_low, d0.panic_low);
+    report("16.8 D0 unpack panic_high", def.panic_high, d0.panic_high);
+    report("16.8 D0 unpack dreq_low", def.dreq_low, d0.dreq_low);
+    report("16.8 D0 unpack dreq_high", def.dreq_high, d0.dreq_high);
+
+    /* The old round-7 default word observed in the Pi log (THR=0x20103018):
+     * PANICLOW=16, PANICHIGH=32, DREQLOW=24, DREQHIGH=48. DREQHIGH=48 exceeds
+     * the 32-entry FIFO ceiling (32 - B), so DREQ never deasserts and the
+     * unpaced DMA overruns the FIFO — validation must reject the tuple. */
+    const calc::thr_fields old7 = calc::thr_unpack(0x20103018u, false);
+    report("16.8 round-7 word panic_low", 16u, old7.panic_low);
+    report("16.8 round-7 word panic_high", 32u, old7.panic_high);
+    report("16.8 round-7 word dreq_low", 24u, old7.dreq_low);
+    report("16.8 round-7 word dreq_high", 48u, old7.dreq_high);
+    report_bool("16.8 round-7 tuple rejected (DREQHIGH 48 > 28)", false, calc::thr_valid(old7, 4u));
+
+    /* Spec 7.2 hard constraints: the DREQHIGH ceiling scales with B (31 at B=1,
+     * 28 at B=4), PANICLOW >= 1, and the full ordering chain holds. */
+    const calc::thr_fields dreq48 = {8u, 16u, 24u, 48u};
+    report_bool("16.8 DREQHIGH=48 rejected at B=4", false, calc::thr_valid(dreq48, 4u));
+    const calc::thr_fields dreq31 = {8u, 16u, 24u, 31u};
+    report_bool("16.8 DREQHIGH=31 accepted at B=1", true, calc::thr_valid(dreq31, 1u));
+    report_bool("16.8 DREQHIGH=31 rejected at B=4", false, calc::thr_valid(dreq31, 4u));
+    const calc::thr_fields dreq32 = {8u, 16u, 24u, 32u};
+    report_bool("16.8 DREQHIGH=32 rejected at B=1", false, calc::thr_valid(dreq32, 1u));
+    const calc::thr_fields zero_panic = {0u, 16u, 24u, 28u};
+    report_bool("16.8 PANICLOW=0 rejected", false, calc::thr_valid(zero_panic, 4u));
+    const calc::thr_fields inverted_panic = {17u, 16u, 24u, 28u};
+    report_bool("16.8 PANICLOW > PANICHIGH rejected", false, calc::thr_valid(inverted_panic, 4u));
+    const calc::thr_fields panic_above_dreq = {8u, 25u, 24u, 28u};
+    report_bool("16.8 PANICHIGH > DREQLOW rejected", false, calc::thr_valid(panic_above_dreq, 4u));
+    const calc::thr_fields inverted_dreq = {8u, 16u, 28u, 24u};
+    report_bool("16.8 DREQLOW > DREQHIGH rejected", false, calc::thr_valid(inverted_dreq, 4u));
+    report_bool("16.8 burst_words 2 rejected", false, calc::thr_valid(def, 2u));
+    report_bool("16.8 burst_words 0 rejected", false, calc::thr_valid(def, 0u));
 }
 
 /* Synthetic FDT builder for the route-parse vectors. */
@@ -588,7 +715,7 @@ struct fdt_builder {
     }
 };
 
-void build_route_fdt(fdt_builder &b, uint32_t chan_mask, uint32_t dma_ref, uint32_t dreq, bool hdmi0) {
+void build_route_fdt(fdt_builder &b, uint32_t chan_mask, uint32_t dma_ref, uint32_t specifier, bool hdmi0) {
     const uint32_t off_compat = b.add_string("compatible");
     const uint32_t off_ph = b.add_string("phandle");
     const uint32_t off_cells = b.add_string("#dma-cells");
@@ -635,10 +762,10 @@ void build_route_fdt(fdt_builder &b, uint32_t chan_mask, uint32_t dma_ref, uint3
         cell[1] = static_cast<uint8_t>(dma_ref >> 16);
         cell[2] = static_cast<uint8_t>(dma_ref >> 8);
         cell[3] = static_cast<uint8_t>(dma_ref);
-        /* BCM2712 request specifier: DREQ [4:0], QoS [19:16]=10, panic QoS [23:20]=15,
-         * wide-read hint [24], multi-beat hint [30], WAIT_FOR_WRITES [28], DISDEBUG [29]. */
-        const uint32_t specifier =
-            dreq | (10u << 16) | (15u << 20) | (1u << 24) | (1u << 28) | (1u << 29) | (1u << 30);
+        /* The full 32-bit request specifier cell is passed through as-is (the
+         * callers use the real BCM2712 Pi DT cells: 0x41FA000A for port 0,
+         * 0x41FA0011 for port 1 — DREQ [4:0], QoS [19:16]=10, panic QoS
+         * [23:20]=15, WIDE_SOURCE [24], BURST [30]). */
         cell[4] = static_cast<uint8_t>(specifier >> 24);
         cell[5] = static_cast<uint8_t>(specifier >> 16);
         cell[6] = static_cast<uint8_t>(specifier >> 8);
@@ -653,33 +780,43 @@ void build_route_fdt(fdt_builder &b, uint32_t chan_mask, uint32_t dma_ref, uint3
 void test_fdt_route() {
     char name[80];
 
-    /* Valid route for port 0. */
+    /* Valid route for port 0 with the real BCM2712 Pi DT cell 0x41FA000A:
+     * DREQ 10, CS flags 0x00FA0000 (QoS + panic QoS only — bits 28/29 clear),
+     * WIDE_SOURCE and BURST set, NO_WAIT_RESP clear (spec 16.8). */
     fdt_builder b = {};
-    build_route_fdt(b, 0x07c0u, 1u, 10u, true);
+    build_route_fdt(b, 0x07c0u, 1u, 0x41FA000Au, true);
     uint32_t total = 0;
     b.finish(&total);
     firmware::Tree tree(b.buf, total);
     calc::dma_route route = {};
     report_bool("16.8 FDT valid route port 0", true, calc::parse_dma_route(tree, 0u, route));
     report("16.8 FDT route DREQ", 10u, route.dreq);
-    /* Only bits [23:16] and [29:28] of the DT cell map into CS (spec 9.5). */
-    report("16.8 FDT route CS flags", (10u << 16) | (15u << 20) | (1u << 28) | (1u << 29), route.cs_flags);
+    /* Only bits [23:16] and [29:28] of the DT cell map into CS (spec 9.5);
+     * the Pi cell sets neither 28 nor 29, so CS carries just QoS + panic QoS. */
+    report("16.8 FDT route CS flags", 0x00FA0000u, route.cs_flags);
     report("16.8 FDT route phandle", 1u, route.dma_ph);
+    report_bool("16.8 FDT route WIDE_SOURCE", true, route.wide_source);
+    report_bool("16.8 FDT route WIDE_DEST", false, route.wide_dest);
+    report_bool("16.8 FDT route NO_WAIT_RESP", false, route.no_wait_resp);
+    report_bool("16.8 FDT route BURST", true, route.burst);
 
-    /* Valid route for port 1. dma_ref must equal the builder's phandle (1); the
-     * mismatched-phandle rejection is covered by the dedicated vector below. */
+    /* Valid route for port 1 with the real Pi cell 0x41FA0011 (DREQ 17).
+     * dma_ref must equal the builder's phandle (1); the mismatched-phandle
+     * rejection is covered by the dedicated vector below. */
     fdt_builder b1 = {};
-    build_route_fdt(b1, 0x0fc0u, 1u, 17u, false);
+    build_route_fdt(b1, 0x0fc0u, 1u, 0x41FA0011u, false);
     uint32_t total1 = 0;
     b1.finish(&total1);
     firmware::Tree tree1(b1.buf, total1);
     calc::dma_route route1 = {};
     report_bool("16.8 FDT valid route port 1", true, calc::parse_dma_route(tree1, 1u, route1));
     report("16.8 FDT port 1 DREQ", 17u, route1.dreq);
+    report_bool("16.8 FDT port 1 BURST", true, route1.burst);
+    report_bool("16.8 FDT port 1 WIDE_SOURCE", true, route1.wide_source);
 
     /* Channel 10 masked out. */
     fdt_builder bm = {};
-    build_route_fdt(bm, 0x03ffu, 1u, 10u, true);
+    build_route_fdt(bm, 0x03ffu, 1u, 0x41FA000Au, true);
     uint32_t totalm = 0;
     bm.finish(&totalm);
     firmware::Tree treem(bm.buf, totalm);
@@ -689,7 +826,7 @@ void test_fdt_route() {
 
     /* Mismatched phandle in the dmas cell. */
     fdt_builder bp = {};
-    build_route_fdt(bp, 0x07c0u, 2u, 10u, true);
+    build_route_fdt(bp, 0x07c0u, 2u, 0x41FA000Au, true);
     uint32_t totalp = 0;
     bp.finish(&totalp);
     firmware::Tree treep(bp.buf, totalp);
@@ -699,7 +836,7 @@ void test_fdt_route() {
 
     /* DREQ 0. */
     fdt_builder bd = {};
-    build_route_fdt(bd, 0x07c0u, 1u, 0u, true);
+    build_route_fdt(bd, 0x07c0u, 1u, 0x41FA0000u, true);
     uint32_t totald = 0;
     bd.finish(&totald);
     firmware::Tree treed(bd.buf, totald);
@@ -710,6 +847,40 @@ void test_fdt_route() {
     /* port >= 2. */
     std::snprintf(name, sizeof(name), "16.8 FDT port 2");
     report_bool(name, false, calc::parse_dma_route(tree, 2u, routem));
+}
+
+/* ------------------------------------------------------------------ */
+/* Spec 9.5: pure decode of one 32-bit DT dmas request specifier.      */
+/* ------------------------------------------------------------------ */
+
+void test_dmas_cell_decode() {
+    /* The real BCM2712 Pi DT cell for port 0 (bcm2712-rpi.dtsi). */
+    const calc::dma_route pi0 = calc::decode_dmas_cell(0x41FA000Au);
+    report("9.5 Pi cell 0x41FA000A dreq", 10u, pi0.dreq);
+    report("9.5 Pi cell 0x41FA000A cs_flags", 0x00FA0000u, pi0.cs_flags);
+    report_bool("9.5 Pi cell 0x41FA000A wide_source", true, pi0.wide_source);
+    report_bool("9.5 Pi cell 0x41FA000A wide_dest", false, pi0.wide_dest);
+    report_bool("9.5 Pi cell 0x41FA000A no_wait_resp", false, pi0.no_wait_resp);
+    report_bool("9.5 Pi cell 0x41FA000A burst", true, pi0.burst);
+
+    /* The same cell with bit 30 clear (no multi-beat burst). */
+    const calc::dma_route noburst = calc::decode_dmas_cell(0x01FA000Au);
+    report_bool("9.5 bit-30-clear cell burst", false, noburst.burst);
+    report_bool("9.5 bit-30-clear cell wide_source", true, noburst.wide_source);
+    report("9.5 bit-30-clear cell dreq", 10u, noburst.dreq);
+    report("9.5 bit-30-clear cell cs_flags", 0x00FA0000u, noburst.cs_flags);
+
+    /* Bit 27 set: omit the AXI write-response wait. */
+    const calc::dma_route nwr = calc::decode_dmas_cell(0x49FA000Au);
+    report_bool("9.5 bit-27 cell no_wait_resp", true, nwr.no_wait_resp);
+    report_bool("9.5 bit-27 cell burst", true, nwr.burst);
+    report_bool("9.5 bit-27 cell wide_source", true, nwr.wide_source);
+    report("9.5 bit-27 cell dreq", 10u, nwr.dreq);
+
+    /* Bit 25 set: 128-bit destination writes. */
+    const calc::dma_route wd = calc::decode_dmas_cell(0x43FA000Au);
+    report_bool("9.5 bit-25 cell wide_dest", true, wd.wide_dest);
+    report_bool("9.5 bit-25 cell wide_source", true, wd.wide_source);
 }
 
 /* ------------------------------------------------------------------ */
@@ -993,6 +1164,399 @@ void test_volume_mute() {
      * hardware; their pure math (volume_gain, scale_sample) is covered above. */
 }
 
+/* ------------------------------------------------------------------ */
+/* Spec 16.9: stall vs position-source fault classification sequences   */
+/* (pure-function models of the round-8 watchdog tick logic, spec      */
+/* 13.4 step 4/5).                                                      */
+/* ------------------------------------------------------------------ */
+
+void test_watchdog_sequences() {
+    constexpr uint64_t kPring = 0x005D2E0000ULL;
+    constexpr uint32_t kBring = 0x18000u;
+    constexpr uint32_t N = 12288u;
+    char name[64];
+
+    /* 1. Moving-but-aliased (the Pi 5 unpaced sequence): every tick's raw
+     * (A, LEN) tuple differs from the previous tick's snapshot, so raw_moved()
+     * resets t_move every tick and the 50 ms stall timer can never fire — while
+     * all five derived k values alias into apparent backward steps (d >= N/2)
+     * against the accepted L = 1486 and the consecutive-reject counter reaches
+     * the fault threshold of 5 on tick 5: a position-source fault, never a
+     * DMA stall (round 7 misclassified this as a stall). */
+    {
+        struct pi_tick {
+            uint64_t a;
+            uint32_t len;
+            uint32_t k;
+            uint32_t d;
+        };
+        static const pi_tick ticks[5] = {
+            {0x005D2F7A70ULL, 0x00000590u, 12110u, 10624u}, {0x005D2F6C50ULL, 0x000013B0u, 11658u, 10172u},
+            {0x005D2F5ED0ULL, 0x00002130u, 11226u, 9740u},  {0x005D2F4C90ULL, 0x00003370u, 10642u, 9156u},
+            {0x005D2F3A50ULL, 0x000045B0u, 10058u, 8572u},
+        };
+        uint64_t a_prev = 0x005D2E2E70ULL; /* the initial raw snapshot */
+        uint32_t len_prev = 0x00015190u;
+        uint32_t rejects = 0u;
+        uint32_t L = 1486u;
+        for (size_t i = 0; i < 5u; ++i) {
+            const pi_tick &tk = ticks[i];
+            std::snprintf(name, sizeof(name), "16.9 seq1 tick %zu derived k", i);
+            report(name, tk.k, static_cast<uint32_t>((tk.a - kPring) / 8u));
+            std::snprintf(name, sizeof(name), "16.9 seq1 tick %zu raw moved", i);
+            report_bool(name, true, calc::raw_moved(tk.a, tk.len, false, a_prev, len_prev, kPring, kBring));
+            a_prev = tk.a;
+            len_prev = tk.len;
+            std::snprintf(name, sizeof(name), "16.9 seq1 tick %zu forward d", i);
+            report(name, tk.d, calc::forward_distance(L, tk.k, N));
+            std::snprintf(name, sizeof(name), "16.9 seq1 tick %zu rejected", i);
+            report_bool(name, true,
+                        calc::classify_normal_tick(L, tk.k, N) == calc::normal_tick_class::reject);
+            ++rejects;
+            std::snprintf(name, sizeof(name), "16.9 seq1 tick %zu fault trigger", i);
+            report_bool(name, i == 4u, calc::reject_count_fault(rejects, 5u));
+        }
+    }
+
+    /* First readable tick of a stream (spec 13.4 step 4): motion is judged
+     * against the parked state — a channel sitting at the ring head with the
+     * full remaining count has not moved; any other readable position has. */
+    report_bool("13.4 first tick parked", false,
+                calc::raw_moved(kPring, kBring, true, 0u, 0u, kPring, kBring));
+    report_bool("13.4 first tick off-head", true,
+                calc::raw_moved(kPring + 8u, kBring - 8u, true, 0u, 0u, kPring, kBring));
+
+    /* 2. Genuinely frozen DMA: (A, LEN) completely unchanged across polls
+     * polled every 10 ms -> raw_moved() false every tick, t_move never
+     * resets, the reading stays "no progress" (d = 0, never a reject and
+     * never an invented wrap), and the stall fires at t - t_move >= 50 ms on
+     * tick 5. */
+    {
+        const uint64_t a = 0x005D2E2E70ULL;
+        const uint32_t len = 0x00015190u;
+        const uint32_t L = 1486u;
+        const uint64_t t_move = 0u; /* t_move = stream start, t = 0 ms */
+        for (uint32_t tick = 1u; tick <= 5u; ++tick) {
+            const uint64_t t_ms = static_cast<uint64_t>(tick) * 10u;
+            std::snprintf(name, sizeof(name), "16.9 seq2 tick %u derived k", tick);
+            report(name, 1486u, static_cast<uint32_t>((a - kPring) / 8u));
+            std::snprintf(name, sizeof(name), "16.9 seq2 tick %u raw moved", tick);
+            report_bool(name, false, calc::raw_moved(a, len, false, a, len, kPring, kBring));
+            std::snprintf(name, sizeof(name), "16.9 seq2 tick %u no-progress", tick);
+            report_bool(name, true,
+                        calc::classify_normal_tick(L, 1486u, N) == calc::normal_tick_class::no_progress);
+            std::snprintf(name, sizeof(name), "16.9 seq2 tick %u stall", tick);
+            report_bool(name, tick == 5u, (t_ms - t_move) >= 50u);
+        }
+    }
+
+    /* 3. Normal 48 kHz progress with one ring wrap: every 10 ms poll advances
+     * 480 frames (3840 bytes); the wrap tick reads k = 192 from L = 12000 and
+     * must classify as wrap (d = 480, exactly one wrap timestamp) — never as
+     * reject, and the consecutive-reject counter stays 0 throughout. */
+    {
+        struct n_tick {
+            uint64_t a;
+            uint32_t len;
+            uint32_t k;
+        };
+        static const n_tick ticks[3] = {
+            {0x005D2E0F00ULL, 0x00017100u, 480u},
+            {0x005D2E1E00ULL, 0x00016200u, 960u},
+            {0x005D2E2D00ULL, 0x00015300u, 1440u},
+        };
+        uint32_t L = 0u;
+        for (size_t i = 0; i < 3u; ++i) {
+            std::snprintf(name, sizeof(name), "16.9 seq3 tick %zu derived k", i);
+            report(name, ticks[i].k, static_cast<uint32_t>((ticks[i].a - kPring) / 8u));
+            std::snprintf(name, sizeof(name), "16.9 seq3 tick %zu d", i);
+            report(name, 480u, calc::forward_distance(L, ticks[i].k, N));
+            std::snprintf(name, sizeof(name), "16.9 seq3 tick %zu progress", i);
+            report_bool(name, true,
+                        calc::classify_normal_tick(L, ticks[i].k, N) == calc::normal_tick_class::progress);
+            L = ticks[i].k;
+        }
+        L = 12000u; /* the wrap tick: A = 0x005D2E0600, LEN = 0x00017A00 */
+        std::snprintf(name, sizeof(name), "16.9 seq3 wrap derived k");
+        report(name, 192u, static_cast<uint32_t>((0x005D2E0600ULL - kPring) / 8u));
+        std::snprintf(name, sizeof(name), "16.9 seq3 wrap d");
+        report(name, 480u, calc::forward_distance(L, 192u, N));
+        std::snprintf(name, sizeof(name), "16.9 seq3 wrap class");
+        report_bool(name, true, calc::classify_normal_tick(L, 192u, N) == calc::normal_tick_class::wrap);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Spec 13.4 revision 7.2 / 16.9 sequence 5: the deferred                */
+/* position-source fault during the one-shot first-start capture.        */
+/* ------------------------------------------------------------------ */
+
+/* Minimal mirror of the engine's deferral state machine (spec 13.4 revision 7.2),
+ * used to drive the 16.9 sequence-5 rows on the host: `diag_done` false models the
+ * one-shot first-start capture still running (the first engine start after boot,
+ * up to its flush — completed at poll 20 or cut short by a non-deferrable fault or
+ * a client stop); true models the flushed/complete capture of a later start. */
+struct seq5_engine {
+    calc::deferred_position_fault deferred = {}; /* record-once deferral record */
+    bool diag_done = false;                      /* one-shot capture flushed/complete */
+    bool active = true;                          /* stream actively running */
+    bool deferred_raised = false;                /* recorded deferred fault was raised */
+
+    /* Position-source fault detection on this tick (mirrors raise_position_fault):
+     * deferred — detection recorded once, stream stays active, timer rearms — while
+     * the one-shot capture is running; otherwise raised now through the normal fault
+     * path (fault line + item 9 dump + engine stop, no rearm). Returns true when
+     * raised now. */
+    bool position_fault(const char *reason, uint32_t rejects, uint64_t db, uint64_t dt_ns, uint64_t rate) {
+        if (calc::defer_position_fault(!diag_done)) {
+            calc::record_deferred_position_fault(deferred, reason, rejects, db, dt_ns, rate);
+            return false;
+        }
+        active = false; /* fault line + item 9 dump + stopAudioEngine; no rearm */
+        return true;
+    }
+
+    /* Non-deferrable fault (DMA stall, link loss, clock change, timer rearm
+     * failure): never consults the deferral decision — fault_stop flushes any
+     * partial capture first, then faults immediately. */
+    void non_deferrable_fault() {
+        diag_done = true; /* flush the partial capture + summary line (fault_stop) */
+        active = false;   /* engine stop; the deferred record drops with it */
+    }
+
+    /* Poll-20 capture completion (mirrors diag_capture_tick's flush + the raise
+     * gate): flush every diag line + the summary, mark the capture complete, then
+     * raise the recorded deferred fault through the normal fault path (fault line
+     * saying it was deferred for the diagnostic capture + item 9 dump + engine
+     * stop). Returns true when the deferred fault was raised. */
+    bool complete_capture() {
+        diag_done = true; /* flush 8 burst + 20 poll diag lines + summary; complete */
+        if (!deferred.pending) return false;
+        deferred_raised = true;
+        active = false; /* fault line (deferred note) + item 9 dump + engine stop */
+        return true;
+    }
+};
+
+void test_deferred_position_fault() {
+    /* The deferral decision itself (spec 13.4 revision 7.2): defer only while the
+     * one-shot first-start capture is running — the first engine start after boot,
+     * exactly the window in which diag_done is still false. Every later start in
+     * the same boot raises position-source faults immediately (7.1 behaviour). */
+    report_bool("rev7.2: capture running -> defer", true, calc::defer_position_fault(true));
+    report_bool("rev7.2: capture complete -> raise now", false, calc::defer_position_fault(false));
+
+    /* 16.9 seq 5 rows 1-5: start #1 (first after boot) defers the tick-1
+     * first-tick-probe runaway while the one-shot capture runs. */
+    {
+        seq5_engine e = {};
+        /* Tick 1 (t = 10 ms): the first-tick 750 µs probe reads dB = 4,800 B /
+         * 750,000 ns -> R_raw = 800,000 fps > 192,000 -> position-source fault;
+         * the tick's reading is rejected (consecutive rejects = 1). The capture is
+         * running (1/20 polls): defer — record the detection once (reason, R_raw,
+         * dB, T_probe, rejects = 1), keep the stream active, rearm the timer. */
+        report_bool("16.9 seq5 start1 tick1: defers, detection recorded", true,
+                    !e.position_fault("runaway raw-rate probe", 1u, 4800u, 750000u, 800000u));
+        report_bool("16.9 seq5 start1 tick1: stream stays active", true, e.active);
+        report_bool("16.9 seq5 start1 tick1: detection recorded", true, e.deferred.pending);
+        report("16.9 seq5 start1 tick1: recorded R_raw", 800000u, e.deferred.rate);
+        report("16.9 seq5 start1 tick1: recorded dB", 4800u, e.deferred.db);
+        report("16.9 seq5 start1 tick1: recorded T_probe", 750000u, e.deferred.dt_ns);
+        report("16.9 seq5 start1 tick1: recorded rejects", 1u, e.deferred.rejects);
+        report_bool("16.9 seq5 start1 tick1: recorded reason", true,
+                    e.deferred.reason != nullptr &&
+                        std::strcmp(e.deferred.reason, "runaway raw-rate probe") == 0);
+
+        /* Ticks 2-4 (t = 20..40 ms): moving-but-aliased polls 2-4 captured,
+         * consecutive rejects 2..4 — no trigger fires; the stream stays active and
+         * the timer rearms every tick. Ticks 6-19 (t = 60..190 ms): no link loss,
+         * clock change, DMA stall or rearm failure — polls 6-19 captured, stream
+         * active, nothing disturbs the record. */
+
+        /* Tick 5 (t = 50 ms): poll 5 captured; consecutive rejects reaches the
+         * threshold 5 — the trigger fires again, but record-once preserves the
+         * tick-1 detection: still deferred. */
+        report_bool("16.9 seq5 start1 tick5: trigger still defers", true,
+                    !e.position_fault("moving DMA with implausible or runaway readings", 5u, 4800u, 750000u,
+                                      800000u));
+        report("16.9 seq5 start1 tick5: first detection rejects preserved", 1u, e.deferred.rejects);
+        report("16.9 seq5 start1 tick5: first detection R_raw preserved", 800000u, e.deferred.rate);
+
+        /* Tick 20 (t = 200 ms): poll 20 captured -> capture complete. Flush the
+         * 8 burst + 20 poll diag lines + the summary line, mark the one-shot
+         * complete, THEN raise the recorded deferred fault through the normal
+         * fault path (fault log line saying it was deferred for the diagnostic
+         * capture + item 9 transport dump + engine stop); no rearm. */
+        report_bool("16.9 seq5 start1 tick20: raised only after the capture flush", true,
+                    e.complete_capture());
+        report_bool("16.9 seq5 start1 tick20: engine stopped", true, !e.active);
+    }
+
+    /* 16.9 seq 5 alternate row: a non-deferrable fault interrupts the capture at
+     * tick 6 even with the tick-1 position-source fault deferred. DMA stall, link
+     * loss, clock change and timer rearm failure are never deferred: flush the
+     * partial capture and fault immediately. */
+    {
+        seq5_engine e = {};
+        e.position_fault("runaway raw-rate probe", 1u, 4800u, 750000u, 800000u); /* tick 1 */
+        /* Tick 6 (t = 60 ms): link loss (or DMA stall) while the capture is still
+         * running (6/20 polls captured). The non-deferrable path never consults
+         * the deferral decision: fault_stop flushes the partial capture (8 burst +
+         * polls 1-6 + summary line), marks it complete, and stops the engine
+         * immediately — the deferred record drops with the stopped start and is
+         * never raised. */
+        e.non_deferrable_fault();
+        report_bool("16.9 seq5 alt: partial capture flushed before the fault", true, e.diag_done);
+        report_bool("16.9 seq5 alt: engine stopped immediately", true, !e.active);
+        report_bool("16.9 seq5 alt: deferred record dropped, not raised", true, !e.deferred_raised);
+    }
+
+    /* 16.9 seq 5 row 6: start #2 (later in the same boot) — the one-shot capture
+     * is already complete, so the tick-1 probe runaway raises immediately
+     * (7.1 behaviour: fault line + item 9 dump + engine stop, no deferral). */
+    {
+        seq5_engine e = {};
+        e.diag_done = true; /* the capture flushed on start #1 */
+        const bool raised = e.position_fault("runaway raw-rate probe", 0u, 4800u, 750000u, 800000u);
+        report_bool("16.9 seq5 start2: raises immediately", true, raised);
+        report_bool("16.9 seq5 start2: engine stopped", true, !e.active);
+        report_bool("16.9 seq5 start2: no deferral recorded", true, !e.deferred.pending);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Spec 10.4 / 16.9: the non-aliasing raw-rate probe; spec 14 item 14:  */
+/* the one-shot diagnostic summary math.                                */
+/* ------------------------------------------------------------------ */
+
+void test_probe_and_diag() {
+    char name[64];
+
+    /* 16.9 probe table, spec revision 7.1 (P_ring = 0x005D2E0000,
+     * B_ring = 0x18000, BURST_LENGTH = 3 / SIZE_128 -> B_burst = 64 bytes,
+     * burst-derived byte floor dB > 2 x B_burst = 128 bytes, target
+     * T_probe = 750,000 ns, runaway ceiling R_raw > 4 x fs). The floor
+     * argument below is the derived 2 x B_burst = 128, not a literal 64. */
+    struct probe_row {
+        const char *name;
+        uint32_t fs;
+        uint64_t a1;
+        uint64_t a2;
+        uint64_t db;
+        uint64_t dt_ns;
+        uint64_t rate;
+        bool fault;
+    };
+    static const probe_row rows[8] = {
+        /* Paced 48 kHz: one 64-byte burst inside the 750 µs window. Not a fault —
+         * dB = 64 <= 128 (burst floor) and R_raw = 10,667 <= 192,000. */
+        {"paced 48 kHz one burst", 48000u, 0x005D2E1000ULL, 0x005D2E1040ULL, 64u, 750000u, 10667u, false},
+        /* Short-window single burst (2 µs instead of 750): R_raw would be 4,000,000,
+         * but the burst floor dB = 64 <= 128 guards it — defense in depth against
+         * timer-granularity edge cases. */
+        {"short-window burst floor", 48000u, 0x005D2E1000ULL, 0x005D2E1040ULL, 64u, 2000u, 4000000u, false},
+        /* Paced 48 kHz normal: 5 bursts (320 bytes) in 750 µs -> 53,333 fps. */
+        {"paced 48 kHz normal", 48000u, 0x005D2E1000ULL, 0x005D2E1140ULL, 320u, 750000u, 53333u, false},
+        /* Paced 32 kHz worst-case +1 quantization burst: 4 bursts (256 bytes) ->
+         * 42,667 fps = 1.33 x fs, below the 4 x fs = 128,000 ceiling. */
+        {"paced 32 kHz +1 quant", 32000u, 0x005D2E1000ULL, 0x005D2E1100ULL, 256u, 750000u, 42667u, false},
+        /* Paced 192 kHz worst-case +1 quantization burst: 19 bursts (1,216 bytes) ->
+         * 202,667 fps = 1.06 x fs, below the 4 x fs = 768,000 ceiling. */
+        {"paced 192 kHz +1 quant", 192000u, 0x005D2E1000ULL, 0x005D2E14C0ULL, 1216u, 750000u, 202667u, false},
+        /* Observed Pi 5 runaway (~6.4 MB/s, no wrap): 4,800 bytes in 750 µs ->
+         * 800,000 fps > 192,000, and 4,800 > 128 -> position-source fault. */
+        {"6.4 MB/s runaway", 48000u, 0x005D2E1000ULL, 0x005D2E22C0ULL, 4800u, 750000u, 800000u, true},
+        /* 13 MB/s runaway across the ring wrap (13.06 MB/s): single-wrap advance
+         * 9,792 bytes -> 1,632,000 fps -> position-source fault. */
+        {"13 MB/s runaway wrap", 48000u, 0x005D2F7000ULL, 0x005D2E1640ULL, 9792u, 750000u, 1632000u, true},
+        /* Zero elapsed time (dt_ns = 0): no measurement -> no fault. */
+        {"zero elapsed time", 48000u, 0x005D2E1000ULL, 0x005D2E22C0ULL, 4800u, 0u, 0u, false},
+    };
+    for (const auto &r : rows) {
+        std::snprintf(name, sizeof(name), "10.4 probe %s: dB", r.name);
+        report(name, r.db, calc::probe_delta_bytes(r.a1, r.a2, 0x18000u));
+        std::snprintf(name, sizeof(name), "10.4 probe %s: R_raw", r.name);
+        report(name, r.rate, calc::raw_rate_frames_per_s(r.db, r.dt_ns));
+        std::snprintf(name, sizeof(name), "10.4 probe %s: fault", r.name);
+        report_bool(name, r.fault, calc::probe_runaway(r.db, r.dt_ns, r.fs, 128u, 4u));
+    }
+
+    /* Burst-derived probe floor (spec 10.4): 2 x B_burst with
+     * B_burst = (1 + BURST_LENGTH) x B_beat — 128 bytes at BURST_LENGTH = 3 /
+     * SIZE_128 (the Pi DT configuration), 32 bytes at BURST_LENGTH = 0 /
+     * SIZE_128, 8 bytes at the smallest 1-beat / SIZE_32 geometry. */
+    report("10.4 floor B=3/SIZE_128", 128u, calc::probe_floor_bytes(3u, 16u));
+    report("10.4 floor B=0/SIZE_128", 32u, calc::probe_floor_bytes(0u, 16u));
+    report("10.4 floor B=0/SIZE_32", 8u, calc::probe_floor_bytes(0u, 4u));
+
+    /* Spec 14 item 14 summary item 1: per-poll-sample movement statistics.
+     * Three 48 kHz poll addresses 3840 bytes apart: uniform 3840-byte /
+     * 480-frame movement in every statistic. */
+    {
+        const uint64_t addrs[3] = {0x005D2E0000ULL, 0x005D2E0F00ULL, 0x005D2E1E00ULL};
+        const calc::diag_move_stats s = calc::diag_movement_summary(addrs, 3u, 0x18000u);
+        report("14.14 move total_bytes", 7680u, s.total_bytes);
+        report("14.14 move min_bytes", 3840u, s.min_bytes);
+        report("14.14 move mean_bytes", 3840u, s.mean_bytes);
+        report("14.14 move max_bytes", 3840u, s.max_bytes);
+        report("14.14 move min_frames", 480u, s.min_frames);
+        report("14.14 move mean_frames", 480u, s.mean_frames);
+        report("14.14 move max_frames", 480u, s.max_frames);
+    }
+    /* A wrapped poll step: A1 sits 97280 bytes past the ring head, A2 wraps to
+     * 768 bytes -> the second step measures (768 - 97280 + 98304) mod 98304 =
+     * 1792 bytes. Min/mean/max must reflect the two distinct movements. */
+    {
+        const uint64_t addrs[3] = {0x005D2E0000ULL, 0x005D2F7C00ULL, 0x005D2E0300ULL};
+        const calc::diag_move_stats s = calc::diag_movement_summary(addrs, 3u, 0x18000u);
+        report("14.14 wrap-step total_bytes", 99072u, s.total_bytes);
+        report("14.14 wrap-step min_bytes", 1792u, s.min_bytes);
+        report("14.14 wrap-step mean_bytes", 49536u, s.mean_bytes);
+        report("14.14 wrap-step max_bytes", 97280u, s.max_bytes);
+        report("14.14 wrap-step min_frames", 224u, s.min_frames);
+        report("14.14 wrap-step mean_frames", 6192u, s.mean_frames);
+        report("14.14 wrap-step max_frames", 12160u, s.max_frames);
+    }
+    /* Fewer than two samples: zeroed statistics, total 0. */
+    {
+        const uint64_t addrs[2] = {0x005D2E0000ULL, 0x005D2E0F00ULL};
+        const calc::diag_move_stats s = calc::diag_movement_summary(addrs, 1u, 0x18000u);
+        report("14.14 single-sample total_bytes", 0u, s.total_bytes);
+        report("14.14 single-sample min_bytes", 0u, s.min_bytes);
+        report("14.14 single-sample mean_bytes", 0u, s.mean_bytes);
+        report("14.14 single-sample max_bytes", 0u, s.max_bytes);
+        report("14.14 single-sample min_frames", 0u, s.min_frames);
+        report("14.14 single-sample mean_frames", 0u, s.mean_frames);
+        report("14.14 single-sample max_frames", 0u, s.max_frames);
+    }
+
+    /* Summary item 2: burst-implied consumption rate over the full burst span
+     * t_7 - t_0, in bytes/s and frames/s; both 0 when dt_ns = 0. */
+    {
+        uint64_t bps = 0u, fps = 0u;
+        calc::diag_burst_rate(1024u, 10000u, &bps, &fps);
+        report("14.14 burst bytes/s", 102400000u, bps);
+        report("14.14 burst frames/s", 12800000u, fps);
+        calc::diag_burst_rate(1024u, 0u, &bps, &fps);
+        report("14.14 burst dt-zero bytes/s", 0u, bps);
+        report("14.14 burst dt-zero frames/s", 0u, fps);
+    }
+
+    /* Summary item 3: BUSY (bit 14) / FULL (bit 11) / EMPTY (bit 10) change
+     * detection. Sample 1 carries BUSY|FULL (0x4800), sample 2 carries FULL
+     * only (0x0800): OR = 0x4800, AND = 0x0800, XOR = 0x4000 -> only BUSY
+     * changed; FULL (stable in both samples) and EMPTY (absent from both) are
+     * not flagged. */
+    {
+        const uint32_t or_all = 0x4800u;
+        const uint32_t and_all = 0x0800u;
+        const uint32_t changed = calc::ctl_flag_change_mask(or_all, and_all);
+        report_bool("14.14 BUSY change flagged", true, (changed & 0x4000u) != 0u);
+        report_bool("14.14 FULL change not flagged", false, (changed & 0x800u) != 0u);
+        report_bool("14.14 EMPTY change not flagged", false, (changed & 0x400u) != 0u);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1005,8 +1569,13 @@ int main() {
     test_edid_parsing();
     test_float_conversion();
     test_control_block();
+    test_thresholds();
     test_fdt_route();
+    test_dmas_cell_decode();
     test_loop_tracking();
+    test_watchdog_sequences();
+    test_deferred_position_fault();
+    test_probe_and_diag();
     test_volume_mute();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures != 0 ? 1 : 0;

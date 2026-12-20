@@ -421,6 +421,13 @@ bool hw_prepare() noexcept {
     geom.cb_phys = g_hw.cb_phys;
     geom.fifo_phys = g_hw.fifo_phys;
     geom.dreq = g_hw.dreq;
+    /* Spec 5.8 / 9.5: the FDT dmas cell transfer attributes map into the control block,
+     * never into CS: bit 24 -> SRCI SIZE_128, bit 25 -> DESTI SIZE_128, bit 27 clear ->
+     * TI WAIT_RESP = 1, bit 30 -> BURST_LENGTH = 3 in both SRCI and DESTI. */
+    geom.wait_resp = !route.no_wait_resp;
+    geom.wide_source = route.wide_source;
+    geom.wide_dest = route.wide_dest;
+    geom.burst = route.burst;
     calc::cb_words cbw = {};
     if (!calc::build_cb(geom, cbw)) {
         klog("[MALUM-AUDIO] prepare failed: DMA control block geometry invalid (ring 0x%llx cb 0x%llx "
@@ -720,7 +727,7 @@ int32_t hw_stop_stream() noexcept {
 /* Spec 10.4: playback position from the live DMA40 source pointer.     */
 /* ------------------------------------------------------------------ */
 
-bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr) noexcept {
+bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr, uint32_t &len_rem) noexcept {
     if (!g_hw.prepared || !g_mmio.dma.valid()) return false;
     const uint32_t cs = dma_rd(kDmaCs);
     if ((cs & (kDmaCsActive | kDmaCsErr)) != kDmaCsActive)
@@ -729,6 +736,7 @@ bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr) noexcept {
     const uint32_t srci = dma_rd(kDmaSrci);
     const uint64_t addr = static_cast<uint64_t>(src_lo) | ((static_cast<uint64_t>(srci & 0xFFu)) << 32);
     source_addr = addr; /* raw 40-bit source address A, retained for diagnostics (spec 10.4 step 2) */
+    len_rem = dma_rd(kDmaLen) & 0x3FFFFFFFu; /* live remaining byte count (spec 10.4 step 2) */
     const uint64_t end = g_hw.ring_phys + kRingBytes;
     if (addr < g_hw.ring_phys || addr > end) return false; /* out of ring: position unavailable */
     uint64_t k = (addr - g_hw.ring_phys) / 8u;             /* 8 bytes per stereo frame */
@@ -764,20 +772,34 @@ bool hw_clocks_unchanged() noexcept {
     return clocks_unchanged();
 }
 
-/* Spec 14.9: watchdog fault / transport dump. */
+/* Spec 14.9: watchdog fault / transport dump. Raw hex for every DMA40 and MAI/packet
+ * register, plus a named flag decode of CS and HDMI_MAI_CTL alongside their raw values
+ * (spec 14 item 9). */
 void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept {
     klog("[MALUM-AUDIO] fault stop: %s (last polled frame %u)\n", reason, last_frame);
     if (g_mmio.dma.valid()) {
+        const uint32_t cs = dma_rd(kDmaCs);
         klog("[MALUM-AUDIO] DMA40 ch10: CS=0x%08x CB=0x%08x DEBUG=0x%08x TI=0x%08x SRC=0x%08x "
-             "SRCI=0x%08x LEN=0x%08x NEXT_CB=0x%08x\n",
-             dma_rd(kDmaCs), dma_rd(kDmaCb), dma_rd(kDmaDebug), dma_rd(kDmaTi), dma_rd(kDmaSrc),
-             dma_rd(kDmaSrci), dma_rd(kDmaLen), dma_rd(kDmaNextCb));
+             "SRCI=0x%08x DEST=0x%08x DESTI=0x%08x LEN=0x%08x NEXT_CB=0x%08x\n",
+             cs, dma_rd(kDmaCb), dma_rd(kDmaDebug), dma_rd(kDmaTi), dma_rd(kDmaSrc), dma_rd(kDmaSrci),
+             dma_rd(kDmaDest), dma_rd(kDmaDesti), dma_rd(kDmaLen), dma_rd(kDmaNextCb));
+        klog("[MALUM-AUDIO] DMA40 ch10 CS decode: ACTIVE=%u END=%u INT=%u DREQ=%u RD_PAUSED=%u "
+             "WR_PAUSED=%u DREQ_PAUSED=%u WAITING_FOR_WRITES=%u ERR=%u QOS=%u PANIC_QOS=%u "
+             "TRANSACTIONS=%u WAIT_FOR_WRITES=%u DISDEBUG=%u\n",
+             (cs >> 0) & 1u, (cs >> 1) & 1u, (cs >> 2) & 1u, (cs >> 3) & 1u, (cs >> 4) & 1u, (cs >> 5) & 1u,
+             (cs >> 6) & 1u, (cs >> 7) & 1u, (cs >> 10) & 1u, (cs >> 16) & 0xFu, (cs >> 20) & 0xFu,
+             (cs >> 25) & 1u, (cs >> 28) & 1u, (cs >> 29) & 1u);
     }
     if (hdmi_active() && sink_ready_now() && g_mmio.hd.valid()) {
+        const uint32_t ctl = mai_rd(kMaiCtl);
         klog("[MALUM-AUDIO] MAI/packet: CTL=0x%08x THR=0x%08x FMT=0x%08x SMP=0x%08x "
              "RAM_PACKET_STATUS=0x%08x\n",
-             mai_rd(kMaiCtl), mai_rd(kMaiThr), mai_rd(kMaiFmt), mai_rd(kMaiSmp),
-             g_mmio.hdmi.rd32(kHdmiRamPacketStatus));
+             ctl, mai_rd(kMaiThr), mai_rd(kMaiFmt), mai_rd(kMaiSmp), g_mmio.hdmi.rd32(kHdmiRamPacketStatus));
+        klog("[MALUM-AUDIO] MAI/packet CTL decode: RESET=%u ERRORF=%u ERRORE=%u ENABLE=%u "
+             "CHNUM=%u PAREN=%u EMPTY=%u FULL=%u WHOLSMP=%u CHALIGN=%u BUSY=%u DLATE=%u\n",
+             (ctl >> 0) & 1u, (ctl >> 1) & 1u, (ctl >> 2) & 1u, (ctl >> 3) & 1u, (ctl >> 4) & 0xFu,
+             (ctl >> 8) & 1u, (ctl >> 10) & 1u, (ctl >> 11) & 1u, (ctl >> 12) & 1u, (ctl >> 13) & 1u,
+             (ctl >> 14) & 1u, (ctl >> 15) & 1u);
     }
 }
 
@@ -803,17 +825,48 @@ uint32_t hw_thr_override() noexcept {
     return thr;
 }
 
-/* Spec 7.2: default thresholds derived from first principles (documented in NOTES.md):
- * PANICLOW=16, PANICHIGH=32, DREQLOW=24, DREQHIGH=48 entries. Pack them into the
- * stepping-specific field layout of HDMI_MAI_THR (spec 7.1): C0 uses 6-bit fields at
- * shifts 0/8/16/24, D0 uses 7-bit fields at shifts 0/7/15/23. */
+bool hw_read_transport_snapshot(hw_transport_snapshot &out) noexcept {
+    if (!g_mmio.dma.valid()) return false;
+    out.cs = dma_rd(kDmaCs);
+    out.src = dma_rd(kDmaSrc);
+    out.srci = dma_rd(kDmaSrci);
+    out.len = dma_rd(kDmaLen) & 0x3FFFFFFFu;
+    out.debug = dma_rd(kDmaDebug);
+    out.mai_ctl = g_mmio.hd.valid() ? mai_rd(kMaiCtl) : 0u;
+    return true;
+}
+
+uint64_t hw_ring_phys() noexcept {
+    return g_hw.ring_phys;
+}
+
+/* Spec 10.4: the probe's burst-derived byte floor, 2 x B_burst with
+ * B_burst = (1 + BURST_LENGTH) x B_beat decoded from the live control block DMA40
+ * actually uses — BURST_LENGTH = SRCI[11:8] (3 = 4-beat burst when the Pi DT dmas cell
+ * sets the multi-beat flag, 0 = 1-beat otherwise), B_beat = 16 bytes when SRCI[14:13]
+ * = 2 (SIZE_128), else 4 bytes (SIZE_32). calc::probe_floor_bytes does the arithmetic:
+ * 128 bytes in the Pi DT configuration (BURST_LENGTH = 3 + SIZE_128), 32 bytes when
+ * BURST_LENGTH = 0 + SIZE_128. Only called from the engine's probe while a stream is
+ * active, i.e. always after hw_prepare() succeeded; the !valid() guard covers the
+ * theoretical pre-prepare call with the smallest floor (1 beat, SIZE_32). */
+uint32_t hw_probe_floor_bytes() noexcept {
+    if (!g_ring.valid()) return 2u * 1u * 4u;
+    const volatile uint32_t *cb_mem =
+        reinterpret_cast<const volatile uint32_t *>(g_ring.uncached_va + kRingBytes);
+    const uint32_t srci = cb_mem[2];                                    /* CB word 2 = SRCI */
+    const uint32_t burst_length = (srci >> 8) & 0xFu;                   /* SRCI[11:8] */
+    const uint32_t beat_bytes = ((srci >> 13) & 0x3u) == 2u ? 16u : 4u; /* SRCI[14:13] */
+    return static_cast<uint32_t>(calc::probe_floor_bytes(burst_length, beat_bytes));
+}
+
+/* Spec 7.2: default thresholds derived from first principles (calc::thr_default; full
+ * justification in NOTES.md "Round-8 fixes"): PANICLOW=8 (~21 us panic buffer at 192 kHz),
+ * PANICHIGH=16, DREQLOW=24, DREQHIGH=28 = 32 - B with B = 4 (the Pi DT multi-beat burst
+ * flag), so an in-flight 4-word burst always completes below the 32-entry FIFO ceiling.
+ * Pack them into the stepping-specific field layout of HDMI_MAI_THR (spec 7.1): C0 uses
+ * 6-bit fields at shifts 0/8/16/24, D0 uses 7-bit fields at shifts 0/7/15/23. */
 uint32_t hw_thr_default_word(bool d0) noexcept {
-    constexpr uint32_t kPanicLow = 16u;
-    constexpr uint32_t kPanicHigh = 32u;
-    constexpr uint32_t kDreqLow = 24u;
-    constexpr uint32_t kDreqHigh = 48u;
-    if (d0) return (kPanicHigh << 23) | (kPanicLow << 15) | (kDreqHigh << 7) | kDreqLow;
-    return (kPanicHigh << 24) | (kPanicLow << 16) | (kDreqHigh << 8) | kDreqLow;
+    return calc::thr_pack(calc::thr_default(), d0);
 }
 
 /* ------------------------------------------------------------------ */

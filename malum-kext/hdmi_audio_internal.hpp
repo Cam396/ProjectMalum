@@ -189,6 +189,28 @@ inline constexpr uint32_t kDmaIdlePollIterations = 100u;    /* spec 9.4: bounded
 inline constexpr uint32_t kWatchdogPollMs = 10u;
 inline constexpr uint32_t kWatchdogStallMs = 50u;
 
+/* Position-source fault and one-shot diagnostic constants (spec 13.4 / 14 item 14;
+ * implementer's choices documented in NOTES.md "Round-8 fixes"):
+ * - kConsecutiveRejectFault: consecutive rejected readings that trigger a position-source
+ *   fault (spec 13.4 trigger 1). 5 ≈ 50 ms at the 10 ms poll period — a transient
+ *   CB-reload race or bus-read glitch produces at most 1-2 rejected ticks.
+ * - kDiagBurstSamples / kDiagPollSamples: the spec 14 item 14 first-start capture is
+ *   8 back-to-back burst samples plus 20 poll-cadence samples = 28 samples of
+ *   1 x uint64 + 6 x uint32 = 896 bytes of in-memory buffer (spec 14 item 14).
+ * - kProbeSpinNs / kProbeRateFactor: the deliberate-delay non-aliasing raw-rate probe
+ *   (spec 10.4 / 13.4 trigger 2) separates its two raw-address readings with a
+ *   kpi_mach_absolute_time() spin of kProbeSpinNs = 750 µs (the Mach equivalent of
+ *   750,000 ns via kpi_nanoseconds_to_absolutetime), so a correctly paced stream
+ *   advances by several bursts inside the window instead of one. It classifies a
+ *   position-source fault only when the wrapped advance strictly exceeds the
+ *   burst-derived floor 2 x B_burst (hw_probe_floor_bytes: 128 bytes with
+ *   BURST_LENGTH = 3 + SIZE_128) AND the implied rate R_raw > 4 x fs. */
+inline constexpr uint32_t kConsecutiveRejectFault = 5u;
+inline constexpr uint32_t kDiagBurstSamples = 8u;
+inline constexpr uint32_t kDiagPollSamples = 20u;
+inline constexpr uint64_t kProbeSpinNs = 750000ULL; /* T_probe = 750 µs (spec 10.4) */
+inline constexpr uint32_t kProbeRateFactor = 4u;
+
 /* IOAudioEngine startEngine returns kIOReturnOffline = 0xe00002d7 on hardware start failure
  * (spec 13.4 step 4: note vma2_kpi.hpp's kIOReturnOffline alias is 0xe00002d9 = NotAttached). */
 inline constexpr int32_t kOfflineReturn = static_cast<int32_t>(0xe00002d7U);
@@ -236,8 +258,34 @@ int32_t hw_stop_stream() noexcept;
 /* Read the live DMA40 playback frame index (spec 10.4). True and sets `frame` when the
  * channel is active and the source pointer is inside the ring; also sets `source_addr`
  * to the raw 40-bit DMA source address A = SRC | ((SRCI & 0xFF) << 32) (spec 10.4 step 2,
- * retained for the backward-step diagnostic logs). */
-bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr) noexcept;
+ * retained for the backward-step diagnostic logs) and `len_rem` to the live remaining
+ * byte count L_rem = LEN & 0x3FFFFFFF (spec 10.4 step 2; the watchdog uses (A, L_rem)
+ * to separate a frozen DMA from a moving-but-aliased position source). */
+bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr, uint32_t &len_rem) noexcept;
+
+/* Spec 14 item 14 one-shot diagnostic snapshot: read the DMA40 CS/SRC/SRCI/LEN/DEBUG and
+ * the HDMI_MAI_CTL registers in one pass with no logging (so logging latency cannot
+ * perturb DMA or timer timing). Returns false when the DMA mapping is unavailable. */
+struct hw_transport_snapshot {
+    uint32_t cs;
+    uint32_t src;
+    uint32_t srci; /* bits [7:0] = A[39:32]; A = src | ((srci & 0xFF) << 32) */
+    uint32_t len;
+    uint32_t debug;
+    uint32_t mai_ctl;
+};
+bool hw_read_transport_snapshot(hw_transport_snapshot &out) noexcept;
+
+/* Physical base of the sample ring (spec 10.1); 0 before hw_prepare() succeeds. The
+ * watchdog's first-readable-tick raw-motion rule compares A against this address. */
+uint64_t hw_ring_phys() noexcept;
+
+/* Burst-derived byte floor for the deliberate-delay raw-rate probe (spec 10.4):
+ * 2 x B_burst with B_burst = (1 + BURST_LENGTH) x B_beat decoded from the live DMA40
+ * control block (BURST_LENGTH = SRCI[11:8], B_beat = 16 bytes when SRCI[14:13] = 2 /
+ * SIZE_128, else 4 bytes). 128 bytes in the Pi DT configuration (BURST_LENGTH = 3 +
+ * SIZE_128); the probe faults only when the wrapped advance strictly exceeds it. */
+uint32_t hw_probe_floor_bytes() noexcept;
 
 /* Spec 11.3: true while the live HDMI_RM_OFFSET and HDMI_TX_PHY_PLL_VCOCLK_DIV match the
  * snapshots taken at stream start. */
