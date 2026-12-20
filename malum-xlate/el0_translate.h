@@ -323,6 +323,8 @@ static inline int fjcvtzs_emulate(arm_saved_state64_t *ss, uint32_t w) {
     return SHIM_HANDLED;
 }
 
+#include "flagm_emulate.h" /* FEAT_FlagM / FEAT_FlagM2, emitted by Rosetta 2 */
+
 /* The shim's first check on every trapped word: FEAT_FRINTTS and FEAT_JSCVT, the steady-state traps from
  * JavaScriptCore's JIT and runtime (Safari: about 13k FRINTTS a second). Neither overlaps any Tier 1 or
  * other Tier 3 encoding, so handling them before those decoders changes no other result. */

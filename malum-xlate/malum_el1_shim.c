@@ -256,6 +256,7 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      * steady-state trap source, and disjoint from every encoding below. */
     note->disp = CENSUS_EMUL_TIER3;
     if (fp_fast_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
+    if (flagm_emulate(ss, w)) return SHIM_HANDLED; /* CFINV RMIF SETF8/16 AXFLAG XAFLAG (Rosetta 2) */
     note->disp = CENSUS_UNHANDLED;
 
     /* === TIER 1: 1-to-1 in-place rewrite of the entire 16 KiB code page === */
