@@ -38,6 +38,11 @@ threshold register for tuning.
      (`tests/hdmi_audio_calc_test.cpp`) and the kext build with its exact flags.
 4. **Integration.** The implementer's files were copied in unchanged apart from formatting with the
    repository's clang-format style. The host test was renamed to `tests/hdmi_audio_calc_test.cpp`.
+5. **Hardware feedback.** The first Pi 5 boot panicked inside `IOAudioDevice::activateAudioEngine`: the engine
+   reached `IOService::attach` before `IOAudioEngine::init` had created its registry table. The fix went through
+   the same loop. The specification writer added the init requirement and the disposal rules to the
+   specification as ABI facts taken from the kernelcache, and the implementer got the panic log plus section
+   numbers and made the fix (round 5). `tests/test_hdmi_audio_lifecycle.py` checks the ordering in the source.
 
 The full record is kept by the maintainer: specification, isolation configuration, prompts, transcripts,
 workspace history, copy-check outputs and hash manifests. It is available on request for licensing review.

@@ -209,6 +209,9 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             if (ravyn::hdmi_audio::enabled()) {
                 ravyn::klog("[RAVYN-PI5] Stage 8d: BCM2712 HDMI audio (IOAudioFamily)...\n");
                 stages.hdmi_audio = ravyn::hdmi_audio::register_device();
+                if (!stages.hdmi_audio)
+                    ravyn::klog("[RAVYN-PI5] Stage 8d: HDMI audio not registered (reason in the "
+                                "[RAVYN-AUDIO] lines above); booting without it\n");
             }
             /* Same registers again: anything latched during RP1 bring-up shows up here. */
             ravyn::pcie2diag::log_state("after RP1 drivers");

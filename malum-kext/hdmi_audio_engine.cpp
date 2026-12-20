@@ -73,6 +73,8 @@ bool formats_match(const audio_stream_format &a, const audio_stream_format &b) n
 /* ------------------------------------------------------------------ */
 /* Engine control block. IOAudioEngine instances are fixed-size (0x118  */
 /* bytes, spec 2.3), so driver state lives in a separate allocation.    */
+/* Driver-persistent: allocated once by engine_register_device() and    */
+/* never freed, so it stays valid on every failure path (spec 3.5).     */
 /* ------------------------------------------------------------------ */
 
 struct engine_state {
@@ -223,15 +225,34 @@ bool dev_init_hardware(void *self, IOService *provider) noexcept {
     kpi_IOAudioEngine_ctor(engine, g_eng_meta.as_meta());
     install_vptr(engine, g_eng_vtable);
     kpi_OSMetaClass_instanceConstructed(g_eng_meta.as_meta());
+    klog("[RAVYN-AUDIO] IOAudioEngine instance constructed\n");
+
+    /* Spec 2.3 step 6 / 13.3 step 4: the mandatory init before the engine reaches any
+     * other IOKit call. The C2 base ctor does not allocate the IORegistryEntry registry
+     * table, leaving the pointer at offset 0x10 null; activateAudioEngine attaches the
+     * engine via IOService::attach -> IORegistryEntry::attachToParent, which loads that
+     * pointer and dereferences +0x8, so skipping init faults at FAR 0x8 (the round-4
+     * panic). On failure: log, drop the creation reference, return false. */
+    if (!kpi_IOAudioEngine_init(engine, nullptr)) {
+        klog("[RAVYN-AUDIO] engine init failed: dropping the creation reference\n");
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(engine));
+        return false;
+    }
+
+    /* Spec 13.3 step 5: make the engine's driver state reachable from the engine pointer
+     * before activation; activateAudioEngine runs the engine's initHardware override
+     * synchronously and its overrides resolve state through state_for(). */
     if (g_eng) {
         g_eng->engine_obj = engine;
         g_eng->device_obj = self;
     }
-    klog("[RAVYN-AUDIO] IOAudioEngine instance constructed\n");
 
+    /* Spec 13.3 steps 6-7: activate. Both outcomes drop the caller's creation reference:
+     * on failure the release runs the engine's free and D0 slots; on success the device
+     * has retained the engine and this drops the local reference. */
     const int32_t act =
         kpi_IOAudioDevice_activateAudioEngine(self, reinterpret_cast<IOAudioEngine *>(engine));
-    kpi_OSObject_release(reinterpret_cast<const OSObject *>(engine)); /* drop the local reference */
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(engine));
     if (act != kIOReturnSuccess) {
         klog("[RAVYN-AUDIO] activateAudioEngine failed: 0x%x\n", act);
         return false;
@@ -246,10 +267,10 @@ bool dev_init_hardware(void *self, IOService *provider) noexcept {
 void eng_dtor(void *self) noexcept {
     kpi_IOAudioEngine_dtor(self);
     kpi_IOFreeData(self, 0x118u); /* macOS 27 ARM64 IOAudioEngine instance size (spec 2.3) */
-    if (g_eng) {
-        kpi_IOFreeData(g_eng, sizeof(engine_state));
-        g_eng = nullptr;
-    }
+    /* Spec 3.5: the engine_state block is driver-persistent state and is deliberately NOT
+     * freed here. An engine destroyed after a failed init or activateAudioEngine must not
+     * free or invalidate shared driver state while engine_register_device()'s back-out or
+     * teardown path still uses it; the block lives for the one-shot driver's lifetime. */
 }
 
 const OSMetaClass *eng_get_meta(void *self) noexcept {
@@ -698,8 +719,12 @@ bool engine_register_device(const char *compatible) noexcept {
 
     if (!ok) {
         if (attached) kpi_IOService_detach(device, resources);
-        kpi_IOFreeData(device, 0xe0u);
-        es->device_obj = nullptr;
+        /* Spec 3.5: the device completed its base ctor and holds one creation reference,
+         * so dispose only via kpi_OSObject_release, which runs the free and D0 slots
+         * (dev_dtor frees the 0xe0 storage). Freeing the storage directly would skip
+         * free() and leak or dangle whatever init/start created. */
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(device));
+        es->device_obj = nullptr; /* es is driver-persistent: still valid here (spec 3.5) */
     }
     return ok;
 }
