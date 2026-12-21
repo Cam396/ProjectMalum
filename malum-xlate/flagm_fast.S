@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 //
-// FEAT_FlagM / FEAT_FlagM2 fast path in the EL0 synchronous exception vector (malum_flagm_patch=1).
+// Fast path in the EL0 synchronous exception vector (malum_flagm_patch bit 0) for the instructions the
+// Cortex-A76 lacks and that trap at high rates:
+//   FEAT_FlagM / FEAT_FlagM2: CFINV, RMIF, SETF8, SETF16, AXFLAG, XAFLAG. Rosetta 2 emits one after most
+//     flag-setting x86 instructions.
+//   FEAT_JSCVT FJCVTZS and FEAT_FRINTTS FRINT32Z/32X/64Z/64X (scalar and vector). JavaScriptCore and V8 emit
+//     them for JavaScript number-to-int32 conversions.
 //
-// The Cortex-A76 has no CFINV, RMIF, SETF8, SETF16, AXFLAG or XAFLAG, and Rosetta 2 emits one after most
-// flag-setting x86 instructions. Through XNU each trap costs about 1100 cycles: the vector stub, the full
-// register save (31 GPRs, q0-q31, FPSR/FPCR), SCTLR and ACTLR writes with their barriers, sleh_synchronous,
-// the C shim and the same again on the way out. These instructions only read a register and NZCV and only
-// write NZCV, so they can be done here on SPSR_EL1 with eight spilled registers, and the trap costs an
-// exception entry, a translation of ELR_EL1 and an ERET.
+// Through XNU each trap costs about 1100 cycles: the vector stub, the full register save (31 GPRs, q0-q31,
+// FPSR/FPCR), SCTLR and ACTLR writes with their barriers, sleh_synchronous, the C shim and the same again on
+// the way out. Here a FlagM trap costs an exception entry, a translation of ELR_EL1 and an ERET; an FP trap
+// also saves the eleven caller-saved registers the C core may use and calls it.
 //
 // inject_el1_shim.py links this at FLAGM_FAST_VA and points the EL0 synchronous vector (VBAR_EL1 + 0x400),
 // which held `b <XNU's EL0 sync stub>`, at flagm_fast_entry. Everything that is not handled here continues
@@ -18,11 +21,19 @@
 //   the kext ABI at flagm_trap_abi has the magic, the census is off and TRAP_ABI_FLAG_FLAGM_FAST is set
 //   the thread is not a translated (x86) thread that still has to be bound to the TSO CPU
 //   SPSR_EL1 is AArch64 EL0t and not single-stepping, ELR_EL1 is aligned and translates for EL1
-//   with TRAP_ABI_FLAG_FLAGM_NOP set: the site is in the kept table (the C shim has seen it and kept it)
-//   the word at ELR_EL1 is one of the six instructions
+//   FlagM: with TRAP_ABI_FLAG_FLAGM_NOP set, the site is in the kept table (the C shim has seen it and kept
+//     it); the word is one of the six instructions
+//   FP: CPACR_EL1.FPEN is 0b11, FP enabled at EL0 and EL1 (XNU sets it at boot and never changes it; its
+//     own EL0 entry stores q0-q31 without touching CPACR_EL1); flagm_fp_regs (fp_fast_regs in
+//     el0_translate.h, the C shim's own implementation) accepts the word
 //
-// Clobbers nothing: x0-x7 are spilled below SP_EL1 and restored. Runs with every exception masked, as the
-// vector leaves it. Reads XNU's phystokv() data the way a76_cache.S does.
+// The FP registers are EL0's here: nothing has touched them since the exception, and nothing after this
+// path (it ERETs) reloads them, so Vn is read and Vd written in place. XNU's path instead works on the saved
+// context it reloads on the way out, which is why the C shim must not touch live V registers.
+//
+// Clobbers nothing: x0-x7 (and on the FP path x8-x17 and x30) are spilled below SP_EL1 and restored. Runs
+// with every exception masked, as the vector leaves it. Reads XNU's phystokv() data the way a76_cache.S
+// does.
 .text
 .balign 4
 
@@ -35,6 +46,8 @@
 .equ KEPT_SLOT_MASK, 0x3fff
 .equ THREAD_TRANSLATED_OFF, 0x120
 .equ THREAD_BOUND_PROCESSOR_OFF, 0x270
+.equ FP_FAST_WREG, 2
+.equ FP_FRAME, 112                          // v[2], x8-x17, x30, the instruction
 
 .global flagm_fast_entry
 flagm_fast_entry:
@@ -54,7 +67,7 @@ flagm_fast_entry:
     b.ne    .Lxnu
     ldr     x1, [x0, #ABI_RECORD_OFF]
     cbnz    x1, .Lxnu                       // census on: the C shim counts every trap
-    ldp     x6, x7, [x0, #ABI_FLAGS_OFF]    // flags, kept table
+    ldr     x6, [x0, #ABI_FLAGS_OFF]
     tbz     x6, #ABI_FLAG_FLAGM_FAST_BIT, .Lxnu
 
     mrs     x1, tpidr_el1                   // current thread
@@ -77,16 +90,6 @@ flagm_fast_entry:
     and     x3, x3, #0x0000fffffffff000
     bfxil   x3, x2, #0, #12                 // x3 = pa
 
-    tbz     x6, #ABI_FLAG_FLAGM_NOP_BIT, 2f
-    cbz     x7, 2f
-    lsr     x4, x3, #2
-    eor     x4, x4, x3, lsr #16
-    and     x4, x4, #KEPT_SLOT_MASK
-    ldr     x5, [x7, x4, lsl #3]
-    orr     x4, x3, #1
-    cmp     x4, x5
-    b.ne    .Lxnu                           // not known to be kept: the C shim may rewrite it
-2:
     // x4 = phystokv(x3): ptov_table {pa, va, len} x 8 (len 0 ends it), then gPhysBase/gVirtBase bounded
     // by real_phys_size.
     adrp    x0, flagm_ptov_table
@@ -122,7 +125,37 @@ flagm_fast_entry:
 6:
     ldr     w4, [x4]                        // the instruction
 
-    // x1 = SPSR_EL1 (NZCV in bits 31:28), x2 = ELR_EL1, w4 = instruction. Free: x0, x3, x5, x6, x7.
+    // x1 = SPSR_EL1 (NZCV in bits 31:28), x2 = ELR_EL1, x3 = pa, w4 = instruction. Free: x0, x5, x6, x7.
+    // FJCVTZS, FRINT<32|64><Z|X> scalar, vector (the masks of fp_fast_regs; it rejects the reserved forms).
+    and     w5, w4, #0xfffffc00
+    mov     w6, #0x1e7e0000
+    cmp     w5, w6
+    b.eq    .Lfp
+    adr     x0, .Lfp_words
+    ldp     w6, w7, [x0]
+    and     w5, w4, w6
+    cmp     w5, w7
+    b.eq    .Lfp
+    ldp     w6, w7, [x0, #8]
+    and     w5, w4, w6
+    cmp     w5, w7
+    b.eq    .Lfp
+
+    // FlagM. With site rewriting on, only sites the C shim has seen and kept are emulated here; the
+    // others go to the C shim, which may rewrite them.
+    adrp    x0, flagm_trap_abi
+    add     x0, x0, #:lo12:flagm_trap_abi
+    ldp     x6, x7, [x0, #ABI_FLAGS_OFF]    // flags, kept table
+    tbz     x6, #ABI_FLAG_FLAGM_NOP_BIT, 2f
+    cbz     x7, 2f
+    lsr     x5, x3, #2
+    eor     x5, x5, x3, lsr #16
+    and     x5, x5, #KEPT_SLOT_MASK
+    ldr     x6, [x7, x5, lsl #3]
+    orr     x5, x3, #1
+    cmp     x5, x6
+    b.ne    .Lxnu                           // not known to be kept: the C shim may rewrite it
+2:
     movz    w5, #0x401f
     movk    w5, #0xd500, lsl #16
     cmp     w4, w5
@@ -225,6 +258,74 @@ flagm_fast_entry:
     ldp     x0, x1, [sp], #64
     b       flagm_xnu_el0_sync
 
+// FJCVTZS / FRINT<32|64><Z|X>. w4 = instruction.
+.Lfp:
+    mrs     x0, cpacr_el1
+    ubfx    x0, x0, #20, #2
+    cmp     x0, #3
+    b.ne    .Lxnu                           // FP not enabled at EL0 and EL1: leave it to XNU
+    sub     sp, sp, #FP_FRAME
+    stp     x8, x9, [sp, #16]
+    stp     x10, x11, [sp, #32]
+    stp     x12, x13, [sp, #48]
+    stp     x14, x15, [sp, #64]
+    stp     x16, x17, [sp, #80]
+    stp     x30, x4, [sp, #96]
+    ubfx    w5, w4, #5, #5                  // Vn to v[0..1] at sp
+    adr     x6, .Lvread
+    add     x6, x6, x5, lsl #3
+    br      x6
+.Lvread:
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    str     q\n, [sp]
+    b       .Lfp_call
+.endr
+.Lfp_call:
+    mov     w0, w4
+    mov     x1, sp
+    mrs     x2, fpcr
+    bl      flagm_fp_regs                   // w0 = kind | FPSR bits << 8 | Z << 16; v = Vd or Xd
+    ldp     x8, x9, [sp, #16]
+    ldp     x10, x11, [sp, #32]
+    ldp     x12, x13, [sp, #48]
+    ldp     x14, x15, [sp, #64]
+    ldp     x16, x17, [sp, #80]
+    ldp     x30, x4, [sp, #96]
+    ands    w5, w0, #0xff
+    b.eq    .Lfp_xnu                        // a reserved form
+    ubfx    w6, w0, #8, #8
+    mrs     x7, fpsr
+    orr     x7, x7, x6
+    msr     fpsr, x7
+    mrs     x1, spsr_el1
+    mrs     x2, elr_el1
+    cmp     w5, #FP_FAST_WREG
+    b.eq    .Lfp_wreg
+    and     w5, w4, #31                     // v to Vd
+    adr     x6, .Lvwrite
+    add     x6, x6, x5, lsl #3
+    br      x6
+.Lvwrite:
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    ldr     q\n, [sp]
+    b       .Lfp_done
+.endr
+.Lfp_wreg:                                  // FJCVTZS: Xd = v[0], NZCV = 0Z00
+    ubfx    w6, w0, #16, #1
+    and     x1, x1, #~0xf0000000
+    orr     x1, x1, x6, lsl #30
+    ldr     x5, [sp]
+    add     sp, sp, #FP_FRAME
+    and     w6, w4, #31
+    adr     x0, .Ldone
+    b       .Lwritereg
+.Lfp_done:
+    add     sp, sp, #FP_FRAME
+    b       .Ldone
+.Lfp_xnu:
+    add     sp, sp, #FP_FRAME
+    b       .Lxnu
+
 // x5 = X[w5] with 31 = XZR, as the instructions here read it; returns to x0. x0-x7 come from the spill
 // area (x0 at sp + 0 ... x7 at sp + 56), the rest are still live. Clobbers x5, x6.
 .Lreadreg:
@@ -232,22 +333,10 @@ flagm_fast_entry:
     add     x6, x6, x5, lsl #3
     br      x6
 .Lregtab:
-    ldr     x5, [sp, #0]
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7
+    ldr     x5, [sp, #(8 * \n)]
     br      x0
-    ldr     x5, [sp, #8]
-    br      x0
-    ldr     x5, [sp, #16]
-    br      x0
-    ldr     x5, [sp, #24]
-    br      x0
-    ldr     x5, [sp, #32]
-    br      x0
-    ldr     x5, [sp, #40]
-    br      x0
-    ldr     x5, [sp, #48]
-    br      x0
-    ldr     x5, [sp, #56]
-    br      x0
+.endr
 .irp n, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
     mov     x5, x\n
     br      x0
@@ -255,9 +344,29 @@ flagm_fast_entry:
     mov     x5, xzr
     br      x0
 
+// X[w6] = x5, with 31 = XZR (discarded); returns to x0. x0-x7 go to the spill area. Clobbers x7.
+.Lwritereg:
+    adr     x7, .Lwregtab
+    add     x7, x7, x6, lsl #3
+    br      x7
+.Lwregtab:
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7
+    str     x5, [sp, #(8 * \n)]
+    br      x0
+.endr
+.irp n, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
+    mov     x\n, x5
+    br      x0
+.endr
+    nop
+    br      x0
+
 .balign 8
 .Lmagic:
     .quad   0x32534e4350415254              // "TRAPCNS2", TRAP_ABI_MAGIC
+.Lfp_words:
+    .word   0xffbe7c00, 0x1e284000          // FRINT<32|64><Z|X> scalar: mask, match
+    .word   0x9fbfec00, 0x0e21e800          // FRINT<32|64><Z|X> vector: mask, match
 .Lsetf_mask:
     .word   0xffffbc1f
 .Lsetf_match:

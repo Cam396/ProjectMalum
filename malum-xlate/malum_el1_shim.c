@@ -551,6 +551,13 @@ __attribute__((section(".text.entry"))) int ravyn_arm64e_el1_shim(arm_saved_stat
     return rc;
 }
 
+/* flagm_fast.S calls this from the EL0 vector for FJCVTZS and FRINT<32|64><Z|X>, with v holding the live Vn
+ * (see fp_fast_regs). Integer-only like the rest of the shim, so it leaves the live V registers alone. */
+uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr);
+uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
+    return fp_fast_regs(w, v, fpcr);
+}
+
 /*
  * Universal GICv2 / GICv3 helpers for pe_fiq.c and sleh_fiq (Raspberry Pi 5 GIC-400 + Orange Pi GICv3!)
  * XNU globals populated by pe_fiq_init:

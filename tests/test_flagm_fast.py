@@ -91,7 +91,13 @@ class TestLayout(unittest.TestCase):
         self.assertIn("(volatile uint64_t *)abi[3]", shim)
         # The kept-table hash is the same on both sides.
         self.assertIn("((pa >> 2) ^ (pa >> 16)) & (TRAP_ABI_FLAGM_KEPT_SLOTS - 1u)", shim)
-        self.assertRegex(asm, r"lsr\s+x4, x3, #2\n\s+eor\s+x4, x4, x3, lsr #16\n\s+and\s+x4, x4, #KEPT_SLOT_MASK")
+        self.assertRegex(asm, r"lsr\s+x5, x3, #2\n\s+eor\s+x5, x5, x3, lsr #16\n\s+and\s+x5, x5, #KEPT_SLOT_MASK")
+        # The FP class masks are fp_fast_regs' (el0_translate.h), and so is the Wd result kind.
+        el0 = (XLATE / "el0_translate.h").read_text()
+        for mask, match in (("0xfffffc00", "0x1e7e0000"), ("0xffbe7c00", "0x1e284000"), ("0x9fbfec00", "0x0e21e800")):
+            self.assertIn(f"(w & {mask}u) == {match}u", el0)
+            self.assertTrue(f"{mask}, {match}" in asm or (f"#{mask}" in asm and f"#{match}" in asm), mask)
+        self.assertEqual(_equ(asm, "FP_FAST_WREG"), int(re.search(r"#define FP_FAST_WREG (\d+)u", el0).group(1)))
 
 
 class TestInstall(unittest.TestCase):
@@ -130,18 +136,35 @@ class TestInstall(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             m.ensure_flagm_fast(kc, *self.fake(), allow_already_patched=True)
 
-    @unittest.skipUnless(HAVE_BINUTILS, "aarch64 binutils not installed")
+    @unittest.skipUnless(HAVE_BINUTILS and shutil.which("aarch64-linux-gnu-gcc"), "aarch64 gcc/binutils not installed")
     def test_links_inside_the_slot(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            code, syms = m.link_flagm_fast(Path(td))
+            _, shim_syms = m.compile_shim(Path(td))
+            code, syms = m.link_flagm_fast(Path(td), shim_syms)
+            dis = subprocess.run(
+                ["aarch64-linux-gnu-objdump", "-d", str(Path(td) / "flagm_fast.elf")],
+                capture_output=True, text=True, check=True,
+            ).stdout
+            with self.assertRaises(RuntimeError):
+                m.link_flagm_fast(Path(td), {})
         self.assertLessEqual(len(code), m.FLAGM_FAST_SLOT)
         self.assertEqual(syms["flagm_fast_entry"], m.FLAGM_FAST_VA)
         words = struct.unpack(f"<{len(code) // 4}I", code)
         self.assertEqual(words[0], 0xA9BC07E0)  # stp x0, x1, [sp, #-64]!: SP_EL1 is restored before XNU's stub
         targets = {m.branch_target(m.FLAGM_FAST_VA + 4 * i, w) for i, w in enumerate(words)} - {None}
         outside = {t for t in targets if not m.FLAGM_FAST_VA <= t < m.FLAGM_FAST_VA + len(code)}
-        self.assertEqual(outside, {m.XNU_EL0_SYNC_STUB_VA})
+        self.assertEqual(outside, {m.XNU_EL0_SYNC_STUB_VA, shim_syms["flagm_fp_regs"]})
         self.assertIn(0xD69F03E0, words)  # eret
+        # Live FP state: only the Vn store and Vd load tables (one q register each) and FPSR/FPCR reads plus
+        # the FPSR update, all after reading CPACR_EL1, which is never written.
+        insns = [ln.split("\t", 2)[2].split("//")[0].strip() for ln in dis.splitlines()
+                 if re.match(r"\s*[0-9a-f]+:\t[0-9a-f]{8} \t", ln)]
+        fp = [i for i in insns if re.search(r"\b[qvdsbh]\d{1,2}\b", i)]
+        self.assertEqual(sorted({re.sub(r"q\d+", "qN", i) for i in fp}), ["ldr\tqN, [sp]", "str\tqN, [sp]"])
+        self.assertEqual(len(fp), 64)
+        self.assertEqual([i for i in insns if "cpacr_el1" in i], ["mrs\tx0, cpacr_el1"])
+        self.assertLess(insns.index("mrs\tx0, cpacr_el1"), min(insns.index(i) for i in fp))
+        self.assertEqual([i for i in insns if re.search(r"\bmsr\t(fpcr|cpacr_el1)", i)], [])
 
 
 @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc") and shutil.which("qemu-system-aarch64"),
@@ -153,7 +176,7 @@ class TestFastPathOnCortexA76(unittest.TestCase):
             ld.write_text(LINK_LD)
             subprocess.run(
                 ["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-static", "-O2", "-Wall", "-Wextra",
-                 "-Werror", "-mgeneral-regs-only", "-mstrict-align", "-fno-pic", "-no-pie", "-fno-stack-protector",
+                 "-Werror", "-mgeneral-regs-only", "-ffixed-x18", "-mstrict-align", "-fno-pic", "-no-pie", "-fno-stack-protector",
                  "-march=armv8.2-a", "-I", str(XLATE), "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments",
                  f"-Wl,-T,{ld}", str(TESTS / "flagm_fast_qemu.S"), str(TESTS / "flagm_fast_qemu.c"),
                  str(XLATE / "flagm_fast.S"), "-o", str(elf)],

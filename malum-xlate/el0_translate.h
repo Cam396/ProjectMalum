@@ -214,11 +214,13 @@ static inline uint64_t frint_core(uint64_t b, uint32_t fb, uint32_t eb, uint32_t
     return (sign << (tb - 1u)) | ((uint64_t)((int64_t)p + bias) << fb) | rf;
 }
 
-static inline int frint_emulate(arm_saved_state64_t *ss, uint32_t w) {
-    /* scalar: 0001_1110_00t_1_0100_oo_10000_nnnnn_ddddd  (mask 0xffbe7c00, match 0x1e284000)
-     *   t (bit 22) double, oo (16:15): bit 15 X, bit 16 64-bit range.
-     * vector: 0QU0_1110_0s_1_0000_1111_b_10_nnnnn_ddddd (mask 0x9fbfec00, match 0x0e21e800)
-     *   Q (30) 128-bit, U (29) X, s (22) 64-bit lanes, b (12) 64-bit range. s=1 with Q=0 is reserved. */
+/* FRINT32Z/32X/64Z/64X on the 128-bit value v (Vn in, the new Vd out; the scalar and 64-bit vector forms
+ * zero the rest). Returns 0 for any other word or a reserved form, v untouched.
+ *   scalar: 0001_1110_00t_1_0100_oo_10000_nnnnn_ddddd  (mask 0xffbe7c00, match 0x1e284000)
+ *     t (bit 22) double, oo (16:15): bit 15 X, bit 16 64-bit range.
+ *   vector: 0QU0_1110_0s_1_0000_1111_b_10_nnnnn_ddddd (mask 0x9fbfec00, match 0x0e21e800)
+ *     Q (30) 128-bit, U (29) X, s (22) 64-bit lanes, b (12) 64-bit range. s=1 with Q=0 is reserved. */
+static inline int frint_regs(uint32_t w, uint64_t v[2], uint32_t fpcr, uint32_t *flags) {
     uint32_t dbl, xform, lim, lanes;
     if ((w & 0xffbe7c00u) == 0x1e284000u) {
         dbl = (w >> 22) & 1u;
@@ -230,19 +232,15 @@ static inline int frint_emulate(arm_saved_state64_t *ss, uint32_t w) {
         dbl = (w >> 22) & 1u;
         xform = (w >> 29) & 1u;
         lim = ((w >> 12) & 1u) ? 63u : 31u;
-        if (dbl && !q) return SHIM_UNHANDLED;
+        if (dbl && !q) return 0;
         lanes = (dbl || !q) ? 2u : 4u;
     } else {
-        return SHIM_UNHANDLED;
+        return 0;
     }
-    if (!neon_state_ok(ss)) return SHIM_UNHANDLED;
-    volatile uint32_t *fpsr = (volatile uint32_t *)((uint8_t *)ss + CTX_FPSR_OFF);
-    const uint32_t fpcr = *(const volatile uint32_t *)((const uint8_t *)ss + CTX_FPCR_OFF);
     const uint32_t rmode = xform ? ((fpcr >> 22) & 3u) : 3u;
     const uint32_t fz = (fpcr & FPCR_FZ) != 0u;
-    uint64_t v[2], r[2] = {0u, 0u};
+    uint64_t r[2] = {0u, 0u};
     uint32_t fl = 0u, f1 = 0u;
-    read_qreg(ss, (w >> 5) & 31u, v);
     if (lanes == 0u) {
         r[0] = dbl ? frint_core(v[0], 52u, 11u, lim, rmode, fz, &fl)
                    : frint_core(v[0] & 0xffffffffu, 23u, 8u, lim, rmode, fz, &fl);
@@ -258,10 +256,10 @@ static inline int frint_emulate(arm_saved_state64_t *ss, uint32_t w) {
             fl |= f1;
         }
     }
-    write_qreg(ss, w & 31u, r); /* scalar and 64-bit vector forms zero the rest of Vd */
-    *fpsr |= fl;
-    ss->pc += 4ULL;
-    return SHIM_HANDLED;
+    v[0] = r[0];
+    v[1] = r[1];
+    *flags = fl;
+    return 1;
 }
 
 /* FEAT_JSCVT: FJCVTZS Wd, Dn. Returns Wd: the low 32 bits of the value truncated toward zero (0 for
@@ -308,29 +306,50 @@ static inline uint32_t fjcvtzs_core(uint64_t bits, uint32_t fz, uint32_t *z, uin
     return sign ? (uint32_t)(0u - (uint32_t)mag) : (uint32_t)mag;
 }
 
-/* FJCVTZS Wd, Dn (mask 0xfffffc00, match 0x1e7e0000) on the saved context: Wd, NZCV = 0Z00, FPSR flags. */
-static inline int fjcvtzs_emulate(arm_saved_state64_t *ss, uint32_t w) {
-    if ((w & 0xfffffc00u) != 0x1e7e0000u || !neon_state_ok(ss)) return SHIM_UNHANDLED;
-    const uint32_t fpcr = *(const volatile uint32_t *)((const uint8_t *)ss + CTX_FPCR_OFF);
-    uint64_t qv[2];
-    uint32_t zflag = 0u, fl = 0u;
-    read_qreg(ss, (w >> 5) & 31u, qv);
-    const uint32_t res = fjcvtzs_core(qv[0], (fpcr & FPCR_FZ) != 0u, &zflag, &fl);
-    set_reg(ss, w & 31u, (uint64_t)res);
-    ss->cpsr = (ss->cpsr & ~0xf0000000u) | (zflag ? 0x40000000u : 0u);
-    *(volatile uint32_t *)((uint8_t *)ss + CTX_FPSR_OFF) |= fl;
-    ss->pc += 4ULL;
-    return SHIM_HANDLED;
-}
-
 #include "flagm_emulate.h" /* FEAT_FlagM / FEAT_FlagM2, emitted by Rosetta 2 */
+
+/* What fp_fast_regs did (bits 7:0 of its result): nothing, wrote Vd, or wrote Wd and NZCV. */
+#define FP_FAST_NONE 0u
+#define FP_FAST_VREG 1u
+#define FP_FAST_WREG 2u
+
+/* FEAT_FRINTTS and FEAT_JSCVT on register values, v = Vn (both halves) in. Returns
+ *   FP_FAST_VREG: v = the new Vd;
+ *   FP_FAST_WREG (FJCVTZS Wd, Dn; mask 0xfffffc00, match 0x1e7e0000): v[0] = the new Xd (Wd zero-extended),
+ *     and NZCV becomes 0Z00;
+ * with the FPSR bits the instruction raises in bits 15:8 and Z in bit 16; FP_FAST_NONE (v untouched) for
+ * any other word. The one implementation behind fp_fast_emulate (XNU's saved context, C shim) and
+ * flagm_fast.S (live registers, EL0 vector). */
+static inline uint32_t fp_fast_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
+    uint32_t fl = 0u, z = 0u;
+    if ((w & 0xfffffc00u) == 0x1e7e0000u) {
+        v[0] = (uint64_t)fjcvtzs_core(v[0], (fpcr & FPCR_FZ) != 0u, &z, &fl);
+        return FP_FAST_WREG | (fl << 8) | (z << 16);
+    }
+    if (!frint_regs(w, v, fpcr, &fl)) return FP_FAST_NONE;
+    return FP_FAST_VREG | (fl << 8);
+}
 
 /* The shim's first check on every trapped word: FEAT_FRINTTS and FEAT_JSCVT, the steady-state traps from
  * JavaScriptCore's JIT and runtime (Safari: about 13k FRINTTS a second). Neither overlaps any Tier 1 or
- * other Tier 3 encoding, so handling them before those decoders changes no other result. */
+ * other Tier 3 encoding, so handling them before those decoders changes no other result. Works on XNU's
+ * saved context, which XNU reloads every register from on the way out. */
 static inline int fp_fast_emulate(arm_saved_state64_t *ss, uint32_t w) {
-    if ((w & 0xfffffc00u) == 0x1e7e0000u) return fjcvtzs_emulate(ss, w);
-    return frint_emulate(ss, w);
+    if (!neon_state_ok(ss)) return SHIM_UNHANDLED;
+    const uint32_t fpcr = *(const volatile uint32_t *)((const uint8_t *)ss + CTX_FPCR_OFF);
+    uint64_t v[2];
+    read_qreg(ss, (w >> 5) & 31u, v);
+    const uint32_t r = fp_fast_regs(w, v, fpcr);
+    if ((r & 0xffu) == FP_FAST_NONE) return SHIM_UNHANDLED;
+    if ((r & 0xffu) == FP_FAST_WREG) {
+        set_reg(ss, w & 31u, v[0]);
+        ss->cpsr = (ss->cpsr & ~0xf0000000u) | (((r >> 16) & 1u) ? 0x40000000u : 0u);
+    } else {
+        write_qreg(ss, w & 31u, v); /* scalar and 64-bit vector forms zero the rest of Vd */
+    }
+    *(volatile uint32_t *)((uint8_t *)ss + CTX_FPSR_OFF) |= (r >> 8) & 0xffu;
+    ss->pc += 4ULL;
+    return SHIM_HANDLED;
 }
 
 static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {

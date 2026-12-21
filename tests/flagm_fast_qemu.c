@@ -2,43 +2,34 @@
  *
  * Driver for the bare-metal flagm_fast.S test (tests/flagm_fast_qemu.S has the vectors and the EL0 entry).
  *
- * Each case runs one instruction at EL0, followed by SVC #0, with random x0..x30 and NZCV, and checks:
- *   - NZCV afterwards equals malum-xlate/flagm_emulate.h's result (the C shim's emulation, itself checked
- *     against the Arm pseudocode by tests/test_flagm_emulate.c), and the PC moved past the instruction
- *   - every register is unchanged when the SVC arrives (the fast path restores what it spills, and the
- *     path it sends on to XNU sees the registers as the exception left them)
- *   - which path took the trap: the fast path when the ABI word, the thread and the kept table say so, the
- *     XNU stand-in (which emulates with flagm_emulate.h) otherwise
+ * Each case runs one instruction at EL0, followed by SVC #0, with random x0..x30, NZCV, q0..q31, FPSR and
+ * FPCR (rounding mode, FZ), and checks that the state at the SVC equals the C shim's emulation of the
+ * instruction on XNU's saved context (malum-xlate/el0_translate.h: fp_fast_emulate, then flagm_emulate;
+ * themselves checked against the Arm pseudocode by tests/test_flagm_emulate.c and against an M1 by
+ * insncheck/fpcheck.c): every general and FP register, NZCV, FPSR, and the PC past the instruction. It also
+ * checks which path took the trap: the fast path when the ABI word, the thread, CPACR_EL1 and the kept table
+ * say so, the XNU stand-in (which emulates the same way) otherwise.
  *
- * Prints "flagm_fast: <n> cases ok" and PASS on the PL011 UART, then powers off through PSCI. */
+ * The fast path calls flagm_fp_regs for the FP instructions; this file provides it from el0_translate.h,
+ * as malum_el1_shim.c does, and like the shim it is built with -mgeneral-regs-only and -ffixed-x18.
+ *
+ * Prints "<n> cases, <m> failures" and PASS on the PL011 UART, then powers off through PSCI. */
 #include <stdint.h>
 
-typedef struct {
-    uint32_t flavor;
-    uint32_t count;
-    uint64_t x[29];
-    uint64_t fp;
-    uint64_t lr;
-    uint64_t sp;
-    uint64_t pc;
-    uint32_t cpsr;
-    uint32_t aspsr;
-    uint64_t far;
-    uint32_t esr;
-    uint32_t exception;
-} __attribute__((packed)) arm_saved_state64_t;
-#include "flagm_emulate.h"
+#include "el0_translate.h"
 
 struct hframe {
     uint64_t x[31];
     uint64_t elr, spsr, esr;
-    uint64_t pad[2];
+    uint64_t fpsr, fpcr;
+    uint64_t q[32][2];
 };
-_Static_assert(sizeof(struct hframe) == 288, "frame layout");
+_Static_assert(sizeof(struct hframe) == 800, "frame layout");
 
 void harness_run(const struct hframe *f);
+uint64_t harness_cpacr = 3u << 20;
 
-/* What flagm_fast.S reads in place of XNU's data. */
+/* What flagm_fast.S reads and calls in place of XNU's data and the shim. */
 struct abi {
     uint64_t magic, record, flags;
     uint64_t *kept;
@@ -49,9 +40,17 @@ uint64_t flagm_real_phys_size, flagm_gphys_base, flagm_gvirt_base;
 static uint64_t kept_table[16384];
 static uint64_t fake_thread[0x300 / 8];
 
+uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr);
+uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
+    return fp_fast_regs(w, v, fpcr);
+}
+
 #define MAGIC 0x32534e4350415254ull
 #define FLAG_FAST 2ull
 #define FLAG_NOP 4ull
+#define CPACR_FP_ON (3ull << 20)
+#define CPACR_FP_EL1_ONLY (1ull << 20) /* FPEN 0b01: EL0 FP accesses trap, EL1 ones do not */
+#define CPACR_FP_OFF 0ull
 
 static volatile uint32_t user_code[64] __attribute__((aligned(4096)));
 
@@ -104,6 +103,36 @@ void harness_bad(uint64_t esr, uint64_t elr) {
         __asm__ volatile("wfi");
 }
 
+/* ---- the C shim's emulation on an XNU-style saved context (arm_context_t) ---- */
+static uint64_t ctxbuf[0x350 / 8];
+
+/* Emulate the word at f->elr on f as the C shim would: FP, then FlagM, else skip it. */
+static void emulate(struct hframe *f, uint32_t w) {
+    arm_saved_state64_t *ss = (arm_saved_state64_t *)ctxbuf;
+    uint8_t *b = (uint8_t *)ctxbuf;
+    memset(ctxbuf, 0, sizeof ctxbuf);
+    ss->flavor = 0x15u;
+    for (int i = 0; i < 29; ++i)
+        ss->x[i] = f->x[i];
+    ss->fp = f->x[29];
+    ss->lr = f->x[30];
+    ss->pc = f->elr;
+    ss->cpsr = (uint32_t)f->spsr;
+    *(uint32_t *)(b + CTX_NEON_FLAVOR_OFF) = ARM_NEON_SAVED_STATE64;
+    memcpy(b + CTX_NEON_Q_OFF, f->q, sizeof f->q);
+    *(uint32_t *)(b + CTX_FPSR_OFF) = (uint32_t)f->fpsr;
+    *(uint32_t *)(b + CTX_FPCR_OFF) = (uint32_t)f->fpcr;
+    if (fp_fast_emulate(ss, w) != SHIM_HANDLED && !flagm_emulate(ss, w)) ss->pc += 4;
+    for (int i = 0; i < 29; ++i)
+        f->x[i] = ss->x[i];
+    f->x[29] = ss->fp;
+    f->x[30] = ss->lr;
+    f->elr = ss->pc;
+    f->spsr = (f->spsr & ~0xf0000000ull) | (ss->cpsr & 0xf0000000u);
+    memcpy(f->q, b + CTX_NEON_Q_OFF, sizeof f->q);
+    f->fpsr = *(uint32_t *)(b + CTX_FPSR_OFF);
+}
+
 /* ---- the XNU stand-in ---- */
 static uint32_t slow_ec0;    /* EC 0 traps that reached it */
 static struct hframe result; /* the state at the SVC */
@@ -117,17 +146,7 @@ int harness_slow(struct hframe *f) {
     }
     if (ec != 0u) harness_bad(f->esr, f->elr);
     ++slow_ec0;
-    const uint32_t w = *(volatile uint32_t *)f->elr;
-    arm_saved_state64_t ss;
-    for (int i = 0; i < 29; ++i)
-        ss.x[i] = f->x[i];
-    ss.fp = f->x[29];
-    ss.lr = f->x[30];
-    ss.pc = f->elr;
-    ss.cpsr = (uint32_t)f->spsr;
-    if (!flagm_emulate(&ss, w)) ss.pc += 4; /* any other undefined instruction: skip it */
-    f->elr = ss.pc;
-    f->spsr = (f->spsr & ~0xf0000000ull) | (ss.cpsr & 0xf0000000u);
+    emulate(f, *(volatile uint32_t *)f->elr);
     return 0;
 }
 
@@ -138,6 +157,48 @@ static uint64_t rnd(void) {
     rng ^= rng >> 7;
     rng ^= rng << 17;
     return rng;
+}
+
+/* 32 bits that are often a float near the int32 / int64 limits, integral, a half, zero, subnormal or not
+ * finite. */
+static uint32_t rnd_f32(void) {
+    const uint32_t s = (uint32_t)(rnd() & 1) << 31;
+    const uint32_t m = (uint32_t)rnd() & 0x7fffffu;
+    switch (rnd() % 6) {
+    case 0:
+        return (uint32_t)rnd();
+    case 1:
+        return s | (uint32_t)(120 + rnd() % 72) << 23 | m;
+    case 2: /* integral or a half */
+        return s | (uint32_t)(126 + rnd() % 66) << 23 | (m & ~0xffffu);
+    case 3:
+        return s | (rnd() & 1 ? 0u : m);
+    case 4:
+        return s | 0x7f800000u | (rnd() & 1 ? m : 0u);
+    default:
+        return s | (uint32_t)(157 + rnd() % 4) << 23 | (m & ~0xffu); /* about 2^30 .. 2^33 */
+    }
+}
+
+static uint64_t rnd_f64(void) {
+    const uint64_t s = (rnd() & 1) << 63;
+    const uint64_t m = rnd() & 0xfffffffffffffull;
+    switch (rnd() % 7) {
+    case 0:
+        return rnd();
+    case 1:
+        return s | (1015 + rnd() % 75) << 52 | m;
+    case 2:
+        return s | (1022 + rnd() % 70) << 52 | (m & ~0xffffffffull);
+    case 3:
+        return s | (rnd() & 1 ? 0u : m);
+    case 4:
+        return s | 0x7ff0000000000000ull | (rnd() & 1 ? m : 0u);
+    case 5:
+        return s | (1053 + rnd() % 4) << 52 | (m & ~0xfffull); /* about 2^30 .. 2^33 */
+    default:
+        return (uint64_t)rnd_f32() | (uint64_t)rnd_f32() << 32;
+    }
 }
 
 static uint32_t cases, failures;
@@ -164,32 +225,40 @@ static void run_case(uint32_t insn, uint64_t spsr_extra, int want_fast) {
     user_code[1] = 0xd4000001u; /* svc #0 */
     __asm__ volatile("dsb sy\nic iallu\ndsb sy\nisb" ::: "memory");
     struct hframe in;
+    memset(&in, 0, sizeof in);
     for (int i = 0; i < 31; ++i) {
         const uint64_t k = rnd() & 3;
         in.x[i] = k == 0 ? 0 : k == 1 ? (rnd() & 0x1ffff) : rnd();
     }
+    for (int i = 0; i < 32; ++i) {
+        in.q[i][0] = rnd_f64();
+        in.q[i][1] = rnd_f64();
+    }
     in.elr = (uint64_t)(uintptr_t)user_code;
     in.spsr = ((rnd() & 0xf) << 28) | spsr_extra; /* EL0t */
-    in.esr = 0;
+    in.fpsr = rnd() & 0x9fu;
+    in.fpcr = (rnd() & 7u) << 22; /* RMode, FZ */
 
-    arm_saved_state64_t ss;
-    for (int i = 0; i < 29; ++i)
-        ss.x[i] = in.x[i];
-    ss.fp = in.x[29];
-    ss.lr = in.x[30];
-    ss.pc = in.elr;
-    ss.cpsr = (uint32_t)in.spsr;
-    const int is_flagm = flagm_emulate(&ss, insn);
-    const uint64_t want_nzcv = is_flagm ? (ss.cpsr & 0xf0000000u) : (in.spsr & 0xf0000000ull);
+    struct hframe want = in;
+    emulate(&want, insn);
+    want.elr += 4; /* the SVC */
 
     slow_ec0 = 0;
     harness_run(&in);
     ++cases;
     for (int i = 0; i < 31; ++i)
-        if (result.x[i] != in.x[i])
-            fail("register", insn, (uint64_t)i << 56 | (result.x[i] & 0xffffffffffffffull), in.x[i]);
-    if ((result.spsr & 0xf0000000ull) != want_nzcv) fail("nzcv", insn, result.spsr, want_nzcv);
-    if (result.elr != in.elr + 8) fail("pc", insn, result.elr, in.elr + 8);
+        if (result.x[i] != want.x[i])
+            fail("register", insn, (uint64_t)i << 56 | (result.x[i] & 0xffffffffffffffull), want.x[i]);
+    for (int i = 0; i < 32; ++i)
+        for (int h = 0; h < 2; ++h)
+            if (result.q[i][h] != want.q[i][h])
+                fail(h ? "q (high)" : "q (low)", insn,
+                     (uint64_t)i << 56 | (result.q[i][h] & 0xffffffffffffffull), want.q[i][h]);
+    if ((result.spsr & 0xf0000000ull) != (want.spsr & 0xf0000000ull))
+        fail("nzcv", insn, result.spsr, want.spsr);
+    if ((uint32_t)result.fpsr != (uint32_t)want.fpsr) fail("fpsr", insn, result.fpsr, want.fpsr);
+    if ((uint32_t)result.fpcr != (uint32_t)in.fpcr) fail("fpcr", insn, result.fpcr, in.fpcr);
+    if (result.elr != want.elr) fail("pc", insn, result.elr, want.elr);
     if (want_fast == 1 && slow_ec0 != 0) fail("took the slow path", insn, slow_ec0, 0);
     if (want_fast == 0 && slow_ec0 != 1) fail("took the fast path", insn, slow_ec0, 1);
 }
@@ -212,11 +281,22 @@ static uint32_t random_flagm(void) {
     }
 }
 
+/* FJCVTZS Wd, Dn; FRINT<32|64><Z|X> Sd/Dd; FRINT<32|64><Z|X> Vd.<2S|4S|2D> (class 0, 1, 2). The vector
+ * form with 64-bit lanes and Q = 0 is reserved; reserved_ok = 0 avoids it. */
+static uint32_t fp_word(uint32_t cls, uint32_t n, uint32_t d, int reserved_ok) {
+    if (cls == 0) return 0x1e7e0000u | n << 5 | d;
+    if (cls == 1) return 0x1e284000u | (uint32_t)(rnd() & 1) << 22 | (uint32_t)(rnd() & 3) << 15 | n << 5 | d;
+    uint32_t q = (uint32_t)(rnd() & 1), s = (uint32_t)(rnd() & 1);
+    if (!reserved_ok && s && !q) q = 1;
+    return 0x0e21e800u | q << 30 | (uint32_t)(rnd() & 1) << 29 | s << 22 | (uint32_t)(rnd() & 1) << 12 |
+           n << 5 | d;
+}
+
 static uint32_t kept_slot(uint64_t pa) {
     return (uint32_t)((pa >> 2) ^ (pa >> 16)) & 16383u;
 }
 
-static void every_encoding(int want_fast) {
+static void every_flagm(int want_fast) {
     run_case(0xd500401fu, 0, want_fast);
     run_case(0xd500405fu, 0, want_fast);
     run_case(0xd500403fu, 0, want_fast);
@@ -231,6 +311,18 @@ static void every_encoding(int want_fast) {
         run_case(random_flagm(), 0, want_fast);
 }
 
+/* Every register as Vn/Dn and as Vd/Wd for each class, then random words. */
+static void every_fp(int want_fast, int random_cases) {
+    for (uint32_t cls = 0; cls < 3; ++cls)
+        for (uint32_t r = 0; r < 32; ++r) {
+            run_case(fp_word(cls, r, (uint32_t)(rnd() & 31), 0), 0, want_fast);
+            run_case(fp_word(cls, (uint32_t)(rnd() & 31), r, 0), 0, want_fast);
+        }
+    for (int k = 0; k < random_cases; ++k)
+        run_case(fp_word((uint32_t)(rnd() % 3), (uint32_t)(rnd() & 31), (uint32_t)(rnd() & 31), 0), 0,
+                 want_fast);
+}
+
 void harness_main(void) {
     puts_("flagm_fast: start\n");
     flagm_ptov_table[0] = 0x40000000ull; /* pa */
@@ -239,41 +331,63 @@ void harness_main(void) {
     __asm__ volatile("msr tpidr_el1, %0" ::"r"(fake_thread));
 
     /* No kext ABI: everything goes to XNU. */
-    every_encoding(0);
+    every_flagm(0);
+    every_fp(0, 200);
     /* The ABI, fast path on: everything is handled in the vector. */
     flagm_trap_abi.magic = MAGIC;
     flagm_trap_abi.flags = FLAG_FAST;
-    every_encoding(1);
-    /* Not FlagM (UDF #0, an SVE word): to XNU, registers untouched. */
+    every_flagm(1);
+    every_fp(1, 3000);
+    /* Not handled here (UDF #0, an SVE word, the reserved FRINT32Z Vd.1D form): to XNU, registers untouched. */
     run_case(0x00000000u, 0, 0);
     run_case(0x04000000u, 0, 0);
+    for (uint32_t r = 0; r < 32; r += 5)
+        run_case(0x0e61e800u | r << 5 | (31u - r), 0, 0);
+    /* CPACR_EL1.FPEN 0b00, FP trapped at EL0 and EL1: FP traps go to XNU (a fast path that touched the FP
+     * registers would take an EL1 FP trap and stop in harness_bad), FlagM stays fast. 0b01, FP trapped at
+     * EL0 only: EL0 has no FP access to emulate, so XNU too. */
+    harness_cpacr = CPACR_FP_OFF;
+    every_fp(0, 200);
+    run_case(0xd500401fu, 0, 1);
+    harness_cpacr = CPACR_FP_EL1_ONLY;
+    every_fp(0, 20);
+    harness_cpacr = CPACR_FP_ON;
     /* Gates. */
     flagm_trap_abi.flags = 0;
     run_case(0xd500401fu, 0, 0);
+    run_case(fp_word(0, 1, 2, 0), 0, 0);
     flagm_trap_abi.flags = FLAG_FAST | 1u;
     run_case(0xd500401fu, 0, 1);
+    run_case(fp_word(1, 3, 4, 0), 0, 1);
     flagm_trap_abi.record = 0x1234;
     run_case(0xd500401fu, 0, 0); /* census on */
+    run_case(fp_word(2, 5, 6, 0), 0, 0);
     flagm_trap_abi.record = 0;
     flagm_trap_abi.magic = MAGIC ^ 1;
     run_case(0xd500401fu, 0, 0);
+    run_case(fp_word(0, 7, 8, 0), 0, 0);
     flagm_trap_abi.magic = MAGIC;
     /* SPSR.SS cannot be set here: ERET clears PSTATE.SS unless MDSCR_EL1.SS is on. */
     fake_thread[0x120 / 8] = 1; /* translated, not yet bound */
     run_case(0xd500401fu, 0, 0);
+    run_case(fp_word(1, 9, 10, 0), 0, 0);
     fake_thread[0x270 / 8] = 0xfffffe0012345678ull; /* bound */
     run_case(0xd500401fu, 0, 1);
+    run_case(fp_word(1, 9, 10, 0), 0, 1);
     fake_thread[0x120 / 8] = 0;
     fake_thread[0x270 / 8] = 0;
-    /* Site rewriting on: only sites in the kept table are emulated here. */
+    /* Site rewriting on: only FlagM sites in the kept table are emulated here; FP traps are never kept or
+     * rewritten and stay fast. */
     flagm_trap_abi.kept = kept_table;
     flagm_trap_abi.flags = FLAG_FAST | FLAG_NOP;
     const uint64_t pa = (uint64_t)(uintptr_t)user_code;
     run_case(0xd500401fu, 0, 0);
+    every_fp(1, 300);
     kept_table[kept_slot(pa)] = pa; /* without the tag bit: not a hit */
     run_case(0xd500401fu, 0, 0);
     kept_table[kept_slot(pa)] = pa | 1u;
-    every_encoding(1);
+    every_flagm(1);
+    every_fp(1, 300);
     kept_table[kept_slot(pa) ^ 1] = pa | 1u; /* the wrong slot */
     kept_table[kept_slot(pa)] = 0;
     run_case(0xd500401fu, 0, 0);
@@ -282,11 +396,13 @@ void harness_main(void) {
     /* An address the direct map does not cover: to XNU. */
     flagm_ptov_table[2] = 0x1000;
     run_case(0xd500401fu, 0, 0);
+    run_case(fp_word(0, 11, 12, 0), 0, 0);
     flagm_ptov_table[2] = 0;
     flagm_gphys_base = 0x40000000ull;
     flagm_gvirt_base = 0x40000000ull;
     flagm_real_phys_size = 0x40000000ull; /* the gPhysBase/gVirtBase fallback */
     run_case(0xd500401fu, 0, 1);
+    run_case(fp_word(0, 11, 12, 0), 0, 1);
     flagm_gvirt_base = 0;
     run_case(0xd500401fu, 0, 0);
 

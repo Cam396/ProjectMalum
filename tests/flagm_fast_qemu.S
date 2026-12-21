@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 //
 // Bare-metal harness for malum-xlate/flagm_fast.S on qemu-system-aarch64 -M virt -cpu cortex-a76 (which,
-// like the Pi's A76, has no FEAT_FlagM). Runs at EL1 with the MMU off, so AT S1E1R returns PA == VA.
-// tests/flagm_fast_qemu.c is the driver; tests/test_flagm_fast.py builds and runs it.
+// like the Pi's A76, has no FEAT_FlagM, FEAT_JSCVT or FEAT_FRINTTS). Runs at EL1 with the MMU off, so
+// AT S1E1R returns PA == VA. tests/flagm_fast_qemu.c is the driver; tests/test_flagm_fast.py builds and
+// runs it.
 //
 // Stand-ins for XNU: the vector table below has flagm_fast_entry at +0x400, as inject_el1_shim.py installs
 // it, and flagm_xnu_el0_sync (XNU's EL0 stub, where the fast path sends everything it does not handle) is
-// a handler that saves the whole user state and calls harness_slow() in C.
+// a handler that saves the whole user state, FP registers included, and calls harness_slow() in C. Like
+// XNU's own entry, it opens CPACR_EL1.FPEN before it saves them; on the way back to EL0 it sets CPACR_EL1 to
+// harness_cpacr, the value the case runs with.
 .text
 .balign 4
 .global _start
@@ -15,6 +18,8 @@ _start:
     mov     sp, x0
     adr     x0, harness_vectors
     msr     vbar_el1, x0
+    mov     x0, #(3 << 20)
+    msr     cpacr_el1, x0
     isb
     bl      harness_main
     // PSCI SYSTEM_OFF
@@ -44,10 +49,11 @@ harness_bad_vector:
 1:  b       1b
 
 // XNU's EL0 synchronous stub, as far as the fast path can tell: the user's registers and SP_EL1 are as the
-// exception left them. Frame (struct hframe in the C driver): x0..x30 at 0..240, elr 248, spsr 256, esr 264.
+// exception left them. Frame (struct hframe in the C driver): x0..x30 at 0..240, elr 248, spsr 256, esr 264,
+// fpsr 272, fpcr 280, q0..q31 at 288..799.
 .global flagm_xnu_el0_sync
 flagm_xnu_el0_sync:
-    sub     sp, sp, #288
+    sub     sp, sp, #800
     stp     x0, x1, [sp, #0]
     stp     x2, x3, [sp, #16]
     stp     x4, x5, [sp, #32]
@@ -69,9 +75,26 @@ flagm_xnu_el0_sync:
     mrs     x2, esr_el1
     stp     x0, x1, [sp, #248]
     str     x2, [sp, #264]
+    mov     x0, #(3 << 20)
+    msr     cpacr_el1, x0
+    isb
+    mrs     x0, fpsr
+    mrs     x1, fpcr
+    stp     x0, x1, [sp, #272]
+    add     x0, sp, #288
+    bl      harness_save_q
     mov     x0, sp
     bl      harness_slow                    // 0: resume EL0 from the frame, 1: back to harness_run's caller
     cbnz    w0, 2f
+    add     x0, sp, #288
+    bl      harness_load_q
+    ldp     x0, x1, [sp, #272]
+    msr     fpsr, x0
+    msr     fpcr, x1
+    adrp    x0, harness_cpacr
+    ldr     x0, [x0, #:lo12:harness_cpacr]
+    msr     cpacr_el1, x0
+    isb
     ldp     x0, x1, [sp, #248]
     msr     elr_el1, x0
     msr     spsr_el1, x1
@@ -91,7 +114,7 @@ flagm_xnu_el0_sync:
     ldp     x26, x27, [sp, #208]
     ldp     x28, x29, [sp, #224]
     ldr     x30, [sp, #240]
-    add     sp, sp, #288
+    add     sp, sp, #800
     eret
 2:
     // back into harness_run's caller with its callee-saved registers and stack
@@ -107,7 +130,46 @@ flagm_xnu_el0_sync:
     mov     sp, x1
     ret
 
-// void harness_run(const struct hframe *f): enter EL0 at f->elr with f->spsr and f->x[0..30].
+// q0..q31 to / from [x0]. Clobbers nothing else.
+harness_save_q:
+    stp     q0, q1, [x0, #0]
+    stp     q2, q3, [x0, #32]
+    stp     q4, q5, [x0, #64]
+    stp     q6, q7, [x0, #96]
+    stp     q8, q9, [x0, #128]
+    stp     q10, q11, [x0, #160]
+    stp     q12, q13, [x0, #192]
+    stp     q14, q15, [x0, #224]
+    stp     q16, q17, [x0, #256]
+    stp     q18, q19, [x0, #288]
+    stp     q20, q21, [x0, #320]
+    stp     q22, q23, [x0, #352]
+    stp     q24, q25, [x0, #384]
+    stp     q26, q27, [x0, #416]
+    stp     q28, q29, [x0, #448]
+    stp     q30, q31, [x0, #480]
+    ret
+harness_load_q:
+    ldp     q0, q1, [x0, #0]
+    ldp     q2, q3, [x0, #32]
+    ldp     q4, q5, [x0, #64]
+    ldp     q6, q7, [x0, #96]
+    ldp     q8, q9, [x0, #128]
+    ldp     q10, q11, [x0, #160]
+    ldp     q12, q13, [x0, #192]
+    ldp     q14, q15, [x0, #224]
+    ldp     q16, q17, [x0, #256]
+    ldp     q18, q19, [x0, #288]
+    ldp     q20, q21, [x0, #320]
+    ldp     q22, q23, [x0, #352]
+    ldp     q24, q25, [x0, #384]
+    ldp     q26, q27, [x0, #416]
+    ldp     q28, q29, [x0, #448]
+    ldp     q30, q31, [x0, #480]
+    ret
+
+// void harness_run(const struct hframe *f): enter EL0 at f->elr with f->spsr, f->x[0..30], f->q[0..31],
+// f->fpsr and f->fpcr, and CPACR_EL1 = harness_cpacr.
 .global harness_run
 harness_run:
     adrp    x1, harness_ctx
@@ -120,6 +182,17 @@ harness_run:
     stp     x29, x30, [x1, #80]
     mov     x2, sp
     str     x2, [x1, #96]
+    mov     x19, x0
+    add     x0, x0, #288
+    bl      harness_load_q
+    mov     x0, x19
+    ldp     x1, x2, [x0, #272]
+    msr     fpsr, x1
+    msr     fpcr, x2
+    adrp    x1, harness_cpacr
+    ldr     x1, [x1, #:lo12:harness_cpacr]
+    msr     cpacr_el1, x1
+    isb
     ldp     x1, x2, [x0, #248]
     msr     elr_el1, x1
     msr     spsr_el1, x2

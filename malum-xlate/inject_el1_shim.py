@@ -35,7 +35,7 @@ TRAMP_STRIDE = 32
 TRAMP_COUNT = 4  # pe_fiq_init, sleh_fiq IAR0, sleh_fiq EOIR0, sleh_irq
 CACHE_SLOT = 0x400  # a76_cache.S, at the top of the shim region so --reinject never moves it
 CACHE_VA = SHIM_VA + SHIM_REGION - CACHE_SLOT
-FLAGM_FAST_SLOT = 0x800  # flagm_fast.S, right below the cache slot, for the same reason
+FLAGM_FAST_SLOT = 0x1000  # flagm_fast.S, right below the cache slot, for the same reason
 FLAGM_FAST_VA = CACHE_VA - FLAGM_FAST_SLOT
 
 # arm_saved_state64 offsets (flavor/count header + x[29], fp, lr, sp, pc, cpsr, aspsr, far, esr)
@@ -597,11 +597,12 @@ def ensure_cache_support(
     return fresh
 
 
-# FEAT_FlagM fast path (flagm_fast.S). The EL0 synchronous vector of the final VBAR_EL1 (0xfffffe0009ec8000
-# + 0x400) is one branch to XNU's stub (stp x0, x1, [sp, #-16]!; SCTLR/ACTLR switch; fleh_dispatch64); it is
-# pointed at flagm_fast_entry, which branches on to the stub for everything it does not handle. The fast path
-# is off until the kext sets TRAP_ABI_FLAG_FLAGM_FAST (malum_flagm_patch=1); until then it costs every EL0
-# synchronous exception one store pair, one load pair, an MRS and two branches.
+# EL0 vector fast path for FlagM, FJCVTZS and FRINTTS (flagm_fast.S). The EL0 synchronous vector of the final
+# VBAR_EL1 (0xfffffe0009ec8000 + 0x400) is one branch to XNU's stub (stp x0, x1, [sp, #-16]!; SCTLR/ACTLR
+# switch; fleh_dispatch64); it is pointed at flagm_fast_entry, which branches on to the stub for everything it
+# does not handle. The fast path runs while the kext sets TRAP_ABI_FLAG_FLAGM_FAST (malum_flagm_patch bit 0, on
+# by default); otherwise it costs every EL0 synchronous exception one store pair, one load pair, an MRS and two
+# branches. The FP instructions are computed by the shim's flagm_fp_regs (fp_fast_regs).
 EL0_SYNC_VECTOR_VA = 0xFFFFFE0009EC8400
 XNU_EL0_SYNC_STUB_VA = 0xFFFFFE0009ECDADC
 XNU_EL0_SYNC_STUB_HEAD = 0xA9BF07E0  # stp x0, x1, [sp, #-16]!
@@ -615,9 +616,14 @@ FLAGM_DEFSYMS: dict[str, int] = {
 }
 
 
-def link_flagm_fast(work: Path) -> tuple[bytes, dict[str, int]]:
-    """Assemble and link flagm_fast.S at FLAGM_FAST_VA; return its code and its global symbols."""
-    return link_slot(work, "flagm_fast", FLAGM_FAST_VA, FLAGM_FAST_SLOT, FLAGM_DEFSYMS)
+def link_flagm_fast(work: Path, shim_syms: dict[str, int]) -> tuple[bytes, dict[str, int]]:
+    """Assemble and link flagm_fast.S at FLAGM_FAST_VA against the shim's symbols (from compile_shim); return
+    its code and its global symbols."""
+    fp_regs = shim_syms.get("flagm_fp_regs")
+    if fp_regs is None or not SHIM_VA <= fp_regs < FLAGM_FAST_VA:
+        raise RuntimeError("the EL1 shim has no flagm_fp_regs for flagm_fast.S to call")
+    defsyms = {**FLAGM_DEFSYMS, "flagm_fp_regs": fp_regs}
+    return link_slot(work, "flagm_fast", FLAGM_FAST_VA, FLAGM_FAST_SLOT, defsyms)
 
 
 def ensure_flagm_fast(
@@ -825,7 +831,7 @@ def main(argv: list[str] | None = None) -> None:
 
     shim, syms = compile_shim(args.work_dir)
     cache_code, cache_syms = link_cache_support(args.work_dir)
-    flagm_code, flagm_syms = link_flagm_fast(args.work_dir)
+    flagm_code, flagm_syms = link_flagm_fast(args.work_dir, syms)
     kc = bytearray(args.kc_in.read_bytes())
     if args.reinject:
         old_end = check_injected(kc)
@@ -855,8 +861,9 @@ def main(argv: list[str] | None = None) -> None:
     print(f"[EL1-SHIM] A76 cache maintenance: {len(cache_code)} B @ {CACHE_VA:#x}, "
           f"{cache_new} of {len(CACHE_HOOKS) + len(CACHE_PATCHES)} sites newly patched")
     flagm_new = ensure_flagm_fast(kc, flagm_code, flagm_syms, allow_already_patched=args.reinject)
-    print(f"[EL1-SHIM] FlagM fast path: {len(flagm_code)} B @ {FLAGM_FAST_VA:#x}, EL0 sync vector "
-          f"{'newly patched' if flagm_new else 'already patched'} (off until malum_flagm_patch=1)")
+    print(f"[EL1-SHIM] EL0 vector fast path (FlagM, FJCVTZS, FRINTTS): {len(flagm_code)} B @ {FLAGM_FAST_VA:#x}, "
+          f"EL0 sync vector {'newly patched' if flagm_new else 'already patched'} "
+          "(malum_flagm_patch=0 turns it off)")
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
     tmp.write_bytes(kc)
