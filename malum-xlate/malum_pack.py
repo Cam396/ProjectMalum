@@ -604,7 +604,11 @@ def main():
     dt_va = VIRT_BASE + (DT_PA - PHYS_BASE)
     struct.pack_into("<Q", ba, 0x60, dt_va)
     struct.pack_into("<I", ba, 0x68, len(dt_blob))
-    parts = ["debug=0x14e", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw"]
+    # -engineering_sample_hide_status: stock XNU then reports hw.engineering_sample = 0 instead of 1 (the
+    # vma2 /chosen says certificate-production-status 0). Only that sysctl reads it; Geekbench Browser
+    # drops results from machines that report 1.
+    parts = ["debug=0x14e", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw",
+             "-engineering_sample_hide_status"]
     if args.cpus != 4:
         parts.append(f"cpus={args.cpus}")
     if args.extra_args:
