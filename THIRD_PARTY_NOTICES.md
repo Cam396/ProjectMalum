@@ -93,6 +93,14 @@ binaries must include the HakiOS MIT notice with them.
 
 ## Wi-Fi and Bluetooth firmware (not distributed)
 
+Parts of the CYW43455 Wi-Fi drivers follow Linux's `brcmfmac`, copyright 2010-2014
+Broadcom Corporation, under the [ISC license](licenses/broadcom-isc.txt): the core reset
+and RAM-size steps in `malum-kext/cyw43455_firmware.cpp`, and the core reset, core
+scan and RAM-size functions in `malum-kext/wifi_bcm43455.cpp`. Frame layouts and
+command, event and structure numbers in the other `malum-kext/cyw43455_*` files are
+published there too. Copies of a kernel image that contains the kext must carry this
+notice.
+
 The CYW43455 drivers need Infineon (Cypress) / Broadcom firmware. No firmware is in
 this repository. `malum-install` downloads it to the user's machine from the
 Raspberry Pi repositories below, at pinned commits and SHA-256s

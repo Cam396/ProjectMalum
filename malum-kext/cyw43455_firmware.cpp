@@ -1,4 +1,5 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
+/* Reset, RAM-size and CLM download steps follow Linux brcmfmac, (c) Broadcom Corporation, ISC: licenses/broadcom-isc.txt. */
 #include "cyw43455_firmware.hpp"
 #include "cyw43455_nvram.hpp"
 #include "cyw43455_link.hpp"

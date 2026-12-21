@@ -13,6 +13,7 @@ def runtime_notices(project=PROJECT):
         ("LLVM and compiler-rt", licenses / "llvm.txt"),
         ("Mesa", licenses / "mesa.txt"),
         ("Mesa build dependencies", licenses / "mesa-runtime.txt"),
+        ("Broadcom brcmfmac (Wi-Fi driver)", licenses / "broadcom-isc.txt"),
     ]
     blocks = []
     for title, path in sections:

@@ -1,3 +1,4 @@
+/* Core reset, core scan and RAM-size functions follow Linux brcmfmac, (c) Broadcom Corporation, ISC: licenses/broadcom-isc.txt. */
 /*
  * Project Malum — Broadcom/Infineon CYW43455 (BCM43455) FullMAC Wi-Fi Driver
  *
