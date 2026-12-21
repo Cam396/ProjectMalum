@@ -42,6 +42,12 @@ CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
 RECEIPT_NAME = "malum-install.json"
 # Where the kext keeps NVRAM variables (malum-kext/nvram_store.hpp); zeros are an empty store.
 NVRAM_STORE = ("PI5NVRAM.BIN", bytes(64 * 1024))
+# Where the Metal bundle goes on the System volume. Metal looks in /Library/GPUBundles first and then here,
+# but the sandbox of Safari's GPU process (com.apple.WebKit.GPU) lets it read /Library/GPUBundles and not map
+# code from it. The bundle is found there, fails to load, and Metal doesn't try the next directory: Safari has
+# no GPU, and CoreGraphics without one drops drop-shadowed icons and clipped button backgrounds.
+METAL_BUNDLE_DIR = "System/Library/Extensions"
+METAL_OVERRIDE_DIR = "Library/GPUBundles"  # on Data; a copy here hides the one above
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
 # Background daemons that keep the Pi's load average high and slow the desktop; coreduetd and dasd also
 # flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can't
@@ -237,10 +243,12 @@ def fill_boot(boot_dev: str, boot_dir: Path, root_guid: str, receipt: dict | Non
     return files
 
 
-def install_bundle(bundle: Path, data: Path) -> None:
-    dest = data / "Library/GPUBundles" / bundle.name
-    if dest.exists():
-        sys.exit(f"{dest} already exists")
+def install_bundle(bundle: Path, system: Path, data: Path) -> None:
+    """Copy the Metal bundle to the System volume (mounted read-write), where sandboxed processes can load it."""
+    dest = system / METAL_BUNDLE_DIR / bundle.name
+    for path in (dest, data / METAL_OVERRIDE_DIR / bundle.name):
+        if path.exists() or path.is_symlink():
+            sys.exit(f"{path} already exists")
     dest.parent.mkdir(parents=True, exist_ok=True)
     run("ditto", str(bundle), str(dest))
     run("chown", "-R", "0:0", str(dest))
@@ -367,7 +375,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--account", type=Path, help="account record from malum_install.py (0600 plist)")
     ap.add_argument("--kcpassword", type=Path, help="automatic login for --account (from malum_install.py)")
     ap.add_argument("--user-ssh-key", type=Path, help="OpenSSH public key for --account (enables sshd)")
-    ap.add_argument("--metal-bundle", type=Path, help="signed Metal bundle for Data/Library/GPUBundles")
+    ap.add_argument("--metal-bundle", type=Path, help="signed Metal bundle for /System/Library/Extensions")
     ap.add_argument("--disable-coreauth", action="store_true",
                     help="also disable CoreAuthentication (coreauthd); the desktop then can't ask for an "
                          "administrator password, sudo and SSH still work")
@@ -462,10 +470,10 @@ def main() -> None:
         if args.account:
             name = macos_account.install(data_mnt, sys_mnt, args.account, args.kcpassword, user_key)
             print(f"[NVME-IMG] created administrator {name} (uid {macos_account.UID})", flush=True)
-        if args.metal_bundle:
-            install_bundle(args.metal_bundle, data_mnt)
         # Malum's PAC rewriting fails cc_fips_test's integrity check, and launchd panics on that.
         run("mount", "-uw", str(sys_mnt))
+        if args.metal_bundle:
+            install_bundle(args.metal_bundle, sys_mnt, data_mnt)
         fips = sys_mnt / "usr/libexec/cc_fips_test"
         run("mv", str(fips), f"{fips}.orig")
         run("cp", str(sys_mnt / "usr/bin/true"), str(fips))

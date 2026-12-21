@@ -59,8 +59,9 @@ Requires Python 3.10+. Run from the repository root.
 
 4. For the graphics desktop, build [RavynV3DMetal](../malum-metal/README.md) on
    an Apple silicon Mac from the same commit. Make the signed bundle available
-   to the packer and stage it intact in the target Data volume's
-   `/Library/GPUBundles/`. Pack `build/work/kernel_2712_macos27.img` with both
+   to the packer and stage it intact in the target System volume's
+   `/System/Library/Extensions/` (Safari can't load it from
+   `/Library/GPUBundles/`). Pack `build/work/kernel_2712_macos27.img` with both
    slices of the executable in the trust cache.
 
    ```bash

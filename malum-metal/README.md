@@ -40,9 +40,17 @@ registers the V3D HUB and CORE interrupts. Pass the plural `--trustcaches` with 
 check that both final CDHashes show up in the packer output. If other executables are already listed, append
 the path to the comma-separated list. Repack every time you change or re-sign the plug-in.
 
-Copy the whole signed bundle to `/Library/GPUBundles/RavynV3DMetal.bundle` on the target's Data volume. Before
-testing, make sure there's no older copy under `/System/Library/Extensions`. Keep a working image and its
-matching bundle together so you can roll back.
+Copy the whole signed bundle to `/System/Library/Extensions/RavynV3DMetal.bundle` on the target's System volume,
+and remove any `/Library/GPUBundles/RavynV3DMetal.bundle` from its Data volume. The installer's `--metal-bundle`
+does this for a new drive. On an installed one, the running system can't write its own System volume: attach the
+drive to a Mac, or boot the Base System image, and mount the volume read-write there. Keep a working image and
+its matching bundle together so you can roll back.
+
+Metal looks in `/Library/GPUBundles` first, so a copy there hides the other one. It's handy for trying a build on
+the desktop, but Safari can't use it: the sandbox of `com.apple.WebKit.GPU` lets that process read the directory
+and not map code from it. The log then says `file system sandbox blocked mmap()`, Safari draws pages without a
+GPU, and CoreGraphics leaves out drop-shadowed icons and clipped button backgrounds. To check what Safari loaded,
+open a page and run `sudo vmmap $(pgrep -f com.apple.WebKit.GPU | head -1) | grep RavynV3DMetal`.
 
 To see which copy WindowServer actually loaded, run
 `sudo vmmap $(pgrep -x WindowServer) | grep RavynV3DMetal.bundle` and `md5` the path it prints. A stale bundle

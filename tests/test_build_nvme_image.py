@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import plistlib
+import re
 import sys
 import tempfile
 import unittest
@@ -123,6 +124,70 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertLessEqual({"com.apple.imagent", "com.apple.accessibility.axassetsd", "com.apple.rapportd"},
                              set(bni.IDLE_AGENTS))
         self.assertTrue(set(bni.COREAUTH_DAEMONS + bni.COREAUTH_AGENTS).isdisjoint(bni.IDLE_DAEMONS + bni.IDLE_AGENTS))
+
+
+WEBKIT_GPU_PROFILE = Path("/System/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/"
+                          "com.apple.WebKit.GPUProcess.sb")
+
+
+def map_exec_subpaths(profile: str) -> list[str]:
+    """The subpaths of a sandbox profile's top-level (allow file-map-executable ...) rules."""
+    paths = []
+    for start in (m.start() for m in re.finditer(r"^\(allow file-map-executable\b", profile, re.M)):
+        depth = 0
+        for end in range(start, len(profile)):
+            depth += {"(": 1, ")": -1}.get(profile[end], 0)
+            if not depth:
+                break
+        for group in re.findall(r"\(subpath([^()]*)\)", profile[start:end + 1]):
+            paths += re.findall(r'"([^"]+)"', group)
+    return paths
+
+
+class TestInstallBundle(unittest.TestCase):
+    """Safari's GPU process must be able to load the plug-in, not only WindowServer."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.system, self.data = root / "system", root / "data"
+        self.bundle = root / "RavynV3DMetal.bundle"
+        (self.bundle / "Contents/MacOS").mkdir(parents=True)
+        (self.system / "System/Library/Extensions").mkdir(parents=True)
+        (self.data / "Library/GPUBundles").mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def install(self) -> list[tuple]:
+        with mock.patch.object(bni, "run") as run:
+            bni.install_bundle(self.bundle, self.system, self.data)
+        return [c.args for c in run.call_args_list]
+
+    def test_goes_to_the_system_volume_only(self) -> None:
+        dest = str(self.system / "System/Library/Extensions/RavynV3DMetal.bundle")
+        calls = self.install()
+        self.assertEqual(calls[0], ("ditto", str(self.bundle), dest))
+        self.assertTrue(all(c[-1] == dest for c in calls))
+
+    def test_refuses_a_copy_that_would_hide_it(self) -> None:
+        for path in (self.data / "Library/GPUBundles", self.system / "System/Library/Extensions"):
+            old = path / self.bundle.name
+            old.symlink_to("/nonexistent")
+            with self.assertRaises(SystemExit):
+                self.install()
+            old.unlink()
+
+    def test_profile_parser(self) -> None:
+        text = ('(allow file-map-executable\n (subpath "/a/b")\n (subpath "/c"))\n(allow file-read* (subpath "/d"))\n'
+                '(allow file-map-executable (subpath\n "/e"\n "/f"))\n')
+        self.assertEqual(map_exec_subpaths(text), ["/a/b", "/c", "/e", "/f"])
+
+    @unittest.skipUnless(WEBKIT_GPU_PROFILE.is_file(), "needs macOS's WebKit sandbox profile")
+    def test_webkit_gpu_process_may_map_the_installed_bundle(self) -> None:
+        allowed = map_exec_subpaths(WEBKIT_GPU_PROFILE.read_text())
+        self.assertIn("/" + bni.METAL_BUNDLE_DIR, allowed)
+        self.assertNotIn("/" + bni.METAL_OVERRIDE_DIR, allowed)  # if this changes, the simpler place works again
 
 
 class TestBootCommand(unittest.TestCase):
