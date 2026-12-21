@@ -147,9 +147,12 @@ struct NvmeDriver {
     slots::Table<kIoSlots> io;
     /* When the last I/O completion was reaped, or the queue last went from idle to busy. */
     uint64_t io_progress_us;
-    /* One waiter polls the CQ, so a 4-core Pi keeps one core busy however many threads wait; the others sleep
-     * on their slot's entry here until a reap finds their command done. Threads waiting for a free slot sleep on io_free_waiters. All under the lock. */
-    bool io_poller;
+    /* Up to io_poller_max waiters poll the CQ; the others sleep on their slot's entry here until a reap finds
+     * their command done. Threads waiting for a free slot sleep on io_free_waiters. All under the lock. */
+    uint32_t io_pollers;
+    /* 1 by default, so a 4-core Pi keeps one core busy however many threads wait. Boot-arg
+     * malum_nvme_pollers=N (1..kIoSlots) lets more poll, for machines where an XNU thread wakeup is slow. */
+    uint32_t io_poller_max;
     uint8_t io_sleeping[kIoSlots];
     uint32_t io_free_waiters;
     HostMemory hmb;
@@ -572,8 +575,9 @@ bool await_io(NvmeDriver &d, int i, uint64_t timeout_us) noexcept {
                 kpi_IOLockUnlock(d.lock);
                 break;
             }
-            if (!d.io_poller) {
-                d.io_poller = polling = true;
+            if (d.io_pollers < d.io_poller_max) {
+                ++d.io_pollers;
+                polling = true;
                 kpi_IOLockUnlock(d.lock);
             } else {
                 d.io_sleeping[i] = 1u;
@@ -596,7 +600,7 @@ bool await_io(NvmeDriver &d, int i, uint64_t timeout_us) noexcept {
     }
     if (polling) { /* hand the CQ to a waiter whose command is still in flight */
         platform::ScopedIoLock guard(d.lock);
-        d.io_poller = false;
+        --d.io_pollers;
         for (uint32_t j = 0; j < kIoSlots; ++j) {
             if (d.io_sleeping[j] && !d.io.done(static_cast<int>(j))) {
                 (void)kpi_thread_wakeup_prim(&d.io_sleeping[j], true, kThreadAwakened);
@@ -1291,6 +1295,10 @@ bool register_nvme() noexcept {
     drv->db_stride_bytes = 4u << ((cap >> 32) & 0xFu);
     const uint32_t to_500ms = static_cast<uint32_t>((cap >> 24) & 0xFFu);
     drv->timeout_ms = (to_500ms ? to_500ms : 10u) * 500u;
+    uint32_t pollers = 1u;
+    (void)kpi_PE_parse_boot_argn("malum_nvme_pollers", &pollers, sizeof(pollers));
+    drv->io_poller_max = pollers < 1u ? 1u : pollers > kIoSlots ? kIoSlots : pollers;
+    if (drv->io_poller_max != 1u) klog("[PI5-NVME] %u I/O waiters poll the CQ\n", drv->io_poller_max);
 
     if (!enable_controller_and_create_ioq(*drv) || !nvme_identify_and_smart(*drv)) {
         klog("[PI5-NVME] NVMe controller init/Identify failed\n");
