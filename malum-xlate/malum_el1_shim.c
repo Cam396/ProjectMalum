@@ -12,6 +12,14 @@
  */
 #include "el0_translate.h"
 
+/* thread->translated bit 0 (vma2 26B131): set for Rosetta 2 (x86_64) threads; the EL0 vectors test it too. */
+#define VMA2_THREAD_TRANSLATED_OFF 0x120u
+static inline int current_thread_translated(void) {
+    uint64_t th;
+    __asm__ volatile("mrs %0, tpidr_el1" : "=r"(th));
+    return (*(const volatile uint64_t *)(th + VMA2_THREAD_TRANSLATED_OFF) & 1ULL) != 0ULL;
+}
+
 /* XNU vma2 (26B131) phystokv @ 0xfffffe000a09e740 */
 typedef uint64_t (*phystokv_fn_t)(uint64_t pa);
 #define VMA2_PHYSTOKV_VA 0xfffffe000a09e740ULL
@@ -326,6 +334,9 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         ss->pc += 4;
         return SHIM_HANDLED;
     }
+    /* Scalar FP instructions a patched Rosetta translator marked (nep_emulate.h). The markers are
+     * UNALLOCATED encodings; native code that executes one still gets SIGILL. */
+    if (current_thread_translated() && nep_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
     note->disp = CENSUS_UNHANDLED;
 
     /* === TIER 1: 1-to-1 in-place rewrite of the entire 16 KiB code page === */
@@ -494,7 +505,6 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
  */
 #define VMA2_THREAD_BIND_VA 0xfffffe0009f5fa5cULL
 #define VMA2_CPU_TO_PROCESSOR_VA 0xfffffe000a09b8d8ULL
-#define VMA2_THREAD_TRANSLATED_OFF 0x120u
 #define VMA2_THREAD_BOUND_PROCESSOR_OFF 0x270u
 #define VMA2_THREAD_CPU_NUMBER_OFF 0x190u
 #define VMA2_THREAD_CPUDATAP_OFF 0x198u

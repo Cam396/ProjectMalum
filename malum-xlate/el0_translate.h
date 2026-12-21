@@ -307,6 +307,7 @@ static inline uint32_t fjcvtzs_core(uint64_t bits, uint32_t fz, uint32_t *z, uin
 }
 
 #include "flagm_emulate.h" /* FEAT_FlagM / FEAT_FlagM2, emitted by Rosetta 2 */
+#include "nep_emulate.h"   /* x86 scalar FP results for Rosetta 2 (Apple's alternate FP mode) */
 
 /* What fp_fast_regs did (bits 7:0 of its result): nothing, wrote Vd, or wrote Wd and NZCV. */
 #define FP_FAST_NONE 0u

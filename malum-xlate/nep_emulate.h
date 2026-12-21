@@ -1,0 +1,539 @@
+/* SPDX-License-Identifier: MIT
+ *
+ * x86 scalar SSE results for Rosetta 2 translated code on the Cortex-A76.
+ *
+ * Rosetta translates addsd, minss, cmpltsd, roundsd, cvtsd2ss and friends into single AArch64 scalar FP
+ * instructions that write the XMM register directly (fadd d0, d0, d1). It relies on the alternate FP mode
+ * that Apple cores enable for translated threads (FEAT_AFP's FPCR.NEP and FPCR.AH are the architectural
+ * equivalent): the bits above the scalar result are kept, as x86 does, and NaN, min/max and underflow
+ * results follow x86. The A76 has neither: it zeroes bits 64..127 (32..127 for single precision) and follows
+ * standard Arm rules. A patched translator (rosetta_nep_patch.py) emits these instructions as UNALLOCATED
+ * variants that keep every operand field; they trap to the shim, which computes what an M1 computes.
+ *
+ * Marker encodings (original -> marker; all UNDEFINED on ARMv8.2, all still decoded by Rosetta's own
+ * state-recovery decoder because the changed bits are outside its masks):
+ *   FP data-processing, 2 source: FMUL FDIV FADD FSUB FMAX FMIN, single or double. Bit 31 (M) set.
+ *     1001_1110_00t1_mmmm_oooo_10nn_nnnd_dddd   mask 0xffa00c00 match 0x9e200800, opcode 0..5
+ *   FP data-processing, 1 source, Rd == Rn: FSQRT, FCVT single<->double, FRINTN/P/M/Z/A/X/I. Bit 31 set.
+ *     1001_1110_00t1_oooo_oo10_000n_nnnn_dddd   mask 0xffa07c00 match 0x9e204000
+ *   AdvSIMD scalar compare (register), Rd == Rm: opcode field 11100, U and E select the compare.
+ *     FCMEQ (U=0 E=0) -> E=1                    mask 0xffa0fc00 match 0x5ea0e400
+ *     FCMGE (U=1 E=0) -> U=0, opcode 11101      mask 0xffa0fc00 match 0x5e20ec00
+ *     FCMGT (U=1 E=1) -> U=0, opcode 11101      mask 0xffa0fc00 match 0x5ea0ec00
+ *
+ * Results (checked against an M1 running the same x86 code, insncheck/sselanes.c, and against an x86 SSE
+ * unit, tests/test_nep_emulate.c):
+ *   - Bits above the element: from Vn for 2-source operations, from Vd for 1-source operations and compares
+ *     (Rosetta emits those only with Rd == Rn or Rd == Rm, so the choice is never ambiguous).
+ *   - add/sub/mul/div/sqrt/convert/round: IEEE 754 in the FPCR rounding mode. If an input is a NaN the
+ *     result is the first NaN operand, quieted. An invalid operation gives the x86 default NaN (sign bit set).
+ *     A result is tiny if it is below the smallest normal after rounding (x86; Arm checks before rounding).
+ *   - min/max: the second operand unless the first is strictly smaller (min) or larger (max), so NaN inputs
+ *     and equal zeros return the second operand unchanged. Any NaN input raises IOC.
+ *   - compares: all-ones or zero element. FCMEQ raises IOC only for a signalling NaN, FCMGE/FCMGT for any NaN.
+ * FPCR.FZ and FPCR.DN are not used: Rosetta keeps MXCSR's FTZ/DAZ in AFPCR in this mode, not in FPCR.
+ *
+ * Integer-only C: the EL1 shim must not touch live SIMD&FP registers. XNU runs EL1 with FP access trapped
+ * (CPACR_EL1.FPEN) outside its own FP sections, and EL0's registers are in the saved context anyway.
+ */
+#ifndef MALUM_NEP_EMULATE_H
+#define MALUM_NEP_EMULATE_H
+
+#include <stdint.h>
+
+/* Included from el0_translate.h after read_qreg/write_qreg and the CTX_FPSR/FPCR offsets. */
+
+enum nep_kind { NEP_NONE, NEP_ARITH2, NEP_MINMAX, NEP_UNARY, NEP_FCMEQ, NEP_FCMGE, NEP_FCMGT };
+
+#define NEP_IOC 0x01u
+#define NEP_DZC 0x02u
+#define NEP_OFC 0x04u
+#define NEP_UFC 0x08u
+#define NEP_IXC 0x10u
+
+/* FPCR.RMode, and the FRINT modes that reuse its numbering (FRINTA is 4). */
+#define NEP_RN 0u
+#define NEP_RP 1u
+#define NEP_RM 2u
+#define NEP_RZ 3u
+#define NEP_RA 4u
+
+/* FP 1-source opcodes (bits 20:15) the translator hook marks: FSQRT 3, FCVT to single 4, to double 5,
+ * FRINTN 8, FRINTP 9, FRINTM 10, FRINTZ 11, FRINTA 12, FRINTX 14, FRINTI 15. */
+#define NEP_UNARY_OPCODES 0xdf38u
+
+static inline enum nep_kind nep_decode(uint32_t w) {
+    if ((w & 0xffa00c00u) == 0x9e200800u) {
+        uint32_t opc = (w >> 12) & 15u;
+        if (opc <= 3u) return NEP_ARITH2;
+        if (opc <= 5u) return NEP_MINMAX;
+        return NEP_NONE;
+    }
+    if ((w & 0xffa07c00u) == 0x9e204000u) {
+        uint32_t opc = (w >> 15) & 63u;
+        uint32_t dbl = (w >> 22) & 1u;
+        if (opc > 15u || ((NEP_UNARY_OPCODES >> opc) & 1u) == 0u) return NEP_NONE;
+        if ((opc == 4u && !dbl) || (opc == 5u && dbl)) return NEP_NONE; /* FCVT to its own precision */
+        return NEP_UNARY;
+    }
+    switch (w & 0xffa0fc00u) {
+    case 0x5ea0e400u:
+        return NEP_FCMEQ;
+    case 0x5e20ec00u:
+        return NEP_FCMGE;
+    case 0x5ea0ec00u:
+        return NEP_FCMGT;
+    default:
+        return NEP_NONE;
+    }
+}
+
+static inline uint64_t nep_sign_bit(int dbl) {
+    return dbl ? (1ULL << 63) : (1ULL << 31);
+}
+static inline uint64_t nep_inf(int dbl) {
+    return dbl ? 0x7ff0000000000000ULL : 0x7f800000ULL;
+}
+static inline uint64_t nep_default_nan(int dbl) {
+    return dbl ? 0xfff8000000000000ULL : 0xffc00000ULL;
+}
+static inline int nep_is_nan(uint64_t v, int dbl) {
+    return dbl ? (v & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL : (v & 0x7fffffffu) > 0x7f800000u;
+}
+static inline int nep_is_snan(uint64_t v, int dbl) {
+    return nep_is_nan(v, dbl) && (v & (dbl ? (1ULL << 51) : (1ULL << 22))) == 0ULL;
+}
+static inline uint64_t nep_quiet(uint64_t v, int dbl) {
+    return v | (dbl ? (1ULL << 51) : (1ULL << 22));
+}
+
+/* Ordered comparison of two non-NaN values: -1 a < b, 0 equal (+0 == -0), 1 a > b. */
+static inline int nep_cmp(uint64_t a, uint64_t b, int dbl) {
+    const uint64_t sign = nep_sign_bit(dbl);
+    const uint64_t mag = sign - 1u;
+    const uint64_t ma = a & mag, mb = b & mag;
+    if (ma == 0u && mb == 0u) return 0;
+    const int na = (a & sign) != 0u, nb = (b & sign) != 0u;
+    if (na != nb) return na ? -1 : 1;
+    if (ma == mb) return 0;
+    return ((ma < mb) != na) ? -1 : 1;
+}
+
+/* ---- software IEEE arithmetic on binary32 (dbl = 0) and binary64 (dbl = 1) bit patterns ---- */
+
+typedef unsigned __int128 nep_u128;
+
+/* Variable 128-bit shifts, 0 <= n < 128, without the libgcc helpers GCC would call (the shim has none). */
+static inline nep_u128 nep_shl(nep_u128 x, int n) {
+    uint64_t hi = (uint64_t)(x >> 64), lo = (uint64_t)x;
+    if (n >= 64) {
+        hi = lo << (n - 64);
+        lo = 0u;
+    } else if (n > 0) {
+        hi = (hi << n) | (lo >> (64 - n));
+        lo <<= n;
+    }
+    return ((nep_u128)hi << 64) | lo;
+}
+static inline nep_u128 nep_shr(nep_u128 x, int n) {
+    uint64_t hi = (uint64_t)(x >> 64), lo = (uint64_t)x;
+    if (n >= 64) {
+        lo = hi >> (n - 64);
+        hi = 0u;
+    } else if (n > 0) {
+        lo = (lo >> n) | (hi << (64 - n));
+        hi >>= n;
+    }
+    return ((nep_u128)hi << 64) | lo;
+}
+
+/* A finite non-zero value as m * 2^(e - 62) with m in [2^62, 2^63). */
+static inline void nep_unpack(uint64_t v, int dbl, int *e, uint64_t *m) {
+    const int p = dbl ? 53 : 24, bias = dbl ? 1023 : 127;
+    const uint64_t frac = v & ((1ULL << (p - 1)) - 1u);
+    const int be = (int)((v >> (p - 1)) & (dbl ? 0x7ffu : 0xffu));
+    const uint64_t sig = be ? frac | (1ULL << (p - 1)) : frac;
+    const int ex = (be ? be : 1) - bias - (p - 1); /* value = sig * 2^ex */
+    const int sh = __builtin_clzll(sig) - 1;
+    *m = sig << sh;
+    *e = ex - sh + 62;
+}
+
+static inline int nep_round_up(uint64_t q, uint64_t rem, uint64_t half, int sticky, int sign, uint32_t rm) {
+    switch (rm) {
+    case NEP_RN:
+        return rem > half || (rem == half && (sticky || (q & 1u)));
+    case NEP_RP:
+        return (rem || sticky) && !sign;
+    case NEP_RM:
+        return (rem || sticky) && sign;
+    default:
+        return 0;
+    }
+}
+
+/* Rounds sign * (m + sticky) * 2^(e - 62), m in [2^62, 2^63), to the format. sticky means a non-zero
+ * fraction below m's bit 0. */
+static inline uint64_t nep_round_pack(int sign, int e, uint64_t m, int sticky, uint32_t rm, int dbl,
+                                      uint32_t *flags) {
+    const int p = dbl ? 53 : 24, bias = dbl ? 1023 : 127, emin = 1 - bias;
+    const int s = 63 - p; /* bits of m below the result's last place */
+    const uint64_t mask = (1ULL << s) - 1u, half = 1ULL << (s - 1);
+    const uint64_t sbit = sign ? nep_sign_bit(dbl) : 0u;
+    uint64_t q = m >> s, rem = m & mask;
+    if (e < emin) {
+        /* Tiny unless rounding to p bits, exponent unbounded, reaches 2^emin. */
+        const int tiny =
+            !(e == emin - 1 && q + (uint64_t)nep_round_up(q, rem, half, sticky, sign, rm) == (1ULL << p));
+        const int d = emin - e;
+        if (d >= 63) {
+            sticky |= m != 0u;
+            m = 0u;
+        } else {
+            sticky |= (m & ((1ULL << d) - 1u)) != 0u;
+            m >>= d;
+        }
+        q = m >> s;
+        rem = m & mask;
+        if (rem || sticky) *flags |= tiny ? (NEP_UFC | NEP_IXC) : NEP_IXC;
+        q += (uint64_t)nep_round_up(q, rem, half, sticky, sign, rm);
+        return sbit | q; /* a subnormal, or the smallest normal if rounding carried into bit p - 1 */
+    }
+    if (rem || sticky) *flags |= NEP_IXC;
+    q += (uint64_t)nep_round_up(q, rem, half, sticky, sign, rm);
+    if (q >> p) {
+        q >>= 1;
+        e++;
+    }
+    if (e > bias) {
+        *flags |= NEP_OFC | NEP_IXC;
+        const int to_inf = rm == NEP_RN || (rm == NEP_RP && !sign) || (rm == NEP_RM && sign);
+        return sbit | (to_inf ? nep_inf(dbl) : nep_inf(dbl) - 1u);
+    }
+    return sbit | ((uint64_t)(e + bias) << (p - 1)) | (q & ((1ULL << (p - 1)) - 1u));
+}
+
+/* Normalizes M (non-zero, value M * 2^(e - 126)) to a 64-bit m for nep_round_pack. */
+static inline uint64_t nep_round_wide(int sign, int e, nep_u128 M, int sticky, uint32_t rm, int dbl,
+                                      uint32_t *flags) {
+    const uint64_t hi = (uint64_t)(M >> 64), lo = (uint64_t)M;
+    const int lead = hi ? 127 - __builtin_clzll(hi) : 63 - __builtin_clzll(lo);
+    if (lead == 127) {
+        sticky |= (int)(lo & 1u);
+        M >>= 1;
+        e++;
+    } else if (lead < 126) {
+        M = nep_shl(M, 126 - lead);
+        e -= 126 - lead;
+    }
+    sticky |= (uint64_t)M != 0u;
+    return nep_round_pack(sign, e, (uint64_t)(M >> 64), sticky, rm, dbl, flags);
+}
+
+static inline uint64_t nep_soft_add(uint64_t a, uint64_t b, int sub, uint32_t rm, int dbl, uint32_t *flags) {
+    const uint64_t sb = nep_sign_bit(dbl), mag = sb - 1u, inf = nep_inf(dbl);
+    if (sub) b ^= sb;
+    int sa = (a & sb) != 0u, sg = (b & sb) != 0u;
+    if ((a & mag) == inf || (b & mag) == inf) {
+        if ((a & mag) == inf && (b & mag) == inf && sa != sg) {
+            *flags |= NEP_IOC;
+            return nep_default_nan(dbl);
+        }
+        return (a & mag) == inf ? a : b;
+    }
+    if ((a & mag) == 0u && (b & mag) == 0u) return (sa && sg) || (sa != sg && rm == NEP_RM) ? sb : 0u;
+    if ((a & mag) == 0u) return b;
+    if ((b & mag) == 0u) return a;
+    int ea, eb;
+    uint64_t ma, mb;
+    nep_unpack(a, dbl, &ea, &ma);
+    nep_unpack(b, dbl, &eb, &mb);
+    if (ea < eb || (ea == eb && ma < mb)) { /* make |a| >= |b| */
+        int ti = ea;
+        uint64_t tm = ma;
+        ea = eb, ma = mb, eb = ti, mb = tm;
+        ti = sa, sa = sg, sg = ti;
+    }
+    const nep_u128 A = (nep_u128)ma << 64;
+    nep_u128 B = (nep_u128)mb << 64;
+    const int d = ea - eb;
+    int sticky = 0;
+    if (d >= 128) {
+        B = 0u;
+        sticky = 1;
+    } else if (d > 0) {
+        const nep_u128 kept = nep_shr(B, d);
+        sticky = nep_shl(kept, d) != B;
+        B = kept;
+    }
+    nep_u128 M;
+    if (sa == sg) {
+        M = A + B;
+    } else {
+        M = A - B - (nep_u128)sticky; /* the true value is in (M, M + 1) when sticky */
+        if (M == 0u) return rm == NEP_RM ? sb : 0u;
+    }
+    return nep_round_wide(sa, ea, M, sticky, rm, dbl, flags);
+}
+
+static inline uint64_t nep_soft_mul(uint64_t a, uint64_t b, uint32_t rm, int dbl, uint32_t *flags) {
+    const uint64_t sb = nep_sign_bit(dbl), mag = sb - 1u, inf = nep_inf(dbl);
+    const int sign = ((a ^ b) & sb) != 0u;
+    if ((a & mag) == inf || (b & mag) == inf) {
+        if ((a & mag) == 0u || (b & mag) == 0u) {
+            *flags |= NEP_IOC;
+            return nep_default_nan(dbl);
+        }
+        return (sign ? sb : 0u) | inf;
+    }
+    if ((a & mag) == 0u || (b & mag) == 0u) return sign ? sb : 0u;
+    int ea, eb;
+    uint64_t ma, mb;
+    nep_unpack(a, dbl, &ea, &ma);
+    nep_unpack(b, dbl, &eb, &mb);
+    /* ma * mb is in [2^124, 2^126): value = P * 2^(ea + eb - 124) */
+    const nep_u128 P = (nep_u128)ma * mb;
+    return nep_round_wide(sign, ea + eb + 2, P, 0, rm, dbl, flags);
+}
+
+static inline uint64_t nep_soft_div(uint64_t a, uint64_t b, uint32_t rm, int dbl, uint32_t *flags) {
+    const uint64_t sb = nep_sign_bit(dbl), mag = sb - 1u, inf = nep_inf(dbl);
+    const uint64_t sbit = ((a ^ b) & sb) ? sb : 0u;
+    if ((a & mag) == inf) {
+        if ((b & mag) == inf) {
+            *flags |= NEP_IOC;
+            return nep_default_nan(dbl);
+        }
+        return sbit | inf;
+    }
+    if ((b & mag) == inf) return sbit;
+    if ((b & mag) == 0u) {
+        if ((a & mag) == 0u) {
+            *flags |= NEP_IOC;
+            return nep_default_nan(dbl);
+        }
+        *flags |= NEP_DZC;
+        return sbit | inf;
+    }
+    if ((a & mag) == 0u) return sbit;
+    int ea, eb;
+    uint64_t ma, mb;
+    nep_unpack(a, dbl, &ea, &ma);
+    nep_unpack(b, dbl, &eb, &mb);
+    uint64_t r = ma, q = 0u; /* q = floor(ma / mb * 2^63), one bit per step */
+    for (int i = 0; i < 64; i++) {
+        q <<= 1;
+        if (r >= mb) {
+            r -= mb;
+            q |= 1u;
+        }
+        r <<= 1;
+    }
+    int e = ea - eb, sticky = r != 0u;
+    if (q >> 63) {
+        sticky |= (int)(q & 1u);
+        q >>= 1;
+    } else {
+        e--;
+    }
+    return nep_round_pack(sbit != 0u, e, q, sticky, rm, dbl, flags);
+}
+
+static inline uint64_t nep_soft_sqrt(uint64_t a, uint32_t rm, int dbl, uint32_t *flags) {
+    const uint64_t sb = nep_sign_bit(dbl), mag = sb - 1u;
+    if ((a & mag) == 0u) return a;
+    if (a & sb) {
+        *flags |= NEP_IOC;
+        return nep_default_nan(dbl);
+    }
+    if (a == nep_inf(dbl)) return a;
+    int ea;
+    uint64_t ma;
+    nep_unpack(a, dbl, &ea, &ma);
+    const int odd = ea & 1;
+    nep_u128 rem = nep_shl((nep_u128)ma, 62 + odd), res = 0u, bit = (nep_u128)1 << 126;
+    while (bit > rem)
+        bit >>= 2;
+    while (bit) {
+        if (rem >= res + bit) {
+            rem -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return nep_round_pack(0, (ea - odd) / 2, (uint64_t)res, rem != 0u, rm, dbl, flags);
+}
+
+/* FCVT between binary64 (dbl = 1 source) and binary32. NaNs are handled by the caller. */
+static inline uint64_t nep_soft_cvt(uint64_t a, int from_dbl, uint32_t rm, uint32_t *flags) {
+    const uint64_t sb = nep_sign_bit(from_dbl), mag = sb - 1u;
+    const int sign = (a & sb) != 0u;
+    const uint64_t out_sign = sign ? nep_sign_bit(!from_dbl) : 0u;
+    if ((a & mag) == 0u) return out_sign;
+    if ((a & mag) == nep_inf(from_dbl)) return out_sign | nep_inf(!from_dbl);
+    int e;
+    uint64_t m;
+    nep_unpack(a, from_dbl, &e, &m);
+    return nep_round_pack(sign, e, m, 0, rm, !from_dbl, flags);
+}
+
+/* FRINT in mode NEP_RN/RP/RM/RZ/RA; raises IXC for an inexact result only when asked (FRINTX). */
+static inline uint64_t nep_soft_frint(uint64_t a, uint32_t mode, int raise_ixc, int dbl, uint32_t *flags) {
+    const int p = dbl ? 53 : 24, bias = dbl ? 1023 : 127;
+    const uint64_t sb = nep_sign_bit(dbl), mag = sb - 1u;
+    const int sign = (a & sb) != 0u;
+    const int be = (int)((a & mag) >> (p - 1));
+    if (be >= bias + p - 1 || (a & mag) == 0u) return a; /* already integral, or infinite, or zero */
+    uint64_t r;
+    int up;
+    if (be < bias) { /* 0 < |a| < 1 */
+        const int ge_half = be == bias - 1, gt_half = ge_half && (a & ((1ULL << (p - 1)) - 1u)) != 0u;
+        switch (mode) {
+        case NEP_RN:
+            up = gt_half;
+            break;
+        case NEP_RA:
+            up = ge_half;
+            break;
+        case NEP_RP:
+            up = !sign;
+            break;
+        case NEP_RM:
+            up = sign;
+            break;
+        default:
+            up = 0;
+            break;
+        }
+        r = (a & sb) | (up ? (uint64_t)bias << (p - 1) : 0u);
+    } else {
+        const int n = bias + p - 1 - be; /* fraction bits, 1 .. p - 1 */
+        const uint64_t mask = (1ULL << n) - 1u, half = 1ULL << (n - 1), rem = a & mask, t = a & ~mask;
+        switch (mode) {
+        case NEP_RN:
+            up = rem > half || (rem == half && ((t >> n) & 1u));
+            break;
+        case NEP_RA:
+            up = rem >= half;
+            break;
+        case NEP_RP:
+            up = rem && !sign;
+            break;
+        case NEP_RM:
+            up = rem && sign;
+            break;
+        default:
+            up = 0;
+            break;
+        }
+        r = up ? t + (1ULL << n) : t; /* a carry out of the fraction bumps the exponent, as it should */
+    }
+    if (raise_ixc && r != a) *flags |= NEP_IXC;
+    return r;
+}
+
+/* The x86 result of a 2-source operation with a NaN input: the first NaN, quieted. */
+static inline uint64_t nep_nan2(uint64_t a, uint64_t b, int dbl, uint32_t *flags) {
+    if (nep_is_snan(a, dbl) || nep_is_snan(b, dbl)) *flags |= NEP_IOC;
+    return nep_quiet(nep_is_nan(a, dbl) ? a : b, dbl);
+}
+
+/* FP 1-source opcode `opc` on a (precision dbl). Returns the result in the result's precision. */
+static inline uint64_t nep_unary(uint32_t opc, uint64_t a, uint32_t rm, int dbl, uint32_t *flags) {
+    if (nep_is_nan(a, dbl)) {
+        if (nep_is_snan(a, dbl)) *flags |= NEP_IOC;
+        a = nep_quiet(a, dbl);
+        if (opc == 4u) return ((a >> 32) & 0x80000000u) | 0x7f800000u | ((a >> 29) & 0x7fffffu);
+        if (opc == 5u) return ((a & 0x80000000u) << 32) | 0x7ff0000000000000ULL | ((a & 0x7fffffu) << 29);
+        return a;
+    }
+    switch (opc) {
+    case 3u:
+        return nep_soft_sqrt(a, rm, dbl, flags);
+    case 4u:
+    case 5u:
+        return nep_soft_cvt(a, dbl, rm, flags);
+    case 12u:
+        return nep_soft_frint(a, NEP_RA, 0, dbl, flags);
+    case 14u:
+        return nep_soft_frint(a, rm, 1, dbl, flags);
+    case 15u:
+        return nep_soft_frint(a, rm, 0, dbl, flags);
+    default: /* 8..11: FRINTN, FRINTP, FRINTM, FRINTZ */
+        return nep_soft_frint(a, opc - 8u, 0, dbl, flags);
+    }
+}
+
+/* Emulates one marked instruction on the saved context and advances PC. Returns SHIM_UNHANDLED, with the
+ * state untouched, for any other word or when the context has no NEON save area. */
+static inline int nep_emulate(arm_saved_state64_t *ss, uint32_t w) {
+    const enum nep_kind kind = nep_decode(w);
+    if (kind == NEP_NONE || !neon_state_ok(ss)) return SHIM_UNHANDLED;
+    const uint32_t rd = w & 31u, rn = (w >> 5) & 31u, rm = (w >> 16) & 31u;
+    const uint32_t opc1 = (w >> 15) & 63u;
+    /* Element size of the inputs: ftype (bit 22) for FP data-processing, sz (bit 22) for compares. */
+    const int dbl = (int)((w >> 22) & 1u);
+    const uint32_t fpcr = *(const volatile uint32_t *)((const uint8_t *)ss + CTX_FPCR_OFF);
+    const uint32_t rmode = (fpcr >> 22) & 3u;
+    uint64_t vn[2], vm[2], vd[2];
+    read_qreg(ss, rn, vn);
+    read_qreg(ss, rm, vm);
+    read_qreg(ss, rd, vd);
+    const uint64_t lane_mask = dbl ? ~0ULL : 0xffffffffULL;
+    const uint64_t a = vn[0] & lane_mask, b = vm[0] & lane_mask;
+    uint64_t res;
+    uint32_t flags = 0u;
+    int res_dbl = dbl; /* element size of the result */
+    uint64_t out[2] = {vd[0], vd[1]};
+
+    if (kind == NEP_ARITH2) {
+        const uint32_t opc = (w >> 12) & 15u;
+        if (nep_is_nan(a, dbl) || nep_is_nan(b, dbl))
+            res = nep_nan2(a, b, dbl, &flags);
+        else if (opc == 0u)
+            res = nep_soft_mul(a, b, rmode, dbl, &flags);
+        else if (opc == 1u)
+            res = nep_soft_div(a, b, rmode, dbl, &flags);
+        else
+            res = nep_soft_add(a, b, opc == 3u, rmode, dbl, &flags);
+        out[0] = vn[0];
+        out[1] = vn[1];
+    } else if (kind == NEP_MINMAX) {
+        const int is_min = ((w >> 12) & 15u) == 5u;
+        if (nep_is_nan(a, dbl) || nep_is_nan(b, dbl)) {
+            flags = NEP_IOC;
+            res = b;
+        } else {
+            const int c = nep_cmp(a, b, dbl);
+            res = (is_min ? c < 0 : c > 0) ? a : b;
+        }
+        out[0] = vn[0];
+        out[1] = vn[1];
+    } else if (kind == NEP_UNARY) {
+        if (opc1 == 4u || opc1 == 5u) res_dbl = opc1 == 5u; /* FCVT: result precision is the opcode's */
+        res = nep_unary(opc1, a, rmode, dbl, &flags);
+    } else {
+        const int an = nep_is_nan(a, dbl), bn = nep_is_nan(b, dbl);
+        int t = 0;
+        if (an || bn) {
+            if (kind != NEP_FCMEQ || nep_is_snan(a, dbl) || nep_is_snan(b, dbl)) flags = NEP_IOC;
+        } else {
+            const int c = nep_cmp(a, b, dbl);
+            t = kind == NEP_FCMEQ ? c == 0 : kind == NEP_FCMGE ? c >= 0 : c > 0;
+        }
+        res = t ? lane_mask : 0u;
+    }
+    if (res_dbl) {
+        out[0] = res;
+    } else {
+        out[0] = (out[0] & 0xffffffff00000000ULL) | (res & 0xffffffffULL);
+    }
+    write_qreg(ss, rd, out);
+    *(volatile uint32_t *)((uint8_t *)ss + CTX_FPSR_OFF) |= flags;
+    ss->pc += 4ULL;
+    return SHIM_HANDLED;
+}
+
+#endif /* MALUM_NEP_EMULATE_H */
