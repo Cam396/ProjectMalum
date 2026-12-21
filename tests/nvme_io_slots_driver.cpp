@@ -78,7 +78,8 @@ void out_of_order_and_wrap() {
             cid[i] = t.issue(s);
         }
         CHECK(t.in_flight() == kSlots);
-        for (uint32_t i = kSlots; i-- > 0;) c.post(cid[i], i == 2u ? 0x4u : 0u);
+        for (uint32_t i = kSlots; i-- > 0;)
+            c.post(cid[i], i == 2u ? 0x4u : 0u);
         CHECK(h.reap(c, t) == kSlots);
         CHECK(h.reap(c, t) == 0u);
         for (uint32_t i = 0; i < kSlots; ++i) {
@@ -140,8 +141,8 @@ void reset_fails_in_flight_only() {
     c.post(ca, 0u);
     CHECK(h.reap(c, t) == 1u);
     t.fail_issued();
-    CHECK(t.done(a) && t.slots[a].status == 0u);           /* already completed: untouched */
-    CHECK(t.done(b) && t.slots[b].status == kAborted);     /* in flight: aborted */
+    CHECK(t.done(a) && t.slots[a].status == 0u);             /* already completed: untouched */
+    CHECK(t.done(b) && t.slots[b].status == kAborted);       /* in flight: aborted */
     CHECK(!t.done(owned) && t.slots[owned].state == kOwned); /* not yet issued: still the caller's */
     CHECK(t.in_flight() == 0u);
     /* The owner can still issue after the reset; a retry reuses its slot with a new CID. */
@@ -155,7 +156,8 @@ void cid_sequence_wraps() {
     Table<kSlots> t{};
     const int s = t.try_acquire();
     uint16_t first = t.issue(s);
-    for (int i = 0; i < 1023; ++i) CHECK(t.issue(s) != first);
+    for (int i = 0; i < 1023; ++i)
+        CHECK(t.issue(s) != first);
     CHECK(t.issue(s) == first); /* after 1024 issues the 10-bit sequence repeats */
 }
 
