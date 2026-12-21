@@ -96,6 +96,61 @@ class TestHdmiAudioLifecycle(unittest.TestCase):
                               f"{name}: '{obj}' is freed with kpi_IOFreeData after construction; "
                               "dispose of it with kpi_OSObject_release")
 
+    def test_link_faults_do_not_stop_the_engine(self) -> None:
+        """A lost link or a transport fault falls back to the software clock. Only a dead watchdog timer
+        may stop the engine: stopping it is what makes a playing app fail."""
+        callers = [self._span_of(m.start())[0] for m in re.finditer(r"\bfault_stop\(es,", self.code)]
+        self.assertEqual(callers, ["watchdog_tick"])
+        stops = [self._span_of(m.start())[0]
+                 for m in re.finditer(r"kpi_IOAudioEngine_stopAudioEngine\(", self.code)]
+        self.assertEqual(stops, ["fault_stop"])
+
+    def test_timer_is_not_released_from_its_own_action(self) -> None:
+        releases = {self._span_of(m.start())[0]
+                    for m in re.finditer(r"\brelease_watchdog\(es\)", self.code)}
+        self.assertEqual(releases, {"eng_stop", "eng_free"})
+
+
+class TestHdmiAudioHardwareRules(unittest.TestCase):
+    """Rules of the hardware side that only show on a Pi when broken."""
+
+    def setUp(self) -> None:
+        path = ENGINE.with_name("hdmi_audio_hw.cpp")
+        if not path.exists():
+            self.skipTest("hdmi_audio_hw.cpp not present")
+        src = path.read_text(encoding="utf-8")
+        self.code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', lambda m: re.sub(r"[^\n]", " ", m.group(0)),
+                           src, flags=re.S)
+
+    def _body(self, name: str) -> str:
+        m = re.search(rf"^[\w:]+[ *]+{name}\([^;{{}}]*\)\s*noexcept\s*\{{", self.code, re.M)
+        self.assertIsNotNone(m, name)
+        return self.code[m.end():self.code.index("\n}\n", m.end())]
+
+    def test_every_dma_cs_write_sets_prot(self) -> None:
+        """CS reads back PROT as 0, so read-modify-write would drop it."""
+        writes = re.findall(r"dma_wr\(kDmaCs,([^;]*)\);", self.code)
+        self.assertEqual(len(writes), 2)
+        for value in writes:
+            self.assertIn("kDmaCsProt", value)
+            self.assertNotIn("dma_rd", value)
+
+    def test_every_failed_start_undoes_what_it_did(self) -> None:
+        body = self._body("hw_start_stream")
+        gate = body.index("kDvpMiscConfigOffset")
+        for m in re.finditer(r"return kOfflineReturn;", body[gate:]):
+            block = body[gate:gate + m.start()]
+            self.assertIn("release_port();", block[block.rindex("if ("):] if "if (" in block else block)
+
+    def test_sink_is_checked_before_any_port_register(self) -> None:
+        body = self._body("hw_start_stream")
+        self.assertLess(body.index("pick_port("), body.index("rd32("))
+
+    def test_halt_path_does_not_sleep(self) -> None:
+        for name in ("quiesce", "dma_halt"):
+            self.assertNotIn("IOSleep", self._body(name))
+        self.assertNotIn("infoframe_restore", self._body("quiesce"))
+
 
 if __name__ == "__main__":
     unittest.main()

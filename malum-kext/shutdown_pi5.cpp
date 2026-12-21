@@ -12,6 +12,7 @@
 
 #include "shutdown_pi5.hpp"
 #include "eth_rp1_macb.hpp"
+#include "hdmi_audio_bcm2712.hpp"
 #include "nvme_bcm2712.hpp"
 #include "quiesce_policy.hpp"
 #include "vma2_kpi.hpp"
@@ -46,6 +47,7 @@ void quiesce_all(uint32_t type) noexcept {
          type == quiesce::kPeRestartCpu ? "restart" : "halt");
     eth::quiesce();
     xhci::quiesce();
+    malum::hdmi_audio::quiesce();
     const bool nvme_ok = nvme::shutdown_notify();
     klog("[MALUM-QUIESCE] done in %u ms (nvme=%s)\n", static_cast<uint32_t>((now_usec() - t0) / 1000ULL),
          nvme_ok ? "shut down" : "absent or not confirmed");

@@ -97,10 +97,12 @@ struct engine_state {
     void *pcm_va = nullptr;                       /* PCM buffer virtual address */
     IOAudioStream *stream = nullptr;              /* the single output IOAudioStream */
     uint32_t sample_rate_hz = 48000u;             /* configured sample rate */
-    IOTimerEventSource *timer = nullptr;          /* watchdog timer event source */
-    bool timer_armed = false;
-    bool active = false;             /* atomic: stream actively running */
-    bool post_fault_restart = false; /* watchdog faulted while clients remained (13.6) */
+    uint32_t rate_mask = 0;                       /* rates advertised to CoreAudio */
+    bool diag = false;                            /* malum_hdmi_audio_diag=1 */
+    IOTimerEventSource *timer = nullptr;          /* watchdog timer event source, kept across starts */
+    bool running = false;                         /* between startEngine and stopEngine (work loop only) */
+    bool active = false;                          /* atomic: stream actively running */
+    bool post_fault_restart = false;              /* watchdog faulted while clients remained (13.6) */
 
     /* Spec 13.4 step 4 loop tracking. L is published by the watchdog (its exclusive
      * owner) with __ATOMIC_RELEASE and read lock-free by kSlotAudioCurrentFrame with
@@ -168,8 +170,32 @@ struct engine_state {
     uint32_t volume_log_count = 0; /* per-control bounded change-log state (14 item 13) */
     uint32_t mute_log_count = 0;
 
-    uint32_t snap_sink_state = 0; /* sink state word captured at start (12.3) */
-    uint64_t stall_mach = 0;      /* stall threshold in Mach absolute time */
+    /* Round 9: where the position comes from. With the HDMI transport up it is the DMA. Without it (no
+     * link, mode change, transport fault) the same loop tracking is fed from a software clock running on
+     * from (soft_frame, soft_time), the samples go nowhere, and apps notice nothing. */
+    bool hw_up = false; /* atomic */
+    uint32_t soft_frame = 0;
+    uint64_t soft_time = 0;
+    uint64_t t_hw_up = 0;   /* when the transport last came up */
+    uint64_t retry_at = 0;  /* next attempt to bring it up; 0 = not until the sink changes */
+    uint64_t retry_key = 0; /* hw_sink_key() the retry schedule belongs to */
+    uint32_t retry_count = 0;
+    const char *last_fault = nullptr;
+
+    /* Published as registry properties once a second while running, and at start and stop. */
+    uint64_t t_publish = 0;
+    uint32_t starts = 0;
+    uint32_t transport_starts = 0;
+    uint32_t transport_drops = 0;
+    uint32_t fifo_error_checks = 0; /* one-second checks that found a MAI FIFO error */
+    uint32_t fifo_error_flags = 0;  /* every flag seen */
+    /* Written by the clip path only. */
+    uint32_t clip_calls = 0;
+    uint32_t clip_late = 0;               /* underruns: the DMA was already past the range's start */
+    uint32_t clip_min_lead = kRingFrames; /* closest the DMA got to a range about to be written */
+    uint32_t applied_gain = 65536u;       /* gain at the end of the last clip call */
+
+    uint64_t stall_mach = 0; /* stall threshold in Mach absolute time */
 };
 
 engine_state *g_eng = nullptr;
@@ -203,14 +229,140 @@ uint8_t current_fs_code(const engine_state *es) noexcept {
 
 void flush_diag(engine_state *es) noexcept; /* defined with the diag helpers below */
 
+uint64_t mach_ms(uint32_t ms) noexcept {
+    uint64_t t = 0;
+    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(ms) * 1000000ULL, &t);
+    return t;
+}
+
+bool hw_is_up(const engine_state *es) noexcept {
+    return __atomic_load_n(&es->hw_up, __ATOMIC_ACQUIRE);
+}
+
+/* Counters for tests and bug reports: `ioreg -r -c MalumHdmiAudioEngine -l`. */
+void publish_counters(engine_state *es) noexcept {
+    void *self = es->engine_obj;
+    if (!self) return;
+    const auto put = [self](const char *key, uint64_t v) noexcept {
+        (void)kpi_IORegistryEntry_setPropU64(self, key, v, 64u);
+    };
+    const hw_stream_info info = hw_get_stream_info();
+    const uint32_t gain = __atomic_load_n(&es->gain_mute_word, __ATOMIC_ACQUIRE);
+    uint64_t elapsed_ns = 0;
+    if (es->running)
+        kpi_absolutetime_to_nanoseconds(kpi_mach_absolute_time() - es->t_stream_start, &elapsed_ns);
+    (void)kpi_IORegistryEntry_setPropStr(self, "MalumAudioTransport",
+                                         !es->running   ? "stopped"
+                                         : hw_is_up(es) ? "hdmi"
+                                                        : "clock");
+    (void)kpi_IORegistryEntry_setPropStr(self, "MalumAudioLastFault",
+                                         es->last_fault ? es->last_fault : "none");
+    put("MalumAudioSinkState", hw_sink_key());
+    put("MalumAudioPort", info.port);
+    put("MalumAudioTmdsHz", info.tmds_hz);
+    put("MalumAudioAcrN", info.acr_n);
+    put("MalumAudioAcrCts", info.acr_cts);
+    put("MalumAudioRate", es->sample_rate_hz);
+    put("MalumAudioStarts", es->starts);
+    put("MalumAudioTransportStarts", es->transport_starts);
+    put("MalumAudioTransportDrops", es->transport_drops);
+    put("MalumAudioRunNs", elapsed_ns);
+    put("MalumAudioFrames", es->consumed_frames);
+    put("MalumAudioLoops", es->counted_wraps);
+    put("MalumAudioRejectedSteps", es->rejected_steps);
+    put("MalumAudioLateTicks", es->late_ticks);
+    put("MalumAudioClipCalls", __atomic_load_n(&es->clip_calls, __ATOMIC_RELAXED));
+    put("MalumAudioUnderruns", __atomic_load_n(&es->clip_late, __ATOMIC_RELAXED));
+    put("MalumAudioMinLeadFrames", __atomic_load_n(&es->clip_min_lead, __ATOMIC_RELAXED));
+    put("MalumAudioFifoErrorSeconds", es->fifo_error_checks);
+    put("MalumAudioFifoErrorFlags", es->fifo_error_flags);
+    put("MalumAudioGainQ16", gain & 0x1FFFFu);
+    put("MalumAudioMuted", gain >> 31);
+}
+
+/* Give up on the engine itself. Only for a watchdog that cannot run any more: everything that goes wrong
+ * with the HDMI side is handled by transport_down(). */
 void fault_stop(engine_state *es, const char *reason) noexcept {
     __atomic_store_n(&es->active, false, __ATOMIC_RELEASE);
     es->post_fault_restart = true;
+    es->last_fault = reason;
     flush_diag(es); /* early-stop flush of a partially-captured one-shot diag (14 item 14) */
-    hw_dump_transport(reason, es->last_polled_frame); /* spec 14.9 DMA/MAI dump */
     const int32_t rc = kpi_IOAudioEngine_stopAudioEngine(es->engine_obj);
-    klog("[MALUM-AUDIO] fault stop: stopAudioEngine returned 0x%x, engine state %u\n", rc,
+    klog("[MALUM-AUDIO] fault stop: %s: stopAudioEngine returned 0x%x, engine state %u\n", reason, rc,
          kpi_IOAudioEngine_getState(es->engine_obj));
+}
+
+/* Software-clock position now; also what a transport joining the timeline starts at. */
+uint32_t soft_position(void *ctx) noexcept {
+    const auto *es = static_cast<const engine_state *>(ctx);
+    uint64_t dt_ns = 0;
+    kpi_absolutetime_to_nanoseconds(kpi_mach_absolute_time() - es->soft_time, &dt_ns);
+    return calc::soft_frame(es->soft_frame, dt_ns, es->sample_rate_hz, kRingFrames);
+}
+
+/* Drop the HDMI transport and carry on from the last accepted position on the software clock. CoreAudio
+ * sees loops of the same length as before, so apps keep playing (silently) through an unplug or a mode
+ * change instead of getting an error. Faults with the link up are retried a few times. */
+void transport_down(engine_state *es, const char *reason) noexcept {
+    __atomic_store_n(&es->hw_up, false, __ATOMIC_RELEASE);
+    es->soft_frame = es->last_polled_frame;
+    es->soft_time = es->t_L;
+    es->last_fault = reason;
+    ++es->transport_drops;
+    flush_diag(es);
+    hw_dump_transport(reason, es->last_polled_frame); /* spec 14.9 DMA/MAI dump */
+    (void)hw_stop_stream();
+    const uint64_t now = kpi_mach_absolute_time();
+    if (now - es->t_hw_up >= mach_ms(kTransportStableMs)) es->retry_count = 0u;
+    es->retry_key = hw_sink_key();
+    const uint32_t delay = calc::retry_delay_ms(es->retry_count);
+    es->retry_at = delay ? now + mach_ms(delay) : 0u;
+    klog("[MALUM-AUDIO] HDMI transport down (%s): continuing on the software clock\n", reason);
+}
+
+/* A fresh transport: nothing measured about the previous one applies. */
+void transport_reset_tracking(engine_state *es) noexcept {
+    es->raw_snap_valid = false;
+    es->a_prev = 0u;
+    es->len_prev = 0u;
+    es->consecutive_rejects = 0u;
+    es->first_tick_probe_done = false;
+    es->first_tick_probe_db = 0u;
+    es->first_tick_probe_dt_ns = 0u;
+    es->first_tick_probe_rate = 0u;
+    es->deferred_fault = calc::deferred_position_fault{};
+    es->t_move = kpi_mach_absolute_time();
+}
+
+bool transport_up(engine_state *es, bool join) noexcept {
+    es->retry_key = hw_sink_key();
+    if (hw_start_stream(es->sample_rate_hz, join ? soft_position : nullptr, es) != kIOReturnSuccess) {
+        const uint32_t delay = calc::retry_delay_ms(es->retry_count);
+        es->retry_at = delay ? kpi_mach_absolute_time() + mach_ms(delay) : 0u;
+        return false;
+    }
+    transport_reset_tracking(es);
+    es->t_hw_up = es->t_move;
+    ++es->transport_starts;
+    __atomic_store_n(&es->hw_up, true, __ATOMIC_RELEASE);
+    return true;
+}
+
+/* While on the software clock: join a sink that came (back) after it had time to settle, and retry after
+ * a fault on the schedule of calc::retry_delay_ms(). */
+void transport_poll(engine_state *es) noexcept {
+    if (hw_unusable()) return;
+    const uint64_t now = kpi_mach_absolute_time();
+    const uint64_t key = hw_sink_key();
+    if (key != es->retry_key) {
+        es->retry_key = key;
+        es->retry_count = 0u;
+        es->retry_at = now + mach_ms(kSinkSettleMs);
+        return;
+    }
+    if (es->retry_at == 0u || now < es->retry_at || !hw_link_ready()) return;
+    ++es->retry_count;
+    if (transport_up(es, true)) klog("[MALUM-AUDIO] HDMI transport joined the running stream\n");
 }
 
 /* Raise a position-source fault detected on this tick (spec 13.4 revision 7.2).
@@ -231,7 +383,7 @@ bool raise_position_fault(engine_state *es, const char *reason, uint32_t rejects
     klog("[MALUM-AUDIO] position-source fault: %s: R_raw=%llu fps (probe dB=%llu bytes over "
          "%llu ns; %u consecutive rejects)\n",
          reason, rate, db, dt_ns, rejects);
-    fault_stop(es, reason);
+    transport_down(es, reason);
     return true;
 }
 
@@ -245,7 +397,7 @@ void raise_deferred_position_fault(engine_state *es) noexcept {
     klog("[MALUM-AUDIO] position-source fault (deferred for the diagnostic capture): %s: "
          "R_raw=%llu fps (probe dB=%llu bytes over %llu ns; %u consecutive rejects)\n",
          d.reason, d.rate, d.db, d.dt_ns, d.rejects);
-    fault_stop(es, d.reason);
+    transport_down(es, d.reason);
 }
 
 /* Deliver exactly one loop-wrap timestamp for a wrap at position offset `m_frames`
@@ -276,16 +428,17 @@ void emit_wrap_timestamp(engine_state *es, uint64_t t_now, uint64_t m_frames) no
  * stream start, whichever comes first. The single fixed prefix after "[MALUM-AUDIO]"
  * is "periodic: ". */
 void maybe_periodic_diagnostic(engine_state *es, uint64_t t_now) noexcept {
+    if (!es->diag) return; /* the same numbers are in the published counters */
     uint64_t elapsed_ns = 0;
     kpi_absolutetime_to_nanoseconds(t_now - es->t_stream_start, &elapsed_ns);
     constexpr uint64_t kNsPerSecond = 1000000000ULL;
     const bool wrap_hit = es->counted_wraps >= kPeriodicWrapCadence &&
                           (es->counted_wraps / kPeriodicWrapCadence) != es->diag_wrap_bucket;
     const bool time_hit = elapsed_ns >= kPeriodicTimeCadenceS * kNsPerSecond &&
-                          (elapsed_ns / kNsPerSecond) != es->diag_time_bucket;
+                          elapsed_ns / (kPeriodicTimeCadenceS * kNsPerSecond) != es->diag_time_bucket;
     if (!wrap_hit && !time_hit) return;
     if (wrap_hit) es->diag_wrap_bucket = static_cast<uint32_t>(es->counted_wraps / kPeriodicWrapCadence);
-    if (time_hit) es->diag_time_bucket = static_cast<uint32_t>(elapsed_ns / kNsPerSecond);
+    es->diag_time_bucket = static_cast<uint32_t>(elapsed_ns / (kPeriodicTimeCadenceS * kNsPerSecond));
     klog("[MALUM-AUDIO] periodic: wraps=%llu elapsed=%llu ns rate=%llu fps rejected=%u "
          "max_back=%u late_ticks=%u\n",
          es->counted_wraps, elapsed_ns, calc::consumption_rate(es->consumed_frames, elapsed_ns),
@@ -450,17 +603,13 @@ void diag_capture_tick(engine_state *es, uint64_t t_now) noexcept {
     if (es->diag_poll_count >= kDiagPollSamples) flush_diag(es);
 }
 
-void watchdog_tick(engine_state *es) noexcept {
-    if (!__atomic_load_n(&es->active, __ATOMIC_ACQUIRE)) return;
-    const uint64_t t_now = kpi_mach_absolute_time();
-
+/* One poll of the stream: advances the loop tracking from the DMA position, or from the software clock
+ * while the HDMI transport is down. */
+void track_position(engine_state *es) noexcept {
     /* Spec 13.4 step 3: link still ready, same sink generation, unchanged clock registers. */
-    const bool link_ok = hw_link_ready() && hw_sink_state() == es->snap_sink_state;
-    const bool clock_ok = hw_clocks_unchanged();
-    if (!(link_ok && clock_ok)) {
-        fault_stop(es, link_ok ? "clock changed under the running stream" : "link lost");
-        return;
-    }
+    if (hw_is_up(es) && !hw_stream_link_ok()) transport_down(es, "link lost or clock changed");
+    if (!hw_is_up(es)) transport_poll(es);
+    const bool hw = hw_is_up(es);
 
     /* Spec 13.4 trigger 2, point 1: the first watchdog tick of every stream start runs
      * the deliberate-delay T_probe = 750 µs probe exactly once, when the DMA is active
@@ -475,7 +624,7 @@ void watchdog_tick(engine_state *es) noexcept {
      * reject-path triggers below never spin twice on the same tick. */
     bool probe_measured = false;
     bool first_tick_runaway = false;
-    if (!es->first_tick_probe_done) {
+    if (hw && !es->first_tick_probe_done) {
         uint64_t db = 0, dt_probe_ns = 0, rate = 0;
         const bool run = probe_runaway(es, &db, &dt_probe_ns, &rate);
         if (dt_probe_ns > 0u) { /* a valid measurement happened: record it for 14 item 14 */
@@ -491,11 +640,15 @@ void watchdog_tick(engine_state *es) noexcept {
     uint32_t k = 0;
     uint64_t a = 0;       /* raw 40-bit DMA source address A (spec 10.4 step 2) */
     uint32_t len_rem = 0; /* live remaining byte count L_rem (spec 10.4 step 2) */
-    if (hw_dma_frame_index(k, a, len_rem)) {
+    /* Taken right before the position, after the probe above has burned its 750 us: loop timestamps are
+     * calculated back from this pair. */
+    const uint64_t t_now = kpi_mach_absolute_time();
+    if (!hw) k = soft_position(es);
+    if (!hw || hw_dma_frame_index(k, a, len_rem)) {
         /* Spec 14 item 14: one-shot first-start capture. The 8-sample back-to-back
          * burst is diagnostic only and never raises a fault (spec 13.4 / 14 item 14);
          * only the deliberate-delay probe above and below may. */
-        diag_capture_tick(es, t_now);
+        if (hw) diag_capture_tick(es, t_now);
 
         /* Spec 13.4 revision 7.2: if the one-shot capture just completed — poll 20
          * captured, diag_capture_tick flushed every diag line and the summary and
@@ -503,7 +656,7 @@ void watchdog_tick(engine_state *es) noexcept {
          * fault through the normal fault path now: fault log line (which also says it
          * was deferred for the diagnostic capture) + item 9 transport dump + engine
          * stop, no rearm. */
-        if (es->diag_done && es->deferred_fault.pending) {
+        if (hw && es->diag_done && es->deferred_fault.pending) {
             raise_deferred_position_fault(es);
             return;
         }
@@ -516,7 +669,7 @@ void watchdog_tick(engine_state *es) noexcept {
          * channel is not parked at the ring head with the full remaining count. */
         const bool first = !es->raw_snap_valid;
         const bool moved =
-            calc::raw_moved(a, len_rem, first, es->a_prev, es->len_prev, hw_ring_phys(), kRingBytes);
+            !hw || calc::raw_moved(a, len_rem, first, es->a_prev, es->len_prev, hw_ring_phys(), kRingBytes);
         if (first) {
             es->a_prev = a;
             es->len_prev = len_rem;
@@ -634,7 +787,7 @@ void watchdog_tick(engine_state *es) noexcept {
             pos_db = es->first_tick_probe_db;
             pos_dt = es->first_tick_probe_dt_ns;
             pos_rate = es->first_tick_probe_rate;
-        } else if (!probe_measured &&
+        } else if (hw && !probe_measured &&
                    (es->consecutive_rejects >= kConsecutiveRejectFault || es->consecutive_rejects == 1u)) {
             uint64_t db = 0, dt_probe_ns = 0, rate = 0;
             const bool run = probe_runaway(es, &db, &dt_probe_ns, &rate);
@@ -656,9 +809,23 @@ void watchdog_tick(engine_state *es) noexcept {
      * DMA position was unreadable because (CS & (ACTIVE | ERR)) != ACTIVE — for the
      * whole stall threshold. A moving-but-aliased channel resets t_move every tick and
      * can never false-stall; it faults as a position-source fault instead. */
-    if ((t_now - es->t_move) >= es->stall_mach) {
-        fault_stop(es, "DMA channel stalled past the stall threshold");
-        return;
+    if (hw && (t_now - es->t_move) >= es->stall_mach)
+        transport_down(es, "DMA channel stalled past the stall threshold");
+}
+
+void watchdog_tick(engine_state *es) noexcept {
+    if (!__atomic_load_n(&es->active, __ATOMIC_ACQUIRE)) return;
+    track_position(es);
+
+    const uint64_t now = kpi_mach_absolute_time();
+    if (now - es->t_publish >= mach_ms(kPublishPeriodMs)) {
+        es->t_publish = now;
+        if (hw_is_up(es)) {
+            const uint32_t flags = hw_take_mai_errors();
+            es->fifo_error_flags |= flags;
+            if (flags != 0u) ++es->fifo_error_checks;
+        }
+        publish_counters(es);
     }
 
     /* Spec 13.4 step 6: re-arm. */
@@ -672,17 +839,38 @@ void watchdog_trampoline(OSObject *owner, IOTimerEventSource *timer) noexcept {
     if (g_eng) watchdog_tick(g_eng);
 }
 
-void disarm_watchdog(engine_state *es) noexcept {
-    if (!es->timer_armed || !es->timer) {
-        es->timer_armed = false;
-        return;
-    }
+/* The timer outlives a stop: stopping may run inside the timer's own action, where it cannot be freed. */
+void release_watchdog(engine_state *es) noexcept {
+    if (!es->timer) return;
     kpi_IOTimerEventSource_cancelTimeout(es->timer);
-    es->timer_armed = false;
     if (IOWorkLoop *wl = kpi_IOAudioEngine_getWorkLoop(es->engine_obj))
         kpi_IOWorkLoop_removeEventSource(wl, reinterpret_cast<IOEventSource *>(es->timer));
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(es->timer));
     es->timer = nullptr;
+}
+
+/* Spec 13.4 step 2: lazily create the watchdog timer on the engine work loop. */
+int32_t ensure_watchdog(engine_state *es) noexcept {
+    if (es->timer) return kIOReturnSuccess;
+    IOWorkLoop *wl = kpi_IOAudioEngine_getWorkLoop(es->engine_obj);
+    if (!wl) {
+        klog("[MALUM-AUDIO] startEngine: no work loop on the engine\n");
+        return kNoResourcesReturn; /* 0xe00002be kIOReturnNoResources */
+    }
+    IOTimerEventSource *timer =
+        kpi_IOTimerEventSource_create(0xFFu /* kIOTimerEventSourceOptionsPriorityWorkLoop */,
+                                      reinterpret_cast<OSObject *>(es->engine_obj), watchdog_trampoline);
+    if (!timer) {
+        klog("[MALUM-AUDIO] startEngine: watchdog timer creation failed\n");
+        return kIOReturnNoMemory;
+    }
+    if (kpi_IOWorkLoop_addEventSource(wl, reinterpret_cast<IOEventSource *>(timer)) != kIOReturnSuccess) {
+        klog("[MALUM-AUDIO] startEngine: failed to add the watchdog timer to the work loop\n");
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(timer));
+        return kNoResourcesReturn;
+    }
+    es->timer = timer;
+    return kIOReturnSuccess;
 }
 
 /* ------------------------------------------------------------------ */
@@ -771,13 +959,13 @@ const OSMetaClass *eng_get_meta(void *self) noexcept {
 
 void eng_stop(void *self, IOService *provider) noexcept {
     engine_state *es = state_for(self);
-    if (es) disarm_watchdog(es);
+    if (es) release_watchdog(es);
     kpi_IOAudioEngine_stop(self, provider);
 }
 
 void eng_free(void *self) noexcept {
     engine_state *es = state_for(self);
-    if (es) disarm_watchdog(es);
+    if (es) release_watchdog(es);
     kpi_IOAudioEngine_free(self);
     /* Release the PCM buffer only AFTER IOAudioEngine_free, so IOAudioFamily releases the
      * IOAudioStream before its sample buffer disappears (spec 13.3). */
@@ -809,6 +997,7 @@ int32_t volume_change_handler(OSObject *target, IOAudioControl *control, int32_t
         es->volume_log_count++;
         klog("[MALUM-AUDIO] volume change %d -> %d (Q0.16 gain %u)\n", oldValue, newValue, g);
     }
+    publish_counters(es);
     return kIOReturnSuccess;
 }
 
@@ -826,6 +1015,7 @@ int32_t mute_change_handler(OSObject *target, IOAudioControl *control, int32_t o
         klog("[MALUM-AUDIO] mute change %d -> %d (%s)\n", oldValue, newValue,
              newValue != 0 ? "muted" : "unmuted");
     }
+    publish_counters(es);
     return kIOReturnSuccess;
 }
 
@@ -873,7 +1063,7 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
     kpi_IOAudioStream_setSampleBuffer(stream, es->pcm_va, kRingFrames * 2u * 2u);
 
     /* Advertise one available format entry per sink-supported sample rate (spec 13.1). */
-    const uint32_t mask = hw_sink_rate_mask();
+    const uint32_t mask = es->rate_mask;
     uint32_t advertised = 0u;
     for (size_t i = 0; i < calc::kRateCount; ++i) {
         if ((mask >> calc::kRates[i].cta_bit) & 1u) {
@@ -937,6 +1127,7 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
             klog("[MALUM-AUDIO] engine initHardware: mute control attachment failed: 0x%x\n", arc);
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(mute));
     }
+    publish_counters(es);
     return true;
 }
 
@@ -950,7 +1141,8 @@ uint32_t eng_current_frame(void *self) noexcept {
     uint32_t k = 0;
     uint64_t a = 0;
     uint32_t len_rem = 0;
-    const bool live = __atomic_load_n(&es->active, __ATOMIC_ACQUIRE) && hw_dma_frame_index(k, a, len_rem);
+    const bool live =
+        __atomic_load_n(&es->active, __ATOMIC_ACQUIRE) && hw_is_up(es) && hw_dma_frame_index(k, a, len_rem);
     return calc::select_current_frame(last, k, live, kRingFrames);
 }
 
@@ -997,30 +1189,9 @@ int32_t eng_increment_clients(void *self) noexcept {
 int32_t eng_start_engine(void *self) noexcept {
     engine_state *es = state_for(self);
     if (!es) return kIOReturnError;
-    if (es->timer_armed) return kIOReturnBusy; /* spec 13.4 step 1 */
-
-    /* Spec 13.4 step 2: lazily create the watchdog timer on the engine work loop. */
-    IOWorkLoop *wl = kpi_IOAudioEngine_getWorkLoop(self);
-    if (!wl) {
-        klog("[MALUM-AUDIO] startEngine: no work loop on the engine\n");
-        return kNoResourcesReturn; /* 0xe00002be kIOReturnNoResources */
-    }
-    IOTimerEventSource *timer =
-        kpi_IOTimerEventSource_create(0xFFu /* kIOTimerEventSourceOptionsPriorityWorkLoop */,
-                                      reinterpret_cast<OSObject *>(self), watchdog_trampoline);
-    if (!timer) {
-        klog("[MALUM-AUDIO] startEngine: watchdog timer creation failed\n");
-        return kIOReturnNoMemory;
-    }
-    es->timer = timer;
-    es->timer_armed = true;
-    if (kpi_IOWorkLoop_addEventSource(wl, reinterpret_cast<IOEventSource *>(timer)) != kIOReturnSuccess) {
-        klog("[MALUM-AUDIO] startEngine: failed to add the watchdog timer to the work loop\n");
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(timer));
-        es->timer = nullptr;
-        es->timer_armed = false;
-        return kNoResourcesReturn;
-    }
+    if (es->running) return kIOReturnBusy; /* spec 13.4 step 1 */
+    const int32_t timer_rc = ensure_watchdog(es);
+    if (timer_rc != kIOReturnSuccess) return timer_rc;
 
     /* Spec 13.4 step 3: reset the loop tracking and zero the PCM buffer. L is
      * published atomically with release ordering so a concurrent
@@ -1035,34 +1206,25 @@ int32_t eng_start_engine(void *self) noexcept {
     es->late_log_count = 0u;
     es->diag_wrap_bucket = 0u;
     es->diag_time_bucket = 0u;
-    /* Spec 13.4 revision 7: reset the raw-motion snapshot (stall separation), the
-     * consecutive-rejected-reading counter (position-source fault trigger 1) and the
-     * derived raw-rate probe state. Spec 13.4 step 3 also resets the per-stream
-     * first-tick raw-rate probe flag, so every stream start probes its first tick. */
-    es->raw_snap_valid = false;
-    es->a_prev = 0u;
-    es->len_prev = 0u;
-    es->consecutive_rejects = 0u;
-    es->first_tick_probe_done = false;
-    es->first_tick_probe_db = 0u;
-    es->first_tick_probe_dt_ns = 0u;
-    es->first_tick_probe_rate = 0u;
-    /* Spec 13.4 revision 7.2 step 3: reset the deferred position-source fault state
-     * (pending flag and the recorded fault fields) per start. */
-    es->deferred_fault = calc::deferred_position_fault{};
+    transport_reset_tracking(es);
+    es->fifo_error_checks = 0u;
+    es->fifo_error_flags = 0u;
+    __atomic_store_n(&es->clip_calls, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&es->clip_late, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&es->clip_min_lead, kRingFrames, __ATOMIC_RELAXED);
+    es->retry_count = 0u;
+    es->last_fault = nullptr;
     if (es->pcm_va) mem_zero(es->pcm_va, kRingFrames * 2u * 2u);
 
-    /* Spec 13.4 step 4: start the hardware. On failure return 0xe00002d7 (kIOReturnOffline
-     * per IOKit/IOReturn.h; note vma2_kpi.hpp's kIOReturnOffline alias is 0xe00002d9). */
-    const int32_t hw_rc = hw_start_stream(es->sample_rate_hz);
-    if (hw_rc != kIOReturnSuccess) {
-        klog("[MALUM-AUDIO] startEngine: hardware start failed: 0x%x\n", hw_rc);
-        kpi_IOWorkLoop_removeEventSource(wl, reinterpret_cast<IOEventSource *>(timer));
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(timer));
-        es->timer = nullptr;
-        es->timer_armed = false;
-        return kOfflineReturn;
-    }
+    /* Spec 10.3: silence with valid preambles, channel status and parity for this rate. From here on clip
+     * and erase keep the ring valid, also while the transport is down. */
+    hw_ring_write_silence(0u, kRingFrames, current_fs_code(es));
+    platform::dsb_sy();
+    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(kWatchdogStallMs) * 1000000ULL, &es->stall_mach);
+
+    /* Spec 13.4 step 4: start the hardware. Without a usable link the stream starts on the software clock
+     * and joins the HDMI transport when there is one: an app must not fail because the TV is off. */
+    const bool up = transport_up(es, false);
 
     /* Spec 13.4 step 5: initial loop-0 anchor timestamp. Sample t_start, hand its
      * address to takeTimeStamp with the loop-count increment disabled, then t_start
@@ -1074,27 +1236,27 @@ int32_t eng_start_engine(void *self) noexcept {
     es->t_L = t_start;
     es->t_move = t_start;
     es->t_stream_start = t_start;
+    es->t_publish = t_start;
+    es->soft_frame = 0u;
+    es->soft_time = t_start;
 
-    /* Spec 13.4 step 6: convert the stall threshold to Mach absolute time, snapshot
-     * the sink state word, and arm the watchdog for the poll period. On arm failure,
-     * stop the hardware and return the error. */
-    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(kWatchdogStallMs) * 1000000ULL, &es->stall_mach);
-    es->snap_sink_state = hw_sink_state();
-    if (kpi_IOTimerEventSource_setTimeoutMS(timer, kWatchdogPollMs) != kIOReturnSuccess) {
+    /* Spec 13.4 step 6: arm the watchdog for the poll period. On arm failure, stop the hardware and
+     * return the error. */
+    if (kpi_IOTimerEventSource_setTimeoutMS(es->timer, kWatchdogPollMs) != kIOReturnSuccess) {
         klog("[MALUM-AUDIO] startEngine: watchdog timer arm failure\n");
-        hw_stop_stream();
-        kpi_IOWorkLoop_removeEventSource(wl, reinterpret_cast<IOEventSource *>(timer));
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(timer));
-        es->timer = nullptr;
-        es->timer_armed = false;
+        __atomic_store_n(&es->hw_up, false, __ATOMIC_RELEASE);
+        (void)hw_stop_stream();
         return kIOReturnError;
     }
 
-    /* Spec 13.4 step 7: mark armed, clear post-fault restart, publish active state. */
+    /* Spec 13.4 step 7: mark running, clear post-fault restart, publish active state. */
+    es->running = true;
+    ++es->starts;
     es->post_fault_restart = false;
     __atomic_store_n(&es->active, true, __ATOMIC_RELEASE);
-    klog("[MALUM-AUDIO] startEngine: stream active at %u Hz, watchdog poll %u ms, stall %u ms\n",
-         es->sample_rate_hz, kWatchdogPollMs, kWatchdogStallMs);
+    klog("[MALUM-AUDIO] startEngine: stream active at %u Hz on %s, watchdog poll %u ms, stall %u ms\n",
+         es->sample_rate_hz, up ? "HDMI" : "the software clock", kWatchdogPollMs, kWatchdogStallMs);
+    publish_counters(es);
     return kIOReturnSuccess;
 }
 
@@ -1102,10 +1264,14 @@ int32_t eng_stop_engine(void *self) noexcept {
     engine_state *es = state_for(self);
     if (!es) return kIOReturnError;
     __atomic_store_n(&es->active, false, __ATOMIC_RELEASE); /* spec 13.4 step 1 */
-    disarm_watchdog(es); /* cancel + remove from the work loop + release the timer */
-    flush_diag(es);      /* early-stop flush of the one-shot diag capture (spec 14 item 14) */
-    const int32_t hw_rc = hw_stop_stream();
-    if (hw_rc != kIOReturnSuccess) return kIOReturnIOError; /* DMA stuck (spec 13.4 step 3) */
+    if (es->timer) kpi_IOTimerEventSource_cancelTimeout(es->timer);
+    if (hw_is_up(es)) flush_diag(es); /* early-stop flush of the one-shot diag (spec 14 item 14) */
+    __atomic_store_n(&es->hw_up, false, __ATOMIC_RELEASE);
+    /* A stuck channel is remembered by the hardware side; the engine itself has stopped. */
+    (void)hw_stop_stream();
+    publish_counters(es); /* while `running` still holds, so the last run's length stays readable */
+    es->running = false;
+    (void)kpi_IORegistryEntry_setPropStr(self, "MalumAudioTransport", "stopped");
     return kIOReturnSuccess;
 }
 
@@ -1129,13 +1295,13 @@ int32_t format_change(void *self, const _IOAudioStreamFormat *format,
     }
     if (rate) {
         const audio_sample_rate *r = reinterpret_cast<const audio_sample_rate *>(rate);
-        if (r->fraction != 0u || r->whole_hz == 0u || !calc::rate_in_mask(hw_sink_rate_mask(), r->whole_hz)) {
+        if (r->fraction != 0u || r->whole_hz == 0u || !calc::rate_in_mask(es->rate_mask, r->whole_hz)) {
             klog("[MALUM-AUDIO] rate rejected: %u Hz + fraction %u (sink mask 0x%02x)\n", r->whole_hz,
-                 r->fraction, hw_sink_rate_mask());
+                 r->fraction, es->rate_mask);
             return kIOReturnUnsupported;
         }
         if (r->whole_hz != es->sample_rate_hz) {
-            if (es->timer_armed) return kIOReturnBusy; /* rate change while running (spec 13.7) */
+            if (es->running) return kIOReturnBusy; /* rate change while running (spec 13.7) */
             es->sample_rate_hz = r->whole_hz;
             klog("[MALUM-AUDIO] configured sample rate changed to %u Hz\n", r->whole_hz);
         }
@@ -1170,7 +1336,7 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
         return kIOReturnBadArgument;
     const audio_stream_format *f = reinterpret_cast<const audio_stream_format *>(format);
     if (!formats_match(*f, kStereoFormat)) return kIOReturnBadArgument;
-    uint32_t *ring = hw_ring_base();
+    volatile uint64_t *ring = hw_ring_base();
     if (!ring) return kIOReturnError;
     const uint8_t fs_code = current_fs_code(es);
 
@@ -1178,7 +1344,24 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
      * call sees a torn gain/mute state. Bits [16:0] the unmuted Q0.16 gain, bit [31]
      * the mute bit; a muted word yields effective gain 0. */
     const uint32_t gwm = __atomic_load_n(&es->gain_mute_word, __ATOMIC_ACQUIRE);
-    const uint32_t g = (gwm >> 31) ? 0u : (gwm & 0x1FFFFu);
+    const uint32_t g_target = (gwm >> 31) ? 0u : (gwm & 0x1FFFFu);
+    const uint32_t g_from = es->applied_gain;
+    const uint32_t ramp = num_sample_frames < kGainRampFrames ? num_sample_frames : kGainRampFrames;
+
+    /* Underrun accounting against the live DMA position. */
+    uint32_t dma_frame = 0u, dma_len = 0u;
+    uint64_t dma_addr = 0u;
+    __atomic_fetch_add(&es->clip_calls, 1u, __ATOMIC_RELAXED);
+    if (hw_is_up(es) && hw_dma_frame_index(dma_frame, dma_addr, dma_len)) {
+        if (calc::clip_is_late(dma_frame, first_sample_frame, kRingFrames)) {
+            __atomic_fetch_add(&es->clip_late, 1u, __ATOMIC_RELAXED);
+            __atomic_store_n(&es->clip_min_lead, 0u, __ATOMIC_RELAXED);
+        } else {
+            const uint32_t lead = calc::forward_distance(dma_frame, first_sample_frame, kRingFrames);
+            if (lead < __atomic_load_n(&es->clip_min_lead, __ATOMIC_RELAXED))
+                __atomic_store_n(&es->clip_min_lead, lead, __ATOMIC_RELAXED);
+        }
+    }
 
     auto *pcm = static_cast<int16_t *>(sample_buf);
     for (uint32_t fidx = first_sample_frame; fidx < first_sample_frame + num_sample_frames; ++fidx) {
@@ -1192,15 +1375,17 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
         /* Software volume and mute scaling (spec 13.9), applied after the float32->int16
          * conversion and before IEC 60958 packing: the SAME scaled samples feed both the
          * PCM buffer and the DMA ring subframes. */
+        const uint32_t g = calc::ramp_gain(g_from, g_target, fidx - first_sample_frame, ramp);
         const int16_t left_scaled = calc::scale_sample(left, g);
         const int16_t right_scaled = calc::scale_sample(right, g);
         pcm[2u * fidx] = left_scaled;
         pcm[2u * fidx + 1u] = right_scaled;
         /* IEC 60958 subframes into the uncached DMA ring (spec 13.5): valid B/M/W
          * preambles, channel-status bits and even parity even when scaled to 0. */
-        ring[2u * fidx] = calc::subframe_word(left_scaled, fidx, 0u, fs_code);
-        ring[2u * fidx + 1u] = calc::subframe_word(right_scaled, fidx, 1u, fs_code);
+        ring[fidx] = static_cast<uint64_t>(calc::subframe_word(left_scaled, fidx, 0u, fs_code)) |
+                     (static_cast<uint64_t>(calc::subframe_word(right_scaled, fidx, 1u, fs_code)) << 32);
     }
+    if (num_sample_frames != 0u) es->applied_gain = g_target;
     platform::dsb_sy(); /* one barrier after the loop (spec 13.5) */
     return kIOReturnSuccess;
 }
@@ -1294,7 +1479,14 @@ bool engine_register_device(const char *compatible) noexcept {
         return false;
     }
     mem_zero(es, sizeof(engine_state));
-    es->sample_rate_hz = calc::preferred_rate(hw_sink_rate_mask());
+    es->applied_gain = 65536u;
+    /* Spec 14 item 14 capture (28 log lines at the first start): only when asked for. */
+    int diag = 0;
+    kpi_PE_parse_boot_argn("malum_hdmi_audio_diag", &diag, static_cast<int>(sizeof(diag)));
+    es->diag = diag != 0;
+    es->diag_done = !es->diag;
+    es->rate_mask = hw_sink_rate_mask();
+    es->sample_rate_hz = calc::preferred_rate(es->rate_mask);
     if (es->sample_rate_hz == 0u) {
         klog("[MALUM-AUDIO] engine control block: sink advertises no LPCM rate\n");
         return false;

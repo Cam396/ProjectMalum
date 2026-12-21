@@ -146,6 +146,39 @@ inline constexpr uint64_t acr_cts(uint64_t tmds_hz, uint32_t fs_hz, uint32_t n) 
     return (tmds_hz * static_cast<uint64_t>(n) + 64ULL * fs_hz) / (128ULL * fs_hz);
 }
 
+/* ACR N for a TMDS clock (round 9). The recommended N of the rate table stays whenever its rounded CTS
+ * reproduces the sample rate to 0.2 ppm. The 1000/1001 video clocks do not divide evenly: at 148.35 MHz
+ * the recommended 6144 leaves a 2.4 ppm error at 48 kHz, which the sink sees as a slow drift between
+ * its regenerated clock and the samples it receives. There the nearest N within the HDMI limits
+ * (128 fs / 1500 <= N <= 128 fs / 300) whose CTS is exact enough is used, or the best one found. */
+inline constexpr uint32_t kCtsLimit = 1u << 20; /* CTS and N are 20-bit fields */
+
+inline constexpr uint32_t pick_acr_n(uint64_t tmds_hz, uint32_t fs_hz, uint32_t recommended) noexcept {
+    if (tmds_hz == 0u || fs_hz == 0u || recommended == 0u) return recommended;
+    const uint64_t unit = 128ULL * fs_hz;
+    const uint32_t lo = static_cast<uint32_t>((unit + 1499u) / 1500u);
+    const uint32_t hi = static_cast<uint32_t>(unit / 300u);
+    uint32_t best = recommended;
+    uint64_t best_dist = ~0ULL;
+    for (uint32_t step = 0u; step <= hi - lo; ++step) {
+        for (uint32_t side = 0u; side < (step ? 2u : 1u); ++side) {
+            if (side == 0u ? recommended + step > hi : recommended < lo + step) continue;
+            const uint32_t n = side == 0u ? recommended + step : recommended - step;
+            const uint64_t product = tmds_hz * n;
+            const uint64_t rem = product % unit;
+            const uint64_t dist = rem <= unit - rem ? rem : unit - rem;
+            if (acr_cts(tmds_hz, fs_hz, n) >= kCtsLimit) continue;
+            if (dist * 5000000ULL <= product) return n; /* within 0.2 ppm */
+            /* relative error dist / product: compare dist_a / n_a with dist_b / n_b */
+            if (best_dist == ~0ULL || dist * best < best_dist * n) {
+                best = n;
+                best_dist = dist;
+            }
+        }
+    }
+    return best;
+}
+
 /* ------------------------------------------------------------------ */
 /* Section 11.1 / 11.2: TMDS character clock recovery from PHY and      */
 /* Rate Manager readback registers.                                      */
@@ -442,6 +475,24 @@ inline constexpr bool build_cb(const cb_geometry &g, cb_words &out) noexcept {
     return true;
 }
 
+/* Joining a running timeline (round 9): the cyclic block always starts at frame 0, so a stream that has to
+ * continue at another frame starts with a one-shot block covering [frame, ring end) that links to the
+ * cyclic block. The start is rounded up to whole 64-byte bursts, which keeps the 128-bit reads aligned. */
+inline constexpr uint32_t kResumeAlignFrames = 8u;
+
+inline constexpr uint32_t align_resume_frame(uint32_t frame, uint32_t ring_frames) noexcept {
+    return ((frame + kResumeAlignFrames - 1u) / kResumeAlignFrames * kResumeAlignFrames) % ring_frames;
+}
+
+inline constexpr bool build_resume_cb(const cb_geometry &g, uint32_t frame, cb_words &out) noexcept {
+    const uint64_t skip = static_cast<uint64_t>(frame) * 8u;
+    if ((frame % kResumeAlignFrames) != 0u || skip >= g.ring_bytes || !build_cb(g, out)) return false;
+    /* the ring never crosses a 4 GiB boundary (cb_geometry_valid), so only the low word moves */
+    out.src = static_cast<uint32_t>((g.ring_phys + skip) & 0xFFFFFFFFULL);
+    out.len = static_cast<uint32_t>(g.ring_bytes - skip);
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Section 4.2: firmware Device Tree DMA route discovery (pure given    */
 /* the mapped FDT bytes; needs no KPI).                                 */
@@ -638,6 +689,83 @@ inline constexpr uint32_t select_current_frame(uint32_t last, uint32_t k, bool l
     if (!live) return last;
     const uint32_t d = forward_distance(last, k, ring);
     return (d < (ring >> 1) && k >= last) ? k : last;
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 9: the software clock that stands in for the DMA position      */
+/* while the link is down, and the policies around it.                  */
+/* ------------------------------------------------------------------ */
+
+/* Ring position `dt_ns` after the anchor position, at the nominal rate. */
+inline constexpr uint32_t soft_frame(uint32_t anchor, uint64_t dt_ns, uint32_t fs_hz,
+                                     uint32_t ring) noexcept {
+    return static_cast<uint32_t>((anchor + expected_frames(dt_ns, fs_hz)) % ring);
+}
+
+/* Wait before the next attempt to bring the HDMI transport back while the sink state has not changed:
+ * 1 s, 5 s, 30 s, then 0 = give up until the sink changes or the engine restarts. */
+inline constexpr uint32_t retry_delay_ms(uint32_t attempts) noexcept {
+    return attempts == 0u ? 1000u : attempts == 1u ? 5000u : attempts == 2u ? 30000u : 0u;
+}
+
+/* Sink state word (spec 12.3): bit 0 READY, bit 1 INVALIDATED, [31:2] generation. */
+inline constexpr bool sink_word_ready(uint32_t word) noexcept {
+    return (word & 3u) == 1u;
+}
+inline constexpr uint32_t sink_word_next_ready(uint32_t word) noexcept {
+    return (((word >> 2) + 1u) << 2) | 1u;
+}
+
+/* Which connector plays: the preferred one when its sink takes audio, else the other, else none. */
+inline constexpr uint32_t kNoPort = 2u;
+
+inline constexpr uint32_t pick_port(uint32_t preferred, uint32_t word0, uint32_t word1) noexcept {
+    const bool ready[2] = {sink_word_ready(word0), sink_word_ready(word1)};
+    if (preferred < 2u && ready[preferred]) return preferred;
+    return ready[0] ? 0u : ready[1] ? 1u : kNoPort;
+}
+
+/* Distance from the live DMA position to the first frame a clip call writes. Half a ring or more means
+ * the DMA had already passed the start of the range: those frames were played before they were written. */
+inline constexpr bool clip_is_late(uint32_t dma_frame, uint32_t first, uint32_t ring) noexcept {
+    return forward_distance(dma_frame, first, ring) >= (ring >> 1);
+}
+
+/* Gain for sample i of a ramp of `len` samples; volume steps and mute do not click. */
+inline constexpr uint32_t ramp_gain(uint32_t from, uint32_t to, uint32_t i, uint32_t len) noexcept {
+    if (from == to || i >= len) return to;
+    return from < to ? from + (to - from) * i / len : from - (from - to) * i / len;
+}
+
+/* FNV-1a over the EDID: tells "the same monitor came back" from "another one". */
+inline constexpr uint64_t edid_hash(const uint8_t *edid, size_t length) noexcept {
+    uint64_t h = 0xCBF29CE484222325ULL;
+    for (size_t i = 0u; edid && i < length; ++i)
+        h = (h ^ edid[i]) * 0x100000001B3ULL;
+    return h;
+}
+
+/* Product name from the EDID display descriptors (tag 0xFC): up to 13 characters, ended by a line feed.
+ * `out` always ends up NUL-terminated; false when there is no usable name. */
+inline constexpr bool edid_monitor_name(const uint8_t *edid, size_t length, char *out,
+                                        size_t out_size) noexcept {
+    if (!out || out_size == 0u) return false;
+    out[0] = '\0';
+    if (!edid || length < 128u) return false;
+    for (size_t d = 54u; d + 18u <= 126u; d += 18u) {
+        if (edid[d] != 0u || edid[d + 1u] != 0u || edid[d + 3u] != 0xFCu) continue;
+        size_t n = 0u;
+        for (size_t i = 5u; i < 18u && n + 1u < out_size; ++i) {
+            const uint8_t ch = edid[d + i];
+            if (ch < 0x20u || ch > 0x7Eu) break;
+            out[n++] = static_cast<char>(ch);
+        }
+        while (n > 0u && out[n - 1u] == ' ')
+            --n;
+        out[n] = '\0';
+        return n > 0u;
+    }
+    return false;
 }
 
 /* ------------------------------------------------------------------ */

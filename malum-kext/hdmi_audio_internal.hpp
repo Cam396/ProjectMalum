@@ -42,20 +42,23 @@ inline constexpr uint32_t kDvpGateHdmi1Bit = 4u; /* spec 5.1: HDMI1 108 MHz audi
 /* ------------------------------------------------------------------ */
 /* Section 5.2: HD / MAI block registers (offsets from the MAI base).   */
 /* ------------------------------------------------------------------ */
-inline constexpr uint32_t kMaiCtl = 0x00u;               /* spec 5.2: HDMI_MAI_CTL */
-inline constexpr uint32_t kMaiCtlReset = 1u << 0;        /* spec 5.2: RESET */
-inline constexpr uint32_t kMaiCtlErrorf = 1u << 1;       /* spec 5.2: ERRORF (W1C) */
-inline constexpr uint32_t kMaiCtlErrore = 1u << 2;       /* spec 5.2: ERRORE (W1C) */
-inline constexpr uint32_t kMaiCtlEnable = 1u << 3;       /* spec 5.2: ENABLE */
-inline constexpr uint32_t kMaiCtlChnumShift = 4u;        /* spec 5.2: CHNUM [7:4] */
-inline constexpr uint32_t kMaiCtlParen = 1u << 8;        /* spec 5.2: PAREN (unused) */
-inline constexpr uint32_t kMaiCtlFlush = 1u << 9;        /* spec 5.2: FLUSH (W) */
-inline constexpr uint32_t kMaiCtlEmpty = 1u << 10;       /* spec 5.2: EMPTY (RO) */
-inline constexpr uint32_t kMaiCtlFull = 1u << 11;        /* spec 5.2: FULL (RO) */
-inline constexpr uint32_t kMaiCtlWholeSmp = 1u << 12;    /* spec 5.2: WHOLSMP */
-inline constexpr uint32_t kMaiCtlChalign = 1u << 13;     /* spec 5.2: CHALIGN */
-inline constexpr uint32_t kMaiCtlBusy = 1u << 14;        /* spec 5.2: BUSY (RO) */
-inline constexpr uint32_t kMaiCtlDlate = 1u << 15;       /* spec 5.2: DLATE (W1C) */
+inline constexpr uint32_t kMaiCtl = 0x00u;            /* spec 5.2: HDMI_MAI_CTL */
+inline constexpr uint32_t kMaiCtlReset = 1u << 0;     /* spec 5.2: RESET */
+inline constexpr uint32_t kMaiCtlErrorf = 1u << 1;    /* spec 5.2: ERRORF (W1C) */
+inline constexpr uint32_t kMaiCtlErrore = 1u << 2;    /* spec 5.2: ERRORE (W1C) */
+inline constexpr uint32_t kMaiCtlEnable = 1u << 3;    /* spec 5.2: ENABLE */
+inline constexpr uint32_t kMaiCtlChnumShift = 4u;     /* spec 5.2: CHNUM [7:4] */
+inline constexpr uint32_t kMaiCtlParen = 1u << 8;     /* spec 5.2: PAREN (unused) */
+inline constexpr uint32_t kMaiCtlFlush = 1u << 9;     /* spec 5.2: FLUSH (W) */
+inline constexpr uint32_t kMaiCtlEmpty = 1u << 10;    /* spec 5.2: EMPTY (RO) */
+inline constexpr uint32_t kMaiCtlFull = 1u << 11;     /* spec 5.2: FULL (RO) */
+inline constexpr uint32_t kMaiCtlWholeSmp = 1u << 12; /* spec 5.2: WHOLSMP */
+inline constexpr uint32_t kMaiCtlChalign = 1u << 13;  /* spec 5.2: CHALIGN */
+inline constexpr uint32_t kMaiCtlBusy = 1u << 14;     /* spec 5.2: BUSY (RO) */
+inline constexpr uint32_t kMaiCtlDlate = 1u << 15;    /* spec 5.2: DLATE (W1C) */
+/* Running stream: 2 channels, whole samples, channel-aligned, enabled. */
+inline constexpr uint32_t kMaiCtlRun =
+    (2u << kMaiCtlChnumShift) | kMaiCtlWholeSmp | kMaiCtlChalign | kMaiCtlEnable;
 inline constexpr uint32_t kMaiThr = 0x04u;               /* spec 5.2/7.1: HDMI_MAI_THR */
 inline constexpr uint32_t kMaiFmt = 0x08u;               /* spec 5.2: HDMI_MAI_FMT */
 inline constexpr uint32_t kMaiFmtSampleRateShift = 8u;   /* spec 5.2: SAMPLE_RATE [15:8] */
@@ -189,6 +192,14 @@ inline constexpr uint32_t kDmaIdlePollIterations = 100u;    /* spec 9.4: bounded
 inline constexpr uint32_t kWatchdogPollMs = 10u;
 inline constexpr uint32_t kWatchdogStallMs = 50u;
 
+/* Round 9 policies: settle time after a sink (re)appears before the transport joins it, how long a
+ * transport has to run before earlier failures are forgotten, the counter publishing period, and the
+ * length of the volume/mute ramp in frames (5 ms at 48 kHz). */
+inline constexpr uint32_t kSinkSettleMs = 500u;
+inline constexpr uint32_t kTransportStableMs = 60000u;
+inline constexpr uint32_t kPublishPeriodMs = 1000u;
+inline constexpr uint32_t kGainRampFrames = 256u;
+
 /* Position-source fault and one-shot diagnostic constants (spec 13.4 / 14 item 14;
  * implementer's choices documented in NOTES.md "Round-8 fixes"):
  * - kConsecutiveRejectFault: consecutive rejected readings that trigger a position-source
@@ -247,13 +258,39 @@ inline constexpr uint32_t kControlLogCap = 8u;
  * are built. Returns true when the hardware is claimed and the DMA ring is live. */
 bool hw_prepare() noexcept;
 
-/* Start the audio hardware path at `rate_hz` (spec 6.2 + 8.4 + 9.3 + 10.3). Returns
- * kIOReturnSuccess on success; on failure the hardware is left quiescent. */
-int32_t hw_start_stream(uint32_t rate_hz) noexcept;
+/* Frame the ring position will be at right now; called immediately before the DMA is kicked. */
+using resume_frame_fn = uint32_t (*)(void *ctx);
+
+/* Start the audio hardware path at `rate_hz` (spec 6.2 + 8.4 + 9.3 + 10.3) on the port pick_port()
+ * chooses. The DMA starts at frame 0, or at the frame `resume` returns when it is not null. The caller has
+ * filled the ring. Returns kIOReturnSuccess on success; on failure everything it touched is undone. */
+int32_t hw_start_stream(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noexcept;
 
 /* Stop the audio hardware path (spec 6.5 + 9.4 + 8.4 restore). Returns kIOReturnSuccess when
  * the DMA channel reached idle, kIOReturnIOError when it is stuck (ring stays pinned). */
 int32_t hw_stop_stream() noexcept;
+
+/* True once the DMA channel got stuck or the machine is going down: no start can succeed any more. */
+bool hw_unusable() noexcept;
+
+/* True while the running stream's link is still the one it was started on (state word unchanged and, only
+ * then, unchanged clock registers). */
+bool hw_stream_link_ok() noexcept;
+
+/* Both ports' sink state words in one value; changes whenever a sink comes, goes or is replaced. */
+uint64_t hw_sink_key() noexcept;
+
+/* MAI sticky error flags (ERRORF | ERRORE | DLATE) seen since the last call; clears them. */
+uint32_t hw_take_mai_errors() noexcept;
+
+/* What the running (or last) stream was programmed with, for the published counters. */
+struct hw_stream_info {
+    uint32_t port;
+    uint32_t acr_n;
+    uint32_t acr_cts;
+    uint64_t tmds_hz;
+};
+hw_stream_info hw_get_stream_info() noexcept;
 
 /* Read the live DMA40 playback frame index (spec 10.4). True and sets `frame` when the
  * channel is active and the source pointer is inside the ring; also sets `source_addr`
@@ -287,22 +324,16 @@ uint64_t hw_ring_phys() noexcept;
  * SIZE_128); the probe faults only when the wrapped advance strictly exceeds it. */
 uint32_t hw_probe_floor_bytes() noexcept;
 
-/* Spec 11.3: true while the live HDMI_RM_OFFSET and HDMI_TX_PHY_PLL_VCOCLK_DIV match the
- * snapshots taken at stream start. */
-bool hw_clocks_unchanged() noexcept;
-
 /* Spec 14.9: log the DMA40 register dump, plus the MAI/packet registers when HDMI is active
  * and the link is still ready. */
 void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept;
 
-/* Virtual address of the IEC 60958 subframe ring (two uint32_t words per frame), or nullptr. */
-uint32_t *hw_ring_base() noexcept;
+/* The IEC 60958 subframe ring as one 64-bit word per frame (left subframe in the low half), or nullptr.
+ * Device memory: volatile, and one store per frame so the DMA never reads half of one. */
+volatile uint64_t *hw_ring_base() noexcept;
 
-/* True when a boot sink was captured and the link is ready (spec 12.2 condition 1). */
+/* True when a port has a live sink that takes audio (spec 12.2 condition 1). */
 bool hw_link_ready() noexcept;
-
-/* The current atomic sink state word (spec 12.3), for stream-start / watchdog snapshots. */
-uint32_t hw_sink_state() noexcept;
 
 /* Sink product name captured at boot ("HDMI" fallback); valid once a sink is ready. */
 const char *hw_sink_name() noexcept;

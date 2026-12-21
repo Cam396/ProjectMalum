@@ -799,6 +799,11 @@ void add_display_mode(DisplayState &d, uint32_t w, uint32_t h, uint32_t refresh_
     d.logical_h = d.fb.height;
 }
 
+/* Tell the HDMI audio driver which monitor is live on a connector. */
+void audio_sink_ready(uint32_t port, const uint8_t *edid, uint32_t len) noexcept {
+    if (g_hvs.valid()) malum::hdmi_audio::sink_ready(port, edid, len, g_hvs.rd32(0) & 0xffu);
+}
+
 bool parse_boot_res_arg(uint32_t &out_w, uint32_t &out_h) noexcept {
     char buf[32]{};
     if (!kpi_PE_parse_boot_argn("pi5_res", buf, static_cast<int>(sizeof(buf) - 1u))) return false;
@@ -895,7 +900,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
              timing.height, copied ? 1u : 0u);
     }
 
-    if (!is_boot && !d.secondary) malum::hdmi_audio::invalidate_link();
+    if (!is_boot) malum::hdmi_audio::invalidate_link(d.port);
 
     if (d.present_lock) kpi_IOLockLock(d.present_lock);
     bool cursor_was_ready = false;
@@ -1020,9 +1025,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
             }
         }
     }
-    if (!is_boot && !d.secondary && d.has_edid) {
-        malum::hdmi_audio::reconnect_sink(d.port, d.edid_raw, d.edid_len);
-    }
+    if (!is_boot && d.has_edid) audio_sink_ready(d.port, d.edid_raw, d.edid_len);
     return true;
 }
 
@@ -3505,6 +3508,7 @@ void register_dual_boot_display(bool enabled) noexcept {
     publish_mode_properties(g_primary, static_cast<IOService *>(g_primary.mfb_instance));
     __atomic_store_n(&g_dual_published, true, __ATOMIC_RELEASE);
     kpi_IOService_registerService(static_cast<IOService *>(g_secondary.mfb_instance), 0u);
+    if (g_secondary.has_edid) audio_sink_ready(g_secondary.port, g_secondary.edid_raw, g_secondary.edid_len);
 }
 
 } // namespace
@@ -3701,7 +3705,7 @@ bool hp_probe(hotplug::EdidId &id, uint32_t &port, uint32_t st_out[2]) noexcept 
 }
 
 void hp_set_connection(uint64_t state) noexcept {
-    if (state == 0u) malum::hdmi_audio::invalidate_link();
+    if (state == 0u) malum::hdmi_audio::invalidate_link(g_primary.port);
     __atomic_store_n(&g_primary.digital_out_state, state, __ATOMIC_RELEASE);
     if (g_primary.mfb_instance) {
         kpi_IORegistryEntry_setPropBool(static_cast<IOService *>(g_primary.mfb_instance),
@@ -3863,7 +3867,7 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
         kpi_IOSleep(1000u);
     }
     if (realloc) {
-        malum::hdmi_audio::invalidate_link();
+        malum::hdmi_audio::invalidate_link(old_port);
         bool kms_ok = false;
         if (hdmi_kms::is_supported() && mode.timing_count > 0u) {
             if (port_switched && !dual_displays_published()) {
@@ -3980,7 +3984,7 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
          g_primary.fb.height, g_primary.mode_count, g_primary.timing_id_base,
          realloc ? "new firmware framebuffer" : "framebuffer kept",
          rebuild ? "EDID and modes republished" : "same monitor, modes kept");
-    if (g_primary.fb_is_firmware) malum::hdmi_audio::reconnect_sink(port, raw, len);
+    if (g_primary.fb_is_firmware) audio_sink_ready(port, raw, len);
     /* a callout only when macOS has something to re-read: the state or the modes changed */
     if (rebuild || !was_connected) hp_set_connection(1u);
     return true;
@@ -3996,7 +4000,7 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
     if (event == hotplug::Event::kDisconnect || event == hotplug::Event::kChanged) {
         __atomic_store_n(&d.digital_out_state, 0u, __ATOMIC_RELEASE);
         kpi_IORegistryEntry_setPropBool(service, "MalumDisplayConnected", false);
-        if (!d.secondary) malum::hdmi_audio::invalidate_link();
+        malum::hdmi_audio::invalidate_link(d.port);
         send_hotplug(d, 0u);
         if (event == hotplug::Event::kDisconnect) return;
     }
@@ -4087,7 +4091,7 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
     publish_mode_properties(d, service);
     __atomic_store_n(&d.digital_out_state, 1u, __ATOMIC_RELEASE);
     kpi_IORegistryEntry_setPropBool(service, "MalumDisplayConnected", true);
-    if (!d.secondary) malum::hdmi_audio::reconnect_sink(d.port, raw, len);
+    audio_sink_ready(d.port, raw, len);
     monitor.connected(hotplug::edid_id_from(raw, d.port));
     send_hotplug(d, 1u);
 }

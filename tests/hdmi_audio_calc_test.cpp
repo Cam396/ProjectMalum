@@ -1557,9 +1557,174 @@ void test_probe_and_diag() {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Round 9: ACR N choice, resuming at a frame, software clock, ports.    */
+/* ------------------------------------------------------------------ */
+
+void test_acr_n_choice() {
+    /* Clocks the recommended N divides well enough stay on it. */
+    report("r9 N 148.5 MHz 48k", 6144u, calc::pick_acr_n(148500000u, 48000u, 6144u));
+    report("r9 N 594 MHz 48k", 6144u, calc::pick_acr_n(594000000u, 48000u, 6144u));
+    report("r9 N 148.5 MHz 44.1k", 6272u, calc::pick_acr_n(148500000u, 44100u, 6272u));
+    report("r9 N 0 Hz falls back", 6144u, calc::pick_acr_n(0u, 48000u, 6144u));
+
+    /* Every rate on every common clock: inside the HDMI limits, 20-bit CTS, and never further off than
+     * the recommended N. The bounds are recomputed here with 128-bit-free cross multiplication. */
+    const uint32_t clocks[] = {25174825u,  25200000u,  74175824u,  74250000u,  108000000u, 148351648u,
+                               148500000u, 241500000u, 296703297u, 297000000u, 593406593u, 594000000u};
+    char name[80];
+    for (uint32_t tmds : clocks) {
+        for (const calc::rate_info &r : calc::kRates) {
+            const uint32_t n = calc::pick_acr_n(tmds, r.hz, r.hdmi_n);
+            const uint64_t cts = calc::acr_cts(tmds, r.hz, n);
+            const uint64_t unit = 128ULL * r.hz;
+            std::snprintf(name, sizeof(name), "r9 N limits %u/%u", tmds, r.hz);
+            report_bool(name, true,
+                        n == r.hdmi_n || (1500ULL * n >= unit && 300ULL * n <= unit && cts < (1u << 20)));
+            /* rate the sink regenerates: tmds * n / (128 * cts); error in ppb */
+            const auto ppb = [&](uint64_t nn) {
+                const uint64_t c = calc::acr_cts(tmds, r.hz, static_cast<uint32_t>(nn));
+                const double fs =
+                    static_cast<double>(tmds) * static_cast<double>(nn) / (128.0 * static_cast<double>(c));
+                const double e = (fs / r.hz - 1.0) * 1e9;
+                return e < 0 ? -e : e;
+            };
+            std::snprintf(name, sizeof(name), "r9 N error %u/%u", tmds, r.hz);
+            report_bool(name, true, ppb(n) <= ppb(r.hdmi_n) + 0.5 && ppb(n) <= 300.0);
+        }
+    }
+}
+
+void test_resume_block() {
+    constexpr uint32_t N = 12288u;
+    report("r9 align 0", 0u, calc::align_resume_frame(0u, N));
+    report("r9 align 1", 8u, calc::align_resume_frame(1u, N));
+    report("r9 align 8", 8u, calc::align_resume_frame(8u, N));
+    report("r9 align wraps", 0u, calc::align_resume_frame(12281u, N));
+
+    calc::cb_geometry g = {};
+    g.ring_phys = 0x5D2E0000u;
+    g.ring_bytes = 98304u;
+    g.cb_phys = 0x5D2F8000u;
+    g.fifo_phys = 0x107C72001CULL;
+    g.dreq = 10u;
+    g.wide_source = true;
+    g.burst = true;
+    calc::cb_words cyc = {}, one = {};
+    report_bool("r9 cyclic block", true, calc::build_cb(g, cyc));
+    report_bool("r9 resume block", true, calc::build_resume_cb(g, 6000u, one));
+    report("r9 resume src", 0x5D2E0000u + 48000u, one.src);
+    report("r9 resume len", 98304u - 48000u, one.len);
+    report("r9 resume links to the cyclic block", 0x5D2F8000u >> 5, one.next_cb);
+    report_bool("r9 resume keeps attributes", true,
+                one.ti == cyc.ti && one.srci == cyc.srci && one.dest == cyc.dest && one.desti == cyc.desti);
+    report_bool("r9 resume rejects unaligned", false, calc::build_resume_cb(g, 6001u, one));
+    report_bool("r9 resume rejects ring end", false, calc::build_resume_cb(g, N, one));
+}
+
+/* The software clock goes through the same loop tracking as the DMA position. Run the real sequence:
+ * DMA until frame L, transport lost, software clock over several loops, transport joining again. */
+void test_software_clock() {
+    constexpr uint32_t N = 12288u;
+    report("r9 soft at anchor", 100u, calc::soft_frame(100u, 0u, 48000u, N));
+    report("r9 soft 10 ms", 580u, calc::soft_frame(100u, 10000000u, 48000u, N));
+    report("r9 soft wraps", 0u, calc::soft_frame(12000u, 6000000u, 48000u, N));
+
+    for (const calc::rate_info &r : calc::kRates) {
+        const uint32_t anchor = 9000u;
+        uint32_t last = anchor;
+        uint64_t frames = 0u, wraps = 0u, t = 0u, t_prev_wrap = 0u;
+        bool ok = true;
+        for (uint32_t tick = 0u; tick < 1000u; ++tick) {
+            t += 10000000u + (tick % 7u) * 311000u; /* jittered 10 ms polls */
+            const uint32_t k = calc::soft_frame(anchor, t, r.hz, N);
+            const auto cls = calc::classify_normal_tick(last, k, N);
+            ok = ok && (cls == calc::normal_tick_class::progress || cls == calc::normal_tick_class::wrap);
+            frames += calc::forward_distance(last, k, N);
+            if (cls == calc::normal_tick_class::wrap) {
+                ++wraps;
+                const uint64_t t_wrap = t - calc::frames_to_nanoseconds(k, r.hz);
+                ok = ok && t_wrap > t_prev_wrap;
+                /* loops are one ring long to within a frame */
+                if (wraps > 1u) {
+                    const uint64_t period = calc::frames_to_nanoseconds(N, r.hz);
+                    const uint64_t dt = t_wrap - t_prev_wrap;
+                    const uint64_t slack = 1000000000ULL / r.hz + 2u;
+                    ok = ok && dt + slack >= period && dt <= period + slack;
+                }
+                t_prev_wrap = t_wrap;
+            }
+            last = k;
+        }
+        char name[64];
+        std::snprintf(name, sizeof(name), "r9 soft clock %u Hz progresses", r.hz);
+        report_bool(name, true, ok);
+        std::snprintf(name, sizeof(name), "r9 soft clock %u Hz frames", r.hz);
+        report(name, calc::expected_frames(t, r.hz), frames);
+        std::snprintf(name, sizeof(name), "r9 soft clock %u Hz loops", r.hz);
+        report(name, (anchor + frames) / N, wraps);
+        /* a DMA joining at the aligned position is forward progress for the next tick */
+        const uint32_t joined = calc::align_resume_frame(calc::soft_frame(anchor, t, r.hz, N), N);
+        const uint32_t next = (joined + r.hz / 100u) % N;
+        const auto cls = calc::classify_normal_tick(last, next, N);
+        std::snprintf(name, sizeof(name), "r9 soft clock %u Hz join", r.hz);
+        report_bool(name, true,
+                    cls == calc::normal_tick_class::progress || cls == calc::normal_tick_class::wrap);
+    }
+
+    report("r9 retry 1", 1000u, calc::retry_delay_ms(0u));
+    report("r9 retry 2", 5000u, calc::retry_delay_ms(1u));
+    report("r9 retry 3", 30000u, calc::retry_delay_ms(2u));
+    report("r9 retry stops", 0u, calc::retry_delay_ms(3u));
+}
+
+void test_sinks_and_clip() {
+    /* state words: bit 0 ready, bit 1 invalidated */
+    const uint32_t none = 0u, ready = calc::sink_word_next_ready(0u), gone = ready | 2u;
+    report("r9 first generation", 5u, ready);
+    report("r9 reconnect clears and counts", 9u, calc::sink_word_next_ready(gone));
+    report_bool("r9 invalidated is not ready", false, calc::sink_word_ready(gone));
+    report("r9 port none", calc::kNoPort, calc::pick_port(calc::kNoPort, none, none));
+    report("r9 port only one", 1u, calc::pick_port(0u, gone, ready));
+    report("r9 port preferred of two", 1u, calc::pick_port(1u, ready, ready));
+    report("r9 port preferred gone", 0u, calc::pick_port(1u, ready, gone));
+
+    constexpr uint32_t N = 12288u;
+    report_bool("r9 clip ahead", false, calc::clip_is_late(1000u, 1512u, N));
+    report_bool("r9 clip ahead across the wrap", false, calc::clip_is_late(12200u, 100u, N));
+    report_bool("r9 clip behind", true, calc::clip_is_late(1512u, 1000u, N));
+    report_bool("r9 clip behind across the wrap", true, calc::clip_is_late(100u, 12200u, N));
+
+    report("r9 ramp start", 65536u, calc::ramp_gain(65536u, 0u, 0u, 256u));
+    report("r9 ramp middle", 32768u, calc::ramp_gain(65536u, 0u, 128u, 256u));
+    report("r9 ramp up", 16384u, calc::ramp_gain(0u, 65536u, 64u, 256u));
+    report("r9 ramp done", 0u, calc::ramp_gain(65536u, 0u, 256u, 256u));
+    report("r9 ramp flat", 1234u, calc::ramp_gain(1234u, 1234u, 3u, 256u));
+
+    uint8_t edid[128] = {};
+    char out[32];
+    report_bool("r9 name absent", false, calc::edid_monitor_name(edid, 128u, out, sizeof(out)));
+    report("r9 name absent is empty", 0u, static_cast<uint8_t>(out[0]));
+    const uint8_t desc[18] = {0,   0,   0,   0xFC, 0,    'S', 'H', 'A', 'R',
+                              'P', ' ', 'T', 'V',  '\n', ' ', ' ', ' ', ' '};
+    std::memcpy(edid + 90, desc, sizeof(desc));
+    report_bool("r9 name found", true, calc::edid_monitor_name(edid, 128u, out, sizeof(out)));
+    report_bool("r9 name text", true, std::strcmp(out, "SHARP TV") == 0);
+    report_bool("r9 name truncates", true,
+                calc::edid_monitor_name(edid, 128u, out, 4u) && std::strcmp(out, "SHA") == 0);
+    report_bool("r9 name short edid", false, calc::edid_monitor_name(edid, 127u, out, sizeof(out)));
+    const uint64_t h = calc::edid_hash(edid, 128u);
+    edid[12] ^= 1u; /* serial number */
+    report_bool("r9 hash sees one bit", true, calc::edid_hash(edid, 128u) != h);
+}
+
 } // namespace
 
 int main() {
+    test_acr_n_choice();
+    test_resume_block();
+    test_software_clock();
+    test_sinks_and_clip();
     test_rate_table();
     test_mai_window();
     test_acr_cts();
