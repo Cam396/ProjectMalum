@@ -8,7 +8,7 @@ typedef struct {
 
 typedef struct {
     MalumDisplayMode mode;
-    uint8_t *cpu[2], *retired[2];
+    uint8_t *cpu[MALUM_DISPLAY_BUFFERS], *retired[MALUM_DISPLAY_BUFFERS]; // by scanout buffer index
     uint32_t handle, gpuVa;
     int flipState; // 0 before negotiation, 1 while flipping, -1 for a single buffer
     double nextCheck;
@@ -34,9 +34,10 @@ static inline bool malum_same_mode(MalumDisplayMode a, MalumDisplayMode b) {
            a.size == b.size;
 }
 
+// Scanout buffer `plane` is memory type MALUM_FB_PRIMARY + plane.
 static inline void malum_unmap_plane(mach_port_t connection, unsigned plane, uint8_t *cpu) {
     if (cpu)
-        IOConnectUnmapMemory64(connection, plane ? MALUM_FB_BACK : MALUM_FB_PRIMARY, mach_task_self(),
+        IOConnectUnmapMemory64(connection, MALUM_FB_PRIMARY + plane, mach_task_self(),
                                (mach_vm_address_t)(uintptr_t)cpu);
 }
 
@@ -45,23 +46,28 @@ static inline void malum_unmap_plane(mach_port_t connection, unsigned plane, uin
 static inline uint8_t *malum_map_plane(mach_port_t connection, unsigned plane, MalumDisplayMode mode) {
     mach_vm_address_t address = 0;
     mach_vm_size_t size = 0;
-    const int status = IOConnectMapMemory64(connection, plane ? MALUM_FB_BACK : MALUM_FB_PRIMARY,
-                                            mach_task_self(), &address, &size, kIOMapAnywhere);
+    const int status = IOConnectMapMemory64(connection, MALUM_FB_PRIMARY + plane, mach_task_self(), &address,
+                                            &size, kIOMapAnywhere);
     uint8_t *cpu = (uint8_t *)(uintptr_t)address;
     if (status == KERN_SUCCESS && cpu && size >= (uint64_t)mode.pitch * mode.height) return cpu;
     malum_unmap_plane(connection, plane, cpu);
     return NULL;
 }
 
-static inline void malum_display_back(MalumDisplay *display, mach_port_t connection) {
-    if (display->cpu[1] || !display->cpu[0]) return;
-    uint8_t *back = malum_map_plane(connection, 1, display->mode);
+// Map scanout buffer `plane` (1 .. MALUM_DISPLAY_BUFFERS - 1) once the framebuffer is mapped.
+static inline void malum_display_plane(MalumDisplay *display, mach_port_t connection, unsigned plane) {
+    if (!plane || plane >= MALUM_DISPLAY_BUFFERS || display->cpu[plane] || !display->cpu[0]) return;
+    uint8_t *back = malum_map_plane(connection, plane, display->mode);
     if (!back) return;
     MalumDisplayMode observed;
     if (malum_display_mode(connection, &observed) && malum_same_mode(observed, display->mode))
-        display->cpu[1] = back;
+        display->cpu[plane] = back;
     else
-        malum_unmap_plane(connection, 1, back);
+        malum_unmap_plane(connection, plane, back);
+}
+
+static inline void malum_display_back(MalumDisplay *display, mach_port_t connection) {
+    malum_display_plane(display, connection, 1);
 }
 
 typedef enum { MalumDisplayRetry, MalumDisplayCurrent, MalumDisplayReplaced } MalumDisplayChange;
@@ -84,13 +90,13 @@ static inline MalumDisplayChange malum_refresh_display(MalumDisplay *display, ma
         return MalumDisplayRetry;
     }
 
-    // Presenters can still be writing to the previous pair during a mode change.
-    for (unsigned i = 0; i < 2; ++i) {
+    // Presenters can still be writing to the previous buffers during a mode change.
+    for (unsigned i = 0; i < MALUM_DISPLAY_BUFFERS; ++i) {
         malum_unmap_plane(connection, i, display->retired[i]);
         display->retired[i] = display->cpu[i];
+        display->cpu[i] = NULL;
     }
     display->cpu[0] = cpu;
-    display->cpu[1] = NULL;
     display->mode = next;
     display->flipState = 0;
     display->handle = mapped ? (uint32_t)gpu[0] : 0;

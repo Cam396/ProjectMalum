@@ -12991,8 +12991,11 @@ static kern_return_t rv_direct_call(uint64_t op, uint32_t sid, uint64_t a, uint6
 }
 static MalumV3DTexture *rv_direct_target(RavynV3DMTLDevice *dev, uint32_t sid, uint32_t w, uint32_t h,
                                          int *index, int *lost) {
-    static MalumV3DTexture *tex[2];
+    static MalumV3DTexture *tex[MALUM_DISPLAY_BUFFERS];
     static double retry;
+    /* 3: any of the kernel's scanout buffers (three- and four-buffer scanout); 0: buffers 0 and 1 only, for
+     * a kernel that does not know operation 3 */
+    static uint64_t acquireOp = 3;
     if (rv_off_word("directdisplay")) return nil;
     malum_fb_follow(w != gDisplay.mode.width || h != gDisplay.mode.height);
     const double now = rv_host_seconds();
@@ -13000,19 +13003,29 @@ static MalumV3DTexture *rv_direct_target(RavynV3DMTLDevice *dev, uint32_t sid, u
         gDisplay.mode.pitch < w * 4u || !gDisplay.cpu[0])
         return nil;
     uint64_t out[4] = {0};
-    const kern_return_t kr = rv_direct_call(0, sid, w, h, gDisplay.mode.pitch, out);
+    kern_return_t kr = rv_direct_call(acquireOp, sid, w, h, gDisplay.mode.pitch, out);
+    if (kr == (kern_return_t)0xe00002c2 && acquireOp == 3) { /* kIOReturnBadArgument: an older kernel */
+        acquireOp = 0;
+        MALUM_PRESENT_LOG("direct to display: kernel hands out two buffers only");
+        kr = rv_direct_call(acquireOp, sid, w, h, gDisplay.mode.pitch, out);
+    }
     if (kr != KERN_SUCCESS) {
         if (kr != (kern_return_t)0xe00002d5) retry = now + 1.0; /* kIOReturnBusy: only this frame */
         return nil;
     }
     *lost = (out[0] & 0x100u) != 0; /* a job failed: no telling what the buffers hold */
     out[0] &= ~(uint64_t)0x100u;
-    const int i = out[0] ? 1 : 0;
+    if (out[0] >= MALUM_DISPLAY_BUFFERS) {
+        rv_direct_call(2, sid, out[0], 0, 0, NULL);
+        retry = now + 1.0;
+        return nil;
+    }
+    const int i = (int)out[0];
     const uint64_t bytes = (uint64_t)gDisplay.mode.pitch * h;
-    if (i) malum_display_back(&gDisplay, gDev.conn);
+    malum_display_plane(&gDisplay, gDev.conn, (unsigned)i);
     uint8_t *cpu = gDisplay.cpu[i];
     if (!tex[i]) tex[i] = [[MalumV3DTexture alloc] init];
-    if (out[0] > 1u || out[2] != bytes || !out[1] || !out[3] || !cpu || !tex[i]) {
+    if (out[2] != bytes || !out[1] || !out[3] || !cpu || !tex[i]) {
         rv_direct_call(2, sid, out[0], 0, 0, NULL);
         retry = now + 1.0;
         return nil;
@@ -13103,7 +13116,8 @@ static void malum_stage_dual_scanout(RavynV3DMTLDevice *device, MalumV3DTexture 
         MalumDisplayMode mode;
         uint32_t sid, handle, va;
     };
-    static struct Conversion history[2];
+    static struct Conversion
+        history[MALUM_DISPLAY_BUFFERS]; /* the last conversion into each scanout buffer */
     static uint32_t lastSource; // diagnostic comparison only, under gScanoutStagesLock
     int otherSlot = 0, remapped = 0;
     struct Conversion next = {0};
@@ -13115,13 +13129,14 @@ static void malum_stage_dual_scanout(RavynV3DMTLDevice *device, MalumV3DTexture 
     if (direct) {
         next = (struct Conversion){gDisplay.mode, sid, direct->_boHandle, direct->_gpuVa};
         const struct Conversion prev = history[directIndex];
-        otherSlot = history[1 - directIndex].sid == sid;
+        for (int b = 0; b < MALUM_DISPLAY_BUFFERS; ++b)
+            if (b != directIndex && history[b].sid == sid) otherSlot = 1;
         remapped = prev.handle != next.handle || prev.va != next.va || !malum_same_mode(prev.mode, next.mode);
         fresh = prev.sid != sid || remapped;
         // Consume both the selected buffer and the old location of this surface.
         // Only a successful handoff can establish the next reusable conversion.
-        history[directIndex].sid = 0;
-        if (history[1 - directIndex].sid == sid) history[1 - directIndex].sid = 0;
+        for (int b = 0; b < MALUM_DISPLAY_BUFFERS; ++b)
+            if (b == directIndex || history[b].sid == sid) history[b].sid = 0;
     }
     if (direct) {
         for (unsigned i = 0; i < sizeof(stages) / sizeof(stages[0]); ++i) {
@@ -13217,14 +13232,14 @@ static void malum_stage_dual_scanout(RavynV3DMTLDevice *device, MalumV3DTexture 
     os_unfair_lock_unlock(&gScanoutStagesLock);
 }
 
-/* Persistent non-owning texture wrappers around the two kernel HVS scanout buffers
- * (0xFB00 / 0xFB01). Never released with a live _boHandle so MalumV3DTexture -dealloc
+/* Persistent non-owning texture wrappers around the kernel HVS scanout buffers
+ * (0xFB00 .. 0xFB03). Never released with a live _boHandle so MalumV3DTexture -dealloc
  * never calls DESTROY_BO on the kernel-owned scanout BOs. */
 static MalumV3DTexture *malum_scanout_texture(RavynV3DMTLDevice *dev, int idx, uint32_t va, uint32_t handle,
                                               uint8_t *cpu) {
-    static MalumV3DTexture *gScanTex[2];
-    if (idx < 0 || idx > 1 || !va || !handle || !cpu || !gDev.conn || !gDisplay.mode.width ||
-        !gDisplay.mode.height || (gDisplay.mode.pitch & 3u) != 0 ||
+    static MalumV3DTexture *gScanTex[MALUM_DISPLAY_BUFFERS];
+    if (idx < 0 || idx >= MALUM_DISPLAY_BUFFERS || !va || !handle || !cpu || !gDev.conn ||
+        !gDisplay.mode.width || !gDisplay.mode.height || (gDisplay.mode.pitch & 3u) != 0 ||
         gDisplay.mode.pitch < gDisplay.mode.width * 4u)
         return nil;
     NSUInteger bytes = (NSUInteger)gDisplay.mode.pitch * (NSUInteger)gDisplay.mode.height;
@@ -13251,21 +13266,29 @@ static MalumV3DTexture *malum_scanout_texture(RavynV3DMTLDevice *dev, int idx, u
     tex->_gpuNeedsCpuSync = 0;
     return tex;
 }
-/* Tear-free scanout. The kernel display driver keeps two framebuffers and flips between them on
+/* Tear-free scanout. The kernel display driver keeps two to four framebuffers and flips between them on
  * the HVS6 display list at the start of a frame (V3D user-client selectors 16 SCANOUT_ACQUIRE and
- * 17 SCANOUT_FLIP). A present renders the whole frame into the buffer that is not scanned out and
- * then flips to it; SCANOUT_ACQUIRE waits until the previous flip has been taken over by the
- * display, so the buffer being written is never on screen. Without the kernel support (or with
+ * 17 SCANOUT_FLIP). A present renders the whole frame into a buffer that is not scanned out and
+ * then flips to it; SCANOUT_ACQUIRE hands out a buffer the display does not read (with two buffers it
+ * waits for the previous flip to be taken over), so the buffer being written is never on screen. Without the kernel support (or with
  * /private/tmp/malum_off containing "flip") the single framebuffer is written in place as before. */
 static int malum_scanout_acquire(uint32_t *outVa, uint8_t **outCpu, uint32_t *outHandle) {
     if (outHandle) *outHandle = 0u;
     if (gDisplay.flipState < 0 || !gDev.conn || !gDisplay.gpuVa) return -1;
     if (rv_off("flip")) return -1;
-    uint64_t in = 50000; /* us: a flip is normally taken over within one frame */
+    /* us: a flip is normally taken over within one frame; then the buffers this process can map. An older
+     * kernel takes only the timeout (kIOReturnBadArgument) and hands out buffers 0 and 1. */
+    static uint32_t inputs = 2;
+    const uint64_t in[2] = {50000, MALUM_DISPLAY_BUFFERS};
     uint64_t out[5] = {0, 0, 0, 0, 0};
     uint32_t oc = 5;
-    kern_return_t kr = IOConnectCallScalarMethod(gDev.conn, MALUM_ACQUIRE_SCANOUT, &in, 1, out, &oc);
-    if (kr != KERN_SUCCESS || oc < 4 || out[0] > 1u || !out[1] ||
+    kern_return_t kr = IOConnectCallScalarMethod(gDev.conn, MALUM_ACQUIRE_SCANOUT, in, inputs, out, &oc);
+    if (kr == (kern_return_t)0xe00002c2 && inputs == 2) {
+        inputs = 1;
+        oc = 5;
+        kr = IOConnectCallScalarMethod(gDev.conn, MALUM_ACQUIRE_SCANOUT, in, inputs, out, &oc);
+    }
+    if (kr != KERN_SUCCESS || oc < 4 || out[0] >= MALUM_DISPLAY_BUFFERS || !out[1] ||
         out[2] < (uint64_t)gDisplay.mode.pitch * gDisplay.mode.height) {
         MALUM_PRESENT_LOG("two-buffer scanout %s (kr=0x%x idx=%llu va=0x%llx size=%llu): single framebuffer",
                           gDisplay.flipState == 1 ? "stopped" : "not available", (unsigned)kr,
@@ -13273,7 +13296,7 @@ static int malum_scanout_acquire(uint32_t *outVa, uint8_t **outCpu, uint32_t *ou
         gDisplay.flipState = -1;
         return -1;
     }
-    malum_display_back(&gDisplay, gDev.conn);
+    malum_display_plane(&gDisplay, gDev.conn, (unsigned)out[0]);
     const uint32_t handle = (oc >= 5 && out[4]) ? (uint32_t)out[4] : (out[0] == 0u ? gDisplay.handle : 0u);
     if (gDisplay.flipState == 0)
         MALUM_PRESENT_LOG("two-buffer scanout on: back=%llu front=%llu va=0x%llx h=%u cpu1=%p",
@@ -13281,7 +13304,7 @@ static int malum_scanout_acquire(uint32_t *outVa, uint8_t **outCpu, uint32_t *ou
                           handle, gDisplay.cpu[1]);
     gDisplay.flipState = 1;
     *outVa = (uint32_t)out[1];
-    *outCpu = out[0] ? gDisplay.cpu[1] : gDisplay.cpu[0];
+    *outCpu = gDisplay.cpu[out[0]];
     if (outHandle) *outHandle = handle;
     return (int)out[0];
 }
@@ -13583,8 +13606,8 @@ static int malum_present_timing_fd(void) {
         int cpuPresented = 0;
         if (!directPresented && !tfuPresented && scanCpu) {
             /* letterbox bars are cleared once per buffer and fit rectangle */
-            static uint32_t gCpuFit[2][4];
-            uint32_t *cf = gCpuFit[scanIdx > 0 ? 1 : 0];
+            static uint32_t gCpuFit[MALUM_DISPLAY_BUFFERS][4];
+            uint32_t *cf = gCpuFit[scanIdx > 0 ? scanIdx : 0];
             if ((fitX != 0u || fitY != 0u || fitW != gDisplay.mode.width || fitH != gDisplay.mode.height) &&
                 (fitX != cf[0] || fitY != cf[1] || fitW != cf[2] || fitH != cf[3])) {
                 size_t clrLen = (size_t)gDisplay.mode.height * (size_t)gDisplay.mode.pitch;

@@ -107,5 +107,18 @@ int main(void) {
     gpu[2] = 4096;
     assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced);
     assert(released[6] && screen.gpuVa && screen.mode.width == 101 && dropped == maps - 2);
+
+    // Buffers 2 and 3 of a three- or four-buffer scanout map as MALUM_FB_PRIMARY + index.
+    const unsigned third = maps;
+    malum_display_plane(&screen, 72, 3);
+    assert(screen.cpu[3] == buffers[third] && types[third] == MALUM_FB_LAST && !screen.cpu[2]);
+    malum_display_plane(&screen, 72, MALUM_DISPLAY_BUFFERS);
+    malum_display_plane(&screen, 72, 0);
+    assert(maps == third + 1);
+    info[1] = 102;
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced);
+    assert(!screen.cpu[3] && screen.retired[3] == buffers[third] && !released[third]);
+    info[1] = 103;
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced && released[third]);
     puts("PASS display geometry, mode changes, partial mappings and delayed release");
 }
