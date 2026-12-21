@@ -248,6 +248,51 @@ static bool sync_handles(struct mf_iokit *k, const uint32_t *handles, uint32_t n
     return ok;
 }
 
+/* ---- job census ----
+ * In a traced frame every queued job runs alone: the queue is empty when it is submitted, and it has
+ * retired before the submit returns. The time in between is the job's own. */
+static bool census_drain(struct mf_iokit *k) {
+    if (!mf_perf_tracing()) return false;
+    k->census_us = k->census_bin_us = 0;
+    const uint64_t end = mf_perf_now_ns() + 30000000ull; /* another client may keep the queue busy */
+    for (;;) {
+        uint64_t q[MALUM_QUEUE_WORDS] = {0};
+        uint32_t n = MALUM_QUEUE_WORDS;
+        if (IOConnectCallScalarMethod(k->conn, MALUM_QUERY_QUEUE, NULL, 0, q, &n) != KERN_SUCCESS || n < 2)
+            return false;
+        if (q[0] >= q[1]) return true;
+        if (mf_perf_now_ns() > end) return false;
+        const struct timespec nap = {0, 50000};
+        nanosleep(&nap, NULL);
+    }
+}
+
+/* The caller still waits for the job as usual (a retired job's wait returns at once), so failures and
+ * cache maintenance take their normal course. */
+static void census_wait(struct mf_iokit *k, uint64_t seqno, uint64_t t0) {
+    uint64_t in[2] = {seqno, k->wait_timeout_us}, out[5] = {0};
+    uint32_t no = 5;
+    (void)IOConnectCallScalarMethod(k->conn, MALUM_WAIT_SEQNO, in, 2, out, &no);
+    k->census_us = (uint32_t)((mf_perf_now_ns() - t0) / 1000u);
+}
+
+/* Binning writes only the job's own tile lists and tile state, which nothing reads any more. */
+static void census_bin(struct mf_iokit *k, const struct mf_submit_cl *s) {
+    if (s->bcl_end <= s->bcl_start) return;
+    const MalumClJob req = {.bcl_start = s->bcl_start,
+                            .bcl_end = s->bcl_end,
+                            .rcl_start = s->rcl_start,
+                            .rcl_end = s->rcl_start,
+                            .qma = s->qma,
+                            .qms = s->qms,
+                            .qts = s->qts};
+    uint64_t us = 0;
+    uint32_t oc = 1;
+    if (IOConnectCallMethod(k->conn, MALUM_SUBMIT_CL, NULL, 0, &req, sizeof(req), &us, &oc, NULL, NULL) ==
+        KERN_SUCCESS)
+        k->census_bin_us = (uint32_t)us;
+}
+
 uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl *s,
                                   bool *out_need_post_sync) {
     if (out_need_post_sync) *out_need_post_sync = false;
@@ -273,6 +318,7 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
     }
     r2.bo_count = s->bo_handle_count;
     memcpy(r2.bo_handles, s->bo_handles, s->bo_handle_count * sizeof(uint32_t));
+    const bool census = census_drain(k);
     uint64_t seq = 0;
     uint32_t oc = 1;
     uint64_t t0 = mf_perf_now_ns();
@@ -295,6 +341,10 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
         return 0;
     }
     k->last_seqno = seq;
+    if (census) {
+        census_wait(k, seq, t0);
+        census_bin(k, s);
+    }
     return seq;
 }
 
@@ -331,6 +381,7 @@ uint64_t mf_iokit_submit_tfu_async(struct mf_iokit *k, const struct mf_submit_tf
         .ioc = s->v71_ioc,
         .coef = {s->coef[0], s->coef[1], s->coef[2], s->coef[3]},
     };
+    const bool census = census_drain(k);
     uint64_t seq = 0;
     uint32_t oc = 1;
     uint64_t t0 = mf_perf_now_ns();
@@ -350,6 +401,7 @@ uint64_t mf_iokit_submit_tfu_async(struct mf_iokit *k, const struct mf_submit_tf
         return 0;
     }
     k->last_seqno = seq;
+    if (census) census_wait(k, seq, t0);
     return seq;
 }
 

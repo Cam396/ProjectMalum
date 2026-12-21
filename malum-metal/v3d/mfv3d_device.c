@@ -283,7 +283,7 @@ void mf_perf_record_flush(uintptr_t caller, uint64_t ns, bool had_work) {
     g_perf.flush_ns += ns;
     if (had_work) {
         pthread_mutex_unlock(&g_perf_lock);
-        mf_perf_trace("F%llu", (unsigned long long)(ns / 1000u));
+        mf_perf_trace("F%llu@%lx", (unsigned long long)(ns / 1000u), (unsigned long)caller);
         pthread_mutex_lock(&g_perf_lock);
         g_perf.flush_work++;
         /* per caller; a full table keeps the callers already in it (first come) */
@@ -312,7 +312,7 @@ void mf_perf_record_job(uint64_t target_px, uint64_t render_px, int load_action)
 }
 
 static volatile bool g_trace_on;
-static char g_trace_buf[8192];
+static char g_trace_buf[MF_PERF_TRACE_MAX];
 static size_t g_trace_len;
 
 bool mf_perf_tracing(void) {
@@ -325,7 +325,7 @@ void mf_perf_set_tracing(bool on) {
 
 void mf_perf_trace(const char *fmt, ...) {
     if (!mf_perf_tracing()) return;
-    char ev[160];
+    char ev[320];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(ev, sizeof(ev), fmt, ap);

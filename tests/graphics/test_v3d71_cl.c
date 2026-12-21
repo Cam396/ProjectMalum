@@ -528,6 +528,93 @@ main(int argc, char **argv)
       mf_pipeline_destroy(&dev, &plpipe);
       mf_bo_destroy(&dev, p_bo);
    }
+   /* ---------------- job W: the same draw with the frame cut down to its supertiles ---------------- */
+   for (unsigned cover = 0; cover < 2; cover++) {
+       /* RGBA16F raster like a compositor pass, 700..860 x 500..620 drawn. The frame, the clip window
+       * and the viewport must move together with the target's address. */
+       struct mf_bo *h_bo = mf_bo_create(&dev, W * H * 8, "half_target");
+       struct mf_surface half;
+       mf_surface_init_raster(&half, h_bo, 0, W, H, W * 8, MF_FORMAT_RGBA16F);
+       struct mf_render_pipeline hpipe;
+       const enum mf_format fmts[1] = {MF_FORMAT_RGBA16F};
+       CHECK(mf_pipeline_compile_fs_targets_cb(&dev, make_fs(&dev), 2, comps, fmts, 1, 0, NULL, NULL, NULL,
+                                               &hpipe, NULL) &&
+                 mf_pipeline_compile_vs_stage(&dev, make_vs(&dev), &hpipe, NULL),
+             "job W pipeline");
+       static char text[2][1 << 21];
+       for (unsigned on = 0; on < 2; on++) {
+           struct mf_job jw;
+           CHECK(mf_job_begin(&dev, &jw, &half, MF_LOAD_LOAD, clear), "job W begin");
+           jw.render_bbox_only = true;
+           jw.tile_cover = cover;
+           jw.bin_window = on;
+           struct mf_draw dw = d;
+           dw.pipeline = &hpipe;
+           dw.has_scissor = true;
+           dw.sc_x0 = 700;
+           dw.sc_y0 = 500;
+           dw.sc_x1 = 860;
+           dw.sc_y1 = 620;
+           CHECK(mf_job_draw(&jw, &dw), "job W draw");
+           if (cover) {
+               const struct mf_rect r = {700, 500, 860, 620};
+               mf_job_cover(&jw, &r, 1, NULL, 0);
+           }
+           const uint32_t tw = jw.tile_w, th = jw.tile_h;
+           struct mf_submit_cl sw;
+           CHECK(mf_job_end(&jw, &sw), "job W end");
+           fprintf(vlog, "== job W (cover %u, window %u) ==\n", cover, on);
+           uint32_t ew = mf_validate_submit(&dev, &sw, jw.bos, jw.bo_count, &st, vlog);
+           report(on ? "job W (window)" : "job W (frame)", ew, &st);
+           CHECK(ew == 0, "job W has %u validation errors (see validate.txt)", ew);
+           if (on) {
+               CHECK(jw.win_x <= 700 && jw.win_x + jw.width >= 860 && jw.win_y <= 500 &&
+                         jw.win_y + jw.height >= 620,
+                     "job W: window %u,%u %ux%u misses the draw", jw.win_x, jw.win_y, jw.width, jw.height);
+               CHECK(jw.width <= 160 + 4 * tw && jw.height <= 120 + 4 * th && jw.win_x % tw == 0 &&
+                         jw.win_y % th == 0,
+                     "job W: window %u,%u %ux%u too large or off the tile grid", jw.win_x, jw.win_y, jw.width,
+                     jw.height);
+               CHECK(jw.color.offset == half.offset + jw.win_y * half.stride + jw.win_x * 8,
+                     "job W: target address");
+           } else {
+               CHECK(jw.width == W && jw.height == H && !jw.win_x && !jw.win_y,
+                     "job W: frame changed without bin_window");
+           }
+           const char *name = on ? "bin_window.clif" : "bin_frame.clif";
+           FILE *wc = open_out(outdir, name);
+           mf_clif_dump(&dev, &sw, jw.bos, jw.bo_count, wc, true);
+           fclose(wc);
+           char wpath[1024];
+           snprintf(wpath, sizeof(wpath), "%s/%s", outdir, name);
+           wc = fopen(wpath, "rb");
+           size_t wn = wc ? fread(text[on], 1, sizeof(text[on]) - 1, wc) : 0;
+           if (wc) fclose(wc);
+           text[on][wn] = 0;
+           const uint32_t ox = jw.win_x, oy = jw.win_y;
+           char want[4][96];
+           snprintf(want[0], sizeof(want[0]), "Width (in pixels): %u\n", jw.width);
+           snprintf(want[1], sizeof(want[1]), "Clip Window Left Pixel Coordinate: %u\n", 700 - ox);
+           snprintf(want[2], sizeof(want[2]), "Clip Window Bottom Pixel Coordinate: %u\n", 500 - oy);
+           snprintf(want[3], sizeof(want[3]), "Clip Window Width in pixels: %u\n", 160);
+           for (unsigned i = 0; i < 4; i++)
+               CHECK(strstr(text[on], want[i]), "job W: no '%s' in %s", want[i], name);
+           /* the viewport's centre: coarse * 64 + fine, less the window's corner */
+           float v[4] = {0};
+           const char *vp = strstr(text[on], "\nVIEWPORT_OFFSET\n");
+           static const char *const field[4] = {"Coarse X: ", "Fine X: ", "Coarse Y: ", "Fine Y: "};
+           for (unsigned i = 0; vp && i < 4; i++) {
+               const char *f = strstr(vp, field[i]);
+               v[i] = f ? strtof(f + strlen(field[i]), NULL) : -1e9f;
+           }
+           CHECK(vp && v[0] * 64 + v[1] == W / 2.0f - ox && v[2] * 64 + v[3] == H / 2.0f - oy,
+                 "job W: viewport %g*64+%g, %g*64+%g with the corner at %u,%u", v[0], v[1], v[2], v[3], ox,
+                 oy);
+           mf_job_destroy(&jw);
+       }
+       mf_pipeline_destroy(&dev, &hpipe);
+       mf_bo_destroy(&dev, h_bo);
+   }
    /* ---------------- job F: depth bias with a clamp (2u) ---------------- */
    {
       /* setDepthBias:slopeScale:clamp:'s clamp is DEPTH_OFFSET's Limit */

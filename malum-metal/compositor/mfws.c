@@ -28,6 +28,7 @@
 #define VERTEX_STRIDE 40u /* pos2 + uv4 + colour4 floats */
 #define MAX_FOREIGN 40    /* textures + target per batch (job limit is 64 BOs) */
 #define MAX_PIPES 1024
+#define CENSUS_KINDS 12
 #define NSUB 4 /* quad-buffered submission slots for uAPI v2 cross-encoder async pipelining */
 
 /* ---- state ------------------------------------------------------------------ */
@@ -73,7 +74,18 @@ static struct {
     uint32_t draws;
     uint32_t ops;  /* perf: bit MFWS_OP_* of each kind of draw in the batch */
     char blur[80]; /* perf: the batch's first MFWS_OP_BLUR draw (taps, sym, source, area, reach) */
+    struct {
+        uint64_t key;
+        const struct mf_render_pipeline *p;
+        uint32_t draws;
+        uint64_t px;
+    } kinds[CENSUS_KINDS]; /* census: draws and pixels by pipeline */
+    uint32_t nkinds;
 } g_batch;
+/* census: what ended the batch: T another target, C no room, L a clear, P the frame, F a flush, H a held clear */
+static char g_submit_why = '?';
+/* binwindow, for tests: 1 on, 0 off, -1 by malum_off */
+int mfws_force_bin_window = -1;
 
 struct sub_slot {
     struct mf_job_pool pool;
@@ -243,6 +255,7 @@ int mfws_init_backend(const struct mf_backend_ops *ops, void *backend, const cha
  *   tilecover  a pass that loads its target loads and stores its draws' whole bounding box again
  *   videofilter  a film's texels each read their own luma and chroma again
  *   onepass    the display's BGRA copy is made by a second job again
+ *   binwin     a job's tile lists cover the whole target again, not only the part it renders
  *   clearfold  a clear-only job is submitted on its own again instead of becoming the next pass's clear
  *   synctrack  a CPU-written texture is cache-synced for every job that samples it again */
 static bool mfws_off(const char *word) {
@@ -2321,6 +2334,7 @@ static void pclear_submit_locked(void) {
     float c[4];
     memcpy(c, g_pclear.color, sizeof(c));
     g_pclear_submitting = true; /* neither job below may be held back in turn */
+    g_submit_why = 'H';
     if (g_batch.active) submit_batch_locked(false);
     if (!g_dead && begin_locked(&dst, MF_LOAD_CLEAR, c)) submit_batch_locked(false);
     g_pclear_submitting = false;
@@ -2340,6 +2354,45 @@ static void pclear_check_draw_locked(const struct mfws_surface *dst, const struc
 /* seqno of the job the latest submit_batch_locked() call queued; 0 if that call queued none
  * (empty batch, clear folded into the held clear, encoding or submission failure) */
 static uint64_t g_submitted_seq;
+
+/* census: the job's draws by pipeline. px is the area of the triangles, cut to the draw's clip window
+ * only as a whole, so it is an upper bound. */
+static void census_draw(uint64_t key, const struct mf_render_pipeline *p, const struct mfws_draw *d,
+                        uint32_t ntri, uint64_t clip_px) {
+    double px = 0.0;
+    for (uint32_t t = 0; t < ntri; t++) {
+        const uint32_t s = d->strip ? t : t * 3;
+        if (d->vok && (!d->vok[s] || !d->vok[s + 1] || !d->vok[s + 2])) continue;
+        const struct mfws_vertex *v = &d->verts[s];
+        px += fabs(((double)v[1].x - v[0].x) * ((double)v[2].y - v[0].y) -
+                   ((double)v[2].x - v[0].x) * ((double)v[1].y - v[0].y)) *
+              0.5;
+    }
+    if (!(px <= (double)clip_px)) px = (double)clip_px;
+    uint32_t i = 0;
+    while (i < g_batch.nkinds && g_batch.kinds[i].key != key)
+        i++;
+    if (i == CENSUS_KINDS) i--; /* the last entry collects the rest */
+    if (i == g_batch.nkinds) {
+        g_batch.kinds[i].key = key;
+        g_batch.kinds[i].p = p;
+        g_batch.kinds[i].draws = 0;
+        g_batch.kinds[i].px = 0;
+        g_batch.nkinds++;
+    }
+    g_batch.kinds[i].draws++;
+    g_batch.kinds[i].px += (uint64_t)px;
+}
+
+/* K<pipeline key>/n<draws>/p<px>/q<fragment QPU instructions>/t<threads> */
+static void census_kinds(void) {
+    for (uint32_t i = 0; i < g_batch.nkinds; i++) {
+        const struct mf_render_pipeline *p = g_batch.kinds[i].p;
+        mf_perf_trace("K%llx/n%u/p%llu/q%u/t%u", (unsigned long long)g_batch.kinds[i].key,
+                      g_batch.kinds[i].draws, (unsigned long long)g_batch.kinds[i].px,
+                      p ? p->fs.qpu_count : 0, p ? mf_shader_threads(&p->fs) : 0);
+    }
+}
 
 static bool submit_batch_locked(bool wait_all) {
     g_submitted_seq = 0;
@@ -2377,10 +2430,21 @@ static bool submit_batch_locked(bool wait_all) {
             const uint64_t render_px = mf_job_render_px(jb);
             const int job_load = (int)jb->load;
             mf_perf_record_job(target_px, render_px, job_load);
+            const bool traced = mf_perf_tracing();
+            const uint32_t bb[4] = {jb->bb_x0, jb->bb_y0, jb->bb_x1, jb->bb_y1};
+            uint32_t noload = 0; /* supertiles the draws overwrite, so they are not loaded */
+            for (unsigned i = 0; traced && i < 8; i++)
+                noload += (uint32_t)__builtin_popcount(jb->cover_touch[i] & jb->cover_full[i]);
+            const char ended = wait_all ? 'F' : g_submit_why;
+            g_submit_why = '?';
             if (!mf_job_end(&g_batch.job, &sub)) {
                 mf_job_destroy(&g_batch.job);
                 go_dead("job encoding overflowed");
             } else {
+                const uint32_t st[2] = {jb->perf_st_emit, jb->perf_st_grid};
+                const uint32_t win[4] = {jb->win_x, jb->win_y, jb->width, jb->height};
+                const uint32_t tile[2] = {jb->tile_w, jb->tile_h};
+                const char *rt1 = jb->color1_store ? "+S" : jb->color1_out ? "+t" : "";
                 mf_job_destroy(&g_batch.job);
                 if (has_async_v2()) {
                     struct mf_iokit *kio = (struct mf_iokit *)g_dev.backend;
@@ -2429,17 +2493,20 @@ static bool submit_batch_locked(bool wait_all) {
                                     sl->tex_kb += g_batch.foreign[i].size / 1024u;
                             const int idx = g_cur_slot;
                             g_cur_slot = (g_cur_slot + 1) % NSUB;
-                            if (mf_perf_tracing()) {
-                                /* traced frame: the job runs alone, so the wait is its GPU time */
+                            if (traced) {
+                                /* the job ran alone (mfv3d_iokit.c census_drain) */
                                 for (int k = 1; k <= NSUB; k++)
                                     wait_slot_locked((idx + k) % NSUB);
-                                const uint64_t tw = mf_perf_now_ns();
-                                mf_perf_trace("J%ux%u/h%u/d%u/L%d/r%llu/o%x/t%u/k%u/u%u%s/s%u%c%s:%llu",
+                                mf_perf_trace("J%ux%u/h%u/d%u/L%d/r%llu/o%x/t%u/k%u/u%u%s/s%u%c%s:%u/%u",
                                               sl->w, sl->h, sl->dst_bo.handle, sl->draws, job_load,
                                               (unsigned long long)render_px, sl->ops, sl->ntex, sl->tex_kb,
                                               sl->upl_kb, used_big ? "B" : "", sl->sync_kb,
-                                              sl->user_sync ? 'U' : 'K', g_batch.blur,
-                                              (unsigned long long)((tw - sl->submit_ns) / 1000u));
+                                              sl->user_sync ? 'U' : 'K', g_batch.blur, kio->census_us,
+                                              kio->census_bin_us);
+                                mf_perf_trace("W%c/f%d%s/b%u,%u,%u,%u/T%ux%u/s%u,%u,%u/w%u,%u,%ux%u", ended,
+                                              g_batch.dst.fmt, rt1, bb[0], bb[1], bb[2], bb[3], tile[0],
+                                              tile[1], st[0], noload, st[1], win[0], win[1], win[2], win[3]);
+                                census_kinds();
                             }
                         }
                     }
@@ -2544,6 +2611,8 @@ static bool begin_locked(const struct mfws_surface *dst, enum mf_load_action loa
     g_batch.job.color1_out = twin != NULL;
     g_batch.job.render_bbox_only = (load == MF_LOAD_LOAD);
     g_batch.job.tile_cover = load == MF_LOAD_LOAD && !mfws_off("tilecover");
+    g_batch.job.bin_window =
+        load == MF_LOAD_LOAD && (mfws_force_bin_window < 0 ? !mfws_off("binwin") : mfws_force_bin_window);
     g_batch.active = true;
     g_batch.nforeign = 0;
     g_batch.vb_used = g_batch.param_used = 0;
@@ -2552,6 +2621,7 @@ static bool begin_locked(const struct mfws_surface *dst, enum mf_load_action loa
     g_batch.draws = 0;
     g_batch.ops = 0;
     g_batch.blur[0] = 0;
+    g_batch.nkinds = 0;
     return true;
 }
 
@@ -3372,6 +3442,7 @@ static int draw_locked(const struct mfws_draw *d) {
                 g_batch.upload_sm_used + need_sm > UPLOAD_SM_SIZE ||
                 g_batch.upload_lg_used + need_lg > UPLOAD_LG_SIZE || g_batch.nforeign + 2 > MAX_FOREIGN ||
                 !mf_job_has_room(&g_batch.job, 1024, 4096) || !draw_fits(vbytes, param_need))) {
+        g_submit_why = same_surface(&g_batch.dst, &d->dst) ? 'C' : 'T';
         submit_batch_locked(false);
     }
     if (g_dead) return 0;
@@ -3632,6 +3703,7 @@ static int draw_locked(const struct mfws_draw *d) {
                      (n.op == MFWS_OP_COLOR || n.op == MFWS_OP_IMG || n.op == MFWS_OP_COPY_CLAMP) &&
                      n.in[0] != MFWS_IN_DST && n.in[1] != MFWS_IN_DST,
                  x0, y0, x1, y1);
+    if (mf_perf_tracing()) census_draw(key, p, d, ntri, (uint64_t)(uint32_t)(x1 - x0) * (uint32_t)(y1 - y0));
     g_batch.vb_used += nv * VERTEX_STRIDE;
     g_batch.param_used += param_need;
     g_batch.draws++;
@@ -3772,8 +3844,10 @@ int mfws_clear(uint32_t conn, const struct mfws_surface *dst, const float rgba[4
         (uint64_t)dst->bo_offset + (uint64_t)dst->pitch * dst->height <= dst->len) {
         pthread_mutex_lock(&g_lock);
         if (init_locked(conn)) {
-            if (g_batch.active && (!same_surface(&g_batch.dst, dst) || g_batch.draws > 0))
+            if (g_batch.active && (!same_surface(&g_batch.dst, dst) || g_batch.draws > 0)) {
+                g_submit_why = 'L';
                 submit_batch_locked(false);
+            }
             if (!g_dead && !g_batch.active && begin_locked(dst, MF_LOAD_CLEAR, c)) {
                 g_stats.draws++;
                 g_stats.hw_clears++;
@@ -3846,6 +3920,7 @@ uint64_t mfws_submit_nowait(void) {
         /* Only the job this call queued may stand for the caller's picture. The previous slot
          * can hold an unrelated job when this batch was empty, folded into the held clear or
          * failed; 0 makes the caller flush synchronously instead. */
+        g_submit_why = 'P';
         submit_batch_locked(false);
         if (!g_dead && !g_pclear.active) seq = g_submitted_seq;
     }
@@ -3877,6 +3952,7 @@ void mfws_flush_for(const uint32_t *handles, unsigned n) {
     }
     const uint64_t t0 = mf_perf_now_ns();
     pthread_mutex_lock(&g_lock);
+    g_submit_why = 'F';
     bool had_work = submit_batch_locked(false); /* a batch that only clears becomes the held clear */
     bool hit = false;
     for (unsigned i = 0; i < n && g_pclear.active; i++)

@@ -8,8 +8,20 @@
 #define PERF_FRAMES_LOG "/private/tmp/malum_perf_frames.log"
 #define PERF_FRAMES_MAX 20000u
 
+/* How many frames from one traced frame to the next: the flag file's contents, else 61. Odd, so that a
+ * pair of different commits cannot hide one of them. */
+static unsigned perf_trace_interval(void) {
+    char b[16] = "";
+    const int fd = open(PERF_FRAMES_FLAG, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 61;
+    const ssize_t n = read(fd, b, sizeof(b) - 1);
+    close(fd);
+    const int v = n > 0 ? atoi(b) : 0;
+    return v >= 3 && v <= 1000 ? (unsigned)v | 1u : 61;
+}
+
 static void perf_frames_log(const struct mf_perf_counters *c) {
-    static unsigned polls, lines;
+    static unsigned polls, lines, interval = 61;
     static int fd = -1;
     static uint64_t last_t, last_thr, last_u, last_s;
     static pthread_t last_thread;
@@ -20,6 +32,7 @@ static void perf_frames_log(const struct mf_perf_counters *c) {
                 fd = open(PERF_FRAMES_LOG, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
                 lines = 0;
                 last_t = 0;
+                interval = perf_trace_interval();
                 if (fd >= 0) {
                     Dl_info di;
                     char hdr[256];
@@ -100,16 +113,17 @@ static void perf_frames_log(const struct mf_perf_counters *c) {
         lines++;
     }
     if (traced) {
-        /* the events of the traced frame, in order: J<w>x<h>/h<target handle>/d<draws>/L<load>/r<rendered px>:<us>
-       * (render job, waited alone), C<kernel>:<us> (compute), T<us> (shadow TFU), F<us> (a wait for mfws work) */
-        static char tb[8192 + 16];
+        /* the events of the traced frame, in order (tests/pi/gpu_census.py reads them):
+       * J, K, W  a compositor render job, its kinds of draw, its window (mfws.c submit_batch_locked)
+       * P, R, G  an AIR render pass and its last job (mfrp_pass_end_mip); X a job a pass was split at
+       * C<kernel>:<us> compute, T<us> shadow TFU copies, F<us>@<caller> a wait for mfws work */
+        static char tb[MF_PERF_TRACE_MAX + 16];
         size_t tn = mf_perf_trace_take(tb + 6, sizeof(tb) - 7);
         memcpy(tb, "trace ", 6);
         tb[6 + tn] = '\n';
         (void)write(fd, tb, 7 + tn);
     }
-    /* Alternate parity so a pair of different commits cannot hide one phase. */
-    mf_perf_set_tracing(lines % 61u == 32u);
+    mf_perf_set_tracing(lines % interval == interval / 2u);
     last_t = t;
     last_thr = thr;
     last_thread = pthread_self();

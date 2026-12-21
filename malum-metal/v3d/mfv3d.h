@@ -155,6 +155,9 @@ struct mf_shader {
     struct v3d_prog_data *prog_data;
 };
 
+/* Threads each QPU runs of a compiled shader (1, 2 or 4); 0 without a program. */
+uint32_t mf_shader_threads(const struct mf_shader *sh);
+
 /* A render pipeline = coordinate shader + vertex shader + fragment shader. */
 struct mf_render_pipeline {
     struct mf_shader cs, vs, fs;
@@ -449,6 +452,7 @@ struct mf_zs_target {
     bool load, store;
 };
 
+#define MF_MAX_WINDOW_DRAWS 192
 struct mf_job {
     /* Half-open pixel extent of contiguous loaded tiles stored by the RCL.
     * Empty when callers cannot assume preservation outside a rectangle. */
@@ -508,6 +512,20 @@ struct mf_job {
     * primitives by their geometry shader's layer); each target's layer k at k * layer_stride,
     * depth/stencil's at k * zs[i].layer_stride. 0 or 1: one layer. */
     uint32_t layers;
+    /* binwindow: the binner closes one tile list per tile of the frame, drawn on or not, and on a
+    * 1920x1080 target that is most of the time of a job with a small damage rectangle. With
+    * 'bin_window', mf_job_end cuts the frame down to the supertiles the job renders: the targets'
+    * addresses move to that rectangle's corner, and each draw's clip window and viewport move back
+    * by as much. Only for fragment shaders that do not read their pixel position. */
+    bool bin_window;
+    uint32_t bin_cfg_at;   /* TILE_BINNING_MODE_CFG's offset in the BCL */
+    uint32_t st_w, st_h;   /* supertile size kept from the full frame (0: chosen by the frame) */
+    uint32_t win_x, win_y; /* the corner, once applied */
+    struct mf_job_clip {
+        uint32_t clip_at, vp_at; /* CLIP_WINDOW and VIEWPORT_OFFSET offsets in the BCL */
+        uint16_t x0, y0, x1, y1;
+        float tx, ty;
+    } clips[MF_MAX_WINDOW_DRAWS];
 };
 
 /* General render pass: colour targets 'rts[0..nrt-1]' (empty slots allowed)
@@ -881,6 +899,7 @@ void mf_perf_record_job(uint64_t target_px, uint64_t render_px, int load_action)
 /* Frame trace (measurement runs only, see mfcs.c perf_frames_log): while tracing is on, the
  * recorders append one short event each, and mfws waits for each render job right after
  * submitting it so that the wait is the job's GPU time. */
+#define MF_PERF_TRACE_MAX 65536
 bool mf_perf_tracing(void);
 void mf_perf_set_tracing(bool on);
 void mf_perf_trace(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

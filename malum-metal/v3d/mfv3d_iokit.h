@@ -39,6 +39,9 @@ struct mf_iokit {
     uint64_t last_seqno;
     uint32_t wait_timeout_us; /* WAIT_SEQNO timeout for synchronous submits (default 2 s) */
     struct mf_wait_note last_wait;
+    /* job census (mf_perf_tracing): the last queued job, run alone. Submit to retired, and what its
+    * binning alone took when it was run a second time (the kernel's clock); 0 = no binning. */
+    uint32_t census_us, census_bin_us;
 };
 
 /* "; ..." describing k->last_wait for an error message, or "" (always NUL-terminated). */

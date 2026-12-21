@@ -759,6 +759,7 @@ static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_j
     mf_cl_emit(&job->bcl, NUMBER_OF_LAYERS, cfg) {
         cfg.number_of_layers = job->layers;
     }
+    job->bin_cfg_at = mf_cl_offset(&job->bcl);
     mf_cl_emit(&job->bcl, TILE_BINNING_MODE_CFG, cfg) {
         cfg.width_in_pixels = job->width;
         cfg.height_in_pixels = job->height;
@@ -1234,6 +1235,23 @@ static bool emit_var_flags(struct mf_cl *bcl, uint32_t n, const uint32_t *flags,
     return any;
 }
 
+/* The fine part has no sign: a negative offset borrows from the coarse one (64 pixel units). */
+static void set_viewport_offset(struct mf_packet_struct(VIEWPORT_OFFSET) * vp, float fx, float fy) {
+    int32_t cx = 0, cy = 0;
+    if (fx < 0) {
+        cx = -(int32_t)ceilf(-fx / 64.0f);
+        fx -= 64.0f * cx;
+    }
+    if (fy < 0) {
+        cy = -(int32_t)ceilf(-fy / 64.0f);
+        fy -= 64.0f * cy;
+    }
+    vp->fine_x = fx;
+    vp->fine_y = fy;
+    vp->coarse_x = cx;
+    vp->coarse_y = cy;
+}
+
 bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     const struct mf_render_pipeline *p = draw->pipeline;
     struct draw_ctx dc = {.job = job, .draw = draw};
@@ -1606,6 +1624,15 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             if (y1 > job->bb_y1) job->bb_y1 = y1;
         }
     }
+    struct mf_job_clip *rec = job->draw_count < MF_MAX_WINDOW_DRAWS ? &job->clips[job->draw_count] : NULL;
+    if (rec)
+        *rec = (struct mf_job_clip){.clip_at = mf_cl_offset(bcl),
+                                    .x0 = (uint16_t)x0,
+                                    .y0 = (uint16_t)y0,
+                                    .x1 = (uint16_t)x1,
+                                    .y1 = (uint16_t)y1,
+                                    .tx = dc.vp_translate[0],
+                                    .ty = dc.vp_translate[1]};
     mf_cl_emit(bcl, CLIP_WINDOW, clip) {
         clip.clip_window_left_pixel_coordinate = x0;
         clip.clip_window_bottom_pixel_coordinate = y0;
@@ -1624,23 +1651,9 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
         clip.minimum_zw = fminf(zmin, zmax);
         clip.maximum_zw = fmaxf(zmin, zmax);
     }
+    if (rec) rec->vp_at = mf_cl_offset(bcl);
     mf_cl_emit(bcl, VIEWPORT_OFFSET, vp) {
-        float fx = dc.vp_translate[0], fy = dc.vp_translate[1];
-        int32_t cx = 0, cy = 0;
-        if (fx < 0) {
-            int32_t b = (int32_t)ceilf(-fx / 64.0f);
-            fx += 64.0f * b;
-            cx -= b;
-        }
-        if (fy < 0) {
-            int32_t b = (int32_t)ceilf(-fy / 64.0f);
-            fy += 64.0f * b;
-            cy -= b;
-        }
-        vp.fine_x = fx;
-        vp.fine_y = fy;
-        vp.coarse_x = cx;
-        vp.coarse_y = cy;
+        set_viewport_offset(&vp, dc.vp_translate[0], dc.vp_translate[1]);
     }
     mf_cl_emit(bcl, POINT_SIZE, ps) {
         ps.point_size = draw->point_size > 0.0f ? draw->point_size : 1.0f;
@@ -2022,6 +2035,13 @@ static void emit_generic_tile_list(struct mf_job *job, bool covered) {
 /* the frame in supertiles: at most 255 of them, each st_w x st_h tiles */
 static void supertile_grid(const struct mf_job *job, uint32_t *st_w, uint32_t *st_h, uint32_t *fw,
                            uint32_t *fh) {
+    if (job->st_w && job->st_h) {
+        *st_w = job->st_w;
+        *st_h = job->st_h;
+        *fw = DIV_ROUND_UP_U(job->draw_tiles_x, job->st_w);
+        *fh = DIV_ROUND_UP_U(job->draw_tiles_y, job->st_h);
+        return;
+    }
     const MalumGrid grid = malum_grid(job->draw_tiles_x, job->draw_tiles_y, 255);
     *st_w = grid.width;
     *st_h = grid.height;
@@ -2087,6 +2107,10 @@ void mf_job_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntou
     }
 }
 
+uint32_t mf_shader_threads(const struct mf_shader *sh) {
+    return sh->prog_data ? ((const struct v3d_prog_data *)sh->prog_data)->threads : 0;
+}
+
 uint64_t mf_job_render_px(const struct mf_job *job) {
     if (!job->render_bbox_only || job->load != MF_LOAD_LOAD) return (uint64_t)job->width * job->height;
     if (job->bb_x1 <= job->bb_x0 || job->bb_y1 <= job->bb_y0) return 0;
@@ -2104,9 +2128,105 @@ uint64_t mf_job_render_px(const struct mf_job *job) {
     return px;
 }
 
+/* Write a packet again at an offset it was already emitted at. */
+#define mf_cl_rewrite(cl, at, packet, name)                                                                  \
+    for (struct mf_packet_struct(packet) name = {mf_packet_header(packet)}, *_loop_terminate = &name;        \
+         __builtin_expect(_loop_terminate != NULL, 1); ({                                                    \
+             mf_packet_pack(packet)((cl), (cl)->base + (at), &name);                                         \
+             _loop_terminate = NULL;                                                                         \
+         }))
+
+/* struct mf_job.bin_window. Leaves the job alone unless every part of it can be moved. */
+static void apply_bin_window(struct mf_job *job) {
+    if (!job->bin_window || job->failed || job->general || job->has_zs || job->msaa || job->layers > 1 ||
+        !job->has_color || !job->render_bbox_only || job->load != MF_LOAD_LOAD || !job->draw_count ||
+        job->draw_count > MF_MAX_WINDOW_DRAWS || job->color.tiling != MF_TILING_RASTER ||
+        (job->has_color1 && job->color1.tiling != MF_TILING_RASTER) || job->bb_x1 <= job->bb_x0 ||
+        job->bb_y1 <= job->bb_y0 || job->width > UINT16_MAX || job->height > UINT16_MAX)
+        return;
+    uint32_t st_w, st_h, fw, fh;
+    supertile_grid(job, &st_w, &st_h, &fw, &fh);
+    const uint32_t sw = st_w * job->tile_w, sh = st_h * job->tile_h;
+    uint32_t sx0 = fw, sy0 = fh, sx1 = 0, sy1 = 0;
+    const bool cover = cover_usable(job);
+    if (cover) {
+        for (uint32_t b = 0; b < fw * fh; b++) {
+            if (!(job->cover_touch[b / 32] & (1u << (b % 32)))) continue;
+            const uint32_t x = b % fw, y = b / fw;
+            if (x < sx0) sx0 = x;
+            if (y < sy0) sy0 = y;
+            if (x >= sx1) sx1 = x + 1;
+            if (y >= sy1) sy1 = y + 1;
+        }
+    } else {
+        sx0 = job->bb_x0 / sw;
+        sy0 = job->bb_y0 / sh;
+        sx1 = DIV_ROUND_UP_U(job->bb_x1, sw);
+        sy1 = DIV_ROUND_UP_U(job->bb_y1, sh);
+    }
+    if (sx1 > fw) sx1 = fw;
+    if (sy1 > fh) sy1 = fh;
+    if (sx0 >= sx1 || sy0 >= sy1 || (sx1 - sx0 == fw && sy1 - sy0 == fh)) return;
+
+    const uint32_t ox = sx0 * sw, oy = sy0 * sh;
+    const uint32_t ex = sx1 * sw < job->width ? sx1 * sw : job->width;
+    const uint32_t ey = sy1 * sh < job->height ? sy1 * sh : job->height;
+    for (uint32_t i = 0; i < job->draw_count; i++) {
+        const struct mf_job_clip *c = &job->clips[i];
+        if (c->x0 >= c->x1 || c->y0 >= c->y1 || c->x0 >= ex || c->y0 >= ey || c->x1 <= ox || c->y1 <= oy)
+            return; /* a draw without a pixel in the window */
+    }
+    for (uint32_t i = 0; i < job->draw_count; i++) {
+        const struct mf_job_clip *c = &job->clips[i];
+        const uint32_t x0 = c->x0 > ox ? c->x0 : ox, y0 = c->y0 > oy ? c->y0 : oy;
+        const uint32_t x1 = c->x1 < ex ? c->x1 : ex, y1 = c->y1 < ey ? c->y1 : ey;
+        mf_cl_rewrite(&job->bcl, c->clip_at, CLIP_WINDOW, clip) {
+            clip.clip_window_left_pixel_coordinate = x0 - ox;
+            clip.clip_window_bottom_pixel_coordinate = y0 - oy;
+            clip.clip_window_width_in_pixels = x1 - x0;
+            clip.clip_window_height_in_pixels = y1 - y0;
+        }
+        mf_cl_rewrite(&job->bcl, c->vp_at, VIEWPORT_OFFSET, vp) {
+            set_viewport_offset(&vp, c->tx - (float)ox, c->ty - (float)oy);
+        }
+    }
+    if (cover) {
+        uint32_t touch[8] = {0}, full[8] = {0};
+        for (uint32_t y = sy0; y < sy1; y++)
+            for (uint32_t x = sx0; x < sx1; x++) {
+                const uint32_t b = y * fw + x, n = (y - sy0) * (sx1 - sx0) + (x - sx0);
+                if (job->cover_touch[b / 32] & (1u << (b % 32))) touch[n / 32] |= 1u << (n % 32);
+                if (job->cover_full[b / 32] & (1u << (b % 32))) full[n / 32] |= 1u << (n % 32);
+            }
+        memcpy(job->cover_touch, touch, sizeof(touch));
+        memcpy(job->cover_full, full, sizeof(full));
+    }
+    job->st_w = st_w;
+    job->st_h = st_h;
+    job->win_x = ox;
+    job->win_y = oy;
+    job->width = ex - ox;
+    job->height = ey - oy;
+    job->draw_tiles_x = DIV_ROUND_UP_U(job->width, job->tile_w);
+    job->draw_tiles_y = DIV_ROUND_UP_U(job->height, job->tile_h);
+    job->bb_x0 = job->bb_x0 > ox ? job->bb_x0 - ox : 0;
+    job->bb_y0 = job->bb_y0 > oy ? job->bb_y0 - oy : 0;
+    job->bb_x1 = (job->bb_x1 < ex ? job->bb_x1 : ex) - ox;
+    job->bb_y1 = (job->bb_y1 < ey ? job->bb_y1 : ey) - oy;
+    job->color.offset += oy * job->color.stride + ox * format_cpp(job->color.format);
+    if (job->has_color1) job->color1.offset += oy * job->color1.stride + ox * format_cpp(job->color1.format);
+    mf_cl_rewrite(&job->bcl, job->bin_cfg_at, TILE_BINNING_MODE_CFG, cfg) {
+        cfg.width_in_pixels = job->width;
+        cfg.height_in_pixels = job->height;
+        cfg.log2_tile_width = log2_tile_size(job->tile_w);
+        cfg.log2_tile_height = log2_tile_size(job->tile_h);
+    }
+}
+
 bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     struct mf_device *dev = job->dev;
     memset(submit, 0, sizeof(*submit));
+    apply_bin_window(job);
 
     /* BCL epilogue: FLUSH caps the bin lists with a return. */
     uint32_t bcl_start = job->bcl_bo->offset;

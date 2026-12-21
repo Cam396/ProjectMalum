@@ -436,6 +436,9 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
         return 0;
     }
     mf_perf_record_mfrp(mf_perf_now_ns() - t0, &ps->job, reason, 0);
+    if (mf_perf_tracing() && g_kio_used)
+        mf_perf_trace("X%u/d%u/s%u,%u:%u/%u", (unsigned)reason, draws, ps->job.perf_st_emit,
+                      ps->job.perf_st_grid, g_kio_used->census_us, g_kio_used->census_bin_us);
     ps->gpu_us += rp_last_job_us();
     ps->draws_done += draws;
     /* Invalidate cached shadows of any colour target this job wrote: a split job stores every

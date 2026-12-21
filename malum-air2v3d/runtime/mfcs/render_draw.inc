@@ -963,6 +963,11 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
             if (ok)
                 mf_perf_trace("R%u/b%u,%u,%u,%u/s%u,%u", ps->job.rt[0].load, ps->job.bb_x0, ps->job.bb_y0,
                               ps->job.bb_x1, ps->job.bb_y1, ps->job.perf_st_emit, ps->job.perf_st_grid);
+            if (ok && g_kio_used)
+                mf_perf_trace("G%u/%u/f%u/T%ux%u/n%u/c%d/%s:%u/%u", ps->job.color.format, ps->nrt,
+                              (unsigned)ps->rts[0].surf.format, ps->job.tile_w, ps->job.tile_h,
+                              (unsigned)ps->njobs, (int)ps->job.tile_cover, ps->receipt ? "q" : "s",
+                              g_kio_used->census_us, g_kio_used->census_bin_us);
         }
     }
     logf_("mfrp: pass %ux%u, %u draws in %u job(s), %u BOs in the last: %s (%llu us)", ps->width, ps->height,
