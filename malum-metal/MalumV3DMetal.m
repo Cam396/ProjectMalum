@@ -4174,10 +4174,11 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
             else if (!strcmp(op, "add"))
                 qop = RV_OP_ADD;
             else if (!strcmp(op, "mpc")) {
+                /* fc_texture_function: 57, the luminance curve, in every variant recorded from macOS 27.2.1
+                 * (tests/graphics/mfcs/qcrp_pi_constants.txt); 56 is the per-component mix */
                 qop = RV_OP_IMG;
-                pso->_rvTexFn = RV_TF_MIX;
-            } /* per-component mix */
-            else if (!strcmp(op, "crv")) {
+                pso->_rvTexFn = pso->_fc[28] == 56u ? RV_TF_MIX : RV_TF_LUMC;
+            } else if (!strcmp(op, "crv")) {
                 qop = RV_OP_IMG;
                 pso->_rvTexFn = RV_TF_LUMC;
             } /* luminance curve */
@@ -8718,6 +8719,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
          * params @248/@250). The all-float (lpf) Uniform is >= 384 bytes: blend_arg @96, union @272. */
         int uFloat = (_fragmentData[1].length && fl >= 384);
         R.texFn = pso->_rvTexFn;
+        if (R.texFn == RV_TF_LUMC && rv_off_word("mpccurve")) R.texFn = RV_TF_MIX; /* as before, for A/B */
         R.blendFn = pso->_rvBlendFn;
         float t[22], bt[22];
         int tOk = 0, bOk = 0;
