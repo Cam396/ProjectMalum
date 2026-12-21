@@ -92,5 +92,6 @@ default output unless you give it a UID:
 ./malum-audio-probe clock 20      # sample position against the host clock, gaps and overloads (plays silence)
 ./malum-audio-probe controls      # volume and mute round trips; puts both back
 ./malum-audio-probe tone -30      # left, right, then both, 2 s each at -30 dBFS
+./malum-audio-probe modes         # display modes; `mode <WxH@Hz>` switches, to test sound across a mode change
 ioreg -r -c MalumHdmiAudioEngine -l | grep MalumAudio   # the HDMI driver's own counters
 ```

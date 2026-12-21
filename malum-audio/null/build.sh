@@ -37,7 +37,8 @@ codesign --force --sign - --timestamp=none "$PROBE"
 
 AUDIO_PROBE="$OUT/malum-audio-probe"
 "$CC" "${CFLAGS[@]}" -c "$HERE/../probe/audio_probe.c" -o "$OUT/obj/audio_probe.o"
-"$CC" "${CFLAGS[@]}" "$OUT/obj/audio_probe.o" -framework CoreAudio -framework CoreFoundation -o "$AUDIO_PROBE"
+"$CC" "${CFLAGS[@]}" "$OUT/obj/audio_probe.o" -framework CoreAudio -framework CoreFoundation \
+  -framework CoreGraphics -o "$AUDIO_PROBE"
 codesign --force --sign - --timestamp=none "$AUDIO_PROBE"
 
 # The plug-in withdraws its device when the HDMI one exists. Check both cases here against IOKit classes this

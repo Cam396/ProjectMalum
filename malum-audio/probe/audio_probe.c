@@ -9,11 +9,17 @@
  *   malum-audio-probe controls [UID]          set volume and mute, read them back, put them back
  *   malum-audio-probe tone [dBFS] [UID]       left 440 Hz, right 660 Hz, both 550 Hz, 2 s each at dBFS
  *                                             (default -30, at most -12)
+ *   malum-audio-probe modes                   the main display's modes; [current] marks the active one
+ *   malum-audio-probe mode <WxH@Hz>           switch to a mode from that list, until logout
+ *
+ * A mode change takes the HDMI link down and up again, which the audio driver has to survive. Both mode
+ * commands need the login session (from ssh: launchctl asuser <uid> sudo -u <user> ...).
  *
  * UID defaults to the default output device. Exit status: 0 good, 1 failed, 2 bad usage.
  */
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
 #include <mach/mach_time.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -199,7 +205,7 @@ static OSStatus on_overload(AudioObjectID dev, UInt32 count, const AudioObjectPr
     return noErr;
 }
 
-/* Device position against host time: sampled four times a second, fitted with a least-squares line. */
+/* Device position against host time: sampled up to four times a second, fitted with a least-squares line. */
 static int clock_check(AudioObjectID dev, double secs) {
     Player p = {.rate = 0};
     get(dev, global(kAudioDevicePropertyNominalSampleRate), &p.rate, sizeof p.rate);
@@ -217,7 +223,8 @@ static int clock_check(AudioObjectID dev, double secs) {
     double xs[1024], ys[1024];
     AudioTimeStamp first = {0};
     int n = 0, failed = 0, backwards = 0;
-    const int want = secs * 4 < 1024 ? (int)(secs * 4) + 1 : 1024;
+    const double step = secs * 4 < 1023 ? 0.25 : secs / 1023; /* seconds between two readings */
+    const int want = (int)(secs / step) + 1 < 1024 ? (int)(secs / step) + 1 : 1024;
     for (int i = 0; i < want; i++) {
         AudioTimeStamp t = {0};
         if (AudioDeviceGetCurrentTime(dev, &t) != noErr) {
@@ -231,7 +238,7 @@ static int clock_check(AudioObjectID dev, double secs) {
             sx += xs[n], sy += ys[n], sxx += xs[n] * xs[n], sxy += xs[n] * ys[n];
             n++;
         }
-        usleep(250000);
+        usleep((useconds_t)(step * 1e6));
     }
     const UInt64 frames1 = atomic_load(&p.frames);
     AudioDeviceStop(dev, proc);
@@ -251,7 +258,7 @@ static int clock_check(AudioObjectID dev, double secs) {
         "the line, %d backward, %d read errors\n",
         p.rate, slope, ppm, span, n, worst, backwards, failed);
     printf("IOProc %.0f frames/s, %u timeline gaps, %u overloads\n",
-           (double)(frames1 - frames0) / (span + 0.25), (unsigned)gaps, (unsigned)overloads);
+           (double)(frames1 - frames0) / (span + step), (unsigned)gaps, (unsigned)overloads);
     const int ok = fabs(ppm) < 1000 && backwards == 0 && failed == 0 && gaps == 0 && overloads == 0;
     printf("%s clock\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
@@ -321,12 +328,62 @@ static int tones(AudioObjectID dev, double dbfs) {
     return 0;
 }
 
+/* 1920x1080@59.940: pixels and refresh rate. The system's own mode ids are not always distinct. */
+static const char *mode_name(CGDisplayModeRef m, char *buf, size_t len) {
+    snprintf(buf, len, "%zux%zu@%.3f", CGDisplayModeGetPixelWidth(m), CGDisplayModeGetPixelHeight(m),
+             CGDisplayModeGetRefreshRate(m));
+    return buf;
+}
+
+/* Lists the modes, or switches to the first one with the given name. */
+static int display_modes(const char *wanted) {
+    const CGDirectDisplayID display = CGMainDisplayID();
+    CFArrayRef modes = display != kCGNullDirectDisplay ? CGDisplayCopyAllDisplayModes(display, NULL) : NULL;
+    CGDisplayModeRef now = modes ? CGDisplayCopyDisplayMode(display) : NULL;
+    if (!modes || !now) {
+        fprintf(stderr, "no display in this session\n");
+        if (modes) CFRelease(modes);
+        return 1;
+    }
+    char current[64], name[64];
+    mode_name(now, current, sizeof current);
+    int rc = wanted ? 1 : 0;
+    for (CFIndex i = 0; i < CFArrayGetCount(modes); i++) {
+        CGDisplayModeRef m = (CGDisplayModeRef)(uintptr_t)CFArrayGetValueAtIndex(modes, i);
+        mode_name(m, name, sizeof name);
+        if (!wanted) {
+            printf("mode %s%s\n", name, strcmp(name, current) ? "" : " [current]");
+        } else if (!strcmp(name, wanted)) {
+            CGDisplayConfigRef change = NULL;
+            CGError err = CGBeginDisplayConfiguration(&change);
+            if (err == kCGErrorSuccess) {
+                err = CGConfigureDisplayWithDisplayMode(change, display, m, NULL);
+                if (err == kCGErrorSuccess)
+                    err = CGCompleteDisplayConfiguration(change, kCGConfigureForSession);
+                else
+                    CGCancelDisplayConfiguration(change);
+            }
+            printf("%s %s (error %d)\n", err == kCGErrorSuccess ? "switched to" : "FAIL switching to", name,
+                   (int)err);
+            rc = err != kCGErrorSuccess;
+            break;
+        }
+    }
+    CGDisplayModeRelease(now);
+    CFRelease(modes);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     const char *cmd = argc > 1 ? argv[1] : "";
     if (!strcmp(cmd, "list") && argc == 2) return list_devices();
+    if (!strcmp(cmd, "modes") && argc == 2) return display_modes(NULL);
+    if (!strcmp(cmd, "mode") && argc == 3) return display_modes(argv[2]);
     const bool number = !strcmp(cmd, "clock") || !strcmp(cmd, "tone");
     if (!number && strcmp(cmd, "controls")) {
-        fprintf(stderr, "usage: %s list | clock [secs] [UID] | controls [UID] | tone [dBFS] [UID]\n",
+        fprintf(stderr,
+                "usage: %s list | clock [secs] [UID] | controls [UID] | tone [dBFS] [UID] | modes | mode "
+                "<WxH@Hz>\n",
                 argv[0]);
         return 2;
     }

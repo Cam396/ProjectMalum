@@ -69,8 +69,8 @@ threshold register for tuning.
    files. The changes, none tried on a Pi yet:
    - The stream survives losing the link. Up to round 8 an unplug, a mode change or a transport fault stopped
      the engine and the playing app got an error. The loop tracking now carries on from a software clock and
-     the DMA joins again at the current frame. This goes beyond the specification (13.4 and 13.6 stop the
-     engine), so the specification needs a matching revision.
+     the DMA joins again at the current frame. This went beyond the specification of the time;
+     revision 8 adopts it.
    - A failed start undoes everything it did, and an MAI that was left enabled because its link had gone is
      reset by the next start. Before, that start and all later ones were refused.
    - Every DMA CS write carries PROT, port registers are left alone while the display driver has the link
@@ -78,6 +78,16 @@ threshold register for tuning.
    - Both HDMI ports, monitors swapped at run time and a first monitor connected after boot are handled.
    - ACR N is searched within the HDMI limits for clocks where the recommended N is more than 0.2 ppm off.
    - Volume and mute ramp over 256 frames, and counters are published in the IORegistry.
+7. **Changes after the round 9 copy check (round 10).** The verifier sent a list of required changes, and the
+   specification writer issued revision 8, which adopts the software clock and answers round 9's questions.
+   The implementer read those two documents and nothing else from that side. Not tried on a Pi yet:
+   - ACR N is always a multiple of 128, checked against the specification's table of N/CTS pairs.
+   - Teardown resets the MAI and stops ACR before the boot InfoFrame goes back into its packet slot.
+   - A start attempt, undo included, has one deadline and ends within 250 ms; its duration is published.
+   - An MAI left running by a lost link must be seen to stop after its reset, or the start is refused.
+   - The diagnostic snapshot reads the MAI only while the link is up.
+   - Log messages that earlier revisions had worded are now the implementer's own.
+   - The hardware state moved to the heap, which frees 344 bytes of the kext's writable data.
 
 ## Living with the null output device
 
