@@ -3877,7 +3877,12 @@ typedef struct {
 } RvSkipEnt;
 static RvSkipEnt gRvSkipTab[12];
 static int gRvSkipCount = 0;
+static int rv_glass_trace_on(void);
+static void rv_glass_trace_cs(const char *name, const char *route, MalumV3DTexture *const *tex,
+                              const uint32_t groups[3], const uint32_t threads[3]);
+static void rv_glass_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void rv_note_skip(const void *pso, const char *name, NSUInteger w, NSUInteger h) {
+    if (rv_glass_trace_on()) rv_glass_log("S %s on %lux%lu", name ? name : "-", w, h);
     for (int i = 0; i < gRvSkipCount; ++i)
         if (gRvSkipTab[i].pso == pso) {
             ++gRvSkipTab[i].n;
@@ -7261,6 +7266,8 @@ MALUM_COMMAND_ERRORS("compute command encoder")
         int ok = mfcs_dispatch((struct mfcs_pipeline *)_pso->_mfcs, b, tgs, tpg, threads ? gthreads : NULL,
                                emsg, sizeof(emsg));
         const double t1 = rv_host_seconds();
+        if (rv_glass_trace_on())
+            rv_glass_trace_cs([_pso->_fnName UTF8String], ok ? "air" : emsg, _boundTexs, tgs, tpg);
         if (ok) {
             static int firstCompute;
             if (!gIsWindowServer && tgs[0] && tgs[1] && tgs[2] &&
@@ -8093,6 +8100,9 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
 static int rv_ws_air_allows(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipelineState *pso,
                             BOOL dynamicShader);
 static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e);
+static void rv_glass_trace(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipelineState *pso,
+                           const char *route, NSUInteger vstart, NSUInteger cnt, BOOL indexed, id ibObj,
+                           NSUInteger ibo, NSUInteger it, NSInteger bv);
 @implementation MalumV3DRenderCommandEncoder
 static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInteger idx, NSUInteger *len) {
     *len = 0;
@@ -8166,6 +8176,8 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         }
         if (rv_ws_air_draw(self, pso, pt, vstart, cnt, indexed, ibObj, ibo, it, bv, dynamicShader)) {
             ++gRvStatDraws;
+            if (rv_glass_trace_on())
+                rv_glass_trace(self, pso, "air", vstart, cnt, indexed, ibObj, ibo, it, bv);
             return YES;
         }
         /* declined (logged) or still compiling: the hand path draws it, after the pass's draws */
@@ -8178,6 +8190,8 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             return NO;
         }
     }
+    if (rv_glass_trace_on())
+        rv_glass_trace(self, pso, air ? "hand-after-air" : "hand", vstart, cnt, indexed, ibObj, ibo, it, bv);
     if (pso->_rvVs == RV_VS_SKIP || pso->_rvFs == RV_FS_SKIP || (pso->_rvWriteMask & 15u) == 0u || pt > 4u) {
         ++gRvStatSkips;
         rv_note_skip(pso, pso->_fragName ? [pso->_fragName UTF8String] : "-", _colorTex->_width,
@@ -15948,6 +15962,7 @@ static MalumByteRange rv_ptr_reads(uint64_t off, uint64_t c, uint64_t v, uint64_
 static void rv_ws_air_decline(MalumV3DRenderPipelineState *pso, const char *why) {
     static int sLogs = 0;
     RvWsAir *w = (RvWsAir *)pso->_rvAir;
+    if (rv_glass_trace_on()) rv_glass_log("X declined %s: %s", w ? w->spec : "-", why);
     ++gRvAirStat.declined;
     if (sLogs < 256) {
         ++sLogs;
@@ -15960,6 +15975,7 @@ static void rv_ws_air_decline(MalumV3DRenderPipelineState *pso, const char *why)
 static void rv_ws_air_compiling(MalumV3DRenderPipelineState *pso) {
     RvWsAir *w = (RvWsAir *)pso->_rvAir;
     ++gRvAirStat.compiling;
+    if (rv_glass_trace_on()) rv_glass_log("X compiling %s", w ? w->spec : "-");
     if (w && !w->loggedCompiling) {
         w->loggedCompiling = 1;
         rv_ws_air_log("%s (%s): compiling; hand approximation used until it is ready", w->fn, w->vn);
@@ -16264,6 +16280,165 @@ static const void *rv_ws_air_uploaded(void *ctx, uint32_t handle, uint32_t va, s
         }
     }
     return NULL;
+}
+/* "glasstrace" (malum_on): every WindowServer draw and kernel, one line each, with the route it took
+ * and its geometry as the vertex stage computes it, to /private/tmp/malum_glass.log. Writing the word
+ * anew restarts the log. D draw, C kernel, S skipped by the hand path, X why the AIR path passed. */
+static int gRvGlassFd = -1, gRvGlassLines;
+static int rv_glass_trace_on(void) {
+    static int sWas;
+    if (!MALUM_GRAPHICS_DIAGNOSTICS || !gIsWindowServer) return 0;
+    const int on = rv_on_word("glasstrace");
+    if (on != sWas) {
+        sWas = on;
+        if (on) {
+            if (gRvGlassFd < 0) gRvGlassFd = open("/private/tmp/malum_glass.log", 0x0601, 0644);
+            if (gRvGlassFd >= 0) {
+                (void)ftruncate(gRvGlassFd, 0);
+                (void)lseek(gRvGlassFd, 0, 0);
+            }
+            gRvGlassLines = 0;
+            rv_glass_log("# level %d on=%.120s off=%.120s", rv_ws_air_mode(), rv_on_buf(), rv_off_buf());
+        }
+    }
+    return on && gRvGlassFd >= 0 && gRvGlassLines < 20000;
+}
+static void rv_glass_log(const char *fmt, ...) {
+    if (gRvGlassFd < 0) return;
+    char b[1024];
+    int n = snprintf(b, sizeof(b), "%llu ", (unsigned long long)(rv_uptime_ns() / 1000u));
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    const int m = vsnprintf(b + n, sizeof(b) - (size_t)n - 1, fmt, ap);
+    __builtin_va_end(ap);
+    if (m < 0) return;
+    n += m < (int)(sizeof(b) - (size_t)n - 1) ? m : (int)(sizeof(b) - (size_t)n - 2);
+    b[n++] = '\n';
+    ++gRvGlassLines;
+    (void)write(gRvGlassFd, b, (size_t)n);
+}
+/* " name=resource.level WxH/format[/levels][v][=dst]" */
+static size_t rv_glass_tex(char *b, size_t size, const char *name, int slot, MalumV3DTexture *t,
+                           MalumV3DTexture *dst) {
+    if (!t || !size) return 0;
+    const int n = snprintf(b, size, " %s%d=%llu.%lu %lux%lu/%lu/%lu%s%s", name, slot,
+                           (unsigned long long)rv_tex_root(t)->_resId, (unsigned long)t->_rvBaseLevel,
+                           (unsigned long)t->_width, (unsigned long)t->_height,
+                           (unsigned long)t->_pixelFormat, (unsigned long)t->_rvLevels, t->_viewOf ? "v" : "",
+                           dst && t->_contents == dst->_contents ? "=dst" : "");
+    return n < 0 ? 0 : (size_t)n < size ? (size_t)n : size - 1;
+}
+static void rv_glass_trace_cs(const char *name, const char *route, MalumV3DTexture *const *tex,
+                              const uint32_t groups[3], const uint32_t threads[3]) {
+    char b[700];
+    size_t n = 0;
+    b[0] = 0;
+    for (int i = 0; i < 16; ++i)
+        n += rv_glass_tex(b + n, sizeof(b) - n, "t", i, tex[i], nil);
+    rv_glass_log("C %s %.60s groups=%ux%u of %ux%u%s", name ? name : "-", route, groups[0], groups[1],
+                 threads[0], threads[1], b);
+}
+static void rv_glass_trace(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipelineState *pso,
+                           const char *route, NSUInteger vstart, NSUInteger cnt, BOOL indexed, id ibObj,
+                           NSUInteger ibo, NSUInteger it, NSInteger bv) {
+    MalumV3DTexture *dst = e->_colorTex;
+    if (!dst) return;
+    float M[16] = {0}, tm[8] = {1, 1, 0, 0, 1, 1, 0, 0};
+    NSUInteger ml = 0, tl = 0;
+    const uint8_t *mp = rv_enc_vbuf(e, 2, &ml), *tp = rv_enc_vbuf(e, 3, &tl);
+    const BOOL mvp = mp && ml >= 64;
+    if (mvp) memcpy(M, mp, 64);
+    if (pso->_rvTexMatrix && tp && tl >= 16) memcpy(tm, tp, tl >= 32 ? 32 : 16);
+    const double vx = e->_hasVp ? e->_vp.originX : 0, vy = e->_hasVp ? e->_vp.originY : 0;
+    const double vw = e->_hasVp ? e->_vp.width : (double)dst->_width;
+    const double vh = e->_hasVp ? e->_vp.height : (double)dst->_height;
+    const uint8_t *ip = NULL;
+    NSUInteger ipLen = 0;
+    if (indexed && malum_is_cls(ibObj, "MalumV3DBuffer")) {
+        MalumV3DBuffer *ib = (MalumV3DBuffer *)ibObj;
+        if (ib->_contents && ibo < ib->_length) {
+            ip = (const uint8_t *)ib->_contents + ibo;
+            ipLen = ib->_length - ibo;
+        }
+    }
+    NSUInteger gl = 0, cl = 0;
+    const uint8_t *gb = rv_enc_vbuf(e, 1, &gl), *cfg = rv_enc_vbuf(e, 0, &cl);
+    MalumGeometry geometry = {0};
+    if (pso->_rvVs == RV_VS_QC_GEN) geometry = malum_geometry(cfg, cl, pso->_packedVertexColor);
+    /* x, y, u0, v0, u1, v1: least and greatest over the draw's first vertices */
+    float lo[6], hi[6];
+    unsigned got = 0;
+    for (NSUInteger k = 0; mvp && k < cnt && k < 96; ++k) {
+        int64_t vid = (int64_t)(vstart + k);
+        if (indexed) {
+            const NSUInteger is = it == 1u ? 4u : 2u;
+            if (!ip || (k + 1) * is > ipLen) break;
+            vid = (int64_t)(it == 1u ? ((const uint32_t *)ip)[k] : ((const uint16_t *)ip)[k]) + bv;
+        }
+        if (vid < 0) continue;
+        float a[4][4] = {{0, 0, 0, 1}, {0}, {0}, {0}};
+        if (pso->_rvVs == RV_VS_QC_GEN) {
+            if (!gb || !geometry.stride ||
+                !malum_vertex(geometry, gb, gl, (size_t)vid, a[0], a[1], a[2], a[3]))
+                continue;
+        } else {
+            int ok = 0;
+            for (int q = 0; q < 3; ++q) {
+                if (!pso->_rvAttrFmt[q]) continue;
+                const NSUInteger s = pso->_rvAttrBuf[q];
+                NSUInteger bl = 0;
+                const uint8_t *bp = rv_enc_vbuf(e, s, &bl);
+                if (!bp || s >= 8) continue;
+                const uint64_t at =
+                    (pso->_rvStep[s] == 1u ? (uint64_t)vid : 0) * pso->_rvStride[s] + pso->_rvAttrOff[q];
+                if (at >= bl) continue;
+                const int f = rv_fetch_attr(bp + at, bp + bl, pso->_rvAttrFmt[q], a[q]);
+                if (!q) ok = f;
+            }
+            if (!ok) continue;
+        }
+        const float w = M[3] * a[0][0] + M[7] * a[0][1] + M[11] * a[0][2] + M[15] * a[0][3];
+        if (!(w > 1e-6f)) continue;
+        const float x = (M[0] * a[0][0] + M[4] * a[0][1] + M[8] * a[0][2] + M[12] * a[0][3]) / w;
+        const float y = (M[1] * a[0][0] + M[5] * a[0][1] + M[9] * a[0][2] + M[13] * a[0][3]) / w;
+        const float p[6] = {(float)(vx + (x + 1.0) * 0.5 * vw),
+                            (float)(vy + (1.0 - y) * 0.5 * vh),
+                            a[1][0] * tm[0] + tm[2],
+                            a[1][1] * tm[1] + tm[3],
+                            a[2][0] * tm[4] + tm[6],
+                            a[2][1] * tm[5] + tm[7]};
+        for (int i = 0; i < 6; ++i) {
+            if (!got || p[i] < lo[i]) lo[i] = p[i];
+            if (!got || p[i] > hi[i]) hi[i] = p[i];
+        }
+        ++got;
+    }
+    char g[200], b[420], s[80];
+    if (got)
+        snprintf(g, sizeof(g),
+                 "at=[%.1f,%.1f..%.1f,%.1f] tc0=[%.4f,%.4f..%.4f,%.4f] tc1=[%.4f,%.4f..%.4f,%.4f]", lo[0],
+                 lo[1], hi[0], hi[1], lo[2], lo[3], hi[2], hi[3], lo[4], lo[5], hi[4], hi[5]);
+    else
+        snprintf(g, sizeof(g), "at=?");
+    size_t n = rv_glass_tex(b, sizeof(b), "dst", 0, dst, nil);
+    for (int i = 0; i < 16; ++i)
+        n += rv_glass_tex(b + n, sizeof(b) - n, "t", i, e->_textures.fragment[i], dst);
+    s[0] = 0;
+    if (e->_hasScissor)
+        snprintf(s, sizeof(s), " sc=%lu,%lu+%lux%lu", (unsigned long)e->_scissor.x,
+                 (unsigned long)e->_scissor.y, (unsigned long)e->_scissor.width,
+                 (unsigned long)e->_scissor.height);
+    const RvWsAir *w = (const RvWsAir *)pso->_rvAir;
+    /* fetch: fc_framebuffer_fetch (constant 4 of QuartzCore's fixed_frag functions), - when not set */
+    const char *fetch = w && (w->fc.set[0] & 16u) ? (w->fc.bytes[4][0] ? "1" : "0") : "-";
+    const MalumV3DSamplerState *sm = e->_fragSamp[0];
+    rv_glass_log("D %s e=%lx %.40s+%.60s fs=%d n=%lu vp=%.0f,%.0f+%.0fx%.0f%s %s fetch=%s bl=%d(%u,%u) "
+                 "s0=%d%d%d%s",
+                 route, (unsigned long)((uintptr_t)e >> 4) & 0xfffffu,
+                 pso->_vertName ? [pso->_vertName UTF8String] : "-",
+                 pso->_fragName ? [pso->_fragName UTF8String] : "-", pso->_rvFs, (unsigned long)cnt, vx, vy,
+                 vw, vh, s, g, fetch, pso->_rvBlend, pso->_rvSrcRGB, pso->_rvDstRGB,
+                 sm ? sm->_rvNormalized : -1, sm ? sm->_rvLinear : -1, sm ? (int)sm->_rvMip : -1, b);
 }
 static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
     if (!e->_airPass) return;
