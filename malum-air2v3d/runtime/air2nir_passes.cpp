@@ -24,6 +24,7 @@
 #include "llvm/Analysis/CallGraph.h"
 #include "llvm/Analysis/CycleAnalysis.h"
 #include "llvm/Analysis/DemandedBits.h"
+#include "llvm/Analysis/EphemeralValuesCache.h"
 #include "llvm/Analysis/GlobalsModRef.h"
 #include "llvm/Analysis/InlineAdvisor.h"
 #include "llvm/Analysis/LastRunTrackingAnalysis.h"
@@ -110,6 +111,7 @@ extern "C" int mf_air_run_cleanup_passes(LLVMModuleRef mod) {
     fam.registerPass([] { return CycleAnalysis(); });
     fam.registerPass([] { return DemandedBitsAnalysis(); });
     fam.registerPass([] { return DominatorTreeAnalysis(); });
+    fam.registerPass([] { return EphemeralValuesAnalysis(); });
     fam.registerPass([] { return LastRunTrackingAnalysis(); });
     fam.registerPass([] { return LazyValueAnalysis(); });
     fam.registerPass([] { return LoopAnalysis(); });
