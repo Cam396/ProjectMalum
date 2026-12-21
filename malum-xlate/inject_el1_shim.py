@@ -449,6 +449,44 @@ def ensure_translated_impdef_inline(kc: bytearray, *, allow_already_patched: boo
     return n
 
 
+# SECURITY: AMFI supplementalVnodeCheckSignature (the check behind F_ADDFILESUPPL, which Rosetta uses to
+# attach an AOT translation to the x86_64 file it came from). When the x86_64 file is in a trust cache, a
+# policy word (read by the function at AMFI_SUPPL_POLICY_FN, set on 26B131) requires the AOT file's CDHash to be
+# in a trust cache too. Apple ships the CDHashes of its own AOT files in the static trust cache, so this only
+# holds for AOT made by Apple's unmodified libRosettaAot; the patched one (rosetta_nep_patch.py) makes other
+# bytes, and every x86_64 launch failed with "Attachment of code signature supplement failed: 1". The call
+# becomes "policy off", so such a supplement takes the path every non-platform x86_64 program already takes:
+# the AOT file must carry the AMFI signature that oahd-helper requests from the kernel (signer type LOCAL).
+# Supplements whose CDHash is in a trust cache still take the trust-cache path.
+AMFI_SUPPL_STRINGS = (b"supplementalVnodeCheckSignature\0", b"%s: entitlements present on supplemental signature")
+AMFI_SUPPL_FN_VA = 0xFFFFFE00086169FC
+AMFI_SUPPL_POLICY_CALL_VA = 0xFFFFFE0008616B38
+AMFI_SUPPL_POLICY_FN = 0xFFFFFE000861E0A4
+AMFI_SUPPL_POLICY_NEXT = 0x2A200348  # orn w8, w26, w0 (supplement in a trust cache, or policy off)
+MOV_W0_0 = 0x52800000
+
+
+def ensure_rosetta_aot_supplement(
+    kc: bytearray,
+    *,
+    text_off: int = TEXT_EXEC_OFF,
+    text_size: int = TEXT_EXEC_SIZE,
+    allow_already_patched: bool = False,
+) -> bool:
+    """Let trust-cached x86_64 files take AMFI-signed (non trust-cache) AOT supplements; True if patched now."""
+    fn = find_function_by_strings(bytes(kc), AMFI_SUPPL_STRINGS, text_off=text_off, text_size=text_size)
+    va = AMFI_SUPPL_POLICY_CALL_VA
+    if fn != AMFI_SUPPL_FN_VA or rd32(kc, va + 4) != AMFI_SUPPL_POLICY_NEXT:
+        raise RuntimeError(f"supplementalVnodeCheckSignature @ {fn:#x} is not the 26B131 function")
+    got = rd32(kc, va)
+    if got == MOV_W0_0 and allow_already_patched:
+        return False
+    if got != enc_bl(va, AMFI_SUPPL_POLICY_FN):
+        raise RuntimeError(f"unexpected instruction at {va:#x}: {got:#010x} != bl {AMFI_SUPPL_POLICY_FN:#x}")
+    wr32(kc, va, MOV_W0_0)
+    return True
+
+
 HW_CRYPT_VA = 0xFFFFFE00089A88E0
 HW_CRYPT_SIZE = 0x1E0
 HW_CRYPT_CALLS = {  # nop slot -> corecrypto AES-256 routine
@@ -789,6 +827,7 @@ def one_time_patches(
     # AppleFairplayTextCrypter::start -> false instead of a 30 s FairPlayIOKit wait per IOResources pass
     ensure_text_crypter_stub(kc)
     ensure_translated_impdef_inline(kc)
+    ensure_rosetta_aot_supplement(kc)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -844,6 +883,9 @@ def main(argv: list[str] | None = None) -> None:
               f"{'patched' if tc_patched else 'already patched'} (return false)")
         n = ensure_translated_impdef_inline(kc, allow_already_patched=True)
         print(f"[EL1-SHIM] translated-thread IMPDEF accesses: {n} of {len(TRANSLATED_IMPDEF_SITES)} sites newly inlined")
+        aot_patched = ensure_rosetta_aot_supplement(kc, allow_already_patched=True)
+        print(f"[EL1-SHIM] AMFI AOT supplement policy @ {AMFI_SUPPL_POLICY_CALL_VA:#x}: "
+              f"{'patched' if aot_patched else 'already patched'} (AMFI-signed AOT for trust-cached files)")
         if csr_override is not None:
             patch_csr_config(kc, csr_override, reinject=True)
         active_csr = read_csr_config(kc)
