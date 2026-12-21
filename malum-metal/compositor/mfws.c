@@ -105,7 +105,8 @@ static uint64_t g_batch_ids;
 static char g_submit_why = '?';
 /* binwindow, for tests: 1 on, 0 off, -1 by malum_off */
 int mfws_force_bin_window = -1;
-/* the same for the ways jobs are merged: airfold, offreorder, copystore, bigbatch */
+/* the same for the ways jobs are merged: airfold, offreorder, copystore, bigbatch. 1 all, 0 none, 2 and up:
+ * only that one, in this order */
 int mfws_force_merge = -1;
 
 struct sub_slot {
@@ -319,7 +320,10 @@ static bool mfws_off(const char *word) {
 }
 
 static bool merging(const char *word) {
-    return mfws_force_merge < 0 ? !mfws_off(word) : mfws_force_merge != 0;
+    static const char *const one[] = {"airfold", "offreorder", "copystore", "bigbatch"};
+    if (mfws_force_merge < 0) return !mfws_off(word);
+    if (mfws_force_merge < 2) return mfws_force_merge;
+    return mfws_force_merge < 6 && !strcmp(word, one[mfws_force_merge - 2]);
 }
 
 /* A job that times out or cannot be submitted turns the GPU path off for a while, not for good.

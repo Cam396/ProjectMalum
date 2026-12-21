@@ -4,6 +4,7 @@
  *   gpu_cost              the cost tables, then the comparisons
  *   gpu_cost check        the comparisons only; exit status 1 if any byte differs
  *   gpu_cost merge SEED   one merge sequence, with what differs
+ *   gpu_cost words        each way of merging jobs on its own: pixels, jobs and GPU time
  *
  * It draws into its own buffers through the compositor back end (mfws), never to the display. Every job
  * runs alone; "us" is submit to retired, "bin" its binning alone, both medians. WindowServer's own jobs get
@@ -237,8 +238,18 @@ static int check(void) {
     return bad || windows <= 50;
 }
 
-/* The jobs in the trace so far, and their time. */
+/* The jobs in the trace so far, and their time. Passes of the other engine count as well: folded, their time
+ * is in the compositor's job, so it must not be missing when they run alone. */
 static unsigned g_jobs, g_job_us;
+static bool submit_pass(struct ms_scene *sc, const struct mf_submit_cl *sub) {
+    (void)sc;
+    bool post = false;
+    const uint64_t seq = mf_iokit_submit_cl_async(&g_kio, sub, &post);
+    if (!seq || !mf_iokit_wait_seqno(&g_kio, seq)) return false;
+    g_jobs++;
+    g_job_us += g_kio.census_us;
+    return true;
+}
 static void count_jobs(struct ms_scene *sc) {
     (void)sc;
     (void)mf_perf_trace_take(g_trace, sizeof(g_trace));
@@ -268,67 +279,136 @@ static void sync_verts(struct ms_scene *sc, struct mf_bo *bo) {
     mf_iokit_cache_sync(&g_kio, bo);
 }
 
-/* Random frames drawn twice from the same pictures: every pass and target change as its own job, and
- * merged (airfold, offreorder, copystore, bigbatch). Every target must hold the same bytes. */
-static int check_merge(uint32_t first, uint32_t last) {
-    static struct ms_scene sc[2];
-    unsigned jobs[2] = {0}, us[2] = {0}, folded = 0, bad = 0, frames = 0, other = 0;
+/* what of 'b' is not in 'a' */
+static bool same_bytes(const char *what, uint32_t seed, const struct mfws_surface *s, struct mf_bo *a,
+                       struct mf_bo *b) {
+    mf_iokit_cache_sync(&g_kio, a);
+    mf_iokit_cache_sync(&g_kio, b);
+    if (!memcmp(a->map, b->map, a->size)) return true;
+    uint32_t count = 0, x0 = ~0u, y0 = ~0u, x1 = 0, y1 = 0;
+    for (uint32_t p = 0; p < s->width * s->height; p++) {
+        if (!memcmp((uint8_t *)a->map + p * s->bpp, (uint8_t *)b->map + p * s->bpp, s->bpp)) continue;
+        const uint32_t x = p % s->width, y = p / s->width;
+        count++;
+        x0 = x < x0 ? x : x0, y0 = y < y0 ? y : y0;
+        x1 = x > x1 ? x : x1, y1 = y > y1 ? y : y1;
+    }
+    if (what)
+        printf("DIFFERS: %s seed %u (%ux%u): %u pixels in %u,%u-%u,%u\n", what, seed, s->width, s->height,
+               count, x0, y0, x1, y1);
+    return false;
+}
+
+static struct ms_scene g_sc[2];
+static struct mf_bo *g_ref;
+static bool scenes(void) {
+    if (g_ref) return true;
     for (int k = 0; k < 2; k++) {
-        if (!ms_init(&sc[k], &g_dev, g_kio.conn)) {
-            puts("merge check: no memory");
-            return 1;
-        }
-        sc[k].wrote = kernel_wrote;
-        sc[k].sync = sync_verts;
-        sc[k].step = count_jobs;
+        if (!ms_init(&g_sc[k], &g_dev, g_kio.conn)) return false;
+        g_sc[k].wrote = kernel_wrote;
+        g_sc[k].sync = sync_verts;
+        g_sc[k].step = count_jobs;
+        g_sc[k].submit = submit_pass;
         for (int i = 0; i < MS_SURFACES; i++)
-            noise(sc[k].bo[i], sc[k].s[i].bpp == 8);
+            noise(g_sc[k].bo[i], g_sc[k].s[i].bpp == 8);
+    }
+    return (g_ref = buffer(1920 * 1080 * 4)) != NULL;
+}
+
+/* The scanout copy against a conversion of the finished picture in one job of its own. */
+static bool copy_is_picture(struct ms_scene *sc, const char *what, uint32_t seed) {
+    const struct mfws_surface ref = surface(g_ref, 1920, 1080, MFWS_FMT_BGRA8);
+    int all[1][4] = {{0, 0, 1920, 1080}};
+    mfws_force_merge = 0;
+    mfws_onepass_pair(&sc->s[MS_MAIN], &ref);
+    const bool ok = ms_convert(sc, &ref, all, 1);
+    mfws_flush();
+    mfws_onepass_forget(ref.handle);
+    mfws_force_merge = -1;
+    (void)mf_perf_trace_take(g_trace, sizeof(g_trace));
+    return ok && same_bytes(what, seed, &sc->s[MS_TWIN], g_ref, sc->bo[MS_TWIN]);
+}
+
+/* Random frames drawn twice from the same pictures: every pass and target change as its own job, and merged in
+ * the way 'mode' says. Every target must hold the same bytes, and the scanout copy must be the picture. */
+static int check_merge(uint32_t first, uint32_t last, int mode, const char *name) {
+    static const char *const target[MS_TARGETS] = {"picture", "offscreen 1", "offscreen 2", "offscreen 3",
+                                                   "scanout copy"};
+    unsigned jobs[2] = {0}, us[2] = {0}, folded = 0, bad = 0, frames = 0, other = 0, whole = 0;
+    if (!scenes()) {
+        puts("merge check: no memory");
+        return 1;
     }
     for (uint32_t seed = first; seed <= last; seed++, frames++) {
+        bool differs = false;
         for (int k = 0; k < 2; k++) {
+            struct ms_scene *sc = &g_sc[k];
+            count_jobs(sc);
             g_jobs = g_job_us = 0;
-            count_jobs(&sc[k]);
-            g_jobs = g_job_us = 0;
-            ms_run(&sc[k], seed * 7919u, k);
+            ms_run(sc, seed * 7919u, k ? mode : MS_SEPARATE);
             jobs[k] += g_jobs;
             us[k] += g_job_us;
-            if (sc[k].failed || sc[k].declined) {
-                printf("merge seed %u, %s: %u passes failed, %u draws declined\n", seed,
-                       k ? "merged" : "separate", sc[k].failed, sc[k].declined);
+            if (sc->failed || sc->declined) {
+                printf("%s seed %u, %s: %u passes failed, %u draws declined\n", name, seed,
+                       k ? "merged" : "separate", sc->failed, sc->declined);
                 other++;
             }
-        }
-        folded += sc[1].folded;
-        if (sc[0].onepass != sc[1].onepass || sc[0].nop != sc[1].nop) other++;
-        bool differs = false;
-        for (int i = 0; i < MS_TARGETS; i++) {
-            struct mf_bo *a = sc[0].bo[i], *b = sc[1].bo[i];
-            mf_iokit_cache_sync(&g_kio, a);
-            mf_iokit_cache_sync(&g_kio, b);
-            if (!memcmp(a->map, b->map, a->size)) continue;
-            const struct mfws_surface *s = &sc[0].s[i];
-            uint32_t count = 0, x0 = ~0u, y0 = ~0u, x1 = 0, y1 = 0;
-            for (uint32_t p = 0; p < s->width * s->height; p++) {
-                if (!memcmp((uint8_t *)a->map + p * s->bpp, (uint8_t *)b->map + p * s->bpp, s->bpp)) continue;
-                const uint32_t x = p % s->width, y = p / s->width;
-                count++;
-                x0 = x < x0 ? x : x0, y0 = y < y0 ? y : y0;
-                x1 = x > x1 ? x : x1, y1 = y > y1 ? y : y1;
+            if (sc->whole) {
+                whole++;
+                differs |= !copy_is_picture(sc,
+                                            k ? "merged scanout copy against its picture"
+                                              : "separate scanout copy against its picture",
+                                            seed);
             }
-            printf("DIFFERS: merge seed %u, surface %d (%ux%u): %u pixels in %u,%u-%u,%u\n", seed, i,
-                   s->width, s->height, count, x0, y0, x1, y1);
+        }
+        folded += g_sc[1].folded;
+        if (g_sc[0].onepass != g_sc[1].onepass || g_sc[0].nop != g_sc[1].nop) other++;
+        for (int i = 0; i < MS_TARGETS; i++) {
+            char what[80];
+            snprintf(what, sizeof(what), "%s, %s", name, target[i]);
+            struct mf_bo *a = g_sc[0].bo[i], *b = g_sc[1].bo[i];
+            if (same_bytes(what, seed, &g_sc[0].s[i], a, b)) continue;
             differs = true;
             memcpy(b->map, a->map, a->size); /* one report per cause */
             mf_iokit_cache_sync(&g_kio, b);
         }
         bad += differs;
     }
-    const bool pass = !bad && !other && folded && jobs[1] < jobs[0];
+    const bool pass = !bad && !other && (mode != MS_ALL || (folded && jobs[1] < jobs[0]));
     printf(
-        "merge check: %u frames, jobs %u separate (%u us), %u merged (%u us), %u passes folded, %u differ, "
-        "%u other errors: %s\n",
-        frames, jobs[0], us[0], jobs[1], us[1], folded, bad, other, pass ? "PASS" : "FAIL");
+        "%s check: %u frames, %u jobs %u us separate, %u jobs %u us merged (%+.1f%% time), %u passes folded, "
+        "%u copies against the picture, %u frames differ, %u other errors: %s\n",
+        name, frames, jobs[0], us[0], jobs[1], us[1], us[0] ? 100.0 * us[1] / us[0] - 100.0 : 0.0, folded,
+        whole, bad, other, pass ? "PASS" : "FAIL");
     return !pass;
+}
+
+/* The comparison must notice an error: passes that do not report what they drew leave old pixels in the copy. */
+static int check_control(void) {
+    struct ms_scene *sc = &g_sc[1];
+    unsigned caught = 0;
+    sc->lose_damage = true;
+    for (uint32_t seed = 1001; seed <= 1019; seed += 2) {
+        ms_run(sc, seed * 7919u, MS_ALL);
+        caught += !copy_is_picture(sc, NULL, seed);
+    }
+    sc->lose_damage = false;
+    printf("control check: lost damage noticed in %u of 10 frames: %s\n", caught,
+           caught >= 5 ? "PASS" : "FAIL");
+    return caught < 5;
+}
+
+static int words(void) {
+    static const char *const name[MS_MODES] = {[MS_ALL] = "all",
+                                               [MS_AIRFOLD] = "airfold",
+                                               [MS_OFFREORDER] = "offreorder",
+                                               [MS_COPYSTORE] = "copystore",
+                                               [MS_BIGBATCH] = "bigbatch",
+                                               [MS_AIRWIN] = "airwin"};
+    int bad = 0;
+    for (int m = MS_AIRFOLD; m < MS_MODES; m++)
+        bad |= check_merge(1, 25, m, name[m]);
+    return check_merge(1, 25, MS_ALL, name[MS_ALL]) | bad;
 }
 
 static void tables(void) {
@@ -409,9 +489,11 @@ int main(int argc, char **argv) {
     mf_perf_set_tracing(true);
     if (argc > 2 && !strcmp(argv[1], "merge")) {
         const uint32_t seed = (uint32_t)strtoul(argv[2], NULL, 0);
-        return check_merge(seed, seed);
+        return check_merge(seed, seed, MS_ALL, "merge");
     }
+    if (argc > 1 && !strcmp(argv[1], "words")) return words();
     if (argc < 2 || strcmp(argv[1], "check")) tables();
     const int window = check();
-    return check_merge(1, 200) | window;
+    const int merge = check_merge(1, 200, MS_ALL, "merge");
+    return check_control() | merge | window;
 }
