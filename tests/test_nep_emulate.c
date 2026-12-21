@@ -476,8 +476,61 @@ static void section_random(long n) {
     if (failures == before) printf("random (%ld per operation): ok\n", n);
 }
 
+/* ucomisd: FCMP's NZCV, then the shim's AXFLAG for a translated thread (flagm_emulate followed by
+ * nep_axflag_keep_unordered), read as the patched translator reads it: ZF = Z, CF = NOT C, PF = V. */
+static void section_ucomisd(void) {
+    static const uint64_t vals[] = {
+        0,
+        0x8000000000000000ULL,
+        0x3ff0000000000000ULL,
+        0xbff0000000000000ULL,
+        0x7ff0000000000000ULL,
+        0xfff0000000000000ULL,
+        0x7ff8000000000000ULL,
+        0xfff8000000000001ULL,
+        0x7ff0000000000001ULL,
+        1,
+        0x7fefffffffffffffULL,
+        0xc000000000000000ULL,
+    };
+    const int nv = (int)(sizeof vals / sizeof vals[0]);
+    int before = failures;
+    for (int i = 0; i < nv; i++) {
+        for (int j = 0; j < nv; j++) {
+            double a, b;
+            memcpy(&a, &vals[i], 8);
+            memcpy(&b, &vals[j], 8);
+            uint64_t fl;
+            __asm__ volatile("ucomisd %2, %1\n\tpushfq\n\tpopq %0" : "=r"(fl) : "x"(a), "x"(b) : "cc");
+            const uint32_t want = (uint32_t)(fl & 0x45u); /* ZF PF CF */
+            const uint32_t nzcv = (isnan(a) || isnan(b)) ? 0x3u : a == b ? 0x6u : a < b ? 0x8u : 0x2u;
+            for (uint32_t old_low = 0; old_low < 2; old_low++) {
+                memset(ctx_mem, 0, sizeof ctx_mem);
+                CTX->cpsr = (nzcv << 28) | (old_low ? 0x3c5u : 0u);
+                const uint32_t before_cpsr = CTX->cpsr;
+                if (!flagm_emulate(CTX, NEP_AXFLAG)) {
+                    printf("ucomisd: AXFLAG not emulated\n");
+                    failures++;
+                    return;
+                }
+                nep_axflag_keep_unordered(CTX, before_cpsr);
+                const uint32_t f = CTX->cpsr >> 28;
+                const uint32_t got = ((f >> 2) & 1u) << 6 | ((f & 1u) << 2) | (((f >> 1) & 1u) ^ 1u);
+                if (got != want || (CTX->cpsr & 0x0fffffffu) != (before_cpsr & 0x0fffffffu) ||
+                    (f & 8u) != 0u || CTX->pc != 4u) {
+                    printf("ucomisd %016llx, %016llx: x86 flags %02x, emulated %02x (cpsr %08x)\n",
+                           (unsigned long long)vals[i], (unsigned long long)vals[j], want, got, CTX->cpsr);
+                    failures++;
+                }
+            }
+        }
+    }
+    if (failures == before) printf("ucomisd PF: ok\n");
+}
+
 int main(int argc, char **argv) {
     const long n = argc > 1 ? strtol(argv[1], NULL, 0) : 100000;
+    section_ucomisd();
     section_decode();
     section_binary();
     section_compare();

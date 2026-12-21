@@ -321,7 +321,10 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      * steady-state trap source, and disjoint from every encoding below. */
     note->disp = CENSUS_EMUL_TIER3;
     if (fp_fast_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
+    const uint32_t cpsr_before = ss->cpsr;
     if (flagm_emulate(ss, w)) { /* CFINV RMIF SETF8/16 AXFLAG XAFLAG (Rosetta 2) */
+        /* x86 PF after ucomisd: V keeps "unordered" for the patched translator (nep_emulate.h). */
+        if (w == NEP_AXFLAG && current_thread_translated()) nep_axflag_keep_unordered(ss, cpsr_before);
         if ((abi_flags() & TRAP_ABI_FLAG_FLAGM_NOP) != 0ULL && flagm_site_rewrite(pc, pa, kva, w))
             note->disp = CENSUS_WORD_REWRITE;
         return SHIM_HANDLED;

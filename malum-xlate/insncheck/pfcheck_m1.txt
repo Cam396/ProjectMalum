@@ -1,0 +1,65 @@
+ucomisd   1,2        ZF=0 PF=0 CF=1 | OF=0 SF=0 AF=0
+comisd    1,2        ZF=0 PF=0 CF=1 | OF=0 SF=0 AF=0
+ucomiss   1,2        ZF=0 PF=0 CF=1 | OF=0 SF=0 AF=0
+comiss    1,2        ZF=0 PF=0 CF=1 | OF=0 SF=0 AF=0
+fucomip   1,2        ZF=0 PF=0 CF=1 | OF=0 SF=0 AF=0
+ucomisd   2,1        ZF=0 PF=0 CF=0 | OF=0 SF=0 AF=0
+comisd    2,1        ZF=0 PF=0 CF=0 | OF=0 SF=0 AF=0
+ucomiss   2,1        ZF=0 PF=0 CF=0 | OF=0 SF=0 AF=0
+comiss    2,1        ZF=0 PF=0 CF=0 | OF=0 SF=0 AF=0
+fucomip   2,1        ZF=0 PF=0 CF=0 | OF=0 SF=0 AF=0
+ucomisd   1,1        ZF=1 PF=0 CF=0 | OF=0 SF=0 AF=0
+comisd    1,1        ZF=1 PF=0 CF=0 | OF=0 SF=0 AF=0
+ucomiss   1,1        ZF=1 PF=0 CF=0 | OF=0 SF=0 AF=0
+comiss    1,1        ZF=1 PF=0 CF=0 | OF=0 SF=0 AF=0
+fucomip   1,1        ZF=1 PF=0 CF=0 | OF=0 SF=0 AF=0
+ucomisd   0,-0       ZF=1 PF=0 CF=0 | OF=0 SF=0 AF=0
+comisd    0,-0       ZF=1 PF=0 CF=0 | OF=0 SF=0 AF=0
+ucomiss   0,-0       ZF=1 PF=0 CF=0 | OF=0 SF=0 AF=0
+comiss    0,-0       ZF=1 PF=0 CF=0 | OF=0 SF=0 AF=0
+fucomip   0,-0       ZF=1 PF=0 CF=0 | OF=0 SF=0 AF=0
+ucomisd   nan,1      ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+comisd    nan,1      ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+ucomiss   nan,1      ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+comiss    nan,1      ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+fucomip   nan,1      ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+ucomisd   1,nan      ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+comisd    1,nan      ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+ucomiss   1,nan      ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+comiss    1,nan      ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+fucomip   1,nan      ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+ucomisd   nan,nan    ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+comisd    nan,nan    ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+ucomiss   nan,nan    ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+comiss    nan,nan    ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+fucomip   nan,nan    ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+ucomisd   snan,1     ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+comisd    snan,1     ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+ucomiss   snan,1     ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+comiss    snan,1     ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+fucomip   snan,1     ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+ucomisd   inf,nan    ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+comisd    inf,nan    ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+ucomiss   inf,nan    ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+comiss    inf,nan    ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+fucomip   inf,nan    ZF=1 PF=1 CF=1 | OF=0 SF=0 AF=0
+readers   1,2        jp=0 jnp=0 setp=0 setnp=1 cmovp=0 lahf=01
+readers   2,1        jp=0 jnp=0 setp=0 setnp=1 cmovp=0 lahf=00
+readers   1,1        jp=0 jnp=0 setp=0 setnp=1 cmovp=0 lahf=40
+readers   0,-0       jp=0 jnp=0 setp=0 setnp=1 cmovp=0 lahf=40
+readers   nan,1      jp=1 jnp=1 setp=1 setnp=0 cmovp=1 lahf=45
+readers   1,nan      jp=1 jnp=1 setp=1 setnp=0 cmovp=1 lahf=45
+readers   nan,nan    jp=1 jnp=1 setp=1 setnp=0 cmovp=1 lahf=45
+readers   snan,1     jp=1 jnp=1 setp=1 setnp=0 cmovp=1 lahf=45
+readers   inf,nan    jp=1 jnp=1 setp=1 setnp=0 cmovp=1 lahf=45
+v8 smi    4045000000000000 1   isnan=0 trunc=42
+v8 smi    c1e0000000000000 1   isnan=0 trunc=-2.14748e+09
+v8 smi    7ff8000000000000 0   isnan=1 trunc=nan
+v8 smi    3fe0000000000000 0   isnan=0 trunc=0
+v8 smi    8000000000000000 1   isnan=0 trunc=-0
+int       test 000 setp=1   add 000+1 setp=0
+int       test 001 setp=0   add 001+1 setp=0
+int       test 003 setp=1   add 003+1 setp=0
+int       test 080 setp=0   add 080+1 setp=1
+int       test 0ff setp=1   add 0ff+1 setp=1
+int       test 100 setp=1   add 100+1 setp=0

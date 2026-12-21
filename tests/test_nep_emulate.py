@@ -25,8 +25,8 @@ class TestNepEmulate(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr + out.stdout)
         lines = out.stdout.splitlines()
         self.assertEqual(lines[-1], "PASS")
-        for name in ("decode", "addsd/addss", "minsd/minss", "cmpltsd/cmpltss", "sqrtsd", "cvtsd2ss", "roundsd 4",
-                     "random (100000 per operation)"):
+        for name in ("ucomisd PF", "decode", "addsd/addss", "minsd/minss", "cmpltsd/cmpltss", "sqrtsd",
+                     "cvtsd2ss", "roundsd 4", "random (100000 per operation)"):
             self.assertTrue(any(line.startswith(name + ": ok") for line in lines), name)
 
 

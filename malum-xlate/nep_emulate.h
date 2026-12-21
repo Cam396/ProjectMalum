@@ -33,6 +33,16 @@
  *   - compares: all-ones or zero element. FCMEQ raises IOC only for a signalling NaN, FCMGE/FCMGT for any NaN.
  * FPCR.FZ and FPCR.DN are not used: Rosetta keeps MXCSR's FTZ/DAZ in AFPCR in this mode, not in FPCR.
  *
+ * x86 PF after an FP compare. Rosetta translates ucomisd/comisd as FCMP + AXFLAG and reads PF (jp, setp,
+ * cmovp, lahf, pushf) from NZCV bit 26, which Apple cores set for "unordered" and which is RES0 on every
+ * other Arm core: on the A76 PF is always 0, so a NaN compares equal to everything (Node's Math.trunc(NaN)
+ * gave -2^31 and Buffer.toString('hex') threw "Index out of range"). The patched translator reads bit 28 (V)
+ * instead, as UBFX Wd, Wn, #28, #1 after MRS Xn, NZCV. FCMP sets V only for "unordered" and AXFLAG would clear
+ * it, so for translated threads the shim's AXFLAG keeps V (nep_axflag_keep_unordered). Integer PF (after
+ * add, cmp, test) then reads as x86 OF instead of the A76's constant 0: wrong either way, and nothing that
+ * branches on integer parity was seen in Rosetta's output for compiled code. x86 OF reads 1 after an
+ * unordered ucomisd instead of 0; no compiler reads OF after ucomisd.
+ *
  * Integer-only C: the EL1 shim must not touch live SIMD&FP registers. XNU runs EL1 with FP access trapped
  * (CPACR_EL1.FPEN) outside its own FP sections, and EL0's registers are in the saved context anyway.
  */
@@ -534,6 +544,13 @@ static inline int nep_emulate(arm_saved_state64_t *ss, uint32_t w) {
     *(volatile uint32_t *)((uint8_t *)ss + CTX_FPSR_OFF) |= flags;
     ss->pc += 4ULL;
     return SHIM_HANDLED;
+}
+
+/* AXFLAG on a translated thread, after flagm_emulate: put back the V flag it cleared (cpsr_before is the
+ * saved CPSR before emulation), so that V carries "unordered" to the patched translator's PF read. */
+#define NEP_AXFLAG 0xd500405fu
+static inline void nep_axflag_keep_unordered(arm_saved_state64_t *ss, uint32_t cpsr_before) {
+    ss->cpsr |= cpsr_before & 0x10000000u;
 }
 
 #endif /* MALUM_NEP_EMULATE_H */

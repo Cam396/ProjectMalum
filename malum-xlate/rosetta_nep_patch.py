@@ -9,6 +9,12 @@ function every translated instruction word passes through, and changes those wor
 keep every register field. On the Pi they trap to the Malum EL1 shim, which computes the x86 result
 (malum-xlate/nep_emulate.h). Nothing else changes: the translated code is the same size and layout.
 
+The hook also redirects Rosetta's x86 parity-flag reads. Rosetta reads PF as bit 26 of NZCV (`mrs xN, nzcv`, then
+`ubfx wD, wN, #26, #1` for jp/setp/lahf/pushf, `sbfx xD, xN, #26, #1` for cmovp), a bit only Apple cores have; on
+the A76 it reads 0, so `ucomisd` + `jp` never sees an unordered (NaN) compare. The hook makes such a bitfield
+extract read bit 28 (the V flag) when it follows `mrs` of the same register within 4 words, and the shim's AXFLAG
+emulation leaves V set after an unordered compare on translated threads (nep_emulate.h, NEP_AXFLAG).
+
 Patch both translators:
   /Library/Apple/usr/libexec/oah/libRosettaRuntime   (JIT; also translates the x86 shared cache)
   /Library/Apple/usr/lib/libRosettaAot.dylib         (ahead-of-time translator run by oahd)
@@ -54,8 +60,9 @@ EMIT_WORD = [
 ]  # fmt: skip
 EMIT_WORD_FIRST = EMIT_WORD[0]
 
-# The hook. w1 holds the word about to be emitted; x16, x17 and the flags are free at a call. It ends with the
-# emitter's first instruction and a branch back to the emitter's second one.
+# The hook. w1 holds the word about to be emitted; x16, x17 and the flags are free at a call, and the emitter
+# itself overwrites x8-x10 before reading them. It ends with the emitter's first instruction and a branch back to
+# the emitter's second one.
 CAVE_ASM = """\
     mov   w16, #0x0c00                // FP data-processing, 2 source: FMUL FDIV FADD FSUB FMAX FMIN (s, d)
     movk  w16, #0xffa0, lsl #16
@@ -96,7 +103,7 @@ CAVE_ASM = """\
     mov   w16, #0xe400
     movk  w16, #0x5e20, lsl #16
     cmp   w17, w16
-    b.ne  9f
+    b.ne  5f
     and   w16, w1, #0x1f
     ubfx  w17, w1, #16, #5
     cmp   w16, w17
@@ -109,6 +116,32 @@ CAVE_ASM = """\
     b     9f
 4:  and   w1, w1, #0xdfffffff         // FCMGE/FCMGT -> U = 0, opcode 11101
     orr   w1, w1, #0x800
+    b     9f
+5:  and   w17, w1, #0x3ffffc00        // UBFX/SBFX Rd, Rn, #26, #1, W or X: x86 PF from NZCV (Apple-only bit 26)
+    and   w17, w17, #0xffbfffff       // sf, opc<1> and N ignored
+    mov   w16, #0x6800
+    movk  w16, #0x131a, lsl #16
+    cmp   w17, w16
+    b.ne  9f
+    ldp   x8, x9, [x0]                // buffer data and size: look back at the words already emitted
+    ubfx  w10, w1, #5, #5
+    mov   w16, #0x4200
+    movk  w16, #0xd53b, lsl #16
+    orr   w10, w10, w16               // MRS Xn, NZCV
+    mov   w16, #4                     // at most 4 words back
+6:  cbz   x9, 9f
+    sub   x9, x9, #4
+    ldr   w17, [x8, x9]
+    eor   w17, w17, w10
+    cbz   w17, 7f
+    tst   w17, #0x1f
+    b.eq  9f                          // an instruction with Wn in its Rd/Rt field: leave the word alone
+    subs  w16, w16, #1
+    b.ne  6b
+    b     9f
+7:  mov   w16, #0x0800                // immr and imms 26 -> 28: read V, where the shim leaves "unordered"
+    movk  w16, #0x2, lsl #16
+    add   w1, w1, w16
 9:  stp   x20, x19, [sp, #-0x20]!     // the emitter's first instruction
     b     emit_word + 4
 """
@@ -116,6 +149,21 @@ CAVE_ASM = """\
 # CAVE_ASM assembled (tests/test_rosetta_nep_patch.py checks this against an assembler when one is installed);
 # the last word is the branch back, filled in per file.
 CAVE_WORDS = [
+    0x52818010, 0x72BFF410, 0x0A100031, 0x52810010, 0x72A3C410, 0x6B10023F, 0x540000C1, 0x530C3C31,
+    0x7100163F, 0x540008A8, 0x32010021, 0x14000043, 0x528F8010, 0x72BFF410, 0x0A100031, 0x52880010,
+    0x72A3C410, 0x6B10023F, 0x540001E1, 0x12001030, 0x53052431, 0x6B11021F, 0x54000701, 0x7100421F,
+    0x540006C2, 0x530F5031, 0x71003E3F, 0x54000668, 0x529BE710, 0x1AD12610, 0x36000610, 0x32010021,
+    0x1400002E, 0x529F8010, 0x72BBE410, 0x0A100031, 0x529C8010, 0x72ABC410, 0x6B10023F, 0x540001C1,
+    0x12001030, 0x53105031, 0x6B11021F, 0x54000461, 0x7100421F, 0x54000422, 0x37E80081, 0x37B803E1,
+    0x32090021, 0x1400001D, 0x12027821, 0x32150021, 0x1400001A, 0x12164C31, 0x12097A31, 0x528D0010,
+    0x72A26350, 0x6B10023F, 0x54000281, 0xA9402408, 0x5305242A, 0x52884010, 0x72BAA770, 0x2A10014A,
+    0x52800090, 0xB40001A9, 0xD1001129, 0xB8696911, 0x4A0A0231, 0x340000D1, 0x7200123F, 0x540000E0,
+    0x71000610, 0x54FFFF01, 0x14000004, 0x52810010, 0x72A00050, 0x0B100021, EMIT_WORD_FIRST, None,
+]  # fmt: skip
+
+# The first version of the hook (scalar FP markers only). A file patched with it is upgraded in place: the hook
+# sits at the same address and the new one only needs zero padding after it.
+CAVE_WORDS_V1 = [
     0x52818010, 0x72BFF410, 0x0A100031, 0x52810010, 0x72A3C410, 0x6B10023F, 0x540000C1, 0x530C3C31,
     0x7100163F, 0x54000568, 0x32010021, 0x14000029, 0x528F8010, 0x72BFF410, 0x0A100031, 0x52880010,
     0x72A3C410, 0x6B10023F, 0x540001E1, 0x12001030, 0x53052431, 0x6B11021F, 0x540003C1, 0x7100421F,
@@ -125,13 +173,31 @@ CAVE_WORDS = [
     0x32090021, 0x14000003, 0x12027821, 0x32150021, EMIT_WORD_FIRST, None,
 ]  # fmt: skip
 
+PF_UBFX_MASK, PF_UBFX = 0x3FBFFC00, 0x131A6800  # UBFX/SBFX Wd, Wn, #26, #1 and the X forms
+PF_TO_V = 0x00020800  # added to it: the same extract of bit 28
+MRS_NZCV = 0xD53B4200  # MRS Xt, NZCV
+PF_LOOKBACK = 4
+
 
 class PatchError(Exception):
     pass
 
 
+def mark_pf_read(w: int, emitted: list[int]) -> int:
+    """The hook's PF rule (a model of CAVE_ASM): `emitted` holds the words already in the buffer, oldest first."""
+    if (w & PF_UBFX_MASK) != PF_UBFX:
+        return w
+    rn = (w >> 5) & 31
+    for prev in reversed(emitted[-PF_LOOKBACK:]):
+        if prev == MRS_NZCV | rn:
+            return w + PF_TO_V
+        if (prev & 31) == rn:
+            return w
+    return w
+
+
 def mark_word(w: int) -> int:
-    """What the hook does to one instruction word (a model of CAVE_ASM, used by the tests)."""
+    """What the hook does to one instruction word, apart from the PF rule (a model of CAVE_ASM)."""
     if (w & 0xFFA00C00) == 0x1E200800:
         return w | 0x80000000 if ((w >> 12) & 15) <= 5 else w
     if (w & 0xFFA07C00) == 0x1E204000:
@@ -243,20 +309,20 @@ def find_emitter(data: bytes, t: Text) -> int:
     return hits[0]
 
 
-def cave_bytes(cave: int, emitter: int) -> bytes:
-    words = list(CAVE_WORDS)
+def cave_bytes(cave: int, emitter: int, words: list[int | None] = CAVE_WORDS) -> bytes:
+    words = list(words)
     words[-1] = branch(cave + 4 * (len(words) - 1), emitter + 4)
     return struct.pack(f"<{len(words)}I", *words)
 
 
 def plan(data: bytes) -> tuple[str, Text, int, int]:
-    """('unpatched' | 'patched', text, emitter, cave), all offsets slice-relative."""
+    """('unpatched' | 'patched' | 'patched-v1', text, emitter, cave), all offsets slice-relative."""
     t = parse_text(data)
     emitter = find_emitter(data, t)
     (first,) = struct.unpack_from("<I", data, t.slice_off + emitter)
+    need = 4 * len(CAVE_WORDS)
     if first == EMIT_WORD_FIRST:
         cave = (t.sections_end + 15) & ~15
-        need = 4 * len(CAVE_WORDS)
         if cave + need > t.fileoff + t.filesize:
             raise PatchError(f"no room after the last __TEXT section ({t.fileoff + t.filesize - cave} bytes)")
         if any(data[t.slice_off + cave : t.slice_off + cave + need]):
@@ -267,13 +333,20 @@ def plan(data: bytes) -> tuple[str, Text, int, int]:
         if off & (1 << 27):
             off -= 1 << 28
         cave = emitter + off
-        if 0 <= cave <= len(data) - t.slice_off - 4 * len(CAVE_WORDS):
-            if data[t.slice_off + cave : t.slice_off + cave + 4 * len(CAVE_WORDS)] == cave_bytes(cave, emitter):
-                return "patched", t, emitter, cave
+        at = t.slice_off + cave
+        if 0 <= cave and at + need <= len(data) and data[at : at + need] == cave_bytes(cave, emitter):
+            return "patched", t, emitter, cave
+        old = cave_bytes(cave, emitter, CAVE_WORDS_V1)
+        if 0 <= cave and data[at : at + len(old)] == old:
+            if cave + need > t.fileoff + t.filesize or any(data[at + len(old) : at + need]):
+                raise PatchError("patched by the first version of this script, and the new hook does not fit: "
+                                 "start again from the .nep-orig file")
+            return "patched-v1", t, emitter, cave
     raise PatchError("the emitter's first instruction is neither the original nor this patch: unknown file")
 
 
 def patch_bytes(data: bytes) -> tuple[bytes, str, int, int]:
+    """Patch (or upgrade a first-version patch); returns (data, state before, emitter, cave)."""
     state, t, emitter, cave = plan(data)
     if state == "patched":
         return data, state, emitter, cave
@@ -306,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("input", type=Path)
     ap.add_argument("output", type=Path, nargs="?", help="default: patch INPUT in place, keep INPUT.nep-orig")
-    ap.add_argument("--check", action="store_true", help="only report whether INPUT is patched")
+    ap.add_argument("--check", action="store_true", help="only report whether INPUT is patched (exit 0 if it is)")
     ap.add_argument("--sign", action="store_true", help="ad-hoc sign the result and print its CDHash (macOS)")
     args = ap.parse_args(argv)
 
@@ -318,10 +391,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"{args.input}: {state} (emitter at {emitter:#x}, hook at {cave:#x})")
     if args.check:
-        return 0
+        return 0 if state == "patched" else 2
     out = args.output or args.input
-    if state == "unpatched":
-        if args.output is None:
+    if state in ("unpatched", "patched-v1"):
+        if args.output is None and state == "unpatched":
             backup = args.input.with_name(args.input.name + ".nep-orig")
             if not backup.exists():
                 shutil.copy2(args.input, backup)
@@ -336,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
             print("--sign needs macOS codesign", file=sys.stderr)
             return 1
         print(f"CDHash {sign(out)}")
-    elif state == "unpatched":
+    elif state in ("unpatched", "patched-v1"):
         print("the old signature is now invalid: run `codesign -f -s - FILE`, then add FILE to the TrustCache")
     return 0
 
