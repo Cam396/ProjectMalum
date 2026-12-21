@@ -16670,8 +16670,11 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
     if (e->_airPass && e->_airDst == dst)
         st.raster_fragment_mask |= mfrp_self_read_mask((struct mfrp_pass *)e->_airPass, &st);
     /* mfrp_draw takes over a pending translation or waits for the compiler.
-     * A draw without a built-in renderer must not disappear on a cold cache. */
-    const int ready = (w->needsShader || dynamicShader) ? 1 : mfrp_draw_ready(&st, err, sizeof(err));
+     * A draw without a built-in renderer must not disappear on a cold cache. Nor is glass drawn by the
+     * approximation meanwhile: WindowServer redraws only what is damaged, so a menu or the Dock kept that
+     * look until something else changed there. "glassdefer" in malum_off: the approximation, as before. */
+    const BOOL waitCompile = w->needsShader || dynamicShader || (w->glass && !rv_off_word("glassdefer"));
+    const int ready = waitCompile ? 1 : mfrp_draw_ready(&st, err, sizeof(err));
     if (ready < 0) {
         rv_mirror_free(&mir);
         rv_ws_air_decline(pso, err);
