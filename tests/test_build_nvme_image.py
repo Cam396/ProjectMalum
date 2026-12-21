@@ -178,6 +178,11 @@ class TestInstallBundle(unittest.TestCase):
                 self.install()
             old.unlink()
 
+    def test_the_try_script_covers_the_same_places(self) -> None:
+        script = (Path(bni.__file__).resolve().parents[1] / "scripts/malum-plugin-try.sh").read_text()
+        self.assertIn("${MALUM_TRY_SYSTEM:-/" + bni.METAL_BUNDLE_DIR + "}", script)
+        self.assertIn("${MALUM_TRY_LIBRARY:-/" + bni.METAL_OVERRIDE_DIR + "}", script)
+
     def test_profile_parser(self) -> None:
         text = ('(allow file-map-executable\n (subpath "/a/b")\n (subpath "/c"))\n(allow file-read* (subpath "/d"))\n'
                 '(allow file-map-executable (subpath\n "/e"\n "/f"))\n')
