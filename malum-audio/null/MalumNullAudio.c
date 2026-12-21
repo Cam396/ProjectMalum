@@ -3,17 +3,24 @@
  *
  * MalumNullAudio: a CoreAudio output device that throws its samples away.
  *
- * Malum has no working sound hardware yet, and some apps refuse to play anything when the system has no
- * output device at all (Safari shows a video error instead of playing). This AudioServerPlugIn publishes
+ * Some apps refuse to play anything when the system has no output device at all (Safari shows a video
+ * error instead of playing), which is the case on Malum whenever HDMI audio is off or no monitor takes it. This AudioServerPlugIn publishes
  * one stereo 32-bit float device, "Malum Null Audio", whose clock runs from mach_absolute_time() so that
  * playback advances in real time. Written from the AudioServerPlugIn.h and AudioHardwareBase.h contract
  * only; see CLEANROOM.md.
  *
  * Objects: the plug-in (1) owns one device (2), which owns one output stream (3), a volume control (4)
  * and a mute control (5). Nothing here allocates after Initialize() except the CFUUID in QueryInterface.
+ *
+ * As soon as the kernel publishes the HDMI audio device the plug-in withdraws its own, so that HDMI is the
+ * only output, becomes the default without anyone choosing it, and no dead entry shows up in Sound
+ * settings. The HDMI device keeps its clock running when the monitor goes away, so there is no reason to
+ * come back.
  */
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <dispatch/dispatch.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -25,6 +32,9 @@
 #define NA_MAKER "Project Malum"
 #define NA_DEVICE_UID "org.projectmalum.audio.null:output"
 #define NA_MODEL_UID "org.projectmalum.audio.null:model"
+#ifndef NA_REAL_DEVICE_CLASS /* the test build names another class */
+#define NA_REAL_DEVICE_CLASS "MalumHdmiAudioDevice"
+#endif
 
 enum {
     kObjPlugIn = kAudioObjectPlugInObject,
@@ -60,6 +70,8 @@ static struct {
     _Atomic(UInt64) seed;
     _Atomic(float) volume; /* scalar 0..1 */
     _Atomic(UInt32) muted;
+    _Atomic(bool) withdrawn; /* a real output device exists */
+    IONotificationPortRef watch;
 } g = {
     .io_lock = PTHREAD_MUTEX_INITIALIZER,
     .rate = 48000.0,
@@ -202,7 +214,7 @@ static OSStatus describe_plugin(const AudioObjectPropertyAddress *a, UInt32 qsiz
         return reply_cf(r, CFSTR(NA_MAKER));
     case kAudioObjectPropertyOwnedObjects:
     case kAudioPlugInPropertyDeviceList:
-        return reply_items(r, devices, 1, sizeof devices[0]);
+        return reply_items(r, devices, atomic_load(&g.withdrawn) ? 0 : 1, sizeof devices[0]);
     case kAudioPlugInPropertyBoxList:
     case kAudioPlugInPropertyClockDeviceList:
         return reply_items(r, NULL, 0, sizeof(AudioObjectID));
@@ -212,7 +224,9 @@ static OSStatus describe_plugin(const AudioObjectPropertyAddress *a, UInt32 qsiz
             if (!qdata || qsize < sizeof(CFStringRef)) return kAudioHardwareBadPropertySizeError;
             CFStringRef uid;
             memcpy(&uid, qdata, sizeof uid);
-            if (uid && CFStringCompare(uid, CFSTR(NA_DEVICE_UID), 0) == kCFCompareEqualTo) found = kObjDevice;
+            if (uid && !atomic_load(&g.withdrawn) &&
+                CFStringCompare(uid, CFSTR(NA_DEVICE_UID), 0) == kCFCompareEqualTo)
+                found = kObjDevice;
         }
         return reply_u32(r, found);
     }
@@ -536,12 +550,42 @@ static HRESULT na_query_interface(void *driver, REFIID iid, LPVOID *out) {
     return S_OK;
 }
 
+/* Runs from Initialize() with context NULL, when the host has not read the device list yet, and later on
+ * the notification queue. */
+static void real_device_appeared(void *context, io_iterator_t matches) {
+    bool any = false;
+    /* Walking the iterator to its end is what arms the next notification. */
+    for (io_object_t match = IOIteratorNext(matches); match != IO_OBJECT_NULL;
+         match = IOIteratorNext(matches)) {
+        IOObjectRelease(match);
+        any = true;
+    }
+    if (any && !atomic_exchange(&g.withdrawn, true) && context) {
+        static const AudioObjectPropertySelector changed[] = {kAudioPlugInPropertyDeviceList,
+                                                              kAudioObjectPropertyOwnedObjects};
+        notify(kObjPlugIn, changed, 2);
+    }
+}
+
+/* If IOKit can't be reached from here the null device simply stays. */
+static void watch_for_real_device(void) {
+    io_iterator_t matches = IO_OBJECT_NULL;
+    g.watch = IONotificationPortCreate(kIOMainPortDefault);
+    if (!g.watch) return;
+    IONotificationPortSetDispatchQueue(g.watch, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    if (IOServiceAddMatchingNotification(g.watch, kIOFirstPublishNotification,
+                                         IOServiceMatching(NA_REAL_DEVICE_CLASS), real_device_appeared, &g,
+                                         &matches) == KERN_SUCCESS)
+        real_device_appeared(NULL, matches);
+}
+
 static OSStatus na_initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef host) {
     if (driver != NA_DRIVER) return kAudioHardwareBadObjectError;
     mach_timebase_info_data_t tb;
     if (mach_timebase_info(&tb) != KERN_SUCCESS || tb.numer == 0) return kAudioHardwareUnspecifiedError;
     g.ticks_per_second = 1.0e9 * (double)tb.denom / (double)tb.numer;
     g.host = host;
+    watch_for_real_device();
     return noErr;
 }
 

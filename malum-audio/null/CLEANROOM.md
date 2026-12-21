@@ -16,6 +16,9 @@ Only the public API contract, from the macOS SDK that ships with the Command Lin
 | `CoreAudioTypes.framework/Headers/CoreAudioBaseTypes.h` | What `CA_REALTIME_API` expands to | `f58c4e2bccc86193afa89160bba76ab57989138e8885bed1c068d41ebe2b5c86` |
 | `CoreFoundation.framework/Headers/CFPlugInCOM.h` | COM result codes and `IUnknownUUID` | `b55e8944691eaae29ee56de475f29d91d5dafefb13e3e95ee240763f892d3d7c` |
 
+`IOKit.framework/Headers/IOKitLib.h` from the macOS 27 SDK was added on 2026-12-21, for the matching
+notification that tells the plug-in to withdraw when the HDMI audio device exists.
+
 Behaviour was then checked by running the bundle on an Apple silicon Mac (`system_profiler`, `afplay`, `say`,
 the system volume, and the probe tool) and reading `coreaudiod`'s log.
 

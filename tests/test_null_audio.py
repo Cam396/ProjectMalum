@@ -51,8 +51,14 @@ class NullAudioPackagingTests(unittest.TestCase):
         period = int(re.search(r"kPeriodFrames = (\d+)", self.source).group(1))
         self.assertGreaterEqual(period, 10923)
 
+    def test_withdraws_for_the_class_the_kext_registers(self):
+        """The plug-in watches for the HDMI device by class name, so both sides have to spell it the same."""
+        engine = (NULL_DIR.parents[1] / "malum-kext" / "hdmi_audio_engine.cpp").read_text(encoding="utf-8")
+        name = re.search(r'#define NA_REAL_DEVICE_CLASS "(\w+)"', self.source).group(1)
+        self.assertIn(f'g_dev_meta.init("{name}"', engine)
+
     def test_sources_carry_mit_header(self):
-        for name in ("MalumNullAudio.c", "null_audio_probe.c"):
+        for name in ("MalumNullAudio.c", "null_audio_probe.c", "null_presence_test.c", "../probe/audio_probe.c"):
             head = (NULL_DIR / name).read_text(encoding="utf-8").splitlines()[:2]
             self.assertEqual(head[0], "/* SPDX-License-Identifier: MIT", name)
             self.assertIn("Copyright (c) 2026 Project Malum contributors", head[1], name)

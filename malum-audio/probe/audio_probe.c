@@ -1,0 +1,339 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Project Malum contributors
+ *
+ * malum-audio-probe: checks a CoreAudio output device from the client side of the HAL.
+ *
+ *   malum-audio-probe list                    every output device: UID, transport, rates, controls, default
+ *   malum-audio-probe clock [secs] [UID]      play silence for secs (default 20) and compare the device's
+ *                                             sample position with the host clock
+ *   malum-audio-probe controls [UID]          set volume and mute, read them back, put them back
+ *   malum-audio-probe tone [dBFS] [UID]       left 440 Hz, right 660 Hz, both 550 Hz, 2 s each at dBFS
+ *                                             (default -30, at most -12)
+ *
+ * UID defaults to the default output device. Exit status: 0 good, 1 failed, 2 bad usage.
+ */
+#include <CoreAudio/CoreAudio.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <mach/mach_time.h>
+#include <math.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static AudioObjectPropertyAddress addr(AudioObjectPropertySelector sel, AudioObjectPropertyScope scope,
+                                       AudioObjectPropertyElement element) {
+    return (AudioObjectPropertyAddress){sel, scope, element};
+}
+
+static AudioObjectPropertyAddress global(AudioObjectPropertySelector sel) {
+    return addr(sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
+}
+
+static OSStatus get(AudioObjectID obj, AudioObjectPropertyAddress a, void *out, UInt32 size) {
+    return AudioObjectGetPropertyData(obj, &a, 0, NULL, &size, out);
+}
+
+static double seconds(UInt64 ticks) {
+    static mach_timebase_info_data_t tb;
+    if (tb.denom == 0) mach_timebase_info(&tb);
+    return (double)ticks * tb.numer / tb.denom / 1e9;
+}
+
+static const char *text(AudioObjectID obj, AudioObjectPropertySelector sel, char *buf, size_t len) {
+    CFStringRef s = NULL;
+    strlcpy(buf, "?", len);
+    if (get(obj, global(sel), &s, sizeof s) == noErr && s) {
+        CFStringGetCString(s, buf, (CFIndex)len, kCFStringEncodingUTF8);
+        CFRelease(s);
+    }
+    return buf;
+}
+
+static AudioObjectID find_device(const char *uid_text) {
+    AudioObjectID dev = kAudioObjectUnknown;
+    if (!uid_text) {
+        if (get(kAudioObjectSystemObject, global(kAudioHardwarePropertyDefaultOutputDevice), &dev,
+                sizeof dev) != noErr)
+            dev = kAudioObjectUnknown;
+    } else {
+        CFStringRef uid = CFStringCreateWithCString(NULL, uid_text, kCFStringEncodingUTF8);
+        AudioObjectPropertyAddress a = global(kAudioHardwarePropertyTranslateUIDToDevice);
+        UInt32 size = sizeof dev;
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, sizeof uid, &uid, &size, &dev) != noErr)
+            dev = kAudioObjectUnknown;
+        CFRelease(uid);
+    }
+    if (dev == kAudioObjectUnknown)
+        fprintf(stderr, "no output device%s%s\n", uid_text ? " with UID " : "", uid_text ? uid_text : "");
+    return dev;
+}
+
+static UInt32 output_channels(AudioObjectID dev) {
+    AudioObjectPropertyAddress a = addr(kAudioDevicePropertyStreamConfiguration,
+                                        kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain);
+    UInt32 size = 0, channels = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &a, 0, NULL, &size) != noErr || size == 0) return 0;
+    AudioBufferList *list = calloc(1, size);
+    if (list && AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, list) == noErr)
+        for (UInt32 i = 0; i < list->mNumberBuffers; i++)
+            channels += list->mBuffers[i].mNumberChannels;
+    free(list);
+    return channels;
+}
+
+static AudioObjectPropertyAddress control(AudioObjectPropertySelector sel) {
+    return addr(sel, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain);
+}
+
+static bool has(AudioObjectID dev, AudioObjectPropertyAddress a) {
+    Boolean settable = false;
+    return AudioObjectHasProperty(dev, &a) && AudioObjectIsPropertySettable(dev, &a, &settable) == noErr &&
+           settable;
+}
+
+static void show(AudioObjectID dev, AudioObjectID def, AudioObjectID sys) {
+    char name[128], uid[256];
+    UInt32 transport = 0, latency = 0, safety = 0, frames = 0;
+    Float64 rate = 0;
+    get(dev, global(kAudioDevicePropertyTransportType), &transport, sizeof transport);
+    get(dev, global(kAudioDevicePropertyNominalSampleRate), &rate, sizeof rate);
+    get(dev, control(kAudioDevicePropertyLatency), &latency, sizeof latency);
+    get(dev, control(kAudioDevicePropertySafetyOffset), &safety, sizeof safety);
+    get(dev, global(kAudioDevicePropertyBufferFrameSize), &frames, sizeof frames);
+    printf("device %u \"%s\"%s%s\n", (unsigned)dev, text(dev, kAudioObjectPropertyName, name, sizeof name),
+           dev == def ? " [default output]" : "", dev == sys ? " [system output]" : "");
+    printf("  uid %s\n", text(dev, kAudioDevicePropertyDeviceUID, uid, sizeof uid));
+    printf("  transport '%c%c%c%c', %u ch, %.0f Hz now, latency %u, safety offset %u, IO buffer %u\n",
+           (char)(transport >> 24), (char)(transport >> 16), (char)(transport >> 8), (char)transport,
+           (unsigned)output_channels(dev), rate, (unsigned)latency, (unsigned)safety, (unsigned)frames);
+    AudioValueRange ranges[16];
+    UInt32 size = sizeof ranges;
+    AudioObjectPropertyAddress a = global(kAudioDevicePropertyAvailableNominalSampleRates);
+    printf("  rates");
+    if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, ranges) == noErr)
+        for (UInt32 i = 0; i < size / sizeof ranges[0]; i++)
+            printf(" %.0f", ranges[i].mMinimum);
+    printf("\n  volume control %s, mute control %s\n",
+           has(dev, control(kAudioDevicePropertyVolumeScalar)) ? "yes" : "no",
+           has(dev, control(kAudioDevicePropertyMute)) ? "yes" : "no");
+}
+
+static int list_devices(void) {
+    AudioObjectID devs[64], def = 0, sys = 0;
+    UInt32 size = sizeof devs, shown = 0;
+    AudioObjectPropertyAddress a = global(kAudioHardwarePropertyDevices);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &size, devs) != noErr) return 1;
+    get(kAudioObjectSystemObject, global(kAudioHardwarePropertyDefaultOutputDevice), &def, sizeof def);
+    get(kAudioObjectSystemObject, global(kAudioHardwarePropertyDefaultSystemOutputDevice), &sys, sizeof sys);
+    for (UInt32 i = 0; i < size / sizeof devs[0]; i++) {
+        if (output_channels(devs[i]) == 0) continue;
+        show(devs[i], def, sys);
+        shown++;
+    }
+    printf("%u output device(s)\n", (unsigned)shown);
+    return shown ? 0 : 1;
+}
+
+/* ---------------------------------------------------------------------------------------------- */
+
+typedef struct {
+    double rate;
+    double freq[2]; /* per channel, 0 = silent */
+    double amplitude;
+    double phase[2];
+    UInt64 played;          /* frames since the start of this tone */
+    UInt64 length;          /* frames of this tone, 0 = endless */
+    _Atomic(UInt64) frames; /* all frames delivered */
+    _Atomic(UInt32) calls;
+    _Atomic(UInt32) gaps; /* output times that did not follow on from the previous call */
+    double next_sample;
+    _Atomic(UInt32) overloads;
+} Player;
+
+/* 20 ms raised-cosine fades, so the tones themselves do not click. */
+static double envelope(const Player *p) {
+    if (p->length == 0) return 1.0;
+    const double fade = p->rate * 0.02;
+    const double left = p->played < p->length ? (double)(p->length - p->played) : 0.0;
+    double edge = (double)p->played < left ? (double)p->played : left;
+    return edge >= fade ? 1.0 : 0.5 - 0.5 * cos(M_PI * edge / fade);
+}
+
+static OSStatus render(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
+                       const AudioTimeStamp *in_time, AudioBufferList *out, const AudioTimeStamp *out_time,
+                       void *ctx) {
+    (void)dev, (void)now, (void)in, (void)in_time;
+    Player *p = ctx;
+    if (!out || out->mNumberBuffers == 0) return noErr;
+    const UInt32 channels = out->mBuffers[0].mNumberChannels;
+    Float32 *dst = out->mBuffers[0].mData;
+    const UInt32 n = channels ? out->mBuffers[0].mDataByteSize / (channels * (UInt32)sizeof(Float32)) : 0;
+    if (out_time && (out_time->mFlags & kAudioTimeStampSampleTimeValid)) {
+        if (atomic_load(&p->calls) != 0 && fabs(out_time->mSampleTime - p->next_sample) > 0.5)
+            atomic_fetch_add(&p->gaps, 1);
+        p->next_sample = out_time->mSampleTime + n;
+    }
+    for (UInt32 i = 0; i < n; i++) {
+        const double env = envelope(p) * p->amplitude;
+        for (UInt32 c = 0; c < channels; c++) {
+            double v = 0.0;
+            if (c < 2 && p->freq[c] > 0.0 && (p->length == 0 || p->played < p->length)) {
+                v = env * sin(p->phase[c]);
+                p->phase[c] = fmod(p->phase[c] + 2.0 * M_PI * p->freq[c] / p->rate, 2.0 * M_PI);
+            }
+            dst[i * channels + c] = (Float32)v;
+        }
+        p->played++;
+    }
+    atomic_fetch_add(&p->frames, n);
+    atomic_fetch_add(&p->calls, 1);
+    return noErr;
+}
+
+static OSStatus on_overload(AudioObjectID dev, UInt32 count, const AudioObjectPropertyAddress *list,
+                            void *ctx) {
+    (void)dev, (void)count, (void)list;
+    atomic_fetch_add(&((Player *)ctx)->overloads, 1);
+    return noErr;
+}
+
+/* Device position against host time: sampled four times a second, fitted with a least-squares line. */
+static int clock_check(AudioObjectID dev, double secs) {
+    Player p = {.rate = 0};
+    get(dev, global(kAudioDevicePropertyNominalSampleRate), &p.rate, sizeof p.rate);
+    AudioDeviceIOProcID proc = NULL;
+    const AudioObjectPropertyAddress overload = global(kAudioDeviceProcessorOverload);
+    AudioObjectAddPropertyListener(dev, &overload, on_overload, &p);
+    if (AudioDeviceCreateIOProcID(dev, render, &p, &proc) != noErr || AudioDeviceStart(dev, proc) != noErr) {
+        fprintf(stderr, "could not start the device\n");
+        return 1;
+    }
+    sleep(1); /* let the host lock on to the clock */
+    const UInt64 frames0 = atomic_load(&p.frames);
+    const UInt32 overloads0 = atomic_load(&p.overloads), gaps0 = atomic_load(&p.gaps);
+    double sx = 0, sy = 0, sxx = 0, sxy = 0, worst = 0, prev = -1;
+    double xs[1024], ys[1024];
+    AudioTimeStamp first = {0};
+    int n = 0, failed = 0, backwards = 0;
+    const int want = secs * 4 < 1024 ? (int)(secs * 4) + 1 : 1024;
+    for (int i = 0; i < want; i++) {
+        AudioTimeStamp t = {0};
+        if (AudioDeviceGetCurrentTime(dev, &t) != noErr) {
+            failed++;
+        } else {
+            if (n == 0) first = t;
+            xs[n] = seconds(t.mHostTime - first.mHostTime);
+            ys[n] = t.mSampleTime - first.mSampleTime;
+            if (ys[n] < prev) backwards++;
+            prev = ys[n];
+            sx += xs[n], sy += ys[n], sxx += xs[n] * xs[n], sxy += xs[n] * ys[n];
+            n++;
+        }
+        usleep(250000);
+    }
+    const UInt64 frames1 = atomic_load(&p.frames);
+    AudioDeviceStop(dev, proc);
+    AudioDeviceDestroyIOProcID(dev, proc);
+    AudioObjectRemovePropertyListener(dev, &overload, on_overload, &p);
+    if (n < 8) {
+        printf("FAIL clock: only %d positions read, %d errors\n", n, failed);
+        return 1;
+    }
+    const double slope = (n * sxy - sx * sy) / (n * sxx - sx * sx), base = (sy - slope * sx) / n;
+    for (int i = 0; i < n; i++)
+        worst = fmax(worst, fabs(ys[i] - (base + slope * xs[i])));
+    const double span = xs[n - 1] - xs[0], ppm = (slope / p.rate - 1.0) * 1e6;
+    const UInt32 overloads = atomic_load(&p.overloads) - overloads0, gaps = atomic_load(&p.gaps) - gaps0;
+    printf(
+        "nominal %.0f Hz, device clock %.2f Hz (%+.0f ppm) over %.1f s, %d positions, worst %.1f frames off "
+        "the line, %d backward, %d read errors\n",
+        p.rate, slope, ppm, span, n, worst, backwards, failed);
+    printf("IOProc %.0f frames/s, %u timeline gaps, %u overloads\n",
+           (double)(frames1 - frames0) / (span + 0.25), (unsigned)gaps, (unsigned)overloads);
+    const int ok = fabs(ppm) < 1000 && backwards == 0 && failed == 0 && gaps == 0 && overloads == 0;
+    printf("%s clock\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+static int controls_check(AudioObjectID dev) {
+    const AudioObjectPropertyAddress vol = control(kAudioDevicePropertyVolumeScalar),
+                                     db = control(kAudioDevicePropertyVolumeDecibels),
+                                     mute = control(kAudioDevicePropertyMute);
+    if (!has(dev, vol) || !has(dev, mute)) {
+        printf("FAIL controls: the device has no settable volume and mute\n");
+        return 1;
+    }
+    Float32 vol0 = 1.0f, back = 0, decibels = 0;
+    UInt32 mute0 = 0, muted = 0;
+    int bad = 0;
+    get(dev, vol, &vol0, sizeof vol0);
+    get(dev, mute, &mute0, sizeof mute0);
+    static const Float32 steps[] = {0.0f, 0.1f, 0.25f, 0.5f, 0.75f, 1.0f};
+    for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++) {
+        OSStatus st = AudioObjectSetPropertyData(dev, &vol, 0, NULL, sizeof steps[i], &steps[i]);
+        usleep(200000);
+        get(dev, vol, &back, sizeof back);
+        get(dev, db, &decibels, sizeof decibels);
+        const int ok = st == noErr && fabsf(back - steps[i]) < 0.02f;
+        printf("  volume %.2f -> %.3f (%.1f dB) %s\n", steps[i], back, decibels, ok ? "ok" : "MISMATCH");
+        bad += !ok;
+    }
+    for (UInt32 i = 0; i < 2; i++) {
+        const UInt32 set = i == 0;
+        OSStatus st = AudioObjectSetPropertyData(dev, &mute, 0, NULL, sizeof set, &set);
+        usleep(200000);
+        get(dev, mute, &muted, sizeof muted);
+        const int ok = st == noErr && muted == set;
+        printf("  mute %u -> %u %s\n", (unsigned)set, (unsigned)muted, ok ? "ok" : "MISMATCH");
+        bad += !ok;
+    }
+    AudioObjectSetPropertyData(dev, &vol, 0, NULL, sizeof vol0, &vol0);
+    AudioObjectSetPropertyData(dev, &mute, 0, NULL, sizeof mute0, &mute0);
+    printf("%s controls (left at volume %.2f, mute %u)\n", bad ? "FAIL" : "PASS", vol0, (unsigned)mute0);
+    return bad ? 1 : 0;
+}
+
+static int tones(AudioObjectID dev, double dbfs) {
+    static const struct {
+        const char *what;
+        double left, right;
+    } parts[] = {{"LEFT only, 440 Hz", 440, 0}, {"RIGHT only, 660 Hz", 0, 660}, {"BOTH, 550 Hz", 550, 550}};
+    if (dbfs > -12) dbfs = -12;
+    for (size_t i = 0; i < sizeof parts / sizeof parts[0]; i++) {
+        Player p = {.freq = {parts[i].left, parts[i].right}, .amplitude = pow(10.0, dbfs / 20.0)};
+        get(dev, global(kAudioDevicePropertyNominalSampleRate), &p.rate, sizeof p.rate);
+        p.length = (UInt64)(p.rate * 2);
+        AudioDeviceIOProcID proc = NULL;
+        printf("  now playing: %s at %.0f dBFS\n", parts[i].what, dbfs);
+        fflush(stdout);
+        if (AudioDeviceCreateIOProcID(dev, render, &p, &proc) != noErr ||
+            AudioDeviceStart(dev, proc) != noErr) {
+            printf("FAIL tone: could not start the device\n");
+            return 1;
+        }
+        usleep(2700000);
+        AudioDeviceStop(dev, proc);
+        AudioDeviceDestroyIOProcID(dev, proc);
+    }
+    printf("DONE tone: only a listener can say whether that was audible and clean\n");
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *cmd = argc > 1 ? argv[1] : "";
+    if (!strcmp(cmd, "list") && argc == 2) return list_devices();
+    const bool number = !strcmp(cmd, "clock") || !strcmp(cmd, "tone");
+    if (!number && strcmp(cmd, "controls")) {
+        fprintf(stderr, "usage: %s list | clock [secs] [UID] | controls [UID] | tone [dBFS] [UID]\n",
+                argv[0]);
+        return 2;
+    }
+    const int uid_at = number ? 3 : 2;
+    const AudioObjectID dev = find_device(argc > uid_at ? argv[uid_at] : NULL);
+    if (dev == kAudioObjectUnknown) return 1;
+    if (!strcmp(cmd, "clock")) return clock_check(dev, argc > 2 ? atof(argv[2]) : 20.0);
+    if (!strcmp(cmd, "tone")) return tones(dev, argc > 2 ? atof(argv[2]) : -30.0);
+    return controls_check(dev);
+}
