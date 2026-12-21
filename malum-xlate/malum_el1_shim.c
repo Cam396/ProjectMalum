@@ -257,6 +257,14 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     note->disp = CENSUS_EMUL_TIER3;
     if (fp_fast_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
     if (flagm_emulate(ss, w)) return SHIM_HANDLED; /* CFINV RMIF SETF8/16 AXFLAG XAFLAG (Rosetta 2) */
+    /* Apple's AFPCR_EL0 (S3_6_C15_C2_5), which translated x86_64 code reads and writes to follow MXCSR.
+     * The A76 has no such register and its EL0 accesses arrive here as undefined instructions. Read 0
+     * and ignore writes, as the EL2 handler does for the kernel's accesses (perl died on the read). */
+    if ((w & 0xffffffe0u) == 0xd53ef2a0u || (w & 0xffffffe0u) == 0xd51ef2a0u) {
+        if (w & (1u << 21)) set_reg(ss, w & 31u, 0ULL);
+        ss->pc += 4;
+        return SHIM_HANDLED;
+    }
     note->disp = CENSUS_UNHANDLED;
 
     /* === TIER 1: 1-to-1 in-place rewrite of the entire 16 KiB code page === */
