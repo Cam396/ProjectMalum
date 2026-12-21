@@ -74,7 +74,8 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
 - [x] `IOEthernetController` in `malum-kext` for the RP1 Cadence `MACB` (`0x1f00100000`) and the `BCM54213PE`
   PHY. `en0` gets a DHCP lease, takes SSH and measures 920 Mbps receive. The original goal listed
   DHCP/DNS/Safari/SSH.
-- [x] CYW43455 Wi-Fi over SDIO and Bluetooth, both opt-in and less tested (see the [README](README.md#what-works)).
+- [x] CYW43455 Wi-Fi over SDIO and Bluetooth, on by default when the firmware is there, and less tested (see the
+  [README](README.md#what-works)).
 
 ### 7. PCIe Gen 3 NVMe boot
 

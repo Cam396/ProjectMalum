@@ -200,7 +200,8 @@ class ProvenanceNoticeTests(unittest.TestCase):
         self.assertIn("HakiOS contributors", self.notices)
 
     def test_radio_firmware_is_documented_and_not_tracked(self):
-        pack = (PROJECT / "malum-xlate/malum_pack.py").read_text(encoding="utf-8")
+        pack = "".join((PROJECT / "malum-xlate" / n).read_text(encoding="utf-8")
+                       for n in ("malum_pack.py", "radio_firmware.py"))
         for needle in ("--wifi-firmware-dir", "--bt-hcd", "brcmfmac43455-sdio", "BCM4345C0.hcd"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, pack)

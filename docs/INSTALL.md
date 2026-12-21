@@ -115,7 +115,8 @@ On Linux:
   write one. Image files need neither.
 - Free space for one composed image's data, about 18 GB, plus the unpacked base if it came packed
   or by URL.
-- Network access for the five device trees, unless they're cached or you pass `--boot-from-base`.
+- Network access for the five device trees and the radio firmware, unless they're cached or you pass
+  `--boot-from-base`.
 
 Both:
 
@@ -163,7 +164,9 @@ On the Mac without `--base-image`:
 3. Fetches the five Pi 5 device trees from raspberrypi/firmware at a pinned commit and checks
    their SHA-256.
 4. Stages BOOT: the kernel as `kernel_2712.img`, the armstub and its notices, `config.txt` from
-   `config/pi5-usb.txt` (change it with `--config`) and the device trees.
+   `config/pi5-usb.txt` (change it with `--config`) and the device trees. It downloads the Wi-Fi and
+   Bluetooth firmware that Raspberry Pi OS uses (0.7 MB, pinned commits and SHA-256s) and writes it
+   into the staged kernel. See [Wi-Fi and Bluetooth](#wi-fi-and-bluetooth).
 5. Builds the disk image with `sudo` and `malum-xlate/build_nvme_image.py` (log in
    `<cache>/logs/`). This sets the xART volume role and the System+Data volume group on the Mac, so
    the Pi needs no single-user pass. It formats the first partition as FAT32 `BOOT`, copies the
@@ -174,6 +177,21 @@ On the Mac without `--base-image`:
 
 With `--base-image` (Linux, or a Mac that skips the build): check the base (size, SHA-256 once,
 layout, xART role, System+Data group), fetch the device trees, stage BOOT, compose, then steps 6 to 8.
+
+## Wi-Fi and Bluetooth
+
+Both work from macOS itself: join a network from the Wi-Fi menu or System Settings, pair a device in
+Bluetooth settings. They need firmware that isn't part of this project, so the installer fetches it:
+
+- By default from Raspberry Pi's `firmware-nonfree` and `bluez-firmware` repositories. If that fails,
+  the installer says so and goes on. The Pi then starts normally with Wi-Fi and Bluetooth off, and
+  running the same command again adds them.
+- `--radio-firmware DIR` takes the files from a directory: `brcmfmac43455-sdio.bin`, `.txt`,
+  `.clm_blob` and `BCM4345C0.hcd`. They must be the same versions.
+- `--no-radio-firmware` leaves them out.
+
+With `--boot-from-base` the kernel comes from the base image, with the firmware that was put in when it was
+built. The files keep their vendor's licence, see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 ## Accounts and SSH
 

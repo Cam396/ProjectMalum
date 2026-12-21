@@ -28,6 +28,7 @@ from pathlib import Path
 
 import fetch_macos27_rootfs as wkms
 import install_events as events
+import radio_firmware
 
 BUILD = "26B131"
 VERSION = "27.2.1"
@@ -436,6 +437,25 @@ def fetch_dtbs(directory: Path) -> list:
             raise MediaError(f"{name} from {FIRMWARE_URL} doesn't match its pinned SHA-256")
         publish(part, out, "sha256:" + sha)
     return sorted(DTBS)
+
+
+def fetch_radio(directory: Path) -> Path:
+    """The pinned Wi-Fi and Bluetooth firmware from Raspberry Pi's repositories, cached in directory."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, (url, sha) in radio_firmware.SOURCES.items():
+        out, part = directory / name, directory / (name + ".part")
+        if verified(out, "sha256:" + sha, name):
+            continue
+        part.unlink(missing_ok=True)
+        try:
+            fetch(url, part, None, name)
+            if not verified(part, "sha256:" + sha, name):
+                raise MediaError("it doesn't match its pinned SHA-256")
+        except MediaError as error:
+            part.unlink(missing_ok=True)
+            raise MediaError(f"could not fetch {name}: {error}") from None
+        publish(part, out, "sha256:" + sha)
+    return directory
 
 
 def dtbs_cached(directory: Path) -> bool:

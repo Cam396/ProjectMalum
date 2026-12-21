@@ -18,8 +18,10 @@ from pathlib import Path
 
 if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
 from appledt import DeviceTree, Property
+import radio_firmware
 from build_armstub import NOTICES, STUB, verify_boot_files
 from nvram import NVRAMBootSpec, empty_bank
+from radio_firmware import WIFI_FW_PA, align64, load_bluetooth_hcd, load_wifi_firmware
 
 SRC   = Path(__file__).resolve().parent
 WORK  = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
@@ -38,10 +40,7 @@ ARM_IO_BASE     = 0x1000000000
 VC_MBOX_PA      = 0x107c013880
 
 EL2_PA         = 0x40080000
-WIFI_FW_PA     = 0x42E00000  # Optional external CYW43455 Wi-Fi firmware staging (below BT_HCD_PA)
-BT_HCD_PA      = 0x42EF0000  # Optional external BCM4345C0.hcd staging (64 KiB max, below PHYS_BASE)
-RADIO_FW_LIMIT = 0x42F00000
-PHYS_BASE      = 0x42F04000
+PHYS_BASE      = 0x42F04000  # radio_firmware.py uses the 1 MiB below 0x42F00000
 VIRT_BASE = 0xfffffe0006F04000
 MEM_SIZE  = 0xBC000000        # ~2.93 GiB (safe on both 4 GB & 8 GB Pi 5; expandable to 7 GiB)
 FB_RESERVE = 0x400000         # 4 MiB fallback framebuffer at the top of RAM, outside dram-size
@@ -52,60 +51,6 @@ DT_PA     = 0x48200000
 BA_PA     = 0x48280000
 RD_PA     = 0x48400000
 
-
-WIFI_FW_NAMES = ("brcmfmac43455-sdio.bin", "brcmfmac43455-sdio.txt", "brcmfmac43455-sdio.clm_blob")
-# SHA-256 of the Raspberry Pi OS CYW43455 set the native driver was brought up on, in WIFI_FW_NAMES
-# order. Same pins as Pectin's pi5_wifi_fw=1 check (github.com/Cosmo/pectin, kernel/pack.py, 3c57ff2).
-WIFI_FW_SHA256 = (
-    "d608f866582519c0a28d86db43040f4f1b98dd1d153e72e9752586546b4a36c3",
-    "ca709be81a78bdb6932936374f39943acbd7af07fae6151011127599a3ce9e3d",
-    "9823842cae9fb9a5dd1e5fb31f595516ec7deee341354bef30bb3026eee29cc1",
-)
-
-
-def load_wifi_firmware(directory: Path, require_pinned: bool = True) -> tuple[bytes, bytes]:
-    """Load external CYW43455 Wi-Fi firmware (bin, txt, clm_blob) for native Wi-Fi boot handoff.
-
-    With require_pinned, every file must match WIFI_FW_SHA256, so an image never carries a
-    firmware set the driver was not tested with.
-
-    Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
-    """
-    names = WIFI_FW_NAMES
-    capacity = BT_HCD_PA - WIFI_FW_PA
-    files: list[bytes] = []
-    remaining = capacity
-    for name in names:
-        path = directory / name
-        with path.open("rb") as source:
-            contents = source.read(remaining + 1)
-        if not contents or len(contents) > remaining:
-            raise SystemExit(f"Empty or oversized Wi-Fi firmware file: {path}")
-        digest = hashlib.sha256(contents).hexdigest()
-        if require_pinned and digest != WIFI_FW_SHA256[len(files)]:
-            raise SystemExit(f"{path} is not the pinned Pi 5 Wi-Fi firmware (sha256 {digest}); "
-                             "use the Raspberry Pi OS set or pass --allow-unpinned-wifi-firmware")
-        files.append(contents)
-        remaining -= len(contents)
-    payload = b"".join(files)
-    checksum = zlib.crc32(payload) & 0xFFFFFFFF
-    descriptor = struct.pack("<QQIIII", WIFI_FW_PA, len(payload), *map(len, files), checksum)
-    return payload, descriptor
-
-def align64(x): return (x + 63) & ~63
-
-
-def load_bluetooth_hcd(path: Path) -> tuple[bytes, bytes]:
-    """Load an external CYW43455 .hcd firmware blob and build its /chosen descriptor."""
-    payload = path.read_bytes()
-    max_bytes = RADIO_FW_LIMIT - BT_HCD_PA
-    if not payload or align64(len(payload)) > max_bytes:
-        raise SystemExit(
-            f"Bluetooth HCD {path} must be 1..{max_bytes} bytes (aligned); got {len(payload)} bytes"
-        )
-    crc32 = zlib.crc32(payload) & 0xFFFFFFFF
-    descriptor = struct.pack("<QQII", BT_HCD_PA, len(payload), crc32, 0)
-    return payload, descriptor
 
 def add_v3d_node(dt: DeviceTree) -> None:
     # Register BCM2712 V3D 7.1 GPU node under /arm-io with its hardware GIC-400 SPIs
@@ -290,12 +235,12 @@ def build_parser():
     ap.add_argument("--console", choices=sorted(CONSOLE_UART_PA), default="rp1",
                     help="serial console: rp1 (GPIO14/15, default) or debug (J14 3-pin connector)")
     ap.add_argument("--wifi-firmware-dir", type=Path, default=None,
-                    help="Stage external CYW43455 bin/txt/clm_blob at 0x42e00000 for malum_wifi=native")
+                    help="put this CYW43455 bin/txt/clm_blob set in the image; without it malum-install adds one")
     ap.add_argument("--allow-unpinned-wifi-firmware", action="store_true",
                     help="stage a CYW43455 set from --wifi-firmware-dir that does not match the pinned SHA-256s")
     ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
     ap.add_argument("--bt-hcd", type=Path, default=None,
-                    help="Optional path to external BCM4345C0.hcd firmware blob (staged at 0x42ef0000 for malum_bt=1)")
+                    help="put this BCM4345C0.hcd in the image; without it malum-install adds one")
     return ap
 
 
@@ -352,7 +297,6 @@ def main():
         return raw_tc
 
     def _macho_cdhashes(bin_path: Path) -> list:
-        import hashlib
         b = bin_path.read_bytes()
         magic = struct.unpack_from("<I", b, 0)[0]
         slices = []
@@ -532,28 +476,30 @@ def main():
         dt.children["/device-tree"].remove("/device-tree/port-virtual-1")
         del dt.nodes["/device-tree/port-virtual-1"]
 
-    extra_tokens = (args.extra_args or "").split()
-    wifi_native_mode = "malum_wifi=native" in extra_tokens
-    wifi_payload, wifi_descriptor = b"", b""
-    if args.wifi_firmware_dir is not None:
-        wifi_payload, wifi_descriptor = load_wifi_firmware(args.wifi_firmware_dir,
-                                                           not args.allow_unpinned_wifi_firmware)
-        print(f"[PI5-M27] Wi-Fi firmware: PA={WIFI_FW_PA:#x}, bytes={len(wifi_payload)}, "
-              f"CRC32={zlib.crc32(wifi_payload) & 0xFFFFFFFF:08x}")
-    if wifi_native_mode or args.wifi_firmware_dir is not None:
-        gic_phandle = dt.get("/device-tree/arm-io/gic", "AAPL,phandle")
-        wifi_path = "/device-tree/arm-io/sdio2"
-        dt.nodes[wifi_path] = {
-            "name": Property("name", b"sdio2\x00"),
-            "compatible": Property("compatible", b"brcm,bcm2712-sdhci\x00"),
-            "reg": Property("reg", struct.pack("<QQ", 0x01100000, 0x600)),
-            "interrupt-parent": Property("interrupt-parent", gic_phandle),
-            "interrupts": Property("interrupts", struct.pack("<II", 306, 1)),
-        }
-        dt.children.setdefault("/device-tree/arm-io", []).append(wifi_path)
-        dt.children[wifi_path] = []
-    if wifi_descriptor:
-        dt.put("/device-tree/chosen", "pi5-wifi-firmware", wifi_descriptor)
+    # Both radios are on by default and need firmware from outside the repo. Every image has the slot and the
+    # descriptors, so malum-install can fill them later; all-zero descriptors tell the kext there is none.
+    try:
+        wifi_fw = load_wifi_firmware(args.wifi_firmware_dir, not args.allow_unpinned_wifi_firmware) \
+            if args.wifi_firmware_dir is not None else None
+        bt_fw = load_bluetooth_hcd(args.bt_hcd) if args.bt_hcd else None
+    except (OSError, ValueError) as error:
+        raise SystemExit(str(error)) from None
+    for label, firmware in (("Wi-Fi", wifi_fw), ("Bluetooth", bt_fw)):
+        print(f"[PI5-M27] {label} firmware: " + (f"{len(firmware[0])} bytes, CRC32={zlib.crc32(firmware[0]):08x}"
+                                                 if firmware else "none (malum-install can add it)"))
+    gic_phandle = dt.get("/device-tree/arm-io/gic", "AAPL,phandle")
+    wifi_path = "/device-tree/arm-io/sdio2"
+    dt.nodes[wifi_path] = {
+        "name": Property("name", b"sdio2\x00"),
+        "compatible": Property("compatible", b"brcm,bcm2712-sdhci\x00"),
+        "reg": Property("reg", struct.pack("<QQ", 0x01100000, 0x600)),
+        "interrupt-parent": Property("interrupt-parent", gic_phandle),
+        "interrupts": Property("interrupts", struct.pack("<II", 306, 1)),
+    }
+    dt.children.setdefault("/device-tree/arm-io", []).append(wifi_path)
+    dt.children[wifi_path] = []
+    dt.put("/device-tree/chosen", "pi5-wifi-firmware", bytes(radio_firmware.WIFI_DESC_BYTES))
+    dt.put("/device-tree/chosen", "pi5-bluetooth-hcd", bytes(radio_firmware.HCD_DESC_BYTES))
 
     # Register display-subsystem node under /arm-io so IOMobileFramebuffer.framework's
     # getDisplayListNumber() counts the reference framebuffer.
@@ -581,11 +527,6 @@ def main():
     dt.children.setdefault("/device-tree/arm-io", []).append(rp1_msi_path)
     dt.children[rp1_msi_path] = []
 
-    hcd_blob, hcd_descriptor = (load_bluetooth_hcd(args.bt_hcd) if args.bt_hcd else (b"", b""))
-    if hcd_blob:
-        print(f"[PI5-M27] Bluetooth HCD: PA={BT_HCD_PA:#x}, bytes={len(hcd_blob)}, CRC32={zlib.crc32(hcd_blob) & 0xFFFFFFFF:08x}")
-        dt.put("/device-tree/chosen", "pi5-bluetooth-hcd", hcd_descriptor)
-
     # Stage-1 records the firmware FDT passed in x0 here: <u64 pa, u64 totalsize>, both 0 if
     # x0 held no valid FDT. Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo.
     dt.put("/device-tree/chosen", "firmware-fdt", bytes(16))
@@ -593,6 +534,9 @@ def main():
     off_fdt, fdt_len = dt_offs["/device-tree/chosen/firmware-fdt"]
     if off_fdt % 4 or fdt_len != 16 or dt_blob[off_fdt : off_fdt + fdt_len] != bytes(16):
         raise ValueError("Invalid /chosen/firmware-fdt reservation in DeviceTree")
+    radio_descs = [dt_offs["/device-tree/chosen/" + n] for n in ("pi5-wifi-firmware", "pi5-bluetooth-hcd")]
+    if [size for _, size in radio_descs] != [radio_firmware.WIFI_DESC_BYTES, radio_firmware.HCD_DESC_BYTES]:
+        raise ValueError("Invalid radio firmware descriptors in DeviceTree")
     (WORK / "vma2_pi5.dt").write_bytes(dt_blob)
 
     # 3. Build macOS 27 boot_args (4 KiB)
@@ -635,31 +579,8 @@ def main():
     dt_off  = tc_off  + align64(len(tc_blob))
     ba_off  = dt_off  + align64(len(dt_blob))
     kc_off  = ba_off  + align64(len(ba))
-    hcd_off  = kc_off  + align64(len(kc_blob))
-    wifi_off = hcd_off + align64(len(hcd_blob))
-    total_sz = wifi_off + (align64(len(wifi_payload)) if wifi_payload else 0)
-    wifi_copy_asm = (
-        f"""    /* Copy external Wi-Fi firmware -> {hex(WIFI_FW_PA)} */
-    adr     x10, _start
-    ldr     x11, ={hex(wifi_off)}
-    add     x0, x10, x11
-    ldr     x1, ={hex(WIFI_FW_PA)}
-    ldr     x2, ={hex(align64(len(wifi_payload)))}
-    bl      copy64
-"""
-        if wifi_payload else ""
-    )
-    wifi_flush_asm = (
-        f"""    ldr     x0, ={hex(WIFI_FW_PA)}
-    ldr     x1, ={hex(WIFI_FW_PA + align64(len(wifi_payload)))}
-fl_wifi:
-    dc      cvac, x0
-    add     x0, x0, #64
-    cmp     x0, x1
-    b.lo    fl_wifi
-"""
-        if wifi_payload else ""
-    )
+    radio_off = kc_off + align64(len(kc_blob)) + radio_firmware.HEADER_BYTES
+    total_sz = radio_off + radio_firmware.SLOT_BYTES
     assert STAGE_ADDR + total_sz < MBOX_BUF_PA, f"Image overlaps MBOX_BUF_PA: {hex(STAGE_ADDR + total_sz)}"
     quiet_asm = (
         f"""    /* BOOT/cmdline.txt said quiet: boot_args serial=3 -> serial=0 (no XNU serial console) */
@@ -711,7 +632,14 @@ real_start:
     ldr     x2, ={hex(align64(len(tc_blob)))}
     bl      copy64
 
-{wifi_copy_asm}
+    /* Copy the Wi-Fi and Bluetooth firmware slot -> {hex(WIFI_FW_PA)} */
+    adr     x10, _start
+    ldr     x11, ={hex(radio_off)}
+    add     x0, x10, x11
+    ldr     x1, ={hex(WIFI_FW_PA)}
+    ldr     x2, ={hex(radio_firmware.SLOT_BYTES)}
+    bl      copy64
+
     /* Copy DeviceTree -> {hex(DT_PA)} */
     adr     x10, _start
     ldr     x11, ={hex(dt_off)}
@@ -784,16 +712,6 @@ fdt_done:
     ldr     x1, ={hex(KC_PA)}
     ldr     x2, ={hex(align64(len(kc_blob)))}
     bl      copy64
-
-    /* Optional: copy external Bluetooth HCD firmware -> {hex(BT_HCD_PA)} */
-    ldr     x2, ={hex(align64(len(hcd_blob)))}
-    cbz     x2, skip_bt_hcd
-    adr     x10, _start
-    ldr     x11, ={hex(hcd_off)}
-    add     x0, x10, x11
-    ldr     x1, ={hex(BT_HCD_PA)}
-    bl      copy64
-skip_bt_hcd:
 
     /* Optional: copy 358 MiB initramfs -> {hex(RD_PA)} */
     ldr     x2, ={hex(align64(rd_sz))}
@@ -892,17 +810,14 @@ fl_el2:
     cmp     x0, x1
     b.lo    fl_el2
 
-    ldr     x0, ={hex(BT_HCD_PA)}
-    ldr     x1, ={hex(BT_HCD_PA + align64(len(hcd_blob)))}
-fl_hcd:
-    cmp     x0, x1
-    b.hs    fl_hcd_done
+    ldr     x0, ={hex(WIFI_FW_PA)}
+    ldr     x1, ={hex(radio_firmware.RADIO_FW_LIMIT)}
+fl_radio:
     dc      cvac, x0
     add     x0, x0, #64
-    b       fl_hcd
-fl_hcd_done:
+    cmp     x0, x1
+    b.lo    fl_radio
 
-{wifi_flush_asm}
     ldr     x0, ={hex(PHYS_BASE)}
     ldr     x1, ={hex(top_kd)}
 fl_kc:
@@ -976,10 +891,9 @@ msg_quiet:   .asciz "[PI5-SILICON-M27] cmdline.txt says quiet: XNU serial consol
     out[dt_off:dt_off + len(dt_blob)] = dt_blob
     out[ba_off:ba_off + len(ba)] = ba
     out[kc_off:kc_off + len(kc_blob)] = kc_blob
-    if hcd_blob:
-        out[hcd_off:hcd_off + len(hcd_blob)] = hcd_blob
-    if wifi_payload:
-        out[wifi_off:wifi_off + len(wifi_payload)] = wifi_payload
+    out[radio_off - radio_firmware.HEADER_BYTES:radio_off] = radio_firmware.slot_header(
+        radio_off, *(dt_off + off for off, _ in radio_descs))
+    out = radio_firmware.embed(out, wifi_fw, bt_fw)
     args.out.write_bytes(out)
     print(f"[PI5-M27] Packed {args.out} ({len(out) / (1024*1024):.2f} MiB) | MEM={mem_size >> 30} GiB | RD={rd_sz >> 20} MiB")
     print(f"[PI5-M27] Boot requires armstub={STUB} in config.txt. Install {STUB} and {NOTICES} at the boot root.")

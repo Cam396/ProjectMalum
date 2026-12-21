@@ -34,8 +34,8 @@ the app are drawn by the Pi's GPU through our Metal driver.
   apps are hit and miss.
 - Real-time clock, fan control, the power button (hold it about 2.5 s for the shut-down dialog), and thermal
   sensors.
-- Opt-in, less tested: Wi-Fi (about 2 MB/s, or `malum_wifi=native` for the real Wi-Fi menu) and Bluetooth
-  (`malum_bt=1`).
+- Less tested: Wi-Fi in the macOS Wi-Fi menu, and Bluetooth. Both are on by default once the kernel carries their
+  firmware, which the installer downloads from Raspberry Pi's repositories.
 - Xcode and the iOS Simulator (iOS 27.3). A simulated iPhone boots and runs apps, including Settings and
   SwiftUI apps with Liquid Glass. It's slow, and it needs a lot of the simulated device's daemons turned off.
 - Experimental: Intel (x86_64) apps through Rosetta 2, on one CPU and 8 to 80 times slower than native. You supply

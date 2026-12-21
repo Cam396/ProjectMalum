@@ -40,6 +40,7 @@ import install_drive  # noqa: E402
 import install_events as events  # noqa: E402
 import install_media as media  # noqa: E402
 import macos_account  # noqa: E402
+import radio_firmware  # noqa: E402
 from install_events import InstallError, usage  # noqa: E402
 
 DEFAULT_KERNEL = ROOT / "build/work/kernel_2712_macos27.img"
@@ -131,6 +132,10 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--armstub", type=Path, default=DEFAULT_ARMSTUB, help=f"{build_armstub.STUB}, with "
                    f"{build_armstub.NOTICES} next to it")
     b.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="config.txt for BOOT")
+    b.add_argument("--radio-firmware", type=Path, metavar="DIR",
+                   help="take the Wi-Fi and Bluetooth firmware (" + ", ".join(radio_firmware.SOURCES) + ") from DIR "
+                        "instead of downloading the files Raspberry Pi OS uses")
+    b.add_argument("--no-radio-firmware", action="store_true", help="leave it out: no Wi-Fi and no Bluetooth")
     a = ap.add_argument_group("account and access (Mac build)")
     a.add_argument("--account", help="create this administrator; the password is asked for")
     a.add_argument("--password-file", metavar="PATH", help="read the --account password from this file's "
@@ -182,7 +187,11 @@ def validate(args) -> None:
         if given:
             raise usage(f"{', '.join(given)} change what's inside APFS, which only a Mac build can write. Pass them "
                         "when you build the base image on the Mac", "malum-install --out base.img --size 29g ...")
-    elif args.keep_guids or args.boot_from_base or args.base_manifest:
+    if args.radio_firmware and args.no_radio_firmware:
+        raise usage("pass --radio-firmware or --no-radio-firmware, not both")
+    if args.boot_from_base and (args.radio_firmware or args.no_radio_firmware):
+        raise usage("--boot-from-base keeps the base image's kernel, with or without radio firmware as it was built")
+    if not args.base_image and (args.keep_guids or args.boot_from_base or args.base_manifest):
         raise usage("--keep-guids, --boot-from-base and --base-manifest go with --base-image")
     if args.size is not None:
         size = parse_size(args.size)
@@ -417,6 +426,41 @@ def stage_boot(boot: Path, args) -> list:
     return sorted(p.name for p in boot.iterdir())
 
 
+def stage_radio(kernel: Path, args) -> str:
+    """Put the Wi-Fi and Bluetooth firmware into the staged kernel. Returns "pinned", "kernel" (it already had
+    some), "none" or "unavailable". A failed download only costs the radios; the install goes on."""
+    rep = events.CURRENT
+    if args.no_radio_firmware:
+        rep.skipped("radio", "No Wi-Fi or Bluetooth firmware (--no-radio-firmware): both stay off")
+        return "none"
+    raw = kernel_bytes(kernel)
+    try:
+        have = radio_firmware.filled(raw)
+        if all(have):
+            rep.skipped("radio", "The kernel already carries Wi-Fi and Bluetooth firmware")
+            return "kernel"
+        if radio_firmware.find_slot(raw) is None:
+            rep.warning("radio", "this kernel has no room for Wi-Fi and Bluetooth firmware, so both stay off. Pack "
+                                 "it again with this version's malum_pack.py")
+            return "unavailable"
+        rep.start("radio", "Adding the Wi-Fi and Bluetooth firmware")
+        source = args.radio_firmware.expanduser() if args.radio_firmware else \
+            media.fetch_radio(args.cache / "firmware" / "radio")
+        wifi = None if have[0] else radio_firmware.load_wifi_firmware(source)
+        hcd = None if have[1] else radio_firmware.load_bluetooth_hcd(source / radio_firmware.BT_HCD_NAME)
+        raw = radio_firmware.embed(raw, wifi, hcd)
+    except media.MediaError as error:
+        rep.warning("radio", f"{error}. Continuing without Wi-Fi and Bluetooth; run the same command again later "
+                             "to add them, or pass --radio-firmware DIR")
+        return "unavailable"
+    except (OSError, ValueError) as error:
+        raise InstallError(f"radio firmware: {error}", events.PREFLIGHT, "--no-radio-firmware") from None
+    packed = kernel.read_bytes()[:2] == b"\x1f\x8b"
+    kernel.write_bytes(gzip.compress(raw, mtime=0) if packed else raw)
+    rep.done("radio", f"Wi-Fi and Bluetooth firmware added from {source}")
+    return "pinned"
+
+
 def git_commit() -> str | None:
     r = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else None
@@ -434,7 +478,8 @@ def inputs_for(args, mode: str, kernel: dict | None, size: int, base_digest: str
     if kernel:
         files.update(kernel=kernel["sha256"], armstub=sha256_text(args.armstub.read_bytes()),
                      notices=sha256_text(args.armstub.with_name(build_armstub.NOTICES).read_bytes()),
-                     config=sha256_text(args.config.read_bytes()), dtbs=media.DTBS)
+                     config=sha256_text(args.config.read_bytes()), dtbs=media.DTBS,
+                     radio="none" if args.no_radio_firmware else "pinned")
     if mode == "compose":
         return {"mode": mode, "size": size, "base": base_digest, "keep_guids": args.keep_guids,
                 "boot_from_base": args.boot_from_base, **files}
@@ -656,6 +701,13 @@ def prepare(args, rep, mode: str) -> Plan:
     return p
 
 
+def radio_plan(args) -> str:
+    if args.no_radio_firmware:
+        return "Radio: no firmware, so Wi-Fi and Bluetooth stay off"
+    source = args.radio_firmware or f"Raspberry Pi's repositories (cached in {args.cache / 'firmware' / 'radio'})"
+    return f"Radio: put the Wi-Fi and Bluetooth firmware from {source} into the staged kernel"
+
+
 def describe(args, p: Plan, mode: str) -> list:
     """(step, text) pairs for the plan."""
     steps = []
@@ -678,6 +730,7 @@ def describe(args, p: Plan, mode: str) -> list:
                 ("dtbs", f"DTBs: fetch {len(media.DTBS)} pinned device trees into {args.cache / 'firmware'}"),
                 ("boot", f"BOOT: stage kernel ({p.kernel['sha256'][:16]}..., boot-args \"{p.kernel['boot_args']}\"), "
                          f"{build_armstub.STUB}, notices, config.txt from {args.config} and the DTBs"),
+                ("radio", radio_plan(args)),
                 ("account", "Account: " + (f"{args.account}{' with automatic login' if args.auto_login else ''}"
                                            if args.account else "none") + "; SSH: " +
                  (" and ".join(x for x in (f"key for {args.account}" if args.ssh_key else "",
@@ -699,7 +752,8 @@ def describe(args, p: Plan, mode: str) -> list:
                 steps += [("dtbs", f"DTBs: fetch {len(media.DTBS)} pinned device trees into "
                                    f"{args.cache / 'firmware'}"),
                           ("boot", f"BOOT: kernel ({p.kernel['sha256'][:16]}...), {build_armstub.STUB}, notices, "
-                                   f"config.txt from {args.config} and the DTBs")]
+                                   f"config.txt from {args.config} and the DTBs"),
+                          ("radio", radio_plan(args))]
             size = f"{p.size / 1e9:.1f} GB" if p.size else "the base image's size"
             steps.append(("compose", f"Compose {image} ({size}, sparse): copy APFS, move iSC to the "
                                      "end, " + ("keep the base GUIDs" if args.keep_guids else "new disk and partition "
@@ -812,13 +866,17 @@ def build_flow(args, rep, p: Plan) -> tuple:
             media.STEP = "boot"
             rep.start("boot", "Staging BOOT and checking the device trees")
             boot_files = stage_boot(work / "boot", args)
+            radio = stage_radio(work / "boot" / "kernel_2712.img", args)
+            if radio == "unavailable":
+                p.inputs["radio"] = radio  # so the next run builds again instead of reusing this image
             rep.done("boot", f"BOOT staged in {work / 'boot'}: {', '.join(boot_files)}")
             receipt = {"format": 1, "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                        "malum_commit": git_commit(), "host": host_label(), "host_macos": p.mac_version,
                        "mode": "build",
                        "release": {"version": media.VERSION, "build": media.BUILD, "ipsw": media.IPSW_DIGEST},
                        "images": images, "kernel": {k: p.kernel[k] for k in ("sha256", "boot_args")},
-                       "staged_boot_files": boot_files, "metal_bundle_cdhashes": p.cdhashes,
+                       "staged_boot_files": boot_files, "radio_firmware": radio,
+                       "metal_bundle_cdhashes": p.cdhashes,
                        "target": {"disk": p.drive.name, "model": p.drive.model, "size": p.drive.size} if p.drive
                        else {"file": str(image), "size": p.size},
                        "options": {"account": args.account, "auto_login": args.auto_login,
@@ -891,6 +949,7 @@ def compose_flow(args, rep, p: Plan) -> tuple:
         if p.reuse:
             rep.skipped("compose", f"{image} was already composed from the same inputs; reusing it")
             return p.reuse["receipt"], image
+        radio = "base image"
         if args.boot_from_base:
             files = base_boot_files(base)
             rep.done("boot", f"BOOT files from the base image: {', '.join(sorted(files))}")
@@ -898,6 +957,9 @@ def compose_flow(args, rep, p: Plan) -> tuple:
             media.STEP = "boot"
             rep.start("boot", "Staging BOOT and checking the device trees")
             staged = stage_boot(work / "boot", args)
+            radio = stage_radio(work / "boot" / "kernel_2712.img", args)
+            if radio == "unavailable":
+                p.inputs["radio"] = radio
             files = {n: (work / "boot" / n).read_bytes() for n in staged}
             rep.done("boot", f"BOOT staged: {', '.join(staged)}")
         base_receipt = manifest.get("receipt") or {}
@@ -908,7 +970,7 @@ def compose_flow(args, rep, p: Plan) -> tuple:
                                                                 "host_macos", "images")}},
                    "kernel": {k: p.kernel[k] for k in ("sha256", "boot_args")} if p.kernel else
                    {"sha256": hashlib.sha256(files["kernel_2712.img"]).hexdigest(), "from": "base image"},
-                   "staged_boot_files": sorted(files),
+                   "staged_boot_files": sorted(files), "radio_firmware": radio,
                    "target": {"disk": p.drive.name, "model": p.drive.model, "size": p.drive.size} if p.drive
                    else {"file": str(image), "size": p.size},
                    "xart_role_set": True, "system_data_grouped": True, "keep_guids": args.keep_guids}
