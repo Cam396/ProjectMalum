@@ -47,6 +47,10 @@ Replace the copy on the System volume first, and only then remove `/Library/GPUB
 the Data volume. Drives set up by hand often have an old build on the System volume, and that one loads as soon as
 the `/Library` copy is gone. Keep a working image and its matching bundle together so you can roll back.
 
+**Not for release yet.** Builds up to 174c422f leave Safari's pages blank from this location: their first
+accelerated draw compiles QuartzCore's generic shader for longer than WebKit waits. Only install a build here once
+Safari has drawn pages with it on a Pi (`malum-plugin-try.sh` below tests that without installing anything).
+
 Metal looks in `/Library/GPUBundles` first, so a copy there hides the other one. Safari can't use that copy: the
 sandbox of `com.apple.WebKit.GPU` lets the process read the directory and not map code from it. The log then says
 `file system sandbox blocked mmap()`, Safari draws pages without a GPU, and CoreGraphics leaves out drop-shadowed

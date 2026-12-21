@@ -46,6 +46,10 @@ NVRAM_STORE = ("PI5NVRAM.BIN", bytes(64 * 1024))
 # but the sandbox of Safari's GPU process (com.apple.WebKit.GPU) lets it read /Library/GPUBundles and not map
 # code from it. The bundle is found there, fails to load, and Metal doesn't try the next directory: Safari has
 # no GPU, and CoreGraphics without one drops drop-shadowed icons and clipped button backgrounds.
+# DO NOT RELEASE THIS YET: from here Safari does load the plug-in, and with builds up to 174c422f its first
+# accelerated page compiled a shader for longer than WebKit waits and stayed blank, which is worse than the
+# missing icons. Release it only with a build whose configuration folding (mfrp_pipeline_config) has shown
+# Safari's pages on a Pi.
 METAL_BUNDLE_DIR = "System/Library/Extensions"
 METAL_OVERRIDE_DIR = "Library/GPUBundles"  # on Data; a copy here hides the one above
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
