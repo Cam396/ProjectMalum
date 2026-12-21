@@ -5433,6 +5433,14 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
         LLVMContextDispose(lctx);
         return NULL;
     }
+    if (getenv("MFCS_DUMP_AIR")) {
+        /* MFCS_DUMP_AIR=DIR: write the module as LLVM text to DIR/NAME.ll, to read what Metal emitted */
+        char path[1024], *msg = NULL;
+        snprintf(path, sizeof path, "%s/%s.ll", getenv("MFCS_DUMP_AIR"), name);
+        if (LLVMPrintModuleToFile(c.mod, path, &msg))
+            fprintf(stderr, "MFCS_DUMP_AIR: %s: %s\n", path, msg ? msg : "?");
+        if (msg) LLVMDisposeMessage(msg);
+    }
     LLVMValueRef fn = LLVMGetNamedFunction(c.mod, name);
     if (!fn) {
         snprintf(err, err_size, "function %s not in module", name);
