@@ -9,6 +9,12 @@ The list lives in one place: `IDLE_DAEMONS` (system LaunchDaemons) and `IDLE_AGE
 - **New images:** `build_nvme_image.py` writes the labels into launchd's disabled overrides when it builds the image: `disabled.plist` for daemons, `disabled.501.plist` for the first user's agents. Nothing else is needed.
 - **Running installs:** `scripts/malum-quiet.sh` reads the same two tuples out of `build_nvme_image.py` and runs `launchctl disable system/<label>` / `launchctl disable gui/<uid>/<label>`. Use it on an image built before the lists existed or changed, or with `--undo` to re-enable them for an A/B benchmark.
 
+`scripts/malum-polish.sh` brings the other first-boot settings of a new image to a running install: the daemons that
+can only fail on a Pi, no automatic macOS updates (XProtect data stays on), Setup Assistant's panes marked as seen,
+a DVFS job that stops retrying on kernels without the governor, and optionally the
+computer's name, the account's full name and leftover volumes hidden from Finder (`--undo` restores the old values).
+`scripts/malum-polish-check.sh` checks the result.
+
 To change what is disabled, edit `IDLE_DAEMONS` / `IDLE_AGENTS`; `tests/test_malum_quiet.py` checks that the script targets exactly those lists.
 
 ## Usage

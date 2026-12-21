@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Host-side tests for scripts/malum-polish.sh and malum-polish-check.sh (macOS tools are stubbed)."""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+APPLY = REPO_ROOT / "scripts/malum-polish.sh"
+CHECK = REPO_ROOT / "scripts/malum-polish-check.sh"
+sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+import build_nvme_image as bni  # noqa: E402
+import macos_account as acct  # noqa: E402
+
+UUID = "11111111-2222-3333-4444-555555555555"
+STUBS = {
+    "id": 'if [ "$1" = -u ]; then echo 0; fi',
+    "sudo": 'shift 2; exec "$@"',
+    "launchctl": 'if [ "$1" = print-disabled ]; then echo \'"com.apple.peakpowermanagerd" => disabled\'; else log; fi',
+    "defaults": 'case "$1" in read) echo "v-$3" ;; export) if [ "$3" = - ]; then echo old; else echo old > "$3"; fi ;; '
+                'import) log; if [ "$3" = - ]; then cat > /dev/null; fi ;; *) log ;; esac',
+    "scutil": 'if [ "$1" = --get ]; then [ "$2" != HostName ] && echo "old-$2"; else log; fi',
+    "dscl": 'if [ "$2" = -read ]; then printf "RealName:\\n Old Name\\n"; else log; fi',
+    "diskutil": "echo plist",
+    "plutil": f'if [ "$1" != -extract ]; then log; echo new > "${{@: -1}}"; else echo {UUID}; fi',
+}
+
+
+def words(name: str, script: Path = APPLY) -> tuple[str, ...]:
+    match = re.search(rf'^{name}="([^"]*)"', script.read_text(), re.M)
+    assert match, name
+    return tuple(match.group(1).split())
+
+
+class TestMalumPolish(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.log, self.state, self.fstab = self.tmp / "log", self.tmp / "state", self.tmp / "fstab"
+        self.perf = self.tmp / "perf.plist"
+        (self.tmp / "bin").mkdir()
+        for name, body in STUBS.items():
+            tool = self.tmp / "bin" / name
+            tool.write_text(f'#!/usr/bin/env bash\nlog() {{ echo "$TOOL $ARGS" >> "{self.log}"; }}\n'
+                            f'TOOL={name} ARGS="$*"\n{body}\n')
+            tool.chmod(0o755)
+
+    def run_script(self, *args: str) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ, PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                   MALUM_POLISH_STATE=str(self.state), MALUM_POLISH_FSTAB=str(self.fstab),
+                   MALUM_POLISH_PERF_PLIST=str(self.perf))
+        return subprocess.run([str(APPLY), *args], capture_output=True, text=True, env=env, check=False)
+
+    def calls(self) -> list[str]:
+        lines = self.log.read_text().splitlines() if self.log.exists() else []
+        self.log.unlink(missing_ok=True)
+        return lines
+
+    def test_values_match_the_image_builder(self) -> None:
+        self.assertLessEqual(set(words("LABELS")), set(bni.IDLE_DAEMONS))
+        self.assertEqual(words("LABELS"), words("LABELS", CHECK))
+        self.assertEqual({**dict.fromkeys(words("UPDATE_OFF"), False), **dict.fromkeys(words("UPDATE_ON"), True)},
+                         bni.SOFTWARE_UPDATE)
+        for name in ("SETUP_SEEN", "SETUP_SEEN_VERSION", "SETUP_SEEN_BUILD", "SETUP_NOT_PENDING"):
+            self.assertEqual(words(name), getattr(acct, name), name)
+
+    def test_scripts_parse_and_avoid_bash4(self) -> None:
+        for script in (APPLY, CHECK):
+            self.assertTrue(os.access(script, os.X_OK), script)
+            subprocess.run(["bash", "-n", str(script)], check=True)
+            self.assertIsNone(re.search(r"declare -A|mapfile|readarray", script.read_text()))
+
+    def test_apply_then_undo(self) -> None:
+        self.fstab.write_text("UUID=keep none apfs ro\n")
+        proc = self.run_script("--user", "cam", "--hostname", "malum", "--full-name", "Pi User",
+                               "--hide-volume", "macOS Base System")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        calls = self.calls()
+        for want in ("launchctl disable system/com.apple.mobileactivationd", "scutil --set LocalHostName malum",
+                     "dscl . -create /Users/cam RealName Pi User",
+                     "defaults write com.apple.SetupAssistant DidSeePrivacy -bool true",
+                     "defaults write com.apple.SetupAssistant LastSeenSiriProductVersion -string v-ProductVersion"):
+            self.assertIn(want, calls)
+        self.assertEqual(self.fstab.read_text(),
+                         f"UUID=keep none apfs ro\nUUID={UUID} none apfs rw,nobrowse\n")
+        self.assertIn("already applied", self.run_script("--user", "cam").stderr)
+        self.assertEqual(self.calls(), [])
+
+        proc = self.run_script("--undo")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        calls = self.calls()
+        self.assertIn("launchctl enable system/com.apple.mobileactivationd", calls)
+        self.assertNotIn("launchctl enable system/com.apple.peakpowermanagerd", calls)  # it was disabled before
+        self.assertIn("scutil --set ComputerName old-ComputerName", calls)
+        self.assertIn("scutil --set HostName ", calls)
+        self.assertIn("dscl . -create /Users/cam RealName Old Name", calls)
+        self.assertEqual(self.fstab.read_text(), "UUID=keep none apfs ro\n")
+        self.assertFalse(self.state.exists())
+
+    def test_names_and_volumes_are_optional(self) -> None:
+        self.assertEqual(self.run_script("--user", "cam").returncode, 0)
+        self.assertFalse([c for c in self.calls() if c.startswith(("scutil", "dscl"))])
+        self.assertFalse(self.fstab.exists())
+        self.assertEqual(self.run_script("--undo").returncode, 0)
+        self.assertFalse([c for c in self.calls() if c.startswith(("scutil", "dscl"))])
+
+    def test_perf_job_is_guarded_only_if_installed(self) -> None:
+        self.assertEqual(self.run_script("--user", "cam").returncode, 0)
+        self.assertFalse(self.perf.exists() or [c for c in self.calls() if c.startswith("plutil")])
+        self.run_script("--undo")
+        self.perf.write_text("old")
+        self.assertEqual(self.run_script("--user", "cam").returncode, 0)
+        self.assertEqual(self.perf.read_text(), "new\n")
+        self.run_script("--undo")
+        self.assertEqual(self.perf.read_text(), "old")
+
+    def test_perf_command_gives_up_only_without_a_governor(self) -> None:
+        command = re.search(r"^PERF_COMMAND='(.*?)'$", APPLY.read_text(), re.M | re.S)
+        assert command
+        record, tool = self.tmp / "ceilings", self.tmp / "malum-perf"
+        text = command.group(1).replace("/var/db/malum/perf-ceilings", str(record))
+        text = text.replace("/usr/local/bin/malum-perf", str(tool))
+        run = lambda: subprocess.run(["/bin/sh", "-c", text], capture_output=True, text=True)  # noqa: E731
+        self.assertEqual(run().returncode, 0)  # no record
+        record.write_text("3300 1400\n# table\n")
+        for code, status in (("0xe00002c7", 0), ("0xe00002d8 (governor off)", 1)):
+            tool.write_text(f'#!/bin/sh\necho "malum-perf: CEILINGS failed: {code}" >&2\nexit 1\n')
+            tool.chmod(0o755)
+            self.assertEqual(run().returncode, status, code)
+        tool.write_text('#!/bin/sh\necho "set $1 $2 $3"\n')
+        self.assertEqual((run().returncode, run().stdout), (0, "set ceilings 3300 1400\n"))
+
+    def test_bad_arguments_change_nothing(self) -> None:
+        for args in (("--user", "cam", "--hostname", "a b"), ("--user",), ("--nope",), ("--undo",)):
+            self.assertNotEqual(self.run_script(*args).returncode, 0, args)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.state.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

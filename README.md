@@ -70,8 +70,12 @@ Below, About This Mac on the Pi next to Settings › About on the simulated iPho
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.
-- Setup Assistant can keep relaunching over a black screen. [Issue #1](https://github.com/Cam396/ProjectMalum/issues/1)
-  has the fix that worked.
+- On a system set up by hand, Setup Assistant can keep relaunching over a black screen.
+  [Issue #1](https://github.com/Cam396/ProjectMalum/issues/1) has the fix that worked; images built with an
+  account already include it.
+- Don't install macOS updates or Rapid Security Responses. They'd replace the kernel and system files Malum boots
+  with, so new images don't fetch them automatically; those fixes come with a new Malum image. XProtect and
+  Gatekeeper data still update by themselves.
 - The App Store and Apple ID sign-in are untested and probably won't work.
 
 ## How it works
