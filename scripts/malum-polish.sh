@@ -22,7 +22,7 @@ PERF_PLIST="${MALUM_POLISH_PERF_PLIST:-/Library/LaunchDaemons/com.malum.perf-cei
 SYSTEM_VERSION="${MALUM_POLISH_SYSTEM_VERSION:-/System/Library/CoreServices/SystemVersion}"
 
 # The same values as malum-xlate/build_nvme_image.py and macos_account.py; tests/test_malum_polish.py compares them.
-LABELS="com.apple.mobileactivationd com.apple.peakpowermanagerd com.apple.iomfb_fdr_loader"
+LABELS="com.apple.peakpowermanagerd com.apple.iomfb_fdr_loader"
 UPDATE_OFF="AutomaticDownload AutomaticallyInstallMacOSUpdates CriticalUpdateInstall SplatEnabled"
 UPDATE_ON="ConfigDataInstall DisableSoftwareUpdateBadging"
 SETUP_SEEN="DidSeeAccessibility DidSeeActivationLock DidSeeAppStore DidSeeAppearanceSetup DidSeeApplePaySetup

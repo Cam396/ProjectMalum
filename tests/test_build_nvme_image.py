@@ -86,7 +86,7 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertNotIn("com.apple.WindowServer", disabled)
         self.assertNotIn("com.apple.DumpPanic", disabled)
         self.assertFalse(disabled["com.openssh.sshd"])
-        for label in ("mobileactivationd", "peakpowermanagerd", "iomfb_fdr_loader"):
+        for label in ("peakpowermanagerd", "iomfb_fdr_loader"):
             self.assertTrue(disabled["com.apple." + label])
         self.assertFalse((self.data / "private/var/root/.ssh").exists())
         self.assertEqual((self.data / "private/etc/ssh/sshd_config.d/000-malum.conf").read_text(), "UsePAM no\n")
@@ -187,8 +187,7 @@ class TestProvisionData(unittest.TestCase):
         self.assertEqual(self.disabled(), {"com.apple.WindowServer": True, "com.apple.DumpPanic": True,
                                            **dict.fromkeys(bni.IDLE_DAEMONS, True), "com.openssh.sshd": False})
         self.assertEqual(self.disabled("disabled.501.plist"), dict.fromkeys(bni.IDLE_AGENTS, True))
-        # No SEP, so these can't work on the Pi: mobileactivationd aborts on launch, intelligenceplatformd is jetsammed
-        self.assertTrue(self.disabled()["com.apple.mobileactivationd"])
+        self.assertNotIn("com.apple.mobileactivationd", self.disabled())  # launchd would ignore it
         self.assertTrue(self.disabled("disabled.501.plist")["com.apple.intelligenceplatformd"])
         keys = self.data / "private/var/root/.ssh/authorized_keys"
         self.assertEqual(keys.read_text(), KEY + "\n")

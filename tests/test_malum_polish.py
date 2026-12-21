@@ -21,7 +21,7 @@ UUID = "11111111-2222-3333-4444-555555555555"
 STUBS = {
     "id": 'if [ "$1" = -u ]; then echo 0; fi',
     "sudo": 'shift 2; exec "$@"',
-    "launchctl": 'if [ "$1" = print-disabled ]; then echo \'"com.apple.peakpowermanagerd" => disabled\'; else log; fi',
+    "launchctl": 'if [ "$1" = print-disabled ]; then echo \'"com.apple.iomfb_fdr_loader" => disabled\'; else log; fi',
     "defaults": 'case "$1" in read) echo "v-$3" ;; export) if [ "$3" = - ]; then echo old; else echo old > "$3"; fi ;; '
                 'import) log; if [ "$3" = - ]; then cat > /dev/null; fi ;; *) log ;; esac',
     "scutil": 'if [ "$1" = --get ]; then [ "$2" != HostName ] && echo "old-$2"; else log; fi',
@@ -82,7 +82,7 @@ class TestMalumPolish(unittest.TestCase):
                                "--hide-volume", "macOS Base System")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         calls = self.calls()
-        for want in ("launchctl disable system/com.apple.mobileactivationd", "scutil --set LocalHostName malum",
+        for want in ("launchctl disable system/com.apple.peakpowermanagerd", "scutil --set LocalHostName malum",
                      "dscl . -create /Users/cam RealName Pi User",
                      "defaults write com.apple.SetupAssistant DidSeePrivacy -bool true",
                      "defaults write com.apple.SetupAssistant LastSeenSiriProductVersion -string v-ProductVersion"):
@@ -95,8 +95,8 @@ class TestMalumPolish(unittest.TestCase):
         proc = self.run_script("--undo")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         calls = self.calls()
-        self.assertIn("launchctl enable system/com.apple.mobileactivationd", calls)
-        self.assertNotIn("launchctl enable system/com.apple.peakpowermanagerd", calls)  # it was disabled before
+        self.assertIn("launchctl enable system/com.apple.peakpowermanagerd", calls)
+        self.assertNotIn("launchctl enable system/com.apple.iomfb_fdr_loader", calls)  # it was disabled before
         self.assertIn("scutil --set ComputerName old-ComputerName", calls)
         self.assertIn("scutil --set HostName ", calls)
         self.assertIn("dscl . -create /Users/cam RealName Old Name", calls)

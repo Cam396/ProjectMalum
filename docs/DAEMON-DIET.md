@@ -17,6 +17,18 @@ computer's name, the account's full name and leftover volumes hidden from Finder
 
 To change what is disabled, edit `IDLE_DAEMONS` / `IDLE_AGENTS`; `tests/test_malum_quiet.py` checks that the script targets exactly those lists.
 
+## Labels launchd won't disable
+
+`/System/Library/LaunchDaemons/com.apple.jetsamproperties.Mac.plist` marks some labels `DisableAllowed = false`.
+launchd records an override for them (`launchctl print-disabled system` shows it) but loads the job anyway and logs
+"Ignoring disabled state because DisableAllowed=false". In 26B131 these are `mobileactivationd`, `DumpPanic`,
+`analyticsd`, `logd`, `logd_helper`, `logd_reporter`, `ReportCrash`, `ReportCrash.Root`, `osanalyticshelper`,
+`diagnosticextensionsd`, `symptomsd-diag`, `sysdiagnose`, `sysdiagnose_helper`, `pluginkit.pkd`,
+`mobile.obliteration` and `mobile.softwareupdated`. Don't add them to the lists.
+
+`mobileactivationd` therefore keeps crashing on a Pi. It needs the OS identity certificate a Secure Enclave provides,
+and Malum doesn't fake one.
+
 ## Usage
 
 Copy the repo's `scripts/` and `malum-xlate/` (or pass `--source <path to build_nvme_image.py>`) to the Pi, then:

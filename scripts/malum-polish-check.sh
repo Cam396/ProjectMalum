@@ -7,7 +7,7 @@
 #   sudo ./malum-polish-check.sh [--user SHORTNAME]
 set -uo pipefail
 
-LABELS="com.apple.mobileactivationd com.apple.peakpowermanagerd com.apple.iomfb_fdr_loader"
+LABELS="com.apple.peakpowermanagerd com.apple.iomfb_fdr_loader"
 SU=/Library/Preferences/com.apple.SoftwareUpdate
 FAILS=0
 pass() { echo "PASS  $*"; }

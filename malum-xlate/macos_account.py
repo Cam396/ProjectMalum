@@ -28,8 +28,8 @@ KCPASSWORD_KEY = bytes.fromhex("7d895223d2bcddeaa3b91f")
 # build_nvme_image.IDLE_AGENTS disables com.apple.wallpaper.agent, so this is what it shows if re-enabled.
 WALLPAPER_URL = "file:///System/Library/Wallpapers/.default/DefaultAerial.jpg"
 WALLPAPER_INDEX = "Library/Application Support/com.apple.wallpaper/Store/Index.plist"
-# Crash-loop without a SEP. Sven's list also had mobileactivationd, which build_nvme_image.IDLE_DAEMONS already
-# disables, and DumpPanic, whose crash malum_pack.drop_product_util removes at the cause (it still saves panics).
+# Crash-loop without a SEP. Sven's list also had mobileactivationd, which launchd doesn't let anyone disable (see
+# build_nvme_image.IDLE_DAEMONS), and DumpPanic, whose crash malum_pack.drop_product_util removes at the cause (it still saves panics).
 SEPLESS_DAEMONS = ("com.apple.AppSSODaemon",)
 SEPLESS_AGENTS = ("com.apple.ScreenTimeAgent",)
 # .AppleSetupDone only stops the first-boot Setup Assistant. At login a second one (MiniBuddy) shows every pane

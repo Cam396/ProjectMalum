@@ -42,14 +42,13 @@ CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
 RECEIPT_NAME = "malum-install.json"
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
 # Background daemons that keep the Pi's load average high and starve malum_gpud; coreduetd and dasd also
-# flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can never work
-# here: with no SEP there is no OS identity certificate, so it aborts on every XPC request that launches it
-# (a crash report each time, 20+ per boot). Disabled, its clients get an immediate error instead.
+# flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd isn't listed
+# although it aborts on every launch (no SEP, so no OS identity certificate): launchd ignores an override for
+# the labels com.apple.jetsamproperties.Mac.plist marks DisableAllowed=false, and it's one of them.
 # peakpowermanagerd (battery peak power) exits 1 without an ApplePPM service and launchd retries it every 30
 # minutes; iomfb_fdr_loader (factory calibration of built-in Apple panels) exits 1 when it can't open one.
 IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd",
-                "com.apple.dasd", "com.apple.mobileactivationd", "com.apple.peakpowermanagerd",
-                "com.apple.iomfb_fdr_loader")
+                "com.apple.dasd", "com.apple.peakpowermanagerd", "com.apple.iomfb_fdr_loader")
 # The same for per-user agents, disabled for the first account (uid 501) before it's created. WallpaperAgent's
 # extensions time out without a user keybag, so it only ever shows the fallback still. intelligenceplatformd
 # runs into its own per-process memory limit during first-boot indexing and gets jetsammed.
