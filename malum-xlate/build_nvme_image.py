@@ -45,8 +45,11 @@ DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True
 # flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can never work
 # here: with no SEP there is no OS identity certificate, so it aborts on every XPC request that launches it
 # (a crash report each time, 20+ per boot). Disabled, its clients get an immediate error instead.
+# peakpowermanagerd (battery peak power) exits 1 without an ApplePPM service and launchd retries it every 30
+# minutes; iomfb_fdr_loader (factory calibration of built-in Apple panels) exits 1 when it can't open one.
 IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd",
-                "com.apple.dasd", "com.apple.mobileactivationd")
+                "com.apple.dasd", "com.apple.mobileactivationd", "com.apple.peakpowermanagerd",
+                "com.apple.iomfb_fdr_loader")
 # The same for per-user agents, disabled for the first account (uid 501) before it's created. WallpaperAgent's
 # extensions time out without a user keybag, so it only ever shows the fallback still. intelligenceplatformd
 # runs into its own per-process memory limit during first-boot indexing and gets jetsammed.

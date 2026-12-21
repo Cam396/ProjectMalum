@@ -230,7 +230,9 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   average high and starve `malum_gpud`: `rapportd`, `searchpartyd`, `backupd`, `coreduetd`, `dasd`, `duetexpertd`,
   `parsecd`, `axassetsd`, `intelligenceflowd`, `intelligenceplatformd`, `imagent`, `promotedcontentd` and
   `adprivacyd`. It also disables `mobileactivationd`, which aborts on every launch without a SEP (no OS
-  identity certificate) and leaves a crash report each time. Re-enable one
+  identity certificate) and leaves a crash report each time, and `peakpowermanagerd` and
+  `iomfb_fdr_loader`, which exit with an error because the Pi has no battery and no built-in panel.
+  Re-enable one
   with `launchctl enable system/<label>` or `launchctl enable gui/501/<label>`; the labels are
   `IDLE_DAEMONS` and `IDLE_AGENTS` in `build_nvme_image.py`.
 - disables `WallpaperAgent` (uid 501), leaving WindowServer's plain background: its wallpaper extensions

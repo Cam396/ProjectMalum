@@ -86,7 +86,8 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertNotIn("com.apple.WindowServer", disabled)
         self.assertNotIn("com.apple.DumpPanic", disabled)
         self.assertFalse(disabled["com.openssh.sshd"])
-        self.assertTrue(disabled["com.apple.mobileactivationd"])
+        for label in ("mobileactivationd", "peakpowermanagerd", "iomfb_fdr_loader"):
+            self.assertTrue(disabled["com.apple." + label])
         self.assertFalse((self.data / "private/var/root/.ssh").exists())
         self.assertEqual((self.data / "private/etc/ssh/sshd_config.d/000-malum.conf").read_text(), "UsePAM no\n")
 
