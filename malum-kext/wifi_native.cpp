@@ -16,14 +16,6 @@ constexpr uint8_t kForceAlp = 0x01;
 constexpr uint32_t kChipCommonId = kEnumerationBase;
 constexpr uint32_t kChipCommonErom = kEnumerationBase + 0xfcu;
 
-bool str_eq(const char *a, const char *b) noexcept {
-    while (*a && *b && *a == *b) {
-        ++a;
-        ++b;
-    }
-    return *a == '\0' && *b == '\0';
-}
-
 bool validate_firmware(MmioRegion &firmware, FirmwareDescriptor &descriptor) noexcept {
     IORegistryEntry *chosen = kpi_IOBSDRegistryEntryForDeviceTree(const_cast<char *>("/chosen"));
     if (!chosen) return false;
@@ -110,13 +102,21 @@ bool identify_chip(sdio::Bcm2712Host &host, Backplane &bus, WlanCores &cores, bo
 
 } // namespace
 
-bool selected() noexcept {
-    char mode[16]{};
-    return kpi_PE_parse_boot_argn("malum_wifi", mode, sizeof(mode)) && str_eq(mode, "native");
+radio::WifiMode requested_mode() noexcept {
+    alignas(uint64_t) char mode[radio::kWifiArgBytes]{};
+    const bool present = kpi_PE_parse_boot_argn("malum_wifi", mode, sizeof(mode)) != 0;
+    return radio::wifi_mode(present, mode);
 }
 
 bool register_wifi() noexcept {
-    if (!selected()) return false;
+    // First, so a machine without firmware never powers the radio or waits for it.
+    MmioRegion firmware;
+    FirmwareDescriptor descriptor{};
+    if (!validate_firmware(firmware, descriptor)) {
+        klog("[RAVYN-WIFI-NATIVE] no Wi-Fi firmware in this image; Wi-Fi stays off (see docs/INSTALL.md)\n");
+        return false;
+    }
+
     mbox::Telemetry board{};
     mbox::query_telemetry(board);
     const bool new_style = (board.board_rev & (1u << 23)) != 0u;
@@ -124,13 +124,6 @@ bool register_wifi() noexcept {
     const uint32_t model = (board.board_rev >> 4) & 0xffu;
     if (!new_style || proc != 4u || (model != 0x17u && model != 0x18u && model != 0x19u && model != 0x1au)) {
         klog("[RAVYN-WIFI-NATIVE] unsupported board revision %08x\n", board.board_rev);
-        return false;
-    }
-
-    MmioRegion firmware;
-    FirmwareDescriptor descriptor{};
-    if (!validate_firmware(firmware, descriptor)) {
-        klog("[RAVYN-WIFI-NATIVE] firmware handoff missing or invalid (pack with --wifi-firmware-dir)\n");
         return false;
     }
 

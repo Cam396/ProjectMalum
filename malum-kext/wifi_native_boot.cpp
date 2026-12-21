@@ -1,6 +1,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_registry.hpp"
 
+#include "radio_policy.hpp"
 #include "wifi_io80211_26b131.hpp"
 #include "wifi_native_scan_worker.hpp"
 #include "wifi_native_skywalk.hpp"
@@ -14,7 +15,16 @@ inline void *operator new(size_t, void *memory) noexcept {
 namespace ravyn::wifi_native::native {
 namespace {
 
+using Identify = bool (*)(sdio::Bcm2712Host &, Backplane &, WlanCores &, bool) noexcept;
+
 struct NativeStation {
+    // Kept for restarts: the staged firmware stays mapped for the whole boot.
+    MmioRegion firmware;
+    FirmwareDescriptor descriptor{};
+    Identify identify{};
+    bool is_d0{};
+    ravyn::radio::RestartBudget restarts;
+
     sdio::Bcm2712Host host;
     Backplane bus{host};
     ControlLink radio{bus};
@@ -324,8 +334,7 @@ void service_roam(NativeStation &station, ControlLink::Station &prev_state) noex
             endpoint.connected = false;
             kpi_IOLockUnlock(endpoint.lock);
             prev_state = ControlLink::Station::Associated;
-            klog("[RAVYN-WIFI-NATIVE] native WPA2 roam re-armed for bssid=%012llx\n",
-                 static_cast<unsigned long long>(mac_number(new_bss.bssid)));
+            klog("[RAVYN-WIFI-NATIVE] native WPA2 roam re-armed for bssid=%04x\n", mac_tag(new_bss.bssid));
             return;
         }
     }
@@ -554,8 +563,8 @@ void service_station_state(NativeStation &station, ControlLink::Station &prev_st
         endpoint.associated = true;
         if (host_rsn) endpoint.connect_complete_sent = true;
         kpi_IOLockUnlock(endpoint.lock);
-        klog("[RAVYN-WIFI-NATIVE] native WCL posting assoc complete (bssid=%012llx host_rsn=%u)\n",
-             static_cast<unsigned long long>(mac_number(bssid)), host_rsn);
+        klog("[RAVYN-WIFI-NATIVE] native WCL posting assoc complete (bssid=%04x host_rsn=%u)\n",
+             mac_tag(bssid), host_rsn);
         post_assoc_success(endpoint, bssid, host_rsn);
     } else if (cur == ControlLink::Station::Connected) {
         int16_t rssi = 0, noise = 0;
@@ -574,12 +583,11 @@ void service_station_state(NativeStation &station, ControlLink::Station &prev_st
         if (got_rate) endpoint.cached_rate_mbps = rate;
         kpi_IOLockUnlock(endpoint.lock);
         if (need_assoc) {
-            klog("[RAVYN-WIFI-NATIVE] native WCL posting assoc+connect complete (bssid=%012llx)\n",
-                 static_cast<unsigned long long>(mac_number(bssid)));
+            klog("[RAVYN-WIFI-NATIVE] native WCL posting assoc+connect complete (bssid=%04x)\n",
+                 mac_tag(bssid));
             post_assoc_success(endpoint, bssid, need_connect);
         } else if (need_connect) {
-            klog("[RAVYN-WIFI-NATIVE] native WCL posting connect complete (bssid=%012llx)\n",
-                 static_cast<unsigned long long>(mac_number(bssid)));
+            klog("[RAVYN-WIFI-NATIVE] native WCL posting connect complete (bssid=%04x)\n", mac_tag(bssid));
             post_connect_complete(endpoint, bssid);
         }
     } else if (cur == ControlLink::Station::Failed) {
@@ -598,19 +606,18 @@ void service_station_state(NativeStation &station, ControlLink::Station &prev_st
         endpoint.active_rsn_len = 0;
         kpi_IOLockUnlock(endpoint.lock);
         if (during_join && was_associated) {
-            klog("[RAVYN-WIFI-NATIVE] native WCL handshake failed reason=%u bssid=%012llx\n", reason,
-                 static_cast<unsigned long long>(mac_number(bssid)));
+            klog("[RAVYN-WIFI-NATIVE] native WCL handshake failed reason=%u bssid=%04x\n", reason,
+                 mac_tag(bssid));
             uint8_t connect[kConnectCompleteBytes];
             write_connect_complete_event(connect, 1, reason, bssid);
             post_stock_scan_event(&endpoint.wcl, kMessageConnectComplete, {connect, sizeof(connect)});
             post_link_status(endpoint, bssid, false, reason);
         } else if (during_join) {
-            klog("[RAVYN-WIFI-NATIVE] native WCL join failed reason=%u bssid=%012llx\n", reason,
-                 static_cast<unsigned long long>(mac_number(bssid)));
+            klog("[RAVYN-WIFI-NATIVE] native WCL join failed reason=%u bssid=%04x\n", reason, mac_tag(bssid));
             post_assoc_failure(endpoint, 1, reason, bssid);
         } else {
-            klog("[RAVYN-WIFI-NATIVE] native WCL link lost reason=%u deauth=%u bssid=%012llx\n", reason,
-                 is_deauth, static_cast<unsigned long long>(mac_number(bssid)));
+            klog("[RAVYN-WIFI-NATIVE] native WCL link lost reason=%u deauth=%u bssid=%04x\n", reason,
+                 is_deauth, mac_tag(bssid));
             post_deauth(endpoint, reason, bssid, is_deauth);
         }
         station.wpa2.reset();
@@ -651,6 +658,84 @@ bool service_tx_ring(NativeStation &station) noexcept {
     return more;
 }
 
+// Power the chip up, load its firmware and make it ready to join. Every wait inside is bounded.
+[[gnu::cold, clang::minsize]] bool bring_up(NativeStation &station) noexcept {
+    WlanCores cores{};
+    if (!station.host.initialize(station.is_d0) || !station.identify(station.host, station.bus, cores, true))
+        return false;
+    station.host.begin_firmware_probe();
+    if (!start_radio(station.host, station.bus, cores, station.firmware, station.descriptor, station.radio,
+                     station.endpoint.address) ||
+        !station.radio.prepare_station(receive_frame, nullptr, on_roam_started, &station))
+        return false;
+    station.restarts.came_up(now_usec());
+    return true;
+}
+
+// The transport died: an SDIO error, a halted firmware or a lost frame boundary. Tell macOS the link is gone,
+// then power-cycle the chip and load the firmware again. The interface stays registered throughout, so macOS
+// rejoins by itself. Returns false once the restart budget is used up.
+[[gnu::cold, clang::minsize]] bool restart_transport(NativeStation &station,
+                                                     ControlLink::Station &prev_state) noexcept {
+    auto &endpoint = station.endpoint;
+    uint8_t bssid[6];
+    kpi_IOLockLock(endpoint.lock);
+    const bool wanted_on = endpoint.radio_up;
+    const bool was_up = endpoint.associated || endpoint.connected;
+    mem_copy(bssid, endpoint.active_bss.bssid, sizeof(bssid));
+    endpoint.power_pending = false;
+    endpoint.leave_pending = false;
+    endpoint.join_abort_pending = false;
+    endpoint.associated = false;
+    endpoint.connected = false;
+    endpoint.connect_complete_sent = false;
+    endpoint.cached_rssi = 0;
+    endpoint.cached_rate_mbps = 0;
+    endpoint.active_beacon_len = 0;
+    endpoint.active_rsn_len = 0;
+    kpi_IOLockUnlock(endpoint.lock);
+    stop_mac80211_requests(endpoint);
+    station.wpa2.reset();
+    erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
+    station.roam_pending = false;
+    if (was_up)
+        post_deauth(endpoint, 1, bssid, true);
+    else if (prev_state == ControlLink::Station::Joining)
+        post_assoc_failure(endpoint, 1, 1, bssid);
+    prev_state = ControlLink::Station::Idle;
+
+    bool up = false;
+    while (!up && station.restarts.take(now_usec())) {
+        klog("[RAVYN-WIFI-NATIVE] restarting the radio (attempt %u of %u)\n", station.restarts.used(),
+             ravyn::radio::RestartBudget::kMaxRestarts);
+        station.host.shutdown();
+        station.radio.~ControlLink();
+        station.bus.~Backplane();
+        new (&station.bus) Backplane(station.host);
+        new (&station.radio) ControlLink(station.bus);
+        up = bring_up(station);
+    }
+    if (!up) return false;
+
+    kpi_IOLockLock(endpoint.lock);
+    // The firmware starts powered on, with the board address and its default country.
+    const bool on = endpoint.power_pending ? endpoint.power_target : wanted_on;
+    endpoint.radio_up = on;
+    endpoint.power_target = on;
+    endpoint.power_pending = !on;
+    if (!same_bytes(endpoint.radio_address, endpoint.address, sizeof(endpoint.address))) {
+        if (!endpoint.mac_pending)
+            mem_copy(endpoint.pending_address, endpoint.radio_address, sizeof(endpoint.pending_address));
+        mem_copy(endpoint.radio_address, endpoint.address, sizeof(endpoint.radio_address));
+        endpoint.mac_pending = true;
+    }
+    if (endpoint.pending_country[0]) endpoint.country_pending = true;
+    endpoint.accepting = true;
+    kpi_IOLockUnlock(endpoint.lock);
+    klog("[RAVYN-WIFI-NATIVE] radio restarted\n");
+    return true;
+}
+
 void worker(void *context) noexcept {
     auto *station = static_cast<NativeStation *>(context);
     if (!start_mac80211_service(station->endpoint)) {
@@ -668,9 +753,10 @@ void worker(void *context) noexcept {
         service_cipher_keys(*station);
         service_join(*station, prev_state);
         if (!station->radio.service()) {
-            stop_mac80211_requests(station->endpoint);
+            if (restart_transport(*station, prev_state)) continue;
+            station->host.shutdown();
             (void)publish_mac80211_availability(false);
-            klog("[RAVYN-WIFI-NATIVE] native firmware transport stopped\n");
+            klog("[RAVYN-WIFI-NATIVE] native firmware transport stopped; Wi-Fi is off until the next boot\n");
             break;
         }
         flush_pending_eapol(*station);
@@ -805,21 +891,18 @@ bool start_native_station(bool is_d0, const MmioRegion &firmware, const Firmware
     mem_zero(&station->endpoint, sizeof(station->endpoint));
     station->endpoint.radio = &station->radio;
     station->endpoint.lock = kpi_IOLockAlloc();
-    WlanCores cores{};
-    if (station->endpoint.lock && station->host.initialize(is_d0) &&
-        identify(station->host, station->bus, cores, true)) {
-        station->host.begin_firmware_probe();
-        if (start_radio(station->host, station->bus, cores, firmware, descriptor, station->radio,
-                        station->endpoint.address) &&
-            station->radio.prepare_station(receive_frame, nullptr, on_roam_started, station)) {
-            mem_copy(station->endpoint.radio_address, station->endpoint.address,
-                     sizeof(station->endpoint.radio_address));
-            read_firmware_channels(station->radio, station->endpoint.channels);
-            int16_t noise = 0;
-            if (station->radio.read_noise(noise)) station->endpoint.cached_noise = noise;
-            station->endpoint.radio_up = true;
-            if (kpi_IOCreateThread(worker, station)) return true;
-        }
+    station->firmware = firmware;
+    station->descriptor = descriptor;
+    station->identify = identify;
+    station->is_d0 = is_d0;
+    if (station->endpoint.lock && bring_up(*station)) {
+        mem_copy(station->endpoint.radio_address, station->endpoint.address,
+                 sizeof(station->endpoint.radio_address));
+        read_firmware_channels(station->radio, station->endpoint.channels);
+        int16_t noise = 0;
+        if (station->radio.read_noise(noise)) station->endpoint.cached_noise = noise;
+        station->endpoint.radio_up = true;
+        if (kpi_IOCreateThread(worker, station)) return true;
     }
     dispose(station);
     return false;

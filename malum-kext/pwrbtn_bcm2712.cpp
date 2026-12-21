@@ -18,6 +18,7 @@
 
 #include "pwrbtn_bcm2712.hpp"
 #include "board_info.hpp"
+#include "radio_pins.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
@@ -137,8 +138,8 @@ void configure_pin() noexcept {
     if (pc.map(kPinctrlBase, is_d0 ? 0x20u : kPinctrlSize)) {
         const PinFields &f = is_d0 ? kPin20D0 : kPin20C0;
         const uint32_t mux0 = pc.rd32(f.mux_off), pull0 = pc.rd32(f.pull_off);
-        pc.wr32(f.mux_off, mux0 & ~(0xFu << f.mux_shift));
-        pc.wr32(f.pull_off, (pull0 & ~(0x3u << f.pull_shift)) | (kPullUp << f.pull_shift));
+        (void)radio::update_pins(pc, f.mux_off, 0xFu << f.mux_shift, 0u);
+        (void)radio::update_pins(pc, f.pull_off, 0x3u << f.pull_shift, kPullUp << f.pull_shift);
         klog("[RAVYN-PWRBTN] pinctrl gpio20 (%s): fsel %u->0 pull %u->%u (2 = up)\n", is_d0 ? "D0" : "C0",
              pin_fsel(f, mux0), pin_pull(f, pull0), pin_pull(f, pc.rd32(f.pull_off)));
     } else {
@@ -146,7 +147,7 @@ void configure_pin() noexcept {
     }
     /* Runs after sdio's boot-time gio writes; nothing writes gio bank 0 afterwards */
     const uint32_t iodir = gio_reg(kPwrGpioBank, kGioRegIodir);
-    g_st->gio.wr32(iodir, g_st->gio.rd32(iodir) | kPwrGpioBit);
+    (void)radio::update_pins(g_st->gio, iodir, kPwrGpioBit, kPwrGpioBit);
 }
 
 bool make_class() noexcept {

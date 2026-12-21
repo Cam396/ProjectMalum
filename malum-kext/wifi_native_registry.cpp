@@ -347,8 +347,7 @@ IOReturn station_set_mac_address(void *self, const uint8_t *mlo_addrs) noexcept 
     station.mac_pending = true;
     kpi_IOLockUnlock(station.lock);
     if (registry.queues_enabled) set_link_layer_address(self, mlo_addrs);
-    klog("[RAVYN-WIFI-NATIVE] native setMacAddress mac=%012llx\n",
-         static_cast<unsigned long long>(mac_number(mlo_addrs)));
+    klog("[RAVYN-WIFI-NATIVE] native setMacAddress mac=%04x\n", mac_tag(mlo_addrs));
     return kIOReturnSuccess;
 }
 
@@ -524,8 +523,8 @@ IOReturn set_cipher_key(void *, const uint8_t *data) noexcept {
     const uint16_t key_flags = load_le16(data + 12);
     const uint16_t key_index = load_le16(data + 14);
     if (key_len > sizeof(PendingCipherKey::key_data)) return kIOReturnBadArgument;
-    klog("[RAVYN-WIFI-NATIVE] native setCIPHER_KEY cipher=%u len=%u idx=%u flags=0x%x ea=%012llx\n",
-         cipher_type, key_len, key_index, key_flags, static_cast<unsigned long long>(mac_number(data + 92)));
+    klog("[RAVYN-WIFI-NATIVE] native setCIPHER_KEY cipher=%u len=%u idx=%u flags=0x%x ea=%04x\n", cipher_type,
+         key_len, key_index, key_flags, mac_tag(data + 92));
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
     IOReturn result = kIOReturnNotReady;

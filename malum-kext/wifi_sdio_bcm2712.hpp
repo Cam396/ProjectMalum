@@ -6,12 +6,14 @@
 
 namespace ravyn::wifi_native::sdio {
 
-// Exclusive, bounded boot probe of the dedicated non-removable WLAN host.
-// Call before the Bluetooth GPIO worker starts. No IRQ, DMA or other owner is active.
+// The dedicated non-removable WLAN host, polled. One thread at a time: boot, then the radio worker.
+// The pin registers are shared with Bluetooth and the power button, see radio_pins.hpp.
 class Bcm2712Host {
   public:
     bool initialize(bool is_d0) noexcept;
-    ~Bcm2712Host();
+    // Powers WLAN off and gives the pins back. initialize() may be called again afterwards.
+    void shutdown() noexcept;
+    ~Bcm2712Host() { shutdown(); }
 
     bool read(unsigned function, uint32_t address, uint8_t &value) noexcept;
     bool write(unsigned function, uint32_t address, uint8_t value) noexcept;
@@ -29,6 +31,7 @@ class Bcm2712Host {
     bool command(unsigned index, uint32_t argument, unsigned flags, uint32_t &response,
                  uint16_t transfer_flags = 0) noexcept;
     bool wait_irq(uint32_t completion, uint64_t timeout_us) noexcept;
+    void reset_lines() noexcept;
     bool cis(unsigned function, CisInfo &info) noexcept;
     bool block_size(unsigned function, unsigned size) noexcept;
 

@@ -3,8 +3,8 @@
 /* Raspberry Pi 5 (BCM2712) onboard Bluetooth (Broadcom/Infineon CYW43455)
  * H4 UART driver for macOS 27.2.1.
  *
- * Default OFF behind boot-arg `malum_bt=1`. External BCM4345C0.hcd firmware is staged
- * by `malum_pack.py --bt-hcd <path>` into reserved boot RAM (`0x42ef0000`).
+ * On unless `malum_bt=0`, and only when the image carries BCM4345C0.hcd (malum-xlate/radio_firmware.py),
+ * which Stage-1 copies to reserved boot RAM (`0x42ef0000`).
  *
  * Works with stock unmodified macOS userspace (/usr/sbin/bluetoothd, /usr/sbin/BlueTool,
  * IOSerialFamily.kext):

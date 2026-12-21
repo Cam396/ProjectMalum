@@ -8,6 +8,8 @@
 #include "eth_rp1_macb.hpp"
 #include "malum_platform.hpp"
 #include "radio_boot_data.hpp"
+#include "radio_pins.hpp"
+#include "radio_policy.hpp"
 #include "serial_stream.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
@@ -80,6 +82,8 @@ struct alignas(8) BtUartService {
     MmioRegion pinctrl;
     MmioRegion gio;
     MmioRegion uarta;
+    MmioRegion hcd; /* staged firmware, mapped for the whole boot so the chip can be reloaded */
+    uint32_t hcd_bytes;
 
     uint8_t *rx_buf;
     uint32_t rx_head;
@@ -104,6 +108,8 @@ struct alignas(8) BtUartService {
     bool active;
     bool is_bluetool;
     bool hw_ready;
+    bool resync;    /* the last holder may have left the H4 link mid-packet */
+    bool preparing; /* bt_acquire_port owns the UART; the pump must stay off it */
 
     /* BlueTool H4 command assembler (used only while proc_selfname() == "BlueTool") */
     uint8_t bt_cmd[264];
@@ -133,8 +139,7 @@ BtUartService *g_bt = nullptr;
  * Low-level BCM2712 pinctrl, GIO, and 16550A uarta helpers
  * -------------------------------------------------------------------------- */
 void rwm32(const MmioRegion &r, uint32_t off, uint32_t mask, uint32_t val) noexcept {
-    const uint32_t cur = r.rd32(off);
-    r.wr32(off, (cur & ~mask) | (val & mask));
+    (void)radio::update_pins(r, off, mask, val); /* shared with Wi-Fi and the power button */
 }
 
 void configure_pinctrl(const MmioRegion &pinctrl, bool is_d0) noexcept {
@@ -401,8 +406,7 @@ bool upload_cyw43455_firmware(const MmioRegion &uarta, const MmioRegion &hcd, ui
     }
     const uint8_t bd_le[6] = {mac[5], mac[4], mac[3], mac[2], mac[1], mac[0]};
     if (hci_cmd_sync(uarta, 0xfc01u, bd_le, 6u, resp, sizeof(resp), &rlen, 500u)) {
-        klog("[RAVYN-BT] BD_ADDR=%02x:%02x:%02x:%02x:%02x:%02x\n", mac[0], mac[1], mac[2], mac[3], mac[4],
-             mac[5]);
+        klog("[RAVYN-BT] BD_ADDR set (board MAC %s)\n", have_mac ? "found" : "missing, using the default");
     }
 
     /* 8. Switch operational H4 UART link to 3,000,000 baud (matches macOS BM3UART) */
@@ -418,9 +422,37 @@ bool upload_cyw43455_firmware(const MmioRegion &uarta, const MmioRegion &hcd, ui
     return true;
 }
 
+/* Power cycle, firmware load and switch to 3 Mbaud. A second try covers a chip that missed the first reset. */
+bool start_chip(const BtUartService *s) noexcept {
+    for (uint32_t attempt = 1u; attempt <= 2u; ++attempt) {
+        power_cycle_cyw43455(s->gio);
+        uarta_set_baud(s->uarta, kBaudInit);
+        if (upload_cyw43455_firmware(s->uarta, s->hcd, s->hcd_bytes)) return true;
+        klog("[RAVYN-BT] CYW43455 start failed (attempt %u of 2)\n", attempt);
+    }
+    return false;
+}
+
+/* Before bluetoothd reopens the port: whoever held it last may have closed it with a packet half sent, and the
+ * chip would then read the next command as that packet's tail. HCI_Reset gets the link back in step; if the
+ * chip does not answer it, reload it. Bounded, so an open() fails instead of hanging. */
+bool resync_chip(const BtUartService *s) noexcept {
+    uarta_set_baud(s->uarta, kBaudHigh); /* also clears both FIFOs */
+    if (hci_reset_retry(s->uarta, 2u)) return true;
+    klog("[RAVYN-BT] no answer to HCI_Reset; reloading the firmware\n");
+    return start_chip(s);
+}
+
 /* --------------------------------------------------------------------------
  * Ring buffer helpers (caller holds g_bt->lock)
  * -------------------------------------------------------------------------- */
+void clear_rings_locked(BtUartService *s) noexcept {
+    s->rx_head = s->rx_tail = s->rx_count = 0u;
+    s->tx_head = s->tx_tail = s->tx_count = 0u;
+    s->port_state |= kPdSRxqEmpty | kPdSTxqEmpty | kPdSTxqLowWater;
+    s->port_state &= ~(kPdSRxqFull | kPdSRxqHighWater | kPdSTxqFull | kPdSTxqHighWater | kPdSTxBusy);
+}
+
 void rx_push_locked(BtUartService *s, const uint8_t *data, uint32_t len) noexcept {
     bool pushed = false;
     for (uint32_t i = 0; i < len; ++i) {
@@ -544,7 +576,7 @@ void bt_io_worker(void *arg) {
 
     for (;;) {
         kpi_IOLockLock(s->lock);
-        while (!s->acquired || !s->active) {
+        while (!s->acquired || !s->active || s->preparing) {
             kpi_IOLockSleep(s->lock, &s->worker_chan, kThreadUnint);
         }
 
@@ -642,6 +674,23 @@ IOReturn bt_acquire_port(void *self, bool sleep) {
     s->bt_cmd_len = 0u;
     s->receiver = {};
     s->sent = {};
+    clear_rings_locked(s);
+    if (!s->is_bluetool && s->resync) {
+        /* BlueTool is answered by the shim and never needs the chip, so only a real client waits here. */
+        s->preparing = true;
+        kpi_IOLockUnlock(s->lock);
+        const bool ready = resync_chip(s);
+        kpi_IOLockLock(s->lock);
+        s->preparing = false;
+        if (!ready) {
+            s->acquired = false;
+            kpi_IOLockWakeup(s->lock, &s->acquire_chan, false);
+            kpi_IOLockUnlock(s->lock);
+            klog("[RAVYN-BT] acquirePort refused: the controller does not answer\n");
+            return kIOReturnNotReady; /* resync stays set, so the next open tries again */
+        }
+        s->resync = false;
+    }
     s->port_state |= kPdSAcquired;
     kpi_IOLockWakeup(s->lock, &s->state_chan, false);
     kpi_IOLockWakeup(s->lock, &s->worker_chan, false);
@@ -659,14 +708,15 @@ IOReturn bt_release_port(void *self) {
         kpi_IOLockUnlock(s->lock);
         return kIOReturnNotOpen;
     }
+    if (!s->is_bluetool || s->tx_count != 0u) s->resync = true;
     s->active = false;
     s->acquired = false;
     s->is_bluetool = false;
     s->bt_cmd_len = 0u;
     s->receiver = {};
     s->sent = {};
-    s->port_state &= ~(kPdSAcquired | kPdSActive | kPdSTxBusy);
-    s->port_state |= (kPdSTxqEmpty | kPdSTxqLowWater);
+    s->port_state &= ~(kPdSAcquired | kPdSActive);
+    clear_rings_locked(s);
     kpi_IOLockWakeup(s->lock, &s->state_chan, false);
     kpi_IOLockWakeup(s->lock, &s->rx_chan, false);
     kpi_IOLockWakeup(s->lock, &s->tx_chan, false);
@@ -1040,13 +1090,6 @@ IOReturn bt_dequeue_data(void *self, uint8_t *buffer, uint32_t size, uint32_t *c
  * -------------------------------------------------------------------------- */
 void bt_bringup_thread(void *arg) {
     auto *s = static_cast<BtUartService *>(arg);
-    MmioRegion hcd;
-    boot::BluetoothHcdDescriptor desc{};
-    if (!map_hcd(hcd, desc)) {
-        klog("[RAVYN-BT] HCD handoff missing or invalid (stage via malum_pack.py --bt-hcd)\n");
-        return;
-    }
-
     mbox::Telemetry tel{};
     mbox::query_telemetry(tel);
     const bool is_d0 = board::is_bcm2712_d0(tel.board_rev);
@@ -1054,10 +1097,9 @@ void bt_bringup_thread(void *arg) {
          tel.board_rev);
 
     configure_pinctrl(s->pinctrl, is_d0);
-    power_cycle_cyw43455(s->gio);
-    uarta_set_baud(s->uarta, kBaudInit);
-
-    if (!upload_cyw43455_firmware(s->uarta, hcd, desc.size)) {
+    if (!start_chip(s)) {
+        /* bluetoothd then sees what it sees in a virtual machine: no controller, Bluetooth off. */
+        g_vmm_hide_for_bluetoothd = false;
         klog("[RAVYN-BT] CYW43455 bringup failed; BLTH serial port not registered\n");
         return;
     }
@@ -1080,19 +1122,27 @@ void bt_bringup_thread(void *arg) {
 
 bool enabled() noexcept {
     int bt = 0;
-    return kpi_PE_parse_boot_argn("malum_bt", &bt, sizeof(bt)) && bt == 1;
+    const bool present = kpi_PE_parse_boot_argn("malum_bt", &bt, sizeof(bt)) != 0;
+    return radio::bluetooth_wanted(present, bt);
 }
 
 bool register_bluetooth() noexcept {
     if (!enabled()) return false;
     if (g_bt) return true;
 
-    /* Enable per-process kern.hv_vmm_present=0 override for bluetoothd */
-    g_vmm_hide_for_bluetoothd = true;
+    /* First, so an image without the firmware leaves the pins, the UART and bluetoothd's view alone. */
+    MmioRegion hcd;
+    boot::BluetoothHcdDescriptor desc{};
+    if (!map_hcd(hcd, desc)) {
+        klog("[RAVYN-BT] no Bluetooth firmware in this image; Bluetooth stays off (see docs/INSTALL.md)\n");
+        return false;
+    }
 
     auto *s = static_cast<BtUartService *>(kpi_IOMallocData(sizeof(BtUartService)));
     if (!s) return false;
     mem_zero(s, sizeof(BtUartService));
+    s->hcd = hcd;
+    s->hcd_bytes = desc.size;
 
     s->lock = kpi_IOLockAlloc();
     s->rx_buf = static_cast<uint8_t *>(kpi_IOMallocData(kRxRingSize));
@@ -1166,7 +1216,12 @@ bool register_bluetooth() noexcept {
                     kPdRs232SCts | kPdRs232SCar | kPdRs232SDsr;
 
     g_bt = s;
-    kpi_IOCreateThread(bt_bringup_thread, s);
+    /* Per-process kern.hv_vmm_present=0 for bluetoothd, so it looks for a UART controller. */
+    g_vmm_hide_for_bluetoothd = true;
+    if (!kpi_IOCreateThread(bt_bringup_thread, s)) {
+        g_vmm_hide_for_bluetoothd = false;
+        return false;
+    }
     return true;
 }
 
@@ -1174,7 +1229,7 @@ bool register_bluetooth() noexcept {
 
 /* Hooked at sysctl_hv_vmm_present (resolved dynamically from the kernelcache by
  * gen_vma2_kpi.find_sysctl_hv_vmm_present in build_malum_kext.py).
- * Returns 0 ONLY for /usr/sbin/bluetoothd when malum_bt=1 is active so stock macOS bluetoothd
+ * Returns 0 ONLY for /usr/sbin/bluetoothd, and only while a controller is there, so stock macOS bluetoothd
  * enables real hardware UART transport (H4BC) while every other process continues to see
  * the global /defaults vmm-present value unchanged. */
 extern "C" int ravyn_hv_vmm_present_hook(void *oidp, void *arg1, int arg2, void *req) {

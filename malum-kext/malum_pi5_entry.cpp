@@ -24,6 +24,7 @@
 #include "header_rp1.hpp"
 #include "pcie2_diag_log.hpp"
 #include "pwrbtn_bcm2712.hpp"
+#include "radio_pins.hpp"
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "shutdown_pi5.hpp"
@@ -175,18 +176,22 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             const uint32_t ms_usb = elapsed_ms(t0);
 
             t0 = ravyn::now_usec();
-            if (ravyn::wifi_native::selected()) {
+            ravyn::radio::init_pins();
+            const auto wifi_mode = ravyn::wifi_native::requested_mode();
+            if (wifi_mode == ravyn::radio::WifiMode::Legacy) {
                 ravyn::klog(
-                    "[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Native Wi-Fi (malum_wifi=native)...\n");
-                stages.wifi = ravyn::wifi_native::register_wifi();
-            } else {
-                ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
+                    "[RAVYN-PI5] Stage 7: CYW43455 Wi-Fi, legacy en1 driver (malum_wifi=legacy)...\n");
                 stages.wifi = ravyn::wifi::register_wifi();
+            } else if (wifi_mode == ravyn::radio::WifiMode::Off) {
+                ravyn::klog("[RAVYN-PI5] Stage 7: Wi-Fi off (malum_wifi=off)\n");
+            } else {
+                ravyn::klog("[RAVYN-PI5] Stage 7: CYW43455 Wi-Fi...\n");
+                stages.wifi = ravyn::wifi_native::register_wifi();
             }
             const uint32_t ms_wifi = elapsed_ms(t0);
 
             if (ravyn::bt::enabled()) {
-                ravyn::klog("[RAVYN-PI5] Stage 7b: BCM2712 CYW43455 Bluetooth H4 UART (malum_bt=1)...\n");
+                ravyn::klog("[RAVYN-PI5] Stage 7b: CYW43455 Bluetooth...\n");
                 stages.bluetooth = ravyn::bt::register_bluetooth();
             }
 

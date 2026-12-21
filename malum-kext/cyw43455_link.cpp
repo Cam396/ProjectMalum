@@ -212,10 +212,9 @@ void ControlLink::receive_event(ByteView body) noexcept {
     if (sae_ && station_ == Station::Joining && sae_event_logs_ < 16) {
         ++sae_event_logs_;
         klog("[RAVYN-WIFI-NATIVE] SAE firmware event=%u status=%u reason=%u flags=%04x bytes=%zu "
-             "peer=%012llx bdc=%u ifidx=%u bsscfg=%u\n",
-             event.type, event.status, event.reason, event.flags, event.payload.count,
-             static_cast<unsigned long long>(mac_number(event.peer)), bdc.interface, event.interface,
-             event.bsscfg);
+             "peer=%04x bdc=%u ifidx=%u bsscfg=%u\n",
+             event.type, event.status, event.reason, event.flags, event.payload.count, mac_tag(event.peer),
+             bdc.interface, event.interface, event.bsscfg);
     }
     if (bdc.interface || event.interface || event.bsscfg) return;
     if (input_) station_event(event);
@@ -483,8 +482,7 @@ bool ControlLink::set_cur_etheraddr(const uint8_t mac[6]) noexcept {
     uint8_t addr[6];
     mem_copy(addr, mac, sizeof(addr));
     const bool ok = iovar(kSetIovar, "cur_etheraddr", addr, sizeof(addr));
-    klog("[RAVYN-WIFI-NATIVE] cur_etheraddr=%012llx ok=%u\n",
-         static_cast<unsigned long long>(mac_number(mac)), ok);
+    klog("[RAVYN-WIFI-NATIVE] cur_etheraddr=%04x ok=%u\n", mac_tag(mac), ok);
     return ok;
 }
 
@@ -535,9 +533,8 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
                       on_selected, selected_context};
     if (!passive_scan(nullptr, select_personal_bss, &scan) || !scan.found || !station_join_chanspec(bss)) {
         last_join_fail_step_ = scan.found ? 4 : 3;
-        klog("[RAVYN-WIFI-NATIVE] no matching BSS for %s (requested=%012llx)\n",
-             open_ ? "Open" : (sae_ ? "WPA3-SAE" : "WPA2-PSK"),
-             static_cast<unsigned long long>(mac_number(wanted_bssid)));
+        klog("[RAVYN-WIFI-NATIVE] no matching BSS for %s (requested=%04x)\n",
+             open_ ? "Open" : (sae_ ? "WPA3-SAE" : "WPA2-PSK"), mac_tag(wanted_bssid));
         return false;
     }
     if (sae_ && (!bss.channel || !enable_sae_events())) {
@@ -578,10 +575,9 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
     station_ = Station::Joining;
     if (iovar(kSetIovar, "join", request, sizeof(request))) {
         last_join_fail_step_ = 0;
-        klog("[RAVYN-WIFI-NATIVE] %s association submitted (bssid=%012llx channel=%u scan_chanspec=%04x "
+        klog("[RAVYN-WIFI-NATIVE] %s association submitted (bssid=%04x channel=%u scan_chanspec=%04x "
              "join_chanspec=%04x rssi=%d fw_sup=%u)\n",
-             open_ ? "Open" : (sae_ ? "WPA3" : "WPA2"),
-             static_cast<unsigned long long>(mac_number(bss.bssid)), bss.channel, bss.chanspec,
+             open_ ? "Open" : (sae_ ? "WPA3" : "WPA2"), mac_tag(bss.bssid), bss.channel, bss.chanspec,
              station_join_chanspec(bss), bss.rssi, fw_supplicant_);
         return true;
     }
@@ -705,10 +701,8 @@ void ControlLink::log_current_peer() noexcept {
     uint8_t current[6]{}, roam[4]{};
     const bool read = read_bssid(current);
     const bool read_roam = iovar(kGetIovar, "roam_off", roam, sizeof(roam));
-    klog("[RAVYN-WIFI-NATIVE] firmware peer current=%012llx valid=%u expected=%012llx roam_off=%d\n",
-         static_cast<unsigned long long>(mac_number(current)), read,
-         static_cast<unsigned long long>(mac_number(bssid_)),
-         read_roam ? static_cast<int>(load_le32(roam)) : -1);
+    klog("[RAVYN-WIFI-NATIVE] firmware peer current=%04x valid=%u expected=%04x roam_off=%d\n",
+         mac_tag(current), read, mac_tag(bssid_), read_roam ? static_cast<int>(load_le32(roam)) : -1);
 }
 
 bool ControlLink::read_bssid(uint8_t *current) noexcept {
@@ -750,9 +744,8 @@ bool ControlLink::confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsig
     copy_personal_bss(current, find_ie(current.information_elements, 48), bss);
     mem_copy(bssid_, peer, sizeof(bssid_));
     station_ = Station::Associated;
-    klog("[RAVYN-WIFI-NATIVE] WPA2 roam verified (bssid=%012llx channel=%u chanspec=%04x generation=%u)\n",
-         static_cast<unsigned long long>(mac_number(peer)), bss.channel, bss.chanspec,
-         association_generation_);
+    klog("[RAVYN-WIFI-NATIVE] WPA2 roam verified (bssid=%04x channel=%u chanspec=%04x generation=%u)\n",
+         mac_tag(peer), bss.channel, bss.chanspec, association_generation_);
     return true;
 }
 
@@ -798,9 +791,8 @@ bool ControlLink::finish_sae(const uint8_t *pmkid) noexcept {
 void ControlLink::station_event(const FirmwareEvent &event) noexcept {
     if (station_ == Station::Idle || station_ == Station::Failed) return;
     if (event.type == kRoamEvent) {
-        klog("[RAVYN-WIFI-NATIVE] firmware roam (status=%u reason=%u peer=%012llx expected=%012llx)\n",
-             event.status, event.reason, static_cast<unsigned long long>(mac_number(event.peer)),
-             static_cast<unsigned long long>(mac_number(bssid_)));
+        klog("[RAVYN-WIFI-NATIVE] firmware roam (status=%u reason=%u peer=%04x expected=%04x)\n",
+             event.status, event.reason, mac_tag(event.peer), mac_tag(bssid_));
         if (event.status != kEventSuccess || same_bytes(event.peer, eapol_peer(), 6)) return;
         if (station_ == Station::Connected && !sae_ && unicast_bssid(event.peer) && roam_started_) {
             mem_copy(roam_peer_, event.peer, sizeof(roam_peer_));
@@ -835,9 +827,8 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
         }
     }
     if (event.type == kPskSupEvent) {
-        klog("[RAVYN-WIFI-NATIVE] firmware PSK_SUP status=%u reason=%u peer=%012llx fw_sup=%u\n",
-             event.status, event.reason, static_cast<unsigned long long>(mac_number(event.peer)),
-             fw_supplicant_);
+        klog("[RAVYN-WIFI-NATIVE] firmware PSK_SUP status=%u reason=%u peer=%04x fw_sup=%u\n", event.status,
+             event.reason, mac_tag(event.peer), fw_supplicant_);
         if (fw_supplicant_) {
             if (event.status == kSupKeyedStatus &&
                 (station_ == Station::Associated || station_ == Station::Joining ||
@@ -855,8 +846,8 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
     const bool down = event.type == kDeauthEvent || event.type == kDeauthIndEvent ||
                       event.type == kDisassocIndEvent || (event.type == kLinkEvent && !(event.flags & 1u));
     if (down || (event.type == kSetSsidEvent && event.status != 0)) {
-        klog("[RAVYN-WIFI-NATIVE] station link failed (event=%u status=%u reason=%u peer=%012llx)\n",
-             event.type, event.status, event.reason, static_cast<unsigned long long>(mac_number(event.peer)));
+        klog("[RAVYN-WIFI-NATIVE] station link failed (event=%u status=%u reason=%u peer=%04x)\n", event.type,
+             event.status, event.reason, mac_tag(event.peer));
         last_disconnect_reason_ = static_cast<uint16_t>(event.reason ? event.reason : 1u);
         last_disconnect_deauth_ = (event.type != kDisassocIndEvent);
         station_ = Station::Failed;

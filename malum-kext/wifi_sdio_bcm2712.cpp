@@ -1,6 +1,8 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_sdio_bcm2712.hpp"
 
+#include "radio_pins.hpp"
+
 namespace ravyn::wifi_native::sdio {
 namespace {
 
@@ -44,15 +46,16 @@ constexpr PinSetting kPull[2][2] = {
     {{0x14, 0x3f000000u, 0x28000000u}, {0x18, 0x0000003fu, 0x0000002au}},
 };
 
-uint32_t replace_bits(const MmioRegion &region, uint32_t offset, uint32_t mask, uint32_t value) noexcept {
-    const uint32_t original = region.rd32(offset);
-    region.wr32(offset, (original & ~mask) | (value & mask));
-    return original & mask;
+using radio::update_pins;
+
+bool map_once(MmioRegion &region, uint64_t pa, size_t bytes) noexcept {
+    return region.valid() ||
+           region.map(pa, bytes); // I/O mappings are never freed: keep them across restarts.
 }
 
 } // namespace
 
-Bcm2712Host::~Bcm2712Host() {
+void Bcm2712Host::shutdown() noexcept {
     if (host_configured_) {
         host_.wr32(kSignalEnable, 0);
         host_.wr32(kStatusEnable, 0);
@@ -62,24 +65,27 @@ Bcm2712Host::~Bcm2712Host() {
         host_.wr32(kCfgCtrl, original_card_detect_);
         host_.wr32(kCfgPinSelect, original_pin_select_);
         host_.wr32(kCfgCqCapability, original_cq_capability_);
+        host_configured_ = false;
     }
     if (pins_configured_) {
         // WLAN can be running after a failed firmware transaction. Drop its enable
-        // before restoring the boot pin state. Bluetooth has yet to start.
+        // before restoring the boot pin state. Bluetooth has its own enable and keeps running.
         if (firmware_probe_) {
-            replace_bits(gpio_, 0x04, kWlOn, 0);
+            update_pins(gpio_, 0x04, kWlOn, 0);
             kpi_IOSleep(50);
         }
-        replace_bits(gpio_, 0x04, kWlOn, original_wl_data_);
-        replace_bits(gpio_, 0x08, kWlOn, original_wl_dir_);
-        replace_bits(gpio_, 0x00, kWlOn, original_wl_oden_);
+        update_pins(gpio_, 0x04, kWlOn, original_wl_data_);
+        update_pins(gpio_, 0x08, kWlOn, original_wl_dir_);
+        update_pins(gpio_, 0x00, kWlOn, original_wl_oden_);
         for (unsigned i = 0; i < 2; ++i) {
             const auto &mux = kMux[is_d0_][i];
-            replace_bits(pins_, mux.offset, mux.mask, original_mux_[i]);
+            update_pins(pins_, mux.offset, mux.mask, original_mux_[i]);
             const auto &pull = kPull[is_d0_][i];
-            if (pull.mask) replace_bits(pins_, pull.offset, pull.mask, original_pull_[i]);
+            if (pull.mask) update_pins(pins_, pull.offset, pull.mask, original_pull_[i]);
         }
+        pins_configured_ = false;
     }
+    firmware_probe_ = false;
 }
 
 void Bcm2712Host::begin_firmware_probe() noexcept {
@@ -91,7 +97,8 @@ void Bcm2712Host::enable_dat1(bool enabled) noexcept {
     // Drop the level at the GIC before disabling SDHCI card-status detection.
     // CMD52/CMD53 completion and error status remain enabled.
     if (!enabled) host_.wr32(kSignalEnable, 0);
-    replace_bits(host_, kStatusEnable, kCardInterrupt, enabled ? kCardInterrupt : 0);
+    const uint32_t status = host_.rd32(kStatusEnable) & ~kCardInterrupt;
+    host_.wr32(kStatusEnable, status | (enabled ? kCardInterrupt : 0u));
     if (enabled) host_.wr32(kSignalEnable, kCardInterrupt);
 }
 
@@ -108,6 +115,11 @@ bool Bcm2712Host::reset(unsigned mask) noexcept {
         udelay(2);
     }
     return false;
+}
+
+// SDHCI error recovery: reset the CMD and DAT circuits so the next command does not find them inhibited.
+void Bcm2712Host::reset_lines() noexcept {
+    if (!reset(2u | 4u)) klog("[RAVYN-WIFI-NATIVE] SDHCI CMD/DAT reset timed out\n");
 }
 
 bool Bcm2712Host::clock(uint32_t hz) noexcept {
@@ -159,6 +171,7 @@ bool Bcm2712Host::command(unsigned index, uint32_t argument, unsigned flags, uin
     if (!wait_irq(kCommandDone, kCommandTimeoutUs) ||
         (flags == kRespBusy && !wait_irq(kTransferDone, kCommandTimeoutUs))) {
         klog("[RAVYN-WIFI-NATIVE] CMD%u failed (ARG=%08x INT=%08x)\n", index, argument, last_irq_);
+        reset_lines();
         return false;
     }
     response = flags ? host_.rd32(0x10) : 0u;
@@ -205,6 +218,7 @@ bool Bcm2712Host::transfer(Direction direction, unsigned function, uint32_t addr
     for (unsigned block = 0; block < blocks; ++block) {
         if (!wait_irq(reading ? kBufferReadReady : kBufferWriteReady, kCommandTimeoutUs)) {
             klog("[RAVYN-WIFI-NATIVE] CMD53 buffer timeout/error (block=%u INT=%08x)\n", block, last_irq_);
+            reset_lines();
             return false;
         }
         for (unsigned offset = 0; offset < block_size; offset += 4) {
@@ -223,6 +237,7 @@ bool Bcm2712Host::transfer(Direction direction, unsigned function, uint32_t addr
     }
     if (wait_irq(kTransferDone, kCommandTimeoutUs)) return true;
     klog("[RAVYN-WIFI-NATIVE] CMD53 completion timeout/error (INT=%08x)\n", last_irq_);
+    reset_lines();
     return false;
 }
 
@@ -264,7 +279,8 @@ bool Bcm2712Host::enable_function(unsigned function) noexcept {
 bool Bcm2712Host::initialize(bool is_d0) noexcept {
     deadline_us_ = now_usec() + kProbeTimeoutUs;
     is_d0_ = is_d0;
-    if (!host_.map(kHostPa, 0x600) || !pins_.map(kPinsPa, 0x30) || !gpio_.map(kGpioPa, 0x40)) {
+    if (!map_once(host_, kHostPa, 0x600) || !map_once(pins_, kPinsPa, 0x30) ||
+        !map_once(gpio_, kGpioPa, 0x40)) {
         klog("[RAVYN-WIFI-NATIVE] SDIO2 MMIO map failed\n");
         return false;
     }
@@ -279,14 +295,19 @@ bool Bcm2712Host::initialize(bool is_d0) noexcept {
 
     for (unsigned i = 0; i < 2; ++i) {
         const auto &mux = kMux[is_d0_][i];
-        original_mux_[i] = replace_bits(pins_, mux.offset, mux.mask, mux.value);
+        original_mux_[i] = update_pins(pins_, mux.offset, mux.mask, mux.value);
         const auto &pull = kPull[is_d0_][i];
-        if (pull.mask) original_pull_[i] = replace_bits(pins_, pull.offset, pull.mask, pull.value);
+        if (pull.mask) original_pull_[i] = update_pins(pins_, pull.offset, pull.mask, pull.value);
     }
-    original_wl_oden_ = replace_bits(gpio_, 0x00, kWlOn, 0);
-    original_wl_data_ = replace_bits(gpio_, 0x04, kWlOn, kWlOn);
-    original_wl_dir_ = replace_bits(gpio_, 0x08, kWlOn, 0);
+    // WLAN may still be powered and running from before a warm reboot. Hold it off for 50 ms so it starts
+    // from its ROM. When the line is already low or was never driven, this adds no delay.
+    const bool powered = !(gpio_.rd32(0x08) & kWlOn) && (gpio_.rd32(0x04) & kWlOn);
+    original_wl_oden_ = update_pins(gpio_, 0x00, kWlOn, 0);
+    original_wl_data_ = update_pins(gpio_, 0x04, kWlOn, 0);
+    original_wl_dir_ = update_pins(gpio_, 0x08, kWlOn, 0);
     pins_configured_ = true;
+    if (powered) kpi_IOSleep(50);
+    (void)update_pins(gpio_, 0x04, kWlOn, kWlOn);
     kpi_IOSleep(150);
     klog("[RAVYN-WIFI-NATIVE] SDIO2 %s WL_ON asserted (150 ms)\n", is_d0_ ? "D0" : "C0");
 

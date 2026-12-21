@@ -59,11 +59,9 @@ constexpr void pack_sae_events(uint8_t (&request)[4 + kExtendedEventBytes],
         request[4 + event / 8] |= 1u << (event % 8);
 }
 
-constexpr uint64_t mac_number(const uint8_t *mac) noexcept {
-    uint64_t number = 0;
-    for (unsigned i = 0; i < 6; ++i)
-        number = (number << 8) | mac[i];
-    return number;
+// The last two bytes, for logs: enough to tell access points apart, too little to locate one.
+constexpr unsigned mac_tag(const uint8_t *mac) noexcept {
+    return (static_cast<unsigned>(mac[4]) << 8) | mac[5];
 }
 
 enum class SaeRequest : unsigned { Invalid, Start, Abort };
