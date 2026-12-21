@@ -38,6 +38,8 @@ the app are drawn by the Pi's GPU through our Metal driver.
   (`malum_bt=1`).
 - Xcode and the iOS Simulator (iOS 27.3). A simulated iPhone boots and runs apps, including Settings and
   SwiftUI apps with Liquid Glass. It's slow, and it needs a lot of the simulated device's daemons turned off.
+- Experimental: Intel (x86_64) apps through Rosetta 2, on one CPU and 8 to 80 times slower than native. You supply
+  Apple's Rosetta runtime, and some x86 floating-point code gives wrong results. See [docs/ROSETTA.md](docs/ROSETTA.md).
 
 ![macOS 27.2.1 desktop on a Raspberry Pi 5](docs/assets/pi5-macos27-desktop.png)
 
