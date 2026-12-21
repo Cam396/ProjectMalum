@@ -63,16 +63,22 @@ CFINV or RMIF, which the A76 traps, so tight loops take an exception every few i
 a second). Patching those sites once instead of trapping on each execution is the planned fix (Tier 2 in
 [ARM64E-PI5-TRANSLATION-ARCHITECTURE.md](ARM64E-PI5-TRANSLATION-ARCHITECTURE.md)).
 
-Two experimental pieces of that are in the kernel, both off unless the boot-arg `malum_flagm_patch` (a bit mask)
-turns them on; they have not been measured on the Pi yet:
+Two pieces of that are in the kernel, both on by default; the boot-arg `malum_flagm_patch` (a bit mask, default
+`3`) selects them, and `malum_flagm_patch=0` turns both off:
 
 - `1`: the EL0 synchronous vector emulates the six FlagM instructions itself (`malum-xlate/flagm_fast.S`), before
-  XNU saves any state, instead of going through XNU's full exception path to the shim.
+  XNU saves any state, instead of going through XNU's full exception path to the shim. It does the same for
+  FJCVTZS and FRINT32Z/32X/64Z/64X, which JavaScriptCore and V8 use for JavaScript number-to-integer conversions,
+  with the shim's own code (`fp_fast_regs` in `malum-xlate/el0_translate.h`).
 - `2`: the shim replaces a FlagM instruction by a NOP the first time it traps when the flags it writes are
   overwritten before anything reads them (`malum-xlate/flagm_sites.h`). That decision assumes no flag is passed
   across a call or a return (true of compiled x86-64 and arm64 code); pages user code can write are left alone.
 - `3`: both. With `malum_trapstat=1` the vector path is off, so the census still counts every trap; NOPs show up
   as `word` rewrites.
+
+`ioreg -rn RavynPi5Status -w0 | grep -A8 TrapShim` shows what the kernel applied. On the Pi, before the FP
+instructions were added to the vector, `3` took gzip to 4.1 s, bzip2 to 63 s and sqlite3 to 23 s (13.0, 297 and
+175 s with `0`).
 
 ## Known limits
 

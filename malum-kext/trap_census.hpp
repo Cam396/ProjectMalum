@@ -28,7 +28,8 @@ namespace ravyn::trap_census {
 inline constexpr uint64_t kAbiMagic = 0x32534e4350415254ULL; /* "TRAPCNS2" */
 /* flags: rewrite PAC instructions in libcorecrypto's pages too (pac_rewrite_policy()). */
 inline constexpr uint64_t kFlagCorecryptoRw = 1ULL;
-/* flags: emulate FEAT_FlagM traps in the EL0 vector, before XNU saves any state (flagm_policy()). */
+/* flags: emulate FlagM, FJCVTZS and FRINTTS traps in the EL0 vector, before XNU saves any state
+ * (flagm_policy()). */
 inline constexpr uint64_t kFlagFlagmFast = 2ULL;
 /* flags: replace FlagM instructions whose flags are dead by NOPs (flagm_policy()); needs flagm_kept. */
 inline constexpr uint64_t kFlagFlagmNop = 4ULL;
@@ -42,13 +43,19 @@ struct Abi {
     uint64_t *flagm_kept; /* kFlagmKeptSlots words, or nullptr; set before kFlagFlagmNop */
 };
 
-/* FlagM policy from malum_flagm_patch, a bit mask, absent or 0 = off:
- *   1  emulate CFINV RMIF SETF8 SETF16 AXFLAG XAFLAG traps in the EL0 vector (malum-xlate/flagm_fast.S)
- *   2  replace each one whose flags are dead by a NOP the first time it traps (malum-xlate/flagm_sites.h)
+/* Trap fast-path policy from malum_flagm_patch, a bit mask; absent = kFlagmPatchDefault, 0 = all off:
+ *   1  emulate in the EL0 vector (malum-xlate/flagm_fast.S) the traps it can do without XNU: CFINV RMIF SETF8
+ *      SETF16 AXFLAG XAFLAG (Rosetta 2) and FJCVTZS FRINT32Z/32X/64Z/64X (JavaScript JITs)
+ *   2  replace each FlagM instruction whose flags are dead by a NOP the first time it traps
+ *      (malum-xlate/flagm_sites.h)
  * Other bits are ignored. */
+inline constexpr uint32_t kFlagmPatchDefault = 3u;
+constexpr uint32_t flagm_patch_arg(bool has_arg, uint32_t arg) noexcept {
+    return has_arg ? arg : kFlagmPatchDefault;
+}
 constexpr uint64_t flagm_policy(bool has_arg, uint32_t arg) noexcept {
-    if (!has_arg) return 0u;
-    return ((arg & 1u) != 0u ? kFlagFlagmFast : 0u) | ((arg & 2u) != 0u ? kFlagFlagmNop : 0u);
+    const uint32_t v = flagm_patch_arg(has_arg, arg);
+    return ((v & 1u) != 0u ? kFlagFlagmFast : 0u) | ((v & 2u) != 0u ? kFlagFlagmNop : 0u);
 }
 
 /* Whether the shim may rewrite libcorecrypto's 36 __text pages.
@@ -554,6 +561,11 @@ bool start() noexcept;
 /* Publish the shim's policy flags from boot-args (malum_pacrw, fips_mode, malum_flagm_patch) and log them.
  * Must run before userland starts; returns the flags published. */
 uint64_t configure_shim() noexcept;
+
+/* Copy what configure_shim() decided to the "TrapShim" property of RavynPi5Status (ioreg -rn RavynPi5Status
+ * -w0), where it stays readable after the boot log has scrolled out of the message buffer. Call after
+ * status::publish(). False if the property could not be set. */
+bool publish_policy() noexcept;
 
 /* One reporting step: log the interval and refresh the ioreg copy. Called by the census thread. */
 void tick(uint32_t up_s, uint32_t dt_s) noexcept;

@@ -654,17 +654,25 @@ void test_pac_rewrite_policy() {
         g_pacrw = c.pacrw;
         g_has_fips = c.has_fips;
         g_fips = c.fips;
+        g_has_flagm = true; /* malum_flagm_patch=0: only the corecrypto flag */
+        g_flagm = 0u;
         assert(configure_shim() == c.flags);
         assert(ravyn_trap_census_abi.flags == c.flags);
         assert(ravyn_trap_census_abi.magic == kAbiMagic);
-        assert(g_logs.size() == 1 && g_logs[0] == c.log);
+        assert(g_logs.size() == 2 && g_logs[1] == c.log);
     }
     reset_stubs();
+    g_has_flagm = true;
+    g_flagm = 0u;
     assert(configure_shim() == 0u && ravyn_trap_census_abi.flags == 0u);
 }
 
 void test_flagm_policy() {
-    assert(flagm_policy(false, 3u) == 0u);
+    /* Absent: the default, both. */
+    static_assert(kFlagmPatchDefault == 3u);
+    assert(flagm_policy(false, 0u) == (kFlagFlagmFast | kFlagFlagmNop));
+    assert(flagm_policy(false, 1u) == (kFlagFlagmFast | kFlagFlagmNop));
+    assert(flagm_patch_arg(false, 0u) == 3u && flagm_patch_arg(true, 0u) == 0u);
     assert(flagm_policy(true, 0u) == 0u);
     assert(flagm_policy(true, 1u) == kFlagFlagmFast);
     assert(flagm_policy(true, 2u) == kFlagFlagmNop);
@@ -673,23 +681,26 @@ void test_flagm_policy() {
     /* The flags must not collide with the corecrypto one. */
     static_assert((kFlagCorecryptoRw & (kFlagFlagmFast | kFlagFlagmNop)) == 0u);
 
-    /* Absent: no flag, no table, and only the corecrypto line. */
+    /* Off (=0): no flag, no table; both lines are logged. */
     reset_stubs();
+    g_has_flagm = true;
+    g_flagm = 0u;
     ravyn_trap_census_abi.flagm_kept = nullptr;
     assert(configure_shim() == 0u && ravyn_trap_census_abi.flagm_kept == nullptr && g_malloc_calls == 0);
-    assert(g_logs.size() == 1);
+    assert(g_logs.size() == 2 &&
+           g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u%s)\n");
 
     /* =1: the vector fast path only; nothing to allocate. */
     reset_stubs();
     g_has_flagm = true;
     g_flagm = 1u;
     assert(configure_shim() == kFlagFlagmFast && g_malloc_calls == 0);
-    assert(g_logs.size() == 2 && g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u)\n");
+    assert(g_logs.size() == 2 &&
+           g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u%s)\n");
 
-    /* =3 with fips_mode=4: every flag, and a zeroed kept table published before the flags. */
+    /* Absent (the default, 3) with fips_mode=4: every flag, and a zeroed kept table published before the
+     * flags. */
     reset_stubs();
-    g_has_flagm = true;
-    g_flagm = 3u;
     g_has_fips = true;
     g_fips = 4u;
     assert(configure_shim() == (kFlagCorecryptoRw | kFlagFlagmFast | kFlagFlagmNop));
@@ -700,14 +711,20 @@ void test_flagm_policy() {
         assert(kept[i] == 0u);
     std::free(kept);
     ravyn_trap_census_abi.flagm_kept = nullptr;
+    /* The same in the TrapShim property of RavynPi5Status, which outlives the boot log. */
+    g_published.clear();
+    assert(publish_policy());
+    assert(g_published.size() == 1 && g_published[0] == "TrapShim");
 
-    /* No memory for the table: the rewrite stays off; the fast path does not need it. */
+    /* =3, no memory for the table: the rewrite stays off; the fast path does not need it. */
     reset_stubs();
     g_has_flagm = true;
     g_flagm = 3u;
     g_malloc_fail_at = 1;
     assert(configure_shim() == kFlagFlagmFast && ravyn_trap_census_abi.flagm_kept == nullptr);
     reset_stubs();
+    g_has_flagm = true;
+    g_flagm = 0u;
     assert(configure_shim() == 0u);
 }
 

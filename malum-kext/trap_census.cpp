@@ -22,6 +22,10 @@ namespace {
 State *g_state = nullptr;
 Prev *g_prev = nullptr;
 uint32_t g_period_s = 0u;
+uint64_t g_shim_flags = 0u;     /* what configure_shim() published */
+uint32_t g_flagm_patch = 0u;    /* malum_flagm_patch as applied (the default when absent) */
+bool g_flagm_default = false;   /* malum_flagm_patch was absent */
+bool g_shim_configured = false; /* configure_shim() has run */
 
 constexpr uint32_t kRegistryProcs = 32u;
 constexpr uint32_t kRegistrySites = 16u;
@@ -183,9 +187,12 @@ uint64_t configure_shim() noexcept {
     }
     const uint64_t flags = (corecrypto ? kFlagCorecryptoRw : 0u) | flagm;
     __atomic_store_n(&ravyn_trap_census_abi.flags, flags, __ATOMIC_RELEASE);
-    if (has_flagm)
-        klog("[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u)\n",
-             (flags & kFlagFlagmFast) ? 1u : 0u, (flags & kFlagFlagmNop) ? 1u : 0u, flagm_arg);
+    g_shim_flags = flags;
+    g_flagm_patch = flagm_patch_arg(has_flagm, flagm_arg);
+    g_flagm_default = !has_flagm;
+    g_shim_configured = true;
+    klog("[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u%s)\n", (flags & kFlagFlagmFast) ? 1u : 0u,
+         (flags & kFlagFlagmNop) ? 1u : 0u, g_flagm_patch, has_flagm ? "" : ", default");
     const char *mode = corecrypto ? "rewrite" : "emulate";
     if (has_fips)
         klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u fips_mode=0x%x)\n", mode,
@@ -194,6 +201,21 @@ uint64_t configure_shim() noexcept {
         klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u, no fips_mode)\n", mode,
              has_pacrw ? pacrw : 1u);
     return flags;
+}
+
+bool publish_policy() noexcept {
+    if (!g_shim_configured) return false;
+    auto *dict = kpi_OSDictionary_withCapacity(6u);
+    if (!dict) return false;
+    put(dict, "Flags", g_shim_flags);
+    put(dict, "MalumFlagmPatch", static_cast<uint64_t>(g_flagm_patch));
+    put(dict, "MalumFlagmPatchSource", g_flagm_default ? "default" : "boot-arg");
+    put(dict, "VectorFastPath", (g_shim_flags & kFlagFlagmFast) != 0u ? 1ULL : 0ULL);
+    put(dict, "FlagmNops", (g_shim_flags & kFlagFlagmNop) != 0u ? 1ULL : 0ULL);
+    put(dict, "CorecryptoRewrite", (g_shim_flags & kFlagCorecryptoRw) != 0u ? 1ULL : 0ULL);
+    const bool ok = status::set_object("TrapShim", dict);
+    kpi_OSObject_release(dict);
+    return ok;
 }
 
 } // namespace ravyn::trap_census

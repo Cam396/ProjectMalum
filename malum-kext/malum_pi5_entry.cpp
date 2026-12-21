@@ -218,6 +218,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
 
             stages.boot_init_ms = elapsed_ms(t_boot);
             if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
+            (void)ravyn::trap_census::publish_policy(); /* the policy, readable after the log wraps */
             ravyn::klog("[RAVYN-PI5] Boot timings (ms): total=%u mbox=%u rtc=%u sd=%u nvme=%u v3d=%u "
                         "disp=%u eth=%u fan=%u usb=%u wifi=%u pwr=%u\n",
                         stages.boot_init_ms, ms_mbox, ms_rtc, ms_sd, ms_nvme, ms_v3d, ms_disp, ms_eth, ms_fan,
