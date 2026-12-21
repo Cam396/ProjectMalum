@@ -1,0 +1,106 @@
+# sselanes v1: name bits[127:64] bits[63:0] [mxcsr exception flags]
+addsd                      99aabbcc55667788 4027000000000000
+subsd                      99aabbcc55667788 c01a000000000000
+mulsd                      99aabbcc55667788 4036800000000000
+divsd                      99aabbcc55667788 3fd1c71c71c71c72
+minsd                      99aabbcc55667788 4004000000000000
+maxsd                      99aabbcc55667788 4022000000000000
+sqrtsd                     99aabbcc55667788 4008000000000000
+addsd mem                  99aabbcc55667788 4027000000000000
+mulsd mem                  99aabbcc55667788 4036800000000000
+minsd mem                  99aabbcc55667788 4004000000000000
+sqrtsd mem                 99aabbcc55667788 4008000000000000
+addsd same reg             99aabbcc55667788 4014000000000000
+roundsd floor              99aabbcc55667788 4000000000000000
+roundsd ceil               99aabbcc55667788 4008000000000000
+roundsd trunc              99aabbcc55667788 4000000000000000
+roundsd nearest            99aabbcc55667788 4008000000000000
+roundsd mxcsr              99aabbcc55667788 4008000000000000
+cmpsd 0                    99aabbcc55667788 0000000000000000
+cmpsd 1                    99aabbcc55667788 ffffffffffffffff
+cmpsd 2                    99aabbcc55667788 ffffffffffffffff
+cmpsd 3                    99aabbcc55667788 0000000000000000
+cmpsd 4                    99aabbcc55667788 ffffffffffffffff
+cmpsd 5                    99aabbcc55667788 0000000000000000
+cmpsd 6                    99aabbcc55667788 0000000000000000
+cmpsd 7                    99aabbcc55667788 ffffffffffffffff
+addss                      99aabbcc55667788 13579bdf41380000
+subss                      99aabbcc55667788 13579bdfc0d00000
+mulss                      99aabbcc55667788 13579bdf41b40000
+divss                      99aabbcc55667788 13579bdf3e8e38e4
+minss                      99aabbcc55667788 13579bdf40200000
+maxss                      99aabbcc55667788 13579bdf41100000
+sqrtss                     99aabbcc55667788 13579bdf40400000
+rcpss                      99aabbcc55667788 13579bdf3de38800
+rsqrtss                    99aabbcc55667788 13579bdf3eaaa800
+addss mem                  99aabbcc55667788 13579bdf41380000
+sqrtss mem                 99aabbcc55667788 13579bdf40400000
+roundss floor              99aabbcc55667788 13579bdf40000000
+roundss trunc              99aabbcc55667788 13579bdf40000000
+cmpss 1 (lt)               99aabbcc55667788 13579bdfffffffff
+cmpss 3 (unord)            99aabbcc55667788 13579bdf00000000
+cvtsi2sd r64               99aabbcc55667788 c01c000000000000
+cvtsi2sd r32               99aabbcc55667788 c01c000000000000
+cvtsi2ss r64               99aabbcc55667788 13579bdfc0e00000
+cvtsi2ss r32               99aabbcc55667788 13579bdfc0e00000
+cvtss2sd                   99aabbcc55667788 4022000000000000
+cvtsd2ss                   99aabbcc55667788 13579bdf41100000
+cvtss2sd mem               99aabbcc55667788 4022000000000000
+cvtsd2ss mem               99aabbcc55667788 13579bdf41100000
+cvtsi2sd m64               99aabbcc55667788 c01c000000000000
+movsd reg                  99aabbcc55667788 4022000000000000
+movss reg                  99aabbcc55667788 13579bdf41100000
+movsd load                 0000000000000000 4022000000000000
+movss load                 0000000000000000 0000000041100000
+movlpd load                99aabbcc55667788 4022000000000000
+movhpd load                4022000000000000 4004000000000000
+movlps load                99aabbcc55667788 2468ace041100000
+movhps load                2468ace041100000 13579bdf40200000
+movq xmm,xmm               0000000000000000 4022000000000000
+movq r64->xmm              0000000000000000 0123456789abcdef
+movd r32->xmm              0000000000000000 0000000001234567
+pinsrw 0                   99aabbcc55667788 400400000000beef
+pinsrd 0                   99aabbcc55667788 400400000badf00d
+pinsrq 0                   99aabbcc55667788 0123456789abcdef
+pinsrb 0                   99aabbcc55667788 40040000000000ab
+insertps 0x00              99aabbcc55667788 13579bdf41100000
+insertps 0x30              4110000055667788 13579bdf40200000
+minsd qnan,1               99aabbcc55667788 3ff0000000000000 mxcsr=01
+minsd 1,qnan               99aabbcc55667788 7ff8000000000aaa mxcsr=01
+minsd +0,-0                99aabbcc55667788 8000000000000000 mxcsr=00
+minsd -0,+0                99aabbcc55667788 0000000000000000 mxcsr=00
+maxsd qnan,1               99aabbcc55667788 3ff0000000000000 mxcsr=01
+maxsd 1,qnan               99aabbcc55667788 7ff8000000000aaa mxcsr=01
+maxsd +0,-0                99aabbcc55667788 8000000000000000 mxcsr=00
+maxsd -0,+0                99aabbcc55667788 0000000000000000 mxcsr=00
+minsd 1,snan               99aabbcc55667788 7ff0000000000bbb mxcsr=01
+maxsd snan,1               99aabbcc55667788 3ff0000000000000 mxcsr=01
+minss qnan,1               99aabbcc55667788 13579bdf3f800000 mxcsr=01
+maxss +0,-0                99aabbcc55667788 13579bdf80000000 mxcsr=00
+minpd nan lanes            7ff8000000000aaa 3ff0000000000000 mxcsr=01
+maxpd zero lanes           0000000000000000 8000000000000000 mxcsr=00
+minps nan lanes            0000000000000000 7fc00aaa3f800000 mxcsr=01
+maxps zero lanes           0000000000000000 0000000080000000 mxcsr=00
+addsd qnanA,snanB          99aabbcc55667788 7ff8000000000aaa mxcsr=01
+addsd snanB,qnanA          99aabbcc55667788 7ff8000000000bbb mxcsr=01
+addsd 1,snanB              99aabbcc55667788 7ff8000000000bbb mxcsr=01
+mulsd 0,inf                99aabbcc55667788 fff8000000000000 mxcsr=01
+subsd inf,inf              99aabbcc55667788 fff8000000000000 mxcsr=01
+sqrtsd -1                  99aabbcc55667788 fff8000000000000 mxcsr=01
+sqrtss -1                  99aabbcc55667788 13579bdfffc00000 mxcsr=01
+addps qnanA,snanB          0000000000000000 7fc00aaa7fc00aaa mxcsr=01
+mulpd 0,inf                fff8000000000000 fff8000000000000 mxcsr=01
+cvtsd2ss snan              99aabbcc55667788 13579bdf7fc00000 mxcsr=01
+cvtss2sd snan              99aabbcc55667788 7ff8017760000000 mxcsr=01
+cvttsd2si nan              8000000000000000
+mulsd denorm DAZ+FTZ       99aabbcc55667788 0000000000000000
+vaddsd                     99aabbcc55667788 4027000000000000
+vminsd                     99aabbcc55667788 4004000000000000
+vsqrtsd                    99aabbcc55667788 4008000000000000
+vcvtsd2ss                  99aabbcc55667788 13579bdf41100000
+vmovsd reg                 99aabbcc55667788 4022000000000000
+vaddss                     99aabbcc55667788 13579bdf41380000
+vrcpss                     99aabbcc55667788 13579bdf3de38800
+vfmadd231sd                99aabbcc55667788 4030000000000000
+vfmadd213sd                99aabbcc55667788 4038000000000000
+vfnmadd231ss               99aabbcc55667788 13579bdfc0d00000

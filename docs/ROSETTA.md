@@ -29,6 +29,71 @@ Then `arch -x86_64 /usr/bin/true` should exit 0, and Intel apps open normally.
 
 AVX/AVX2/FMA are off unless the app runs with `ROSETTA_ADVERTISE_AVX=1` in its environment.
 
+## Scalar SSE: patching the translator
+
+Without this step, translated `addsd`, `mulss`, `minsd`, `cmpltsd`, `roundsd` and similar instructions clear the
+upper bits of the XMM register (see the first known limit). Rosetta translates each of them into one AArch64
+scalar instruction that writes the XMM register in place (`addsd %xmm1, %xmm0` becomes `fadd d0, d0, d1`). On
+Apple's cores Rosetta turns on an alternate FP mode for translated threads (the same thing FEAT_AFP's FPCR.NEP and
+FPCR.AH do) in which such instructions keep the rest of the register and follow x86 NaN, min/max and compare rules.
+The Cortex-A76 has no such mode, and Rosetta on macOS has no other code path: at startup it requires either
+Apple's mode or FEAT_AFP and stops with "Unsupported floating point mode" otherwise.
+
+`malum-xlate/rosetta_nep_patch.py` patches your copy of the two translators. It hooks the function both use to
+append each AArch64 instruction word to the translated code, and changes the words that depend on the FP mode into
+UNALLOCATED variants with the same register fields: FP 2-source FMUL/FDIV/FADD/FSUB/FMAX/FMIN, FP 1-source
+FSQRT/FCVT/FRINT* written in place, and the scalar FCMEQ/FCMGE/FCMGT that `cmpeqsd`/`cmplesd`/`cmpltsd` become.
+The translated code keeps its size and layout. On the Pi each marked instruction traps to the EL1 shim, which
+computes what an M1 computes (`malum-xlate/nep_emulate.h`); on any other machine it would raise SIGILL, so a
+patched Rosetta is only for the Pi. Native code is not affected: the shim only takes the markers from Rosetta
+threads.
+
+Copy `/Library/Apple/usr/libexec/oah/libRosettaRuntime` and `/Library/Apple/usr/lib/libRosettaAot.dylib` from the
+Pi to a Mac (the patching itself works anywhere Python 3 runs; the signing needs macOS `codesign`) and patch them:
+
+```sh
+python3 malum-xlate/rosetta_nep_patch.py --sign libRosettaRuntime     # keeps libRosettaRuntime.nep-orig
+python3 malum-xlate/rosetta_nep_patch.py --sign libRosettaAot.dylib
+```
+
+`--sign` re-signs the file ad hoc (keeping its identifier) and prints its CDHash. The Rosetta runtime and
+`oahd-helper` only load libraries the kernel trusts, so build the next boot image with both patched files in the
+TrustCache (add them to any `--extra-bins` list you already pass; the single-module `--trustcache` path ignores
+`--extra-bins`, see [malum-xlate/README.md](../malum-xlate/README.md)):
+
+```sh
+python3 malum-xlate/malum_pack.py --trustcaches ... --extra-bins libRosettaRuntime,libRosettaAot.dylib
+```
+
+Then, on the Pi with SIP off, put the files in place and throw away the translations the old translator made:
+
+```sh
+sudo cp libRosettaRuntime /Library/Apple/usr/libexec/oah/libRosettaRuntime.new   # new file, then rename:
+sudo mv /Library/Apple/usr/libexec/oah/libRosettaRuntime.new /Library/Apple/usr/libexec/oah/libRosettaRuntime
+sudo cp libRosettaAot.dylib /Library/Apple/usr/lib/libRosettaAot.dylib.new          # running x86 programs keep
+sudo mv /Library/Apple/usr/lib/libRosettaAot.dylib.new /Library/Apple/usr/lib/libRosettaAot.dylib   # the old one
+sudo launchctl kill TERM system/com.apple.oahd
+sudo rm -rf /var/db/oah/*
+```
+
+Boot the new image before running anything x86: until the CDHashes are in the TrustCache, every x86 program fails
+to start.
+
+`rosetta_nep_patch.py --check FILE` says whether a file is patched. The script finds the emitter by the shape of
+its code and refuses, changing nothing, on a Rosetta build where it doesn't match exactly once. To undo, put the
+`.nep-orig` files (Apple's originals, which need no TrustCache entry) back the same way and clear `/var/db/oah`
+again.
+
+What it does not fix: vector instructions (`addpd`, `minps`, ...) still follow Arm NaN and min/max rules, the few
+scalar operations Rosetta computes in a temporary register (`sqrtsd` into another register, `rcpss`, FMA) still
+give Arm's default NaN (sign bit clear) for invalid operations, and MXCSR FTZ/DAZ are still ignored. Each marked
+instruction costs an exception and a software computation (the shim does the arithmetic with integer
+instructions, since it must not use the FP registers), so FP-heavy x86 code gets slower; how much is not measured
+yet.
+
+`malum-xlate/insncheck/sselanes.c` tests all of this from the x86 side; `sselanes_m1.txt` and `sselanes_m1_avx.txt`
+are its output on an M1 (`./sselanes`, `ROSETTA_ADVERTISE_AVX=1 ./sselanes`).
+
 ## Tested
 
 On a Pi 5 at 3.1 GHz:
@@ -82,13 +147,16 @@ instructions were added to the vector, `3` took gzip to 4.1 s, bzip2 to 63 s and
 
 ## Known limits
 
-- **Some x86 floating-point code computes wrong values.** Apple's cores have a mode, set through AFPCR_EL0, in
-  which scalar floating-point instructions keep the upper half of the destination register, as x86 SSE does.
-  Rosetta relies on it, and the A76 doesn't have it, so translated `addsd` and `minsd` (at least) clear the upper
-  64 bits of the XMM register where x86 keeps them. `cvtsi2sd`, `sqrtsd` and `cvtss2sd` are correct. Code that
-  keeps a value in the upper half across such an instruction gets a wrong result without any error; Node.js 22 is
-  one program that breaks, very likely from this. Tests that only look at the low half pass, which is why the SIMD
-  test above doesn't catch it. Don't trust numeric results from x86 apps without checking them.
+- **Some x86 floating-point code computes wrong values unless the translator is patched.** Apple's cores have a
+  mode, set through AFPCR_EL0, in which scalar floating-point instructions keep the upper half of the destination
+  register, as x86 SSE does. Rosetta relies on it, and the A76 doesn't have it, so translated `addsd`, `subsd`,
+  `mulsd`, `divsd`, `minsd`, `maxsd` (and the `ss` forms), `cmpeqsd`/`cmplesd`/`cmpltsd` and in-place
+  `roundsd`/`sqrtsd`/`cvtsd2ss` clear the upper bits of the XMM register where x86 keeps them, and `minsd`/`maxsd`
+  with NaN or zero inputs and arithmetic with NaN inputs return Arm's choice instead of x86's. `cvtsi2sd` and
+  `sqrtsd`/`cvtss2sd` into a different register are correct. Code that keeps a value in the upper half across such
+  an instruction gets a wrong result without any error; Node.js 22 is one program that breaks, very likely from
+  this. The SIMD test above only looks at the low half, which is why it passes. See "Scalar SSE: patching the
+  translator" above for the fix and what it leaves.
 - **One CPU.** All x86 threads of all x86 processes share CPU 3. Multithreaded Intel apps don't scale, and a
   thread that spins waiting for another translated thread holds the CPU until it is preempted.
 - **Threads are bound lazily**, at their first trap into the shim. Rosetta code traps within microseconds of
