@@ -19,7 +19,7 @@ inline constexpr uint16_t kAborted = 0xFFFFu; /* status of a command ended by a 
 
 struct Slot {
     uint32_t state;
-    uint32_t done;   /* set with release order once status is final; read with acquire order */
+    uint32_t done; /* set with release order once status is final; read with acquire order */
     uint16_t cid;
     uint16_t status; /* CQE status without the phase bit */
 };
@@ -80,7 +80,8 @@ template <uint32_t N> struct Table {
 
     uint32_t in_flight() const noexcept {
         uint32_t n = 0;
-        for (const auto &s : slots) n += (s.state == kIssued && !__atomic_load_n(&s.done, __ATOMIC_ACQUIRE));
+        for (const auto &s : slots)
+            n += (s.state == kIssued && !__atomic_load_n(&s.done, __ATOMIC_ACQUIRE));
         return n;
     }
 };
