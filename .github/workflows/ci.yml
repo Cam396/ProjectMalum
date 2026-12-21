@@ -31,6 +31,7 @@ jobs:
             llvm \
             clang-format \
             gcc-aarch64-linux-gnu \
+            libc6-dev-arm64-cross \
             binutils-aarch64-linux-gnu \
             qemu-user \
             python3-pip
