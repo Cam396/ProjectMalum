@@ -947,6 +947,57 @@ void mf_perf_record_sync(uint64_t ns, uint64_t synced_bytes, uint64_t skipped_by
                          uint32_t skipped);
 void mf_perf_take_reset(struct mf_perf_counters *out);
 
+/* ------------------------------------------------------------------------ */
+/* Wait statistics: where threads block on the GPU (always on)              */
+/* ------------------------------------------------------------------------ */
+
+/* Every WAIT_SEQNO (v2) and every synchronous v1 submit adds its wall time to
+ * the site the calling thread is in. A thread names its site with
+ * MF_WAIT_SCOPE; the outermost name wins, so a caller can claim the waits of
+ * the helpers it calls. Unnamed waits go to the default the primitive gives. */
+enum mf_wait_site {
+    MF_WAIT_OTHER,
+    MF_WAIT_WS_RING,     /* mfws: the job slot about to be reused is still in flight */
+    MF_WAIT_WS_FLUSH,    /* mfws_flush / mfws_flush_for: everything the compositor queued */
+    MF_WAIT_WS_DEP,      /* mfws: a job that must not be queued behind an earlier one */
+    MF_WAIT_AIR_FLUSH,   /* WindowServer AIR draw: compositor work before the pass */
+    MF_WAIT_RP_BARRIER,  /* mfrp_desktop_barrier: every queued render pass */
+    MF_WAIT_RP_RESOURCE, /* render passes that use one allocation (CPU access, dependencies) */
+    MF_WAIT_RP_POOL,     /* mfrp: every pass slot in flight */
+    MF_WAIT_RP_FINISH,   /* mfrp_finish: one command buffer's passes */
+    MF_WAIT_COMPUTE,     /* compute dispatches */
+    MF_WAIT_FOREIGN,     /* mfrp: compositor jobs before a synchronous job */
+    MF_WAIT_QUEUE_FULL,  /* kernel queue full: this client's last job */
+    MF_WAIT_SYNC_TFU,    /* synchronous TFU copy (v1) */
+    MF_WAIT_SYNC_CL,     /* synchronous render job */
+    MF_WAIT_SITES
+};
+const char *mf_wait_site_name(enum mf_wait_site site);
+/* Names the calling thread's site unless an outer scope did; returns what to restore. */
+enum mf_wait_site mf_wait_site_enter(enum mf_wait_site site);
+void mf_wait_site_leave(const enum mf_wait_site *saved);
+#define MF_WAIT_CAT_(a, b) a##b
+#define MF_WAIT_CAT(a, b) MF_WAIT_CAT_(a, b)
+#define MF_WAIT_SCOPE(site)                                                                                  \
+    const enum mf_wait_site MF_WAIT_CAT(mf_wait_scope_, __LINE__)                                            \
+        __attribute__((cleanup(mf_wait_site_leave), unused)) = mf_wait_site_enter(site)
+/* One wait of 'ns', counted at the thread's site, or at 'unnamed' outside every scope. */
+void mf_waitstat_add(enum mf_wait_site unnamed, uint64_t ns);
+
+struct mf_waitstat {
+    uint64_t frames;
+    uint64_t n[MF_WAIT_SITES][2]; /* [site][0]: main thread, [1]: other threads */
+    uint64_t ns[MF_WAIT_SITES][2];
+};
+void mf_waitstat_get(struct mf_waitstat *out);
+/* One presented frame. At most once a second, 'path' (if not NULL) is replaced with a
+ * table of the waits per frame since the last write and in total. */
+void mf_waitstat_frame(const char *path);
+/* The table mf_waitstat_frame writes, for 'now' against 'then' (the totals at the last write;
+ * zeroed: since start), over 'seconds'. Returns the length, as snprintf does. */
+int mf_waitstat_format(char *buf, size_t cap, const struct mf_waitstat *now, const struct mf_waitstat *then,
+                       double seconds);
+
 #ifdef __cplusplus
 }
 #endif

@@ -213,11 +213,18 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
     const BOOL dynamicShader = fragment_requires_air(fc, fcl);
     const BOOL air = pso && pso->_rvAirState > 0 && gRvForceLegacy != 1 && pt <= 4u &&
                      rv_ws_air_allows(self, pso, dynamicShader);
+    const BOOL legacy = !pso || (pso->_rvVs == RV_VS_UNKNOWN && !air) || gRvForceLegacy == 1;
     if (!air) {
         rv_ws_air_pass_end(self);
-        mfrp_draw_barrier(); /* hand-drawn and CPU paths have no AIR resource list */
+        /* Hand-drawn and CPU paths have no AIR resource list. Queued (rv_ws_hand_queue), the hand
+         * path waits per surface in rv_gpu_surface, the CPU paths in rv_tex_sync_for_cpu or the
+         * mfws pre-flush hook, so only the legacy compositor still waits here. */
+        if (legacy)
+            mfrp_desktop_barrier();
+        else if (!rv_ws_hand_queue())
+            mfrp_draw_barrier();
     }
-    if (!pso || (pso->_rvVs == RV_VS_UNKNOWN && !air) || gRvForceLegacy == 1) {
+    if (legacy) {
         ++gRvStatLegacy;
         if (pso && !pso->_rvLogged) malum_rv_log_pso(pso);
         rv_tex_damage_all(_colorTex);
@@ -250,7 +257,10 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         }
         /* declined (logged) or still compiling: the hand path draws it, after the pass's draws */
         rv_ws_air_pass_end(self);
-        mfrp_draw_barrier();
+        if (pso->_rvVs == RV_VS_UNKNOWN)
+            mfrp_desktop_barrier();
+        else if (!rv_ws_hand_queue())
+            mfrp_draw_barrier();
         if (pso->_rvVs == RV_VS_UNKNOWN) {
             ++gRvStatLegacy;
             rv_tex_damage_all(_colorTex);

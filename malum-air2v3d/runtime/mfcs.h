@@ -515,6 +515,17 @@ void mfrp_draw_barrier(void);
 void mfrp_wait_draw(uint32_t handle);
 /* A pass's job is binned for the part of a large target it draws to (airwin; off by default). */
 void mfrp_set_bin_window(int on);
+/* For a job that will be queued behind the passes in flight and uses the allocation 'handle'
+ * (or any import of IOSurface 'sid'): the kernel runs it after them, so this waits only where
+ * cache maintenance could race them - the job syncs the BO from user space before it is queued
+ * ('presync'), or a pass still owes the BO its post-job sync. */
+void mfrp_wait_queued_access(uint32_t handle, uint32_t sid, int presync);
+/* Another user of the kernel queue (WindowServer's compositor, mfws_wait_queued) is asked to
+ * retire its queued jobs before a synchronous mfrp job (next == NULL), which overtakes the
+ * queue, and before a queued one that syncs caches from user space. Called with mfrp's lock
+ * held: 'fn' must not call back into mfrp. NULL: no such user. */
+struct mf_submit_cl;
+void mfrp_set_foreign_wait(void (*fn)(const struct mf_submit_cl *next));
 /* Out of GPU memory: retire finished passes and free this process's cached GPU memory (shadow
  * copies, pooled upload / scratch buffers, idle job pools) so a refused allocation can be retried.
  * Skips (0) when the lock is held; 1 if anything was given back. */

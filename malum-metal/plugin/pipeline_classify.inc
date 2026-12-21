@@ -56,6 +56,40 @@ static int rv_off_word(const char *word) {
 static int rv_on_word(const char *word) {
     return malum_switch_word(rv_on_buf(), word) ? 1 : 0;
 }
+extern void mfws_submit_pending(void);
+extern void mfws_flush_before_pass(void);
+extern void mfws_wait_queued(const struct mf_submit_cl *next);
+extern void mfws_set_pre_flush(void (*fn)(void));
+extern void mf_waitstat_frame(const char *path); /* mfv3d.h: wait statistics, written once a second */
+/* WindowServer's GPU work all goes through the kernel's one in-order queue (uAPI v2): the
+ * compositor's jobs (mfws), the AIR render passes (mfrp) and their texture copies. A job queued
+ * after another runs after it, with the kernel's cache maintenance in between, so the main thread
+ * only has to wait where the CPU touches the memory, a synchronous (v1) job is next, or a job's
+ * user-space cache sync could race a queued one. Words in malum_off turn this back off:
+ *   wsorder    AIR passes unordered as before: their texture copies run synchronously after a
+ *              wait, a pass waits for earlier passes on its resources (also airflush+wsbarrier)
+ *   airflush   an AIR draw waits for all queued compositor work first (mfws_flush), instead of
+ *              only submitting it
+ *   wsbarrier  a hand-drawn draw or clear waits for every queued AIR pass first, as before
+ *   blurtfu    (mfws) the tiled blur's copy is a synchronous v1 TFU again (also wsbarrier) */
+static inline int rv_ws_ordered(void) {
+    return gIsWindowServer && !rv_off_word("wsorder");
+}
+static inline int rv_ws_air_queue(void) {
+    return rv_ws_ordered() && !rv_off_word("airflush");
+}
+static inline int rv_ws_hand_queue(void) {
+    return rv_ws_ordered() && !rv_off_word("wsbarrier") && !rv_off_word("blurtfu");
+}
+/* mfws_set_pre_flush: once hand-drawn work stops draining the AIR passes, every compositor flush
+ * (they all precede CPU access or untracked GPU work) drains them instead. Adapted from Jeff
+ * Geerling's Pectin pre-flush hook (MIT). */
+static void rv_ws_pre_flush(void) {
+    if (rv_ws_hand_queue()) mfrp_desktop_barrier();
+}
+static void rv_ws_wait_frame(void) {
+    mf_waitstat_frame("/private/tmp/malum_waits");
+}
 static int gRvCsLogs = 0, gRvCsU = 0; /* compute log caps (reset when tracing is switched on) */
 static int gRvCsBackdropLogs = 0;
 extern int ftruncate(int, long long);

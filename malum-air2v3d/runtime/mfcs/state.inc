@@ -39,6 +39,18 @@ void mfrp_set_async(int on) {
 static inline bool rp_ordered(void) {
     return __atomic_load_n(&g_rp_async, __ATOMIC_RELAXED) && g_kio_used && g_kio_used->queued_compute;
 }
+/* mfrp_set_foreign_wait: another user of the kernel queue (WindowServer's compositor) that can
+ * still have jobs queued when a pass is submitted. */
+static void (*g_foreign_wait)(const struct mf_submit_cl *next);
+void mfrp_set_foreign_wait(void (*fn)(const struct mf_submit_cl *next)) {
+    __atomic_store_n(&g_foreign_wait, fn, __ATOMIC_RELEASE);
+}
+/* Before a synchronous job (next NULL), which overtakes the queue, or before a queued job that
+ * syncs caches from user space. */
+static inline void rp_foreign_wait(const struct mf_submit_cl *next) {
+    void (*fn)(const struct mf_submit_cl *) = __atomic_load_n(&g_foreign_wait, __ATOMIC_ACQUIRE);
+    if (fn) fn(next);
+}
 static struct mf_device g_dev;
 static bool g_inited, g_ok;
 static struct mf_bo *g_scratch;

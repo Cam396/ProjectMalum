@@ -128,6 +128,7 @@ static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
         IOConnectCallScalarMethod(k->conn, MALUM_WAIT_SEQNO, in, k->queued_compute ? 3 : 2, out, &no);
     const uint64_t waited_ns = mf_perf_now_ns() - t0;
     mf_perf_record_kcall(MF_PERF_K_WAIT, waited_ns, 0);
+    mf_waitstat_add(MF_WAIT_OTHER, waited_ns);
     if (kr != KERN_SUCCESS) {
         k->last_kr = kr;
         note_failed_wait(k, seqno, kr, waited_ns);
@@ -329,6 +330,7 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
         mf_perf_record_kcall(MF_PERF_K_BUSY, 0, 0);
         /* the kernel caps an application's queued jobs (WindowServer keeps reserved slots):
        * wait for this client's last job, then submit once more */
+        MF_WAIT_SCOPE(MF_WAIT_QUEUE_FULL);
         (void)v2_wait(k, k->last_seqno);
         oc = 1;
         seq = 0;
@@ -389,6 +391,7 @@ uint64_t mf_iokit_submit_tfu_async(struct mf_iokit *k, const struct mf_submit_tf
         IOConnectCallMethod(k->conn, MALUM_SUBMIT_TFU2, NULL, 0, &r2, sizeof(r2), &seq, &oc, NULL, NULL);
     if (kr == kIOReturnBusy && k->last_seqno) {
         mf_perf_record_kcall(MF_PERF_K_BUSY, 0, 0);
+        MF_WAIT_SCOPE(MF_WAIT_QUEUE_FULL);
         (void)v2_wait(k, k->last_seqno); /* the queue is full: let it drain, as for CL */
         oc = 1;
         seq = 0;
@@ -411,6 +414,7 @@ static bool io_submit_cl(void *ctx, const struct mf_submit_cl *s) {
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
         bool need_post = false;
+        MF_WAIT_SCOPE(MF_WAIT_SYNC_CL);
         uint64_t seq = mf_iokit_submit_cl_async(k, s, &need_post);
         if (!seq) return false;
         bool ok = mf_iokit_finish_cl(k, s, seq, need_post);
@@ -435,6 +439,7 @@ static bool io_submit_cl(void *ctx, const struct mf_submit_cl *s) {
     kern_return_t kr =
         IOConnectCallMethod(k->conn, MALUM_SUBMIT_CL, NULL, 0, &req, sizeof(req), &us, &oc, NULL, NULL);
     mf_perf_record_kcall(MF_PERF_K_CL_SYNC, mf_perf_now_ns() - t0, kr == KERN_SUCCESS ? us : 0);
+    mf_waitstat_add(MF_WAIT_SYNC_CL, mf_perf_now_ns() - t0);
     k->last_job_us = us;
     if (kr != KERN_SUCCESS) {
         k->last_kr = kr;
@@ -463,6 +468,7 @@ static bool io_submit_tfu(void *ctx, const struct mf_submit_tfu *s) {
     kern_return_t kr =
         IOConnectCallMethod(k->conn, MALUM_SUBMIT_TFU, NULL, 0, &req, sizeof(req), &us, &oc, NULL, NULL);
     mf_perf_record_kcall(MF_PERF_K_TFU, mf_perf_now_ns() - t0, kr == KERN_SUCCESS ? us : 0);
+    mf_waitstat_add(MF_WAIT_SYNC_TFU, mf_perf_now_ns() - t0);
     k->last_job_us = us;
     if (kr != KERN_SUCCESS) {
         k->last_kr = kr;
@@ -491,12 +497,14 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
         uint64_t seq = 0;
         kr = IOConnectCallMethod(k->conn, MALUM_SUBMIT_CSD2, NULL, 0, &q, sizeof(q), &seq, &oc, NULL, NULL);
         if (kr == KERN_SUCCESS) {
+            MF_WAIT_SCOPE(MF_WAIT_COMPUTE);
             if (!seq || !mf_iokit_wait_seqno(k, seq)) return false;
             k->last_seqno = seq;
             us = (mf_perf_now_ns() - t0) / 1000;
         }
     } else {
         kr = IOConnectCallMethod(k->conn, MALUM_SUBMIT_CSD, NULL, 0, &req, sizeof(req), &us, &oc, NULL, NULL);
+        mf_waitstat_add(MF_WAIT_COMPUTE, mf_perf_now_ns() - t0);
     }
     mf_perf_record_kcall(MF_PERF_K_CSD, mf_perf_now_ns() - t0, kr == KERN_SUCCESS ? us : 0);
     k->last_job_us = us;

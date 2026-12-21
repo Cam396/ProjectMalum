@@ -89,6 +89,9 @@ static id rv_addon_desktop_device(mach_port_t port) {
          * compile uses up to three threads: fragment, coordinate and vertex shader, at utility
          * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. */
         mfrp_set_compile_threads(1);
+        /* render passes and the compositor share the kernel queue (rv_ws_ordered) */
+        mfrp_set_foreign_wait(mfws_wait_queued);
+        mfws_set_pre_flush(rv_ws_pre_flush);
     } else {
         /* Apps can opt out with MALUM_NO_METAL_APP.
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */

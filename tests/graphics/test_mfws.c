@@ -1019,6 +1019,120 @@ test_clearfold_synctrack(uint32_t conn, struct mf_offline *off)
    g_fail += fails;
 }
 
+/* mfws_submit_pending (ws-unwait): everything an AIR pass may depend on is submitted, the held
+ * clear included, in the same jobs mfws_flush would make; a later flush has nothing left to do. */
+static void test_submit_pending(uint32_t conn, struct mf_offline *off) {
+    struct mf_bo *ba = mf_bo_create(&g_dev, 64 * 4 * 64, "pend_a");
+    struct mf_bo *bb = mf_bo_create(&g_dev, 64 * 4 * 64, "pend_b");
+    if (!ba || !bb) {
+        printf("FAIL submit_pending BOs\n");
+        g_fail++;
+        return;
+    }
+    const struct mfws_surface sa = surf(ba, 64, 64, 256, 4), sb = surf(bb, 64, 64, 256, 4);
+    const float z4[4] = {0, 0, 0, 0}, c[4] = {0, 1, 0, 1};
+    struct mfws_vertex v[4];
+    struct mfws_draw d;
+    rect(v, 4, 4, 30, 30, 0, 0, 64, 64, c);
+    int fails = 0;
+
+    /* a held clear alone */
+    uint32_t n0 = off->cl_count;
+    mfws_clear(conn, &sa, z4);
+    mfws_submit_pending();
+    if (off->cl_count - n0 != 1 || !cl_has_handle(&off->cl[n0], ba->handle, NULL)) {
+        printf("FAIL submit_pending: a held clear gave %u jobs (want 1, on A)\n", off->cl_count - n0);
+        fails++;
+    }
+    n0 = off->cl_count;
+    mfws_flush();
+    if (off->cl_count != n0) {
+        printf("FAIL submit_pending: the flush after it still submitted %u jobs\n", off->cl_count - n0);
+        fails++;
+    }
+
+    /* clear A, draw B: B's open batch and A's held clear, nothing left for the flush */
+    n0 = off->cl_count;
+    mfws_clear(conn, &sa, z4);
+    memset(&d, 0, sizeof(d));
+    d.dst = sb;
+    d.fs = MFWS_FS_COLOR;
+    d.clip_x1 = 64;
+    d.clip_y1 = 64;
+    d.verts = v;
+    d.count = 4;
+    d.strip = 1;
+    mfws_draw(conn, &d);
+    mfws_submit_pending();
+    const uint32_t n1 = off->cl_count;
+    mfws_flush();
+    if (n1 - n0 != 2 || off->cl_count != n1) {
+        printf("FAIL submit_pending: clear A + draw B gave %u jobs, then %u in the flush (want 2, 0)\n",
+               n1 - n0, off->cl_count - n1);
+        fails++;
+    }
+
+    /* nothing open: no job; the offline back end has no kernel queue, so waiting for it is a no-op */
+    n0 = off->cl_count;
+    mfws_submit_pending();
+    mfws_wait_queued(NULL);
+    if (off->cl_count != n0) {
+        printf("FAIL submit_pending: an idle compositor submitted %u jobs\n", off->cl_count - n0);
+        fails++;
+    }
+    printf("submit_pending: %s\n", fails ? "FAILED" : "3 cases checked");
+    g_fail += fails;
+}
+
+/* Wait statistics: the outermost site wins, unnamed waits take the primitive's default, and the
+ * table reports per-frame values for the window since the last write. */
+static void test_waitstat(void) {
+    int fails = 0;
+    struct mf_waitstat a, b;
+    mf_waitstat_get(&a);
+    {
+        MF_WAIT_SCOPE(MF_WAIT_RP_BARRIER);
+        {
+            MF_WAIT_SCOPE(MF_WAIT_WS_FLUSH);
+            mf_waitstat_add(MF_WAIT_OTHER, 3000); /* the outer name */
+        }
+        mf_waitstat_add(MF_WAIT_SYNC_TFU, 1000); /* still the outer name */
+    }
+    mf_waitstat_add(MF_WAIT_SYNC_TFU, 2000); /* unnamed: the default */
+    mf_waitstat_frame(NULL);
+    mf_waitstat_frame(NULL);
+    mf_waitstat_get(&b);
+    const uint64_t nb = (b.n[MF_WAIT_RP_BARRIER][0] + b.n[MF_WAIT_RP_BARRIER][1]) -
+                        (a.n[MF_WAIT_RP_BARRIER][0] + a.n[MF_WAIT_RP_BARRIER][1]);
+    const uint64_t sb = (b.ns[MF_WAIT_RP_BARRIER][0] + b.ns[MF_WAIT_RP_BARRIER][1]) -
+                        (a.ns[MF_WAIT_RP_BARRIER][0] + a.ns[MF_WAIT_RP_BARRIER][1]);
+    const uint64_t st = (b.ns[MF_WAIT_SYNC_TFU][0] + b.ns[MF_WAIT_SYNC_TFU][1]) -
+                        (a.ns[MF_WAIT_SYNC_TFU][0] + a.ns[MF_WAIT_SYNC_TFU][1]);
+    const uint64_t sf = (b.ns[MF_WAIT_WS_FLUSH][0] + b.ns[MF_WAIT_WS_FLUSH][1]) -
+                        (a.ns[MF_WAIT_WS_FLUSH][0] + a.ns[MF_WAIT_WS_FLUSH][1]);
+    if (nb != 2 || sb != 4000 || st != 2000 || sf != 0 || b.frames - a.frames != 2) {
+        printf("FAIL waitstat: barrier %llu waits %llu ns, tfu %llu ns, flush %llu ns, %llu frames\n",
+               (unsigned long long)nb, (unsigned long long)sb, (unsigned long long)st, (unsigned long long)sf,
+               (unsigned long long)(b.frames - a.frames));
+        fails++;
+    }
+    char buf[2048];
+    const int n = mf_waitstat_format(buf, sizeof(buf), &b, &a, 1.0);
+    /* 2 frames: 1 barrier wait (2 waits / 2 frames) of 2 us per frame */
+    if (n <= 0 || n >= (int)sizeof(buf) || !strstr(buf, "2 frames (2.0 fps)") || !strstr(buf, "rp-barrier") ||
+        !strstr(buf, "        1.00        2.0") || !strstr(buf, "sync-tfu")) {
+        printf("FAIL waitstat table:\n%s\n", buf);
+        fails++;
+    }
+    char tiny[16];
+    if (mf_waitstat_format(tiny, sizeof(tiny), &b, &a, 1.0) != n || strlen(tiny) != sizeof(tiny) - 1) {
+        printf("FAIL waitstat: a short buffer must truncate and report the full length\n");
+        fails++;
+    }
+    printf("waitstat: %s\n", fails ? "FAILED" : "scopes, defaults and table checked");
+    g_fail += fails;
+}
+
 /* 64x64 output on a subregion of a 1080p half-float composite.
  * Measure end-to-end including TFU, after warming the four slots. */
 static int
@@ -3063,6 +3177,8 @@ main(int argc, char **argv)
          g_fail++;
       }
       test_clearfold_synctrack(conn, &off);
+      test_submit_pending(conn, &off);
+      test_waitstat();
       if (argc == 3) {
          struct mf_perf_counters c;
          mf_perf_take_reset(&c);

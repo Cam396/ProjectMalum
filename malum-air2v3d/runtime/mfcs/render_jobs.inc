@@ -117,6 +117,7 @@ static void rp_drain_locked(void) {
 
 void mfrp_desktop_barrier(void) {
     if (!in_flight_count && !held_count) return;
+    MF_WAIT_SCOPE(MF_WAIT_RP_BARRIER);
     pthread_mutex_lock(&g_lock);
     rp_drain_locked();
     pthread_mutex_unlock(&g_lock);
@@ -124,6 +125,7 @@ void mfrp_desktop_barrier(void) {
 
 void mfrp_draw_barrier(void) {
     if (!in_flight_count) return;
+    MF_WAIT_SCOPE(MF_WAIT_RP_BARRIER);
     pthread_mutex_lock(&g_lock);
     rp_drain_queued_locked();
     pthread_mutex_unlock(&g_lock);
@@ -153,6 +155,7 @@ static void rp_wait_storage_locked(uint32_t handle, uint32_t va, bool shared_rea
                 const struct mf_bo *prior = &c->bo[b];
                 if (prior->handle != handle && !(sid && sid == prior->surface_id)) continue;
                 if (!sid && shared_read && prior->shared_read && va && prior->offset == va) continue;
+                MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
                 while (i--)
                     rp_retire_locked();
                 return;
@@ -192,6 +195,7 @@ void mfrp_wait_resource(uint32_t handle) {
 
 void mfrp_wait_draw(uint32_t handle) {
     if (!handle || !in_flight_count) return;
+    MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
     pthread_mutex_lock(&g_lock);
     rp_wait_handle_locked(handle);
     pthread_mutex_unlock(&g_lock);
@@ -209,6 +213,29 @@ int mfrp_resource_busy(uint32_t handle) {
     return busy;
 }
 
+void mfrp_wait_queued_access(uint32_t handle, uint32_t sid, int presync) {
+    if ((!handle && !sid) || !in_flight_count) return;
+    MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
+    pthread_mutex_lock(&g_lock);
+    for (unsigned i = in_flight_count; i; --i) {
+        const struct mfrp_pass *ps = in_flight[i - 1];
+        bool need = false;
+        for (const struct rp_chunk *c = ps->wraps; c && !need; c = c->next)
+            for (uint32_t b = 0; b < c->used && !need; ++b) {
+                const struct mf_bo *prior = &c->bo[b];
+                if (!((handle && prior->handle == handle) || (sid && prior->surface_id == sid))) continue;
+                /* the pass's post-job sync (mf_iokit_finish_cl) skips only no_sync BOs */
+                need = presync || (ps->post_sync && !prior->no_sync);
+            }
+        if (need) {
+            while (i--)
+                rp_retire_locked();
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
 void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
     pass->ticket = ticket;
 }
@@ -216,6 +243,7 @@ void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
 int mfrp_finish(struct mfrp_ticket *ticket) {
     if (__atomic_load_n(&ticket->outstanding, __ATOMIC_ACQUIRE) ||
         __atomic_load_n(&ticket->held, __ATOMIC_ACQUIRE)) {
+        MF_WAIT_SCOPE(MF_WAIT_RP_FINISH);
         pthread_mutex_lock(&g_lock);
         while (in_flight_count && __atomic_load_n(&ticket->outstanding, __ATOMIC_RELAXED))
             rp_retire_locked();
@@ -468,10 +496,18 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
     // syncs from user space here, before it is queued, still waits.
     const bool ordered =
         rp_ordered() && !sub->prefer_userspace_sync && sub->bo_handle_count <= MALUM_JOB_BUFFERS;
-    for (const struct rp_chunk *c = ps->wraps; c && in_flight_count && !ordered; c = c->next)
-        for (uint32_t b = 0; b < c->used; ++b)
-            rp_wait_storage_locked(c->bo[b].handle, c->bo[b].offset, c->bo[b].shared_read,
-                                   c->bo[b].surface_id);
+    {
+        MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
+        for (const struct rp_chunk *c = ps->wraps; c && in_flight_count && !ordered; c = c->next)
+            for (uint32_t b = 0; b < c->used; ++b)
+                rp_wait_storage_locked(c->bo[b].handle, c->bo[b].offset, c->bo[b].shared_read,
+                                       c->bo[b].surface_id);
+    }
+    /* The same two cases for jobs the compositor queued (rp_foreign_wait). */
+    if (sub->bo_handle_count > MALUM_JOB_BUFFERS)
+        rp_foreign_wait(NULL); /* runs as a v1 job */
+    else if (sub->prefer_userspace_sync)
+        rp_foreign_wait(sub);
     const struct mf_bo *target = ps->job.rt[0].surf.bo;
     const bool tracked =
         !ps->output.mark || (target && ps->output.sid && ps->output.sid == target->surface_id &&
@@ -479,7 +515,10 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
     rp_mark_store(ps, true);
     if (ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->nrt == 1 && !ps->zs_on &&
         ps->samples == 1 && ps->layers == 1 && ps->njobs == 1) {
-        if (in_flight_count == RP_MAX_POOLS - 1) rp_retire_locked();
+        if (in_flight_count == RP_MAX_POOLS - 1) {
+            MF_WAIT_SCOPE(MF_WAIT_RP_POOL);
+            rp_retire_locked();
+        }
         ps->receipt = mf_iokit_submit_cl_async(g_kio_used, sub, &ps->post_sync);
         if (!ps->receipt) {
             rp_mark_store(ps, false);
@@ -622,7 +661,10 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
     memset(rts, 0, sizeof(rts));
     uint32_t nrt = 0;
     pthread_mutex_lock(&g_lock);
-    if (in_flight_count == RP_MAX_POOLS - 1) rp_retire_locked();
+    if (in_flight_count == RP_MAX_POOLS - 1) {
+        MF_WAIT_SCOPE(MF_WAIT_RP_POOL);
+        rp_retire_locked();
+    }
     for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {
         const struct mfrp_attachment *a = &d->color[i];
         if (!a->pixel_format) continue;

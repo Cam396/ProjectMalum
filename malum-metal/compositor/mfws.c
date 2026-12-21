@@ -133,6 +133,22 @@ static struct sub_slot g_slots[NSUB];
 static int g_next_slot;          /* the slot used longest ago */
 static uint64_t g_done_ids[128]; /* batches that ran to their end, by id */
 
+/* What mfws_wait_queued() needs of each pending slot. mfrp calls it with its own lock held, so it
+ * reads these without g_lock (relaxed atomics, written under g_lock). A thread sees its own jobs
+ * exactly; another thread's jobs are not ordered against the caller's anyway. seq 0: free. */
+static struct {
+    uint64_t seq;
+    uint32_t handle;
+    bool post_sync, no_post_sync;
+} g_pub[NSUB];
+
+static void pub_set(int idx, uint64_t seq, const struct sub_slot *sl) {
+    __atomic_store_n(&g_pub[idx].handle, sl ? sl->dst_bo.handle : 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pub[idx].post_sync, sl ? sl->need_post_sync : false, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pub[idx].no_post_sync, sl ? sl->dst_bo.no_post_sync : false, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pub[idx].seq, seq, __ATOMIC_RELEASE);
+}
+
 // Cache maintenance operates on whole buffer objects. Pack the beginning
 // of each stream into one page owned by the submission slot. Later records
 // keep their logical offsets in the full-size buffers, so previously encoded
@@ -293,7 +309,9 @@ int mfws_init_backend(const struct mf_backend_ops *ops, void *backend, const cha
  *   airfold    a pass QuartzCore draws with its own shaders is a job of its own again, after a flush
  *   offreorder a draw to a small offscreen target ends the display's open job again
  *   copystore  tiles that only the display copy touches store the half-float picture again too
- *   bigbatch   a job ends after 148 draws again */
+ *   bigbatch   a job ends after 148 draws again
+ *   blurtfu    the tiled blur copies its source with a synchronous v1 TFU again, after waiting for
+ *              the source's producer, instead of queueing the copy (TFU2) */
 static bool mfws_off(const char *word) {
     if (!MALUM_GRAPHICS_DIAGNOSTICS) return false;
     static char s_buf[256];
@@ -2334,6 +2352,7 @@ static void wait_slot_locked(int idx) {
         else
             ok = mf_iokit_cache_sync(kio, &sl->dst_bo);
     }
+    pub_set(idx, 0, NULL);
     uint64_t dt = now_us() - t0;
     g_stats.submit_us += dt;
     g_stats.wait_us += dt;
@@ -2347,6 +2366,7 @@ static void wait_slot_locked(int idx) {
 }
 
 static void wait_all_locked(void) {
+    MF_WAIT_SCOPE(MF_WAIT_WS_FLUSH);
     /* g_next_slot holds the oldest inflight job (if any); wait in FIFO submission order */
     for (int k = 0; k < NSUB; k++)
         wait_slot_locked((g_next_slot + k) % NSUB);
@@ -2528,8 +2548,11 @@ static bool submit_batch_locked(bool wait_all) {
                     for (int k = 0; k < NSUB; k++) {
                         const int idx = (g_next_slot + k) % NSUB;
                         const struct sub_slot *slot = &g_slots[idx];
-                        if (slot->pending && mf_render_needs_wait(&sub, &slot->dst_bo, slot->need_post_sync))
+                        if (slot->pending &&
+                            mf_render_needs_wait(&sub, &slot->dst_bo, slot->need_post_sync)) {
+                            MF_WAIT_SCOPE(MF_WAIT_WS_DEP);
                             wait_slot_locked(idx);
+                        }
                     }
                     if (!g_dead) {
                         uint64_t t0 = now_us();
@@ -2564,6 +2587,7 @@ static bool submit_batch_locked(bool wait_all) {
                             sl->upl_kb = (g_batch.upload_sm_used + g_batch.upload_lg_used) / 1024u;
                             sl->sync_kb = (uint32_t)(g_batch.job.perf_sync_bytes / 1024u);
                             sl->user_sync = sub.prefer_userspace_sync;
+                            pub_set(g_batch.slot, seq, sl);
                             sl->tex_kb = 0;
                             for (uint32_t i = 0; i < g_batch.nforeign; i++)
                                 if (g_batch.foreign[i].handle != g_batch.dst_bo.handle &&
@@ -2659,7 +2683,10 @@ static bool begin_locked(const struct mfws_surface *dst, enum mf_load_action loa
     g_batch.slot = g_next_slot;
     while (g_slots[g_batch.slot].open)
         g_batch.slot = (g_batch.slot + 1) % NSUB;
-    wait_slot_locked(g_batch.slot);
+    {
+        MF_WAIT_SCOPE(MF_WAIT_WS_RING);
+        wait_slot_locked(g_batch.slot);
+    }
     if (g_dead) return false;
     memset(&g_batch.dst_bo, 0, sizeof(g_batch.dst_bo));
     g_batch.dst = *dst;
@@ -2747,8 +2774,10 @@ static void maybe_revive(void) {
         /* Jobs that were in flight were reset with the GPU, and a held clear never ran: drop them.
          * The CPU drew everything while the path was off, and CPU writes give textures new
          * generations, so forgetting the synced list only costs one extra cache clean each. */
-        for (int k = 0; k < NSUB; k++)
+        for (int k = 0; k < NSUB; k++) {
             g_slots[k].pending = false;
+            pub_set(k, 0, NULL);
+        }
         for (int k = 0; k < 2; k++, g_cur = other_batch())
             if (g_batch.active) {
                 mf_job_destroy(&g_batch.job);
@@ -3792,11 +3821,17 @@ static int draw_locked(const struct mfws_draw *d) {
     memset(&md, 0, sizeof(md));
     struct mf_surface uif;
     if (tiled) {
-        /* v1 TFU is synchronous and independent of the v2 CL queue. Wait
-       * only for the producer of this source. begin_locked already retired
-       * the preceding user of this slot. */
-        for (int i = 0; i < NSUB; i++)
-            if (g_slots[i].pending && g_slots[i].dst_bo.handle == tb[0]->handle) wait_slot_locked(i);
+        /* The copy joins the kernel's queue (TFU2): it runs after every job queued before it,
+         * whoever wrote the source, and before this batch's job, which samples it. begin_locked
+         * already retired the preceding user of this slot's copy. "blurtfu" in malum_off: the
+         * synchronous v1 TFU as before, which overtakes the queue, so the producer of the
+         * source is waited for first (in mfws; render passes are drained by the caller). */
+        const bool queued = has_async_v2() && !mfws_off("blurtfu");
+        if (!queued) {
+            MF_WAIT_SCOPE(MF_WAIT_WS_DEP);
+            for (int i = 0; i < NSUB; i++)
+                if (g_slots[i].pending && g_slots[i].dst_bo.handle == tb[0]->handle) wait_slot_locked(i);
+        }
         if (g_dead) return 0;
         struct mf_bo **bo = &g_slots[g_batch.slot].blur_uif;
         if (!*bo || (*bo)->size < crop.size) {
@@ -3810,7 +3845,9 @@ static int draw_locked(const struct mfws_draw *d) {
         uint32_t offset = tb_off[0] + crop.y * tex_pitch[0] + crop.x * 8;
         mf_surface_init_raster(&raster, tb[0], offset, crop.w, crop.h, tex_pitch[0], MF_FORMAT_RGBA16F);
         mf_surface_init_uif(&uif, *bo, 0, crop.w, crop.h, MF_FORMAT_RGBA16F);
-        if (!mf_tfu_raster_to_uif(&g_dev, &raster, &uif, &tfu) || !g_dev.ops->submit_tfu(g_dev.backend, &tfu))
+        if (!mf_tfu_raster_to_uif(&g_dev, &raster, &uif, &tfu)) return decline("blur-uif-copy", d);
+        if (queued ? !mf_iokit_submit_tfu_async((struct mf_iokit *)g_dev.backend, &tfu)
+                   : !g_dev.ops->submit_tfu(g_dev.backend, &tfu))
             return decline("blur-uif-copy", d);
         dp->blur_crop[0] = crop.x;
         dp->blur_crop[1] = crop.y;
@@ -4107,14 +4144,74 @@ int mfws_wait_job(uint64_t seq) {
     return mf_iokit_wait_seqno((struct mf_iokit *)g_dev.backend, seq);
 }
 
-void mfws_flush(void) {
+/* The open batches and a held clear, in the order mfws_flush would, without waiting. */
+static void submit_all_locked(char why) {
+    if (g_dead) return;
+    submit_other_locked(why);
+    g_submit_why = why;
+    submit_batch_locked(false); /* a batch that only clears becomes the held clear here */
+    if (!g_dead && g_pclear.active) pclear_submit_locked();
+}
+void mfws_submit_pending(void) {
     if (!g_inited) return;
+    pthread_mutex_lock(&g_lock);
+    submit_all_locked('F');
+    pthread_mutex_unlock(&g_lock);
+}
+
+void mfws_wait_queued(const struct mf_submit_cl *next) {
+    if (!g_inited || !has_async_v2()) return;
+    uint64_t need = 0;
+    for (int k = 0; k < NSUB; k++) {
+        const uint64_t seq = __atomic_load_n(&g_pub[k].seq, __ATOMIC_ACQUIRE);
+        if (!seq || seq <= need) continue;
+        bool wait = !next;
+        if (!wait) {
+            struct mf_bo written;
+            memset(&written, 0, sizeof(written));
+            written.handle = __atomic_load_n(&g_pub[k].handle, __ATOMIC_RELAXED);
+            written.no_post_sync = __atomic_load_n(&g_pub[k].no_post_sync, __ATOMIC_RELAXED);
+            wait =
+                mf_render_needs_wait(next, &written, __atomic_load_n(&g_pub[k].post_sync, __ATOMIC_RELAXED));
+        }
+        if (wait) need = seq;
+    }
+    if (!need) return;
+    /* Jobs retire in submission order, so the newest one covers the others. The slots stay
+     * pending; their own wait (and post-job cache sync) happens as before, and returns at once. */
+    MF_WAIT_SCOPE(MF_WAIT_FOREIGN);
+    (void)mf_iokit_wait_seqno((struct mf_iokit *)g_dev.backend, need);
+}
+
+static void (*g_pre_flush)(void);
+void mfws_set_pre_flush(void (*fn)(void)) {
+    __atomic_store_n(&g_pre_flush, fn, __ATOMIC_RELEASE);
+}
+static void run_pre_flush(void) {
+    void (*fn)(void) = __atomic_load_n(&g_pre_flush, __ATOMIC_ACQUIRE);
+    if (fn) fn();
+}
+
+static void flush_from(uintptr_t caller) {
+    MF_WAIT_SCOPE(MF_WAIT_WS_FLUSH);
     const uint64_t t0 = mf_perf_now_ns();
     pthread_mutex_lock(&g_lock);
     const bool had_work = flush_locked();
     pthread_mutex_unlock(&g_lock);
-    mf_perf_record_flush((uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)),
-                         mf_perf_now_ns() - t0, had_work);
+    mf_perf_record_flush(caller, mf_perf_now_ns() - t0, had_work);
+}
+
+void mfws_flush(void) {
+    if (!g_inited) return;
+    run_pre_flush();
+    flush_from((uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)));
+}
+
+/* No pre-flush hook: what follows is GPU work in the same queue, not CPU access. */
+void mfws_flush_before_pass(void) {
+    if (!g_inited) return;
+    MF_WAIT_SCOPE(MF_WAIT_AIR_FLUSH);
+    flush_from((uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)));
 }
 
 /* Switch word in malum_off: "clearkeep" makes this an ordinary mfws_flush again. */
@@ -4124,6 +4221,9 @@ void mfws_flush_for(const struct mfws_use *uses, unsigned n) {
         mfws_flush();
         return;
     }
+    /* no pre-flush hook: the caller has waited for the passes the kernel depends on, and the hook would
+     * end the display's open job, which may stay open below */
+    MF_WAIT_SCOPE(MF_WAIT_WS_FLUSH);
     const uint64_t t0 = mf_perf_now_ns();
     pthread_mutex_lock(&g_lock);
     /* a large target's job the kernel has nothing to do with stays open */
@@ -4160,7 +4260,7 @@ void mfws_flush_for(const struct mfws_use *uses, unsigned n) {
 void mfws_flush_air(const struct mfws_use *dst, const struct mfws_use *reads, unsigned n, int folds) {
     if (!g_inited) return;
     if (!merging("airfold")) {
-        mfws_flush();
+        mfws_flush_before_pass();
         return;
     }
     const uint64_t t0 = mf_perf_now_ns();

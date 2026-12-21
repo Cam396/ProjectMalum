@@ -367,7 +367,8 @@ static void rv_ws_air_decline(MalumV3DRenderPipelineState *pso, const char *why)
 static void rv_ws_fold_setup(void) {
     static uint32_t done;
     if (!gIsWindowServer || __atomic_exchange_n(&done, 1u, __ATOMIC_RELAXED)) return;
-    static const struct mfrp_fold_ops ops = {mfws_flush_air, mfws_fold, mfws_fold_finish, mfws_flush};
+    static const struct mfrp_fold_ops ops = {mfws_flush_air, mfws_fold, mfws_fold_finish,
+                                             mfws_flush_before_pass};
     mfrp_set_fold(&ops);
 }
 static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
@@ -1100,6 +1101,7 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
     if (root && e->_cb && !root->_parentBuf &&
         (trackedSurface || (!root->_iosurface && (gIsWindowServer || !e->_airMir || !e->_airMir->n))))
         mfrp_enqueue(pass, &e->_cb->_renderTicket);
+    if (gIsWindowServer) mfrp_set_async(rv_ws_ordered()); /* the copies made at its end (rp_copy_shadows) */
     const int ok = rv_end_color_pass(pass, root, &stored, &us, err, sizeof(err));
     if (e->_airMir) {
         if (ok && !gIsWindowServer) rv_mirror_writeback(e->_airMir);
@@ -1314,6 +1316,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
         rv_ws_air_compiling(pso);
         return NO;
     }
+    if (gIsWindowServer) mfrp_set_async(rv_ws_ordered());
     /* hostmirror: a texture in host memory (only the CPU writes those) whose mirror is up to date is an input like
      * any other. The barrier below, for an upload, would end the display's open job and wait for it. */
     if (gIsWindowServer && !rv_off_word("hostmirror"))

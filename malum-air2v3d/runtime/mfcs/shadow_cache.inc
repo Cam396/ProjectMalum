@@ -227,7 +227,10 @@ void mfrp_reclaim_stats(uint64_t *reclaims, uint64_t *bytes) {
 /* One shadow copy. With 'queued' (rp_ordered, a GPU-only destination) it joins
  * the kernel queue and its seqno goes there; otherwise it has run on return. */
 static bool tfu_submit_locked(const struct mf_submit_tfu *tfu, uint64_t *queued) {
-    if (!queued) return g_dev.ops->submit_tfu(g_dev.backend, tfu);
+    if (!queued) {
+        rp_foreign_wait(NULL); /* a v1 copy does not queue: queued writers of its source go first */
+        return g_dev.ops->submit_tfu(g_dev.backend, tfu);
+    }
     const uint64_t seq = mf_iokit_submit_tfu_async(g_kio_used, tfu);
     if (seq) *queued = seq;
     return seq != 0;

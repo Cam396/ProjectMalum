@@ -332,6 +332,25 @@ void mfws_flush_air(const struct mfws_use *dst, const struct mfws_use *reads, un
 uint64_t mfws_fold(const struct mf_job *src, const struct mfws_use *reads, unsigned n);
 int mfws_fold_finish(uint64_t id);
 
+/* Submit everything drawn so far, a held clear (clearfold) included, without waiting for it: for
+ * a caller whose next GPU work joins the same in-order kernel queue (an ordered mfrp pass). */
+void mfws_submit_pending(void);
+/* mfws_flush, for an AIR render pass about to begin; its waits count as "air-flush" */
+void mfws_flush_before_pass(void);
+
+/* For other users of the kernel queue (mfrp), before they submit. NULL: a synchronous job is next;
+ * v1 jobs overtake the queue, so every queued compositor job retires first. A job: wait only for
+ * the compositor jobs it must not follow without a wait (mf_render_needs_wait: it syncs caches
+ * from user space, and a BO a queued job writes is one it syncs or still owes a post-job sync).
+ * Takes no lock: callers may hold their own. */
+struct mf_submit_cl;
+void mfws_wait_queued(const struct mf_submit_cl *next);
+
+/* Runs at the start of every mfws_flush and mfws_flush_for, outside mfws's lock. The stand-in
+ * drains queued render passes there when hand-drawn work no longer does (adapted from Pectin's
+ * pectin_ws_nobarrier pre-flush hook by Jeff Geerling, MIT). NULL: nothing. */
+void mfws_set_pre_flush(void (*fn)(void));
+
 /* One-line statistics (static buffer). */
 const char *mfws_stats(void);
 

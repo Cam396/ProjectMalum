@@ -276,7 +276,10 @@ static int gMalumCommitLog = 0;
                     }
                 }
                 if (!e->_hwPassActive && loadAct == 2 /* MTLLoadActionClear */) {
-                    mfrp_draw_barrier();
+                    /* Queued, a GPU clear is a hand-drawn job (rv_gpu_surface waits for it), and
+                     * only the CPU fallback below drains the passes. */
+                    const BOOL queuedClear = rv_ws_hand_queue();
+                    if (!queuedClear) mfrp_draw_barrier();
                     MALUM_TRACE("renderEnc clear bpp=%lu bgra=0x%x", (unsigned long)bpp, bgra);
                     MALUM_SHELL_LOG("renderEnc clear %lux%lu(p%lu,io=%p) bgra=0x%08x",
                                     (unsigned long)tex->_width, (unsigned long)tex->_height,
@@ -285,6 +288,7 @@ static int gMalumCommitLog = 0;
                         rv_gpu_clear(tex, (float)cc.red, (float)cc.green, (float)cc.blue, (float)cc.alpha)) {
                         rv_cs_mark(tex->_contents, 0);
                     } else {
+                        if (queuedClear) mfrp_desktop_barrier();
                         mfws_flush();
                         if (bpp == 4 &&
                             (!gDev.useHwBo || !v3d_hw_rcl_clear_bgra(_conn, tex, bgra, &_gpuDurationSec))) {
@@ -1123,8 +1127,11 @@ static int malum_present_timing_fd(void) {
     if (gDev.displayDirectedSwaps) {
         /* The IOMFB route bypasses doPresent. Count one CA framebuffer
          * per staging commit, excluding captures and offscreen work. */
-        if (gIsWindowServer && _presentTex && _presentTex->_iosurface && malum_surface_kind(_presentTex) == 1)
+        if (gIsWindowServer && _presentTex && _presentTex->_iosurface &&
+            malum_surface_kind(_presentTex) == 1) {
             mfcs_perf_take(NULL);
+            rv_ws_wait_frame();
+        }
     }
     const double timingFlushed = timingFd >= 0 ? rv_host_seconds() : 0.0;
     [self retain];
@@ -1233,6 +1240,7 @@ static int malum_present_timing_fd(void) {
             __sync_synchronize();
             flipFrame = malum_scanout_flip(scanIdx);
         }
+        if (gIsWindowServer) rv_ws_wait_frame();
         if (gIsWindowServer && !MALUM_GRAPHICS_DIAGNOSTICS) mfcs_perf_take(NULL);
         if (gIsWindowServer && MALUM_GRAPHICS_DIAGNOSTICS) {
             const uint64_t presUs = presT0Ns ? (rv_uptime_ns() - presT0Ns) / 1000ULL : 0ULL;

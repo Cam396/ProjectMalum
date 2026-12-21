@@ -361,3 +361,122 @@ void mf_perf_take_reset(struct mf_perf_counters *out) {
     memset(&g_perf, 0, sizeof(g_perf));
     pthread_mutex_unlock(&g_perf_lock);
 }
+
+/* ------------------------------------------------------------------------ */
+/* Wait statistics                                                          */
+/* ------------------------------------------------------------------------ */
+
+static _Thread_local enum mf_wait_site t_wait_site;
+static struct mf_waitstat g_waits; /* relaxed atomics only */
+static pthread_mutex_t g_waits_write_lock = PTHREAD_MUTEX_INITIALIZER;
+
+const char *mf_wait_site_name(enum mf_wait_site site) {
+    static const char *const names[MF_WAIT_SITES] = {
+        "other",   "ws-ring",   "ws-flush", "ws-dep",     "air-flush",  "rp-barrier", "rp-resource",
+        "rp-pool", "rp-finish", "compute",  "rp-foreign", "queue-full", "sync-tfu",   "sync-cl",
+    };
+    return (unsigned)site < MF_WAIT_SITES ? names[site] : "?";
+}
+
+enum mf_wait_site mf_wait_site_enter(enum mf_wait_site site) {
+    const enum mf_wait_site prev = t_wait_site;
+    if (prev == MF_WAIT_OTHER) t_wait_site = site;
+    return prev;
+}
+
+void mf_wait_site_leave(const enum mf_wait_site *saved) {
+    t_wait_site = *saved;
+}
+
+/* 0: the main thread (WindowServer composites there), 1: any other */
+static int waitstat_thread(void) {
+#ifdef __APPLE__
+    return pthread_main_np() ? 0 : 1;
+#else
+    return 1;
+#endif
+}
+
+void mf_waitstat_add(enum mf_wait_site unnamed, uint64_t ns) {
+    enum mf_wait_site site = t_wait_site != MF_WAIT_OTHER ? t_wait_site : unnamed;
+    if ((unsigned)site >= MF_WAIT_SITES) site = MF_WAIT_OTHER;
+    const int th = waitstat_thread();
+    __atomic_fetch_add(&g_waits.n[site][th], 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_waits.ns[site][th], ns, __ATOMIC_RELAXED);
+}
+
+void mf_waitstat_get(struct mf_waitstat *out) {
+    out->frames = __atomic_load_n(&g_waits.frames, __ATOMIC_RELAXED);
+    for (unsigned s = 0; s < MF_WAIT_SITES; s++)
+        for (unsigned t = 0; t < 2; t++) {
+            out->n[s][t] = __atomic_load_n(&g_waits.n[s][t], __ATOMIC_RELAXED);
+            out->ns[s][t] = __atomic_load_n(&g_waits.ns[s][t], __ATOMIC_RELAXED);
+        }
+}
+
+int mf_waitstat_format(char *buf, size_t cap, const struct mf_waitstat *now, const struct mf_waitstat *then,
+                       double seconds) {
+    size_t len = 0;
+#define WS_APPEND(...)                                                                                       \
+    do {                                                                                                     \
+        const int n_ = snprintf(buf + (len < cap ? len : cap), len < cap ? cap - len : 0, __VA_ARGS__);      \
+        if (n_ > 0) len += (size_t)n_;                                                                       \
+    } while (0)
+    const uint64_t frames = now->frames - then->frames;
+    const double per = frames ? 1.0 / (double)frames : 0.0;
+    WS_APPEND("GPU waits: last %.2f s, %llu frames (%.1f fps); %llu frames in total\n", seconds,
+              (unsigned long long)frames, seconds > 0 ? (double)frames / seconds : 0.0,
+              (unsigned long long)now->frames);
+    WS_APPEND("%-12s %12s %10s %12s | %12s %10s\n", "site", "waits/frame", "us/frame", "main us/fr",
+              "total waits", "total ms");
+    uint64_t an = 0, ans = 0, amain = 0, tn = 0, tns = 0;
+    for (unsigned s = 0; s < MF_WAIT_SITES; s++) {
+        const uint64_t n = (now->n[s][0] + now->n[s][1]) - (then->n[s][0] + then->n[s][1]);
+        const uint64_t ns = (now->ns[s][0] + now->ns[s][1]) - (then->ns[s][0] + then->ns[s][1]);
+        const uint64_t main_ns = now->ns[s][0] - then->ns[s][0];
+        const uint64_t total_n = now->n[s][0] + now->n[s][1];
+        const uint64_t total_ns = now->ns[s][0] + now->ns[s][1];
+        an += n;
+        ans += ns;
+        amain += main_ns;
+        tn += total_n;
+        tns += total_ns;
+        if (!total_n) continue;
+        WS_APPEND("%-12s %12.2f %10.1f %12.1f | %12llu %10.1f\n", mf_wait_site_name((enum mf_wait_site)s),
+                  (double)n * per, (double)ns * per / 1e3, (double)main_ns * per / 1e3,
+                  (unsigned long long)total_n, (double)total_ns / 1e6);
+    }
+    WS_APPEND("%-12s %12.2f %10.1f %12.1f | %12llu %10.1f\n", "all", (double)an * per,
+              (double)ans * per / 1e3, (double)amain * per / 1e3, (unsigned long long)tn, (double)tns / 1e6);
+#undef WS_APPEND
+    return (int)len;
+}
+
+void mf_waitstat_frame(const char *path) {
+    __atomic_fetch_add(&g_waits.frames, 1, __ATOMIC_RELAXED);
+    if (!path) return;
+    static uint64_t last_ns;
+    static struct mf_waitstat last;
+    const uint64_t t = mf_perf_now_ns();
+    if (t - __atomic_load_n(&last_ns, __ATOMIC_RELAXED) < 1000000000ull) return;
+    if (pthread_mutex_trylock(&g_waits_write_lock) != 0) return;
+    if (t - last_ns >= 1000000000ull) {
+        struct mf_waitstat now;
+        mf_waitstat_get(&now);
+        char buf[2048];
+        const double secs = last_ns ? (double)(t - last_ns) / 1e9 : 0.0;
+        int n = mf_waitstat_format(buf, sizeof(buf), &now, &last, secs);
+        if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+        /* written whole, then renamed: a reader never sees half a table */
+        char tmp[1024];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+        FILE *f = fopen(tmp, "w");
+        if (f) {
+            const bool ok = n > 0 && fwrite(buf, 1, (size_t)n, f) == (size_t)n;
+            if (fclose(f) == 0 && ok) rename(tmp, path);
+        }
+        last = now;
+        __atomic_store_n(&last_ns, t, __ATOMIC_RELAXED);
+    }
+    pthread_mutex_unlock(&g_waits_write_lock);
+}

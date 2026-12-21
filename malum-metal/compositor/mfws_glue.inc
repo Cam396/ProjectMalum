@@ -61,11 +61,35 @@ static int rv_gpu_fmt(NSUInteger pf, int isDst) {
 /* Describe a stand-in texture for mfws; 0 if the GPU cannot use it as is.
  * For source textures (!isDst), buffer-backed BOs bind zero-copy via bo_offset
  * and CPU-only textures pass cpu != NULL for staging upload in mfws.c. */
+static int rv_gpu_surface_desc(struct mfws_surface *s, MalumV3DTexture *t, int isDst, uint32_t *why);
 static int rv_gpu_surface(struct mfws_surface *s, MalumV3DTexture *t, int isDst, uint32_t *why) {
+    const int usable = t && t->_contents && t->_width && t->_height && t->_pitch && t->_bytesLen;
+    if (!rv_ws_hand_queue()) {
+        if (usable) mfrp_wait_draw(t->_boHandle); /* folded passes are in order with mfws' own draws */
+        return rv_gpu_surface_desc(s, t, isDst, why);
+    }
+    const int ok = rv_gpu_surface_desc(s, t, isDst, why);
+    if (!usable) return ok;
+    MalumV3DTexture *root = rv_tex_root(t);
+    if (!ok || s->cpu) {
+        /* The CPU reads it (staging), or the draw falls back to the CPU: every queued render
+         * pass on it retires first, on any import of its IOSurface. */
+        if (root && root->_iosurface) mfrp_desktop_barrier();
+        mfrp_wait_resource(t->_boHandle);
+        return ok;
+    }
+    /* The compositor's job is queued behind the passes: wait only where its cache maintenance
+     * could race theirs (a BO that is not GPU-clean is cache-synced before the job is queued). */
+    const uint32_t sid = root && root->_iosurface ? IOSurfaceGetID(root->_iosurface) : 0u;
+    mfrp_wait_queued_access(s->handle, sid, !s->gpu_clean);
+    if (t->_boHandle && t->_boHandle != s->handle) mfrp_wait_queued_access(t->_boHandle, 0u, !s->gpu_clean);
+    return ok;
+}
+
+static int rv_gpu_surface_desc(struct mfws_surface *s, MalumV3DTexture *t, int isDst, uint32_t *why) {
     memset(s, 0, sizeof(*s));
     if (!t || !t->_contents) { if (why) *why = 1u; return 0; }
     if (!t->_width || !t->_height || !t->_pitch || !t->_bytesLen) { if (why) *why = 3u; return 0; }
-    mfrp_wait_draw(t->_boHandle); /* passes folded into mfws' own jobs are in order with its draws */
     int fmt = rv_gpu_fmt(t->_pixelFormat, isDst);
     if (fmt < 0) { if (why) *why = 4u; return 0; }
     if (mfws_fmt_ycc_planes(fmt)) {
