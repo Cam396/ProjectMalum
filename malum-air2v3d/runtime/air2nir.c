@@ -57,11 +57,21 @@ struct aval {
 #define MAX_CAND 32u
 #define PRIV_PTR_NOT_NULL 0x100u /* in the buffer-number word of a pointer kept in thread memory */
 
-/* what the pointers stored in one alloca point into */
+/* what the pointers stored in one alloca (or in one group of them) point into */
 struct priv_ptrs {
     enum aval_kind kind; /* AV_VALUE: none stored yet (only null) */
     uint64_t cand;       /* the buffers any of them points into */
     bool nn;             /* one may be null */
+    bool grouped;        /* the variable holds several allocas (group_allocas) */
+    bool loaded;         /* a load was translated with the kind/cand/nn known so far */
+};
+
+/* An alloca that a pointer select / phi can choose besides another one (group_allocas). */
+struct alloca_group {
+    struct alloca_group *parent; /* union-find: the root is its own parent */
+    uint64_t off;                /* byte offset in the root's variable */
+    uint64_t total;              /* root: bytes of the variable */
+    nir_variable *var;           /* root: NULL until its first alloca is translated */
 };
 
 static bool is_mem_ptr(const struct aval *a) {
@@ -108,6 +118,8 @@ struct ctx {
     struct util_dynarray phis;    /* struct phi_var: phi -> nir_variable */
     struct util_dynarray aggphis; /* struct phi_var: struct phi -> nir_variable *[members] */
     bool has_priv;                /* allocas were translated (indirect derefs to lower) */
+    /* alloca -> struct alloca_group, or NULL if none is grouped */
+    struct hash_table *alloca_group;
     /* pointers stored in thread memory (an array of buffer pointers), per alloca variable:
      * struct priv_ptrs. Kept there as two words: the offset, and the buffer number with
      * PRIV_PTR_NOT_NULL set unless the pointer is null. */
@@ -158,6 +170,19 @@ static void fail(struct ctx *c, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(c->err, c->err_size, fmt, ap);
     va_end(ap);
+}
+
+/* A pointer into the buffers 'cand' (may be null: 'nn') is stored in thread memory. A load of a
+ * pointer selects among the buffers known when it was translated. In a grouped variable a store to
+ * one alloca can widen that set after a load from another, so this is reported. */
+static bool priv_ptrs_add(struct ctx *c, struct priv_ptrs *pp, uint64_t cand, bool nn) {
+    if (pp->grouped && pp->loaded && ((cand & ~pp->cand) || (nn && !pp->nn))) {
+        fail(c, "a pointer into another buffer stored in grouped thread arrays after a load from them");
+        return false;
+    }
+    pp->cand |= cand;
+    pp->nn |= nn;
+    return true;
 }
 
 /* ---- metadata helpers ---------------------------------------------------- */
@@ -1792,6 +1817,99 @@ static bool ptr_root_all_null(struct ctx *c, LLVMValueRef v) {
     const bool r = ptr_null_rec(c, v, seen, 0);
     _mesa_hash_table_destroy(seen, NULL);
     return r;
+}
+
+/* ---- allocas chosen by a pointer select / phi ---------------------------------
+ *
+ * 'cond ? &a[i] : &b[j]' over two thread arrays (ggml's mul_mv kernels) yields a pointer that is
+ * one variable and a byte offset, so such allocas share one variable, each at its own offset. */
+
+static struct alloca_group *group_find(struct alloca_group *g) {
+    while (g->parent != g)
+        g = g->parent = g->parent->parent;
+    return g;
+}
+
+/* Append the allocas pointer 'v' can point into to 'roots'. One that is missed stays in its own
+ * variable, and the select or phi that reaches it is refused. */
+static void alloca_roots(LLVMValueRef v, struct util_dynarray *roots, struct hash_table *seen,
+                         unsigned depth) {
+    if (depth > 256 || !LLVMIsAInstruction(v) || _mesa_hash_table_search(seen, v)) return;
+    _mesa_hash_table_insert(seen, v, v);
+    switch (LLVMGetInstructionOpcode(v)) {
+    case LLVMAlloca:
+        util_dynarray_append(roots, v);
+        break;
+    case LLVMGetElementPtr:
+    case LLVMBitCast:
+    case LLVMAddrSpaceCast:
+    case LLVMFreeze:
+        alloca_roots(LLVMGetOperand(v, 0), roots, seen, depth + 1);
+        break;
+    case LLVMSelect: {
+        LLVMValueRef cond = LLVMGetOperand(v, 0);
+        const bool known = LLVMIsAConstantInt(cond);
+        const bool first = known && LLVMConstIntGetZExtValue(cond);
+        if (!known || first) alloca_roots(LLVMGetOperand(v, 1), roots, seen, depth + 1);
+        if (!known || !first) alloca_roots(LLVMGetOperand(v, 2), roots, seen, depth + 1);
+        break;
+    }
+    case LLVMPHI:
+        for (unsigned i = 0, n = LLVMCountIncoming(v); i < n; i++)
+            alloca_roots(LLVMGetIncomingValue(v, i), roots, seen, depth + 1);
+        break;
+    default:
+        break;
+    }
+}
+
+static struct alloca_group *group_of(struct ctx *c, LLVMValueRef alloca) {
+    if (!c->alloca_group) c->alloca_group = _mesa_pointer_hash_table_create(NULL);
+    struct hash_entry *e = _mesa_hash_table_search(c->alloca_group, alloca);
+    if (e) return e->data;
+    struct alloca_group *g = rzalloc(c->alloca_group, struct alloca_group);
+    g->parent = g;
+    _mesa_hash_table_insert(c->alloca_group, alloca, g);
+    return g;
+}
+
+static void group_allocas(struct ctx *c, LLVMValueRef fn) {
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) {
+        for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i; i = LLVMGetNextInstruction(i)) {
+            const LLVMOpcode op = LLVMGetInstructionOpcode(i);
+            if ((op != LLVMSelect && op != LLVMPHI) || LLVMGetTypeKind(LLVMTypeOf(i)) != LLVMPointerTypeKind)
+                continue;
+            struct hash_table *seen = _mesa_pointer_hash_table_create(NULL);
+            struct util_dynarray roots;
+            util_dynarray_init(&roots, seen);
+            alloca_roots(i, &roots, seen, 0);
+            if (util_dynarray_num_elements(&roots, LLVMValueRef) > 1) {
+                struct alloca_group *first = NULL;
+                util_dynarray_foreach(&roots, LLVMValueRef, a) {
+                    struct alloca_group *g = group_find(group_of(c, *a));
+                    if (first)
+                        g->parent = first;
+                    else
+                        first = g;
+                }
+            }
+            _mesa_hash_table_destroy(seen, NULL);
+        }
+    }
+    if (!c->alloca_group) return;
+    /* the offsets, in program order */
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) {
+        for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i; i = LLVMGetNextInstruction(i)) {
+            struct hash_entry *e = _mesa_hash_table_search(c->alloca_group, i);
+            if (!e) continue;
+            struct alloca_group *g = e->data, *root = group_find(g);
+            LLVMValueRef cnt = LLVMGetOperand(i, 0); /* a run-time count is refused in emit_inst */
+            const uint64_t n = LLVMIsAConstantInt(cnt) ? LLVMConstIntGetZExtValue(cnt) : 1;
+            const uint64_t align = MAX2(LLVMGetAlignment(i), 16u);
+            g->off = (root->total + align - 1) & ~(align - 1);
+            root->total = g->off + n * LLVMABISizeOfType(c->td, LLVMGetAllocatedType(i));
+        }
+    }
 }
 
 /* ---- instructions ---------------------------------------------------------- */
@@ -4356,12 +4474,26 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             fail(c, "alloca of %llu bytes", (unsigned long long)size);
             break;
         }
-        nir_variable *var =
-            nir_local_variable_create(b->impl, glsl_array_type(glsl_uint_type(), words, 4), "priv");
+        struct hash_entry *ge = c->alloca_group ? _mesa_hash_table_search(c->alloca_group, inst) : NULL;
+        struct alloca_group *g = ge ? ge->data : NULL, *root = g ? group_find(g) : NULL;
+        if (root && root->total > 4096 * 4) {
+            fail(c, "thread arrays of %llu bytes that one pointer can point into",
+                 (unsigned long long)root->total);
+            break;
+        }
+        nir_variable *var = root ? root->var : NULL;
+        if (!var) {
+            const unsigned vw = root ? (unsigned)((root->total + 3) / 4) : words;
+            var = nir_local_variable_create(b->impl, glsl_array_type(glsl_uint_type(), vw, 4), "priv");
+        }
         struct aval *r = new_val(c, inst, AV_PTR_PRIV);
         r->priv = var;
         r->res = 0;
-        r->offset = nir_imm_int(b, 0);
+        r->offset = nir_imm_int(b, g ? (int)g->off : 0);
+        if (root) {
+            root->var = var;
+            priv_ptrs_of(c, r)->grouped = true;
+        }
         c->has_priv = true;
         break;
     }
@@ -4546,6 +4678,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             }
             nir_def *w = load_ptr(c, p, 2, 32, 4);
             if (!w) break;
+            pp->loaded = true;
             struct aval *r = new_val(c, inst, pp->kind);
             r->offset = nir_channel(b, w, 0);
             nir_def *w1 = nir_channel(b, w, 1);
@@ -4587,7 +4720,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         if (pv && pd && pd->kind == AV_PTR_PRIV && pv->kind == AV_NULL_PTR &&
             LLVMGetTypeKind(LLVMTypeOf(LLVMGetOperand(inst, 0))) == LLVMPointerTypeKind) {
             /* a null pointer kept in thread memory: loads through it read 0 */
-            priv_ptrs_of(c, pd)->nn = true;
+            if (!priv_ptrs_add(c, priv_ptrs_of(c, pd), 0, true)) break;
             store_ptr(c, pd, nir_imm_ivec2(b, 0, 0), 4);
             break;
         }
@@ -4608,12 +4741,12 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
                 break;
             }
             pp->kind = pv->kind;
-            pp->cand |= pv->kind == AV_PTR_SHARED ? 0 : pv->cand ? pv->cand : 1ull << (pv->res & 63);
+            const uint64_t cand = pv->kind == AV_PTR_SHARED ? 0
+                                  : pv->cand                ? pv->cand
+                                                            : 1ull << (pv->res & 63);
+            if (!priv_ptrs_add(c, pp, cand, pv->nn != NULL)) break;
             nir_def *w1 = nir_ior_imm(b, ptr_which(b, pv), PRIV_PTR_NOT_NULL);
-            if (pv->nn) {
-                pp->nn = true;
-                w1 = nir_bcsel(b, pv->nn, w1, nir_imm_int(b, 0));
-            }
+            if (pv->nn) w1 = nir_bcsel(b, pv->nn, w1, nir_imm_int(b, 0));
             store_ptr(c, pd, nir_vec2(b, pv->offset, w1), 4);
             break;
         }
@@ -5547,6 +5680,7 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
     bind_args(&c, fn, md[2]);
     if (!c.failed && LLVMGetTypeKind(ret) != LLVMVoidTypeKind) make_outputs(&c, ret, md[1], &outs);
 
+    if (!c.failed) group_allocas(&c, fn);
     if (!c.failed) emit_cfg(&c, fn, &outs);
     if (!c.failed && c.info->imageblock_pixel_bytes && c.ib_base_const) {
         uint32_t base = (c.b.shader->info.shared_size + 15u) & ~15u;
@@ -5592,6 +5726,7 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
     }
     _mesa_hash_table_destroy(c.vals, NULL);
     if (c.priv_ptrs) _mesa_hash_table_destroy(c.priv_ptrs, NULL);
+    if (c.alloca_group) _mesa_hash_table_destroy(c.alloca_group, NULL);
     LLVMDisposeTargetData(c.td);
     LLVMDisposeModule(c.mod);
     LLVMContextDispose(lctx);
