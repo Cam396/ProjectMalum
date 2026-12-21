@@ -28,12 +28,28 @@ namespace ravyn::trap_census {
 inline constexpr uint64_t kAbiMagic = 0x32534e4350415254ULL; /* "TRAPCNS2" */
 /* flags: rewrite PAC instructions in libcorecrypto's pages too (pac_rewrite_policy()). */
 inline constexpr uint64_t kFlagCorecryptoRw = 1ULL;
+/* flags: emulate FEAT_FlagM traps in the EL0 vector, before XNU saves any state (flagm_policy()). */
+inline constexpr uint64_t kFlagFlagmFast = 2ULL;
+/* flags: replace FlagM instructions whose flags are dead by NOPs (flagm_policy()); needs flagm_kept. */
+inline constexpr uint64_t kFlagFlagmNop = 4ULL;
+/* Slots of the flagm_kept table: physical addresses (| 1) of FlagM sites the shim has seen and kept. */
+inline constexpr uint32_t kFlagmKeptSlots = 16384u;
 using RecordFn = void (*)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
 struct Abi {
     uint64_t magic;
     RecordFn record; /* nullptr until start() has enabled the census */
     uint64_t flags;  /* set once by configure_shim(), before userland runs */
+    uint64_t *flagm_kept; /* kFlagmKeptSlots words, or nullptr; set before kFlagFlagmNop */
 };
+
+/* FlagM policy from malum_flagm_patch, a bit mask, absent or 0 = off:
+ *   1  emulate CFINV RMIF SETF8 SETF16 AXFLAG XAFLAG traps in the EL0 vector (malum-xlate/flagm_fast.S)
+ *   2  replace each one whose flags are dead by a NOP the first time it traps (malum-xlate/flagm_sites.h)
+ * Other bits are ignored. */
+constexpr uint64_t flagm_policy(bool has_arg, uint32_t arg) noexcept {
+    if (!has_arg) return 0u;
+    return ((arg & 1u) != 0u ? kFlagFlagmFast : 0u) | ((arg & 2u) != 0u ? kFlagFlagmNop : 0u);
+}
 
 /* Whether the shim may rewrite libcorecrypto's 36 __text pages.
  *
@@ -110,7 +126,7 @@ static_assert(sizeof(kInsnNames) / sizeof(kInsnNames[0]) == kInsnCount);
 /* What the shim did with the trap. The numbers are the CENSUS_* values in malum_el1_shim.c. */
 enum class Disp : uint8_t {
     kPageRewrite, /* Tier 1: the whole 16 KiB page was rewritten; detail = words replaced */
-    kWordRewrite, /* Tier 1 on an execute-only (JIT) page: only the trapping word was rewritten */
+    kWordRewrite, /* only the trapping word was rewritten: Tier 1 on an execute-only page, or a dead FlagM */
     kEmulTier1,   /* a Tier 1 instruction on a page that may not be written: emulated on every execution */
     kEmulTier3,   /* no ARMv8.2 equivalent: emulated on every execution */
     kRetry,       /* another core had already rewritten the word; re-executed */
@@ -535,7 +551,7 @@ constexpr uint32_t period_seconds(uint32_t arg) noexcept {
 /* Allocate the tables and switch the shim's reporting on if malum_trapstat is set. False when off. */
 bool start() noexcept;
 
-/* Publish the shim's policy flags from boot-args (malum_pacrw, fips_mode) and log the choice once.
+/* Publish the shim's policy flags from boot-args (malum_pacrw, fips_mode, malum_flagm_patch) and log them.
  * Must run before userland starts; returns the flags published. */
 uint64_t configure_shim() noexcept;
 

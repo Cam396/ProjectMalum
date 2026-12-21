@@ -63,6 +63,17 @@ CFINV or RMIF, which the A76 traps, so tight loops take an exception every few i
 a second). Patching those sites once instead of trapping on each execution is the planned fix (Tier 2 in
 [ARM64E-PI5-TRANSLATION-ARCHITECTURE.md](ARM64E-PI5-TRANSLATION-ARCHITECTURE.md)).
 
+Two experimental pieces of that are in the kernel, both off unless the boot-arg `malum_flagm_patch` (a bit mask)
+turns them on; they have not been measured on the Pi yet:
+
+- `1`: the EL0 synchronous vector emulates the six FlagM instructions itself (`malum-xlate/flagm_fast.S`), before
+  XNU saves any state, instead of going through XNU's full exception path to the shim.
+- `2`: the shim replaces a FlagM instruction by a NOP the first time it traps when the flags it writes are
+  overwritten before anything reads them (`malum-xlate/flagm_sites.h`). That decision assumes no flag is passed
+  across a call or a return (true of compiled x86-64 and arm64 code); pages user code can write are left alone.
+- `3`: both. With `malum_trapstat=1` the vector path is off, so the census still counts every trap; NOPs show up
+  as `word` rewrites.
+
 ## Known limits
 
 - **Some x86 floating-point code computes wrong values.** Apple's cores have a mode, set through AFPCR_EL0, in

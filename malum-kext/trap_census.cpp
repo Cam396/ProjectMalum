@@ -13,7 +13,7 @@
 
 /* Must be the first thing in the RW region: build_malum_kext.py places this section there and checks it. */
 __attribute__((used, section(".data.malum_trap_abi"))) ravyn::trap_census::Abi ravyn_trap_census_abi = {
-    ravyn::trap_census::kAbiMagic, nullptr, 0u};
+    ravyn::trap_census::kAbiMagic, nullptr, 0u, nullptr};
 
 namespace ravyn::trap_census {
 
@@ -167,8 +167,25 @@ uint64_t configure_shim() noexcept {
     const bool has_pacrw = kpi_PE_parse_boot_argn("malum_pacrw", &pacrw, sizeof(pacrw)) != 0;
     const bool has_fips = kpi_PE_parse_boot_argn("fips_mode", &fips_mode, sizeof(fips_mode)) != 0;
     const bool corecrypto = pac_rewrite_policy(has_pacrw, pacrw, has_fips, fips_mode);
-    const uint64_t flags = corecrypto ? kFlagCorecryptoRw : 0u;
+    uint32_t flagm_arg = 0u;
+    const bool has_flagm = kpi_PE_parse_boot_argn("malum_flagm_patch", &flagm_arg, sizeof(flagm_arg)) != 0;
+    uint64_t flagm = flagm_policy(has_flagm, flagm_arg);
+    if ((flagm & kFlagFlagmNop) != 0u) {
+        /* The shim remembers the sites it has looked at and kept, so it analyses each one only once. */
+        constexpr size_t kKeptBytes = kFlagmKeptSlots * sizeof(uint64_t);
+        auto *kept = static_cast<uint64_t *>(kpi_IOMallocData(kKeptBytes));
+        if (kept) {
+            mem_zero(kept, kKeptBytes);
+            __atomic_store_n(&ravyn_trap_census_abi.flagm_kept, kept, __ATOMIC_RELEASE);
+        } else {
+            flagm &= ~kFlagFlagmNop;
+        }
+    }
+    const uint64_t flags = (corecrypto ? kFlagCorecryptoRw : 0u) | flagm;
     __atomic_store_n(&ravyn_trap_census_abi.flags, flags, __ATOMIC_RELEASE);
+    if (has_flagm)
+        klog("[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u)\n",
+             (flags & kFlagFlagmFast) ? 1u : 0u, (flags & kFlagFlagmNop) ? 1u : 0u, flagm_arg);
     const char *mode = corecrypto ? "rewrite" : "emulate";
     if (has_fips)
         klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u fips_mode=0x%x)\n", mode,

@@ -72,6 +72,13 @@ class TestFlagmSites(unittest.TestCase):
         self.assertRegex(strict, r"cfinv\s+sites=2\s+nop=1\b")
         self.assertRegex(calls, r"cfinv\s+sites=2\s+nop=2\b")
 
+    def test_shim_uses_the_analysis(self):
+        shim = (XLATE / "malum_el1_shim.c").read_text()
+        self.assertIn('#include "flagm_sites.h"', shim)
+        self.assertRegex(shim, r"flagm_site_nop\([^;]*FS_OPT_CALLS")
+        # Rewrites are gated on the kext flag and happen after the emulation, never instead of it.
+        self.assertRegex(shim, r"if \(flagm_emulate\(ss, w\)\) \{[^}]*TRAP_ABI_FLAG_FLAGM_NOP[^}]*flagm_site_rewrite")
+
 
 if __name__ == "__main__":
     unittest.main()

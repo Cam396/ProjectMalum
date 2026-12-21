@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MIT
+//
+// FEAT_FlagM / FEAT_FlagM2 fast path in the EL0 synchronous exception vector (malum_flagm_patch=1).
+//
+// The Cortex-A76 has no CFINV, RMIF, SETF8, SETF16, AXFLAG or XAFLAG, and Rosetta 2 emits one after most
+// flag-setting x86 instructions. Through XNU each trap costs about 1100 cycles: the vector stub, the full
+// register save (31 GPRs, q0-q31, FPSR/FPCR), SCTLR and ACTLR writes with their barriers, sleh_synchronous,
+// the C shim and the same again on the way out. These instructions only read a register and NZCV and only
+// write NZCV, so they can be done here on SPSR_EL1 with eight spilled registers, and the trap costs an
+// exception entry, a translation of ELR_EL1 and an ERET.
+//
+// inject_el1_shim.py links this at FLAGM_FAST_VA and points the EL0 synchronous vector (VBAR_EL1 + 0x400),
+// which held `b <XNU's EL0 sync stub>`, at flagm_fast_entry. Everything that is not handled here continues
+// to that stub with every register and SP_EL1 as the exception left them.
+//
+// Handled here only when all of these hold; otherwise XNU and the C shim run as before:
+//   ESR_EL1.EC == 0 (undefined instruction)
+//   the kext ABI at flagm_trap_abi has the magic, the census is off and TRAP_ABI_FLAG_FLAGM_FAST is set
+//   the thread is not a translated (x86) thread that still has to be bound to the TSO CPU
+//   SPSR_EL1 is AArch64 EL0t and not single-stepping, ELR_EL1 is aligned and translates for EL1
+//   with TRAP_ABI_FLAG_FLAGM_NOP set: the site is in the kept table (the C shim has seen it and kept it)
+//   the word at ELR_EL1 is one of the six instructions
+//
+// Clobbers nothing: x0-x7 are spilled below SP_EL1 and restored. Runs with every exception masked, as the
+// vector leaves it. Reads XNU's phystokv() data the way a76_cache.S does.
+.text
+.balign 4
+
+.equ ABI_MAGIC_OFF, 0
+.equ ABI_RECORD_OFF, 8
+.equ ABI_FLAGS_OFF, 16
+.equ ABI_KEPT_OFF, 24
+.equ ABI_FLAG_FLAGM_FAST_BIT, 1
+.equ ABI_FLAG_FLAGM_NOP_BIT, 2
+.equ KEPT_SLOT_MASK, 0x3fff
+.equ THREAD_TRANSLATED_OFF, 0x120
+.equ THREAD_BOUND_PROCESSOR_OFF, 0x270
+
+.global flagm_fast_entry
+flagm_fast_entry:
+    stp     x0, x1, [sp, #-64]!
+    mrs     x0, esr_el1
+    lsr     w0, w0, #26
+    cbnz    w0, .Lxnu_x01
+    stp     x2, x3, [sp, #16]
+    stp     x4, x5, [sp, #32]
+    stp     x6, x7, [sp, #48]
+
+    adrp    x0, flagm_trap_abi
+    add     x0, x0, #:lo12:flagm_trap_abi
+    ldr     x1, [x0, #ABI_MAGIC_OFF]
+    ldr     x3, .Lmagic
+    cmp     x1, x3
+    b.ne    .Lxnu
+    ldr     x1, [x0, #ABI_RECORD_OFF]
+    cbnz    x1, .Lxnu                       // census on: the C shim counts every trap
+    ldp     x6, x7, [x0, #ABI_FLAGS_OFF]    // flags, kept table
+    tbz     x6, #ABI_FLAG_FLAGM_FAST_BIT, .Lxnu
+
+    mrs     x1, tpidr_el1                   // current thread
+    ldr     x2, [x1, #THREAD_TRANSLATED_OFF]
+    tbz     x2, #0, 1f
+    ldr     x2, [x1, #THREAD_BOUND_PROCESSOR_OFF]
+    cbz     x2, .Lxnu                       // the C shim binds it to the TSO CPU
+1:
+    mrs     x1, spsr_el1
+    tbnz    x1, #21, .Lxnu                  // SS: let XNU deal with single-stepping
+    tst     x1, #0x1f
+    b.ne    .Lxnu                           // not AArch64 EL0t
+    mrs     x2, elr_el1
+    tst     x2, #3
+    b.ne    .Lxnu
+    at      s1e1r, x2
+    isb
+    mrs     x3, par_el1
+    tbnz    x3, #0, .Lxnu
+    and     x3, x3, #0x0000fffffffff000
+    bfxil   x3, x2, #0, #12                 // x3 = pa
+
+    tbz     x6, #ABI_FLAG_FLAGM_NOP_BIT, 2f
+    cbz     x7, 2f
+    lsr     x4, x3, #2
+    eor     x4, x4, x3, lsr #16
+    and     x4, x4, #KEPT_SLOT_MASK
+    ldr     x5, [x7, x4, lsl #3]
+    orr     x4, x3, #1
+    cmp     x4, x5
+    b.ne    .Lxnu                           // not known to be kept: the C shim may rewrite it
+2:
+    // x4 = phystokv(x3): ptov_table {pa, va, len} x 8 (len 0 ends it), then gPhysBase/gVirtBase bounded
+    // by real_phys_size.
+    adrp    x0, flagm_ptov_table
+    add     x0, x0, #:lo12:flagm_ptov_table
+    add     x5, x0, #0xc0
+3:
+    ldr     x6, [x0, #0x10]
+    cbz     x6, 5f
+    ldr     x7, [x0, #0x0]
+    subs    x4, x3, x7
+    ccmp    x4, x6, #2, hs
+    b.lo    4f
+    add     x0, x0, #0x18
+    cmp     x0, x5
+    b.lo    3b
+    b       5f
+4:
+    ldr     x7, [x0, #0x8]
+    add     x4, x7, x4
+    b       6f
+5:
+    adrp    x0, flagm_gphys_base
+    ldr     x6, [x0, #:lo12:flagm_gphys_base]
+    adrp    x0, flagm_real_phys_size
+    ldr     x7, [x0, #:lo12:flagm_real_phys_size]
+    subs    x4, x3, x6
+    ccmp    x4, x7, #2, hs
+    b.hs    .Lxnu
+    adrp    x0, flagm_gvirt_base
+    ldr     x6, [x0, #:lo12:flagm_gvirt_base]
+    cbz     x6, .Lxnu
+    add     x4, x6, x4
+6:
+    ldr     w4, [x4]                        // the instruction
+
+    // x1 = SPSR_EL1 (NZCV in bits 31:28), x2 = ELR_EL1, w4 = instruction. Free: x0, x3, x5, x6, x7.
+    movz    w5, #0x401f
+    movk    w5, #0xd500, lsl #16
+    cmp     w4, w5
+    b.eq    .Lcfinv
+    add     w6, w5, #0x20
+    cmp     w4, w6
+    b.eq    .Lxaflag
+    add     w6, w5, #0x40
+    cmp     w4, w6
+    b.eq    .Laxflag
+    ldr     w6, .Lsetf_mask
+    and     w6, w4, w6
+    ldr     w7, .Lsetf_match
+    cmp     w6, w7
+    b.eq    .Lsetf
+    ldr     w6, .Lrmif_mask
+    and     w6, w4, w6
+    ldr     w7, .Lrmif_match
+    cmp     w6, w7
+    b.eq    .Lrmif
+    b       .Lxnu
+
+.Lcfinv:                                    // C = NOT C
+    eor     x1, x1, #(1 << 29)
+    b       .Ldone
+
+.Laxflag:                                   // N = 0, Z = Z | V, C = C & ~V, V = 0
+    ubfx    w5, w1, #28, #1                 // V
+    ubfx    w6, w1, #29, #1                 // C
+    ubfx    w7, w1, #30, #1                 // Z
+    orr     w7, w7, w5
+    bic     w6, w6, w5
+    lsl     w0, w6, #1
+    orr     w0, w0, w7, lsl #2
+    bfi     x1, x0, #28, #4
+    b       .Ldone
+
+.Lxaflag:                                   // N = ~C & ~Z, Z = Z & C, C = C | Z, V = ~C & Z
+    ubfx    w6, w1, #29, #1                 // C
+    ubfx    w7, w1, #30, #1                 // Z
+    orr     w5, w6, w7                      // C'
+    eor     w0, w5, #1                      // N'
+    and     w3, w6, w7                      // Z'
+    bic     w7, w7, w6                      // V'
+    orr     w7, w7, w5, lsl #1
+    orr     w7, w7, w3, lsl #2
+    orr     w7, w7, w0, lsl #3
+    bfi     x1, x7, #28, #4
+    b       .Ldone
+
+.Lsetf:                                     // SETF8 / SETF16 Wn: N, Z, V from Wn; C unchanged
+    ubfx    w5, w4, #5, #5
+    adr     x0, 7f
+    b       .Lreadreg
+7:
+    tbnz    w4, #14, 8f
+    lsl     w5, w5, #8                      // SETF8: move bits 8:0 to 16:8 and test them as SETF16 would
+8:
+    ubfx    w6, w5, #15, #1                 // N
+    ubfx    w7, w5, #16, #1
+    eor     w7, w7, w6                      // V
+    tst     w5, #0xffff
+    cset    w0, eq                          // Z
+    bfi     x1, x6, #31, #1
+    bfi     x1, x0, #30, #1
+    bfi     x1, x7, #28, #1
+    b       .Ldone
+
+.Lrmif:                                     // RMIF Xn, #imm6, #mask: NZCV<mask> = ROR(Xn, imm6)<mask>
+    ubfx    w5, w4, #5, #5
+    adr     x0, 9f
+    b       .Lreadreg
+9:
+    ubfx    w6, w4, #15, #6
+    ror     x5, x5, x6
+    and     w4, w4, #0xf                    // mask
+    ubfx    w6, w1, #28, #4
+    bic     w6, w6, w4
+    and     w5, w5, w4
+    orr     w6, w6, w5
+    bfi     x1, x6, #28, #4
+
+.Ldone:
+    msr     spsr_el1, x1
+    add     x2, x2, #4
+    msr     elr_el1, x2
+    ldp     x2, x3, [sp, #16]
+    ldp     x4, x5, [sp, #32]
+    ldp     x6, x7, [sp, #48]
+    ldp     x0, x1, [sp], #64
+    eret
+    dsb     nsh
+    isb
+
+.Lxnu:
+    ldp     x2, x3, [sp, #16]
+    ldp     x4, x5, [sp, #32]
+    ldp     x6, x7, [sp, #48]
+.Lxnu_x01:
+    ldp     x0, x1, [sp], #64
+    b       flagm_xnu_el0_sync
+
+// x5 = X[w5] with 31 = XZR, as the instructions here read it; returns to x0. x0-x7 come from the spill
+// area (x0 at sp + 0 ... x7 at sp + 56), the rest are still live. Clobbers x5, x6.
+.Lreadreg:
+    adr     x6, .Lregtab
+    add     x6, x6, x5, lsl #3
+    br      x6
+.Lregtab:
+    ldr     x5, [sp, #0]
+    br      x0
+    ldr     x5, [sp, #8]
+    br      x0
+    ldr     x5, [sp, #16]
+    br      x0
+    ldr     x5, [sp, #24]
+    br      x0
+    ldr     x5, [sp, #32]
+    br      x0
+    ldr     x5, [sp, #40]
+    br      x0
+    ldr     x5, [sp, #48]
+    br      x0
+    ldr     x5, [sp, #56]
+    br      x0
+.irp n, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
+    mov     x5, x\n
+    br      x0
+.endr
+    mov     x5, xzr
+    br      x0
+
+.balign 8
+.Lmagic:
+    .quad   0x32534e4350415254              // "TRAPCNS2", TRAP_ABI_MAGIC
+.Lsetf_mask:
+    .word   0xffffbc1f
+.Lsetf_match:
+    .word   0x3a00080d
+.Lrmif_mask:
+    .word   0xffe07c10
+.Lrmif_match:
+    .word   0xba000400

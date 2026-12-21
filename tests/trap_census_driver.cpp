@@ -9,6 +9,7 @@
  *   4. start() and the shim ABI: off by default, malum_trapstat values, allocation and thread failures,
  *      and that a record through the published pointer reaches the log and the registry
  *   5. pac_rewrite_policy() and configure_shim(): malum_pacrw and fips_mode decide the corecrypto flag
+ *   6. flagm_policy() and configure_shim(): malum_flagm_patch decides the FlagM flags and the kept table
  */
 
 #include <cassert>
@@ -34,6 +35,8 @@ bool g_has_pacrw = false;
 uint32_t g_pacrw = 0;
 bool g_has_fips = false;
 uint32_t g_fips = 0;
+bool g_has_flagm = false;
+uint32_t g_flagm = 0;
 int g_malloc_calls = 0;
 int g_malloc_fail_at = 0; /* 1-based call number that returns nullptr; 0 = never */
 int g_free_calls = 0;
@@ -51,6 +54,8 @@ void reset_stubs() {
     g_pacrw = 0;
     g_has_fips = false;
     g_fips = 0;
+    g_has_flagm = false;
+    g_flagm = 0;
     g_malloc_calls = 0;
     g_malloc_fail_at = 0;
     g_free_calls = 0;
@@ -545,7 +550,8 @@ void test_start_and_abi() {
     /* The slot the shim reads is switched off until start() succeeds. */
     assert(ravyn_trap_census_abi.magic == kAbiMagic && ravyn_trap_census_abi.record == nullptr);
     assert(ravyn_trap_census_abi.flags == 0u);
-    assert(sizeof(Abi) == 24 && offsetof(Abi, record) == 8 && offsetof(Abi, flags) == 16);
+    assert(sizeof(Abi) == 32 && offsetof(Abi, record) == 8 && offsetof(Abi, flags) == 16 &&
+           offsetof(Abi, flagm_kept) == 24);
 
     reset_stubs();
     assert(!start());
@@ -657,6 +663,54 @@ void test_pac_rewrite_policy() {
     assert(configure_shim() == 0u && ravyn_trap_census_abi.flags == 0u);
 }
 
+void test_flagm_policy() {
+    assert(flagm_policy(false, 3u) == 0u);
+    assert(flagm_policy(true, 0u) == 0u);
+    assert(flagm_policy(true, 1u) == kFlagFlagmFast);
+    assert(flagm_policy(true, 2u) == kFlagFlagmNop);
+    assert(flagm_policy(true, 3u) == (kFlagFlagmFast | kFlagFlagmNop));
+    assert(flagm_policy(true, 0xfffffffcu) == 0u);
+    /* The flags must not collide with the corecrypto one. */
+    static_assert((kFlagCorecryptoRw & (kFlagFlagmFast | kFlagFlagmNop)) == 0u);
+
+    /* Absent: no flag, no table, and only the corecrypto line. */
+    reset_stubs();
+    ravyn_trap_census_abi.flagm_kept = nullptr;
+    assert(configure_shim() == 0u && ravyn_trap_census_abi.flagm_kept == nullptr && g_malloc_calls == 0);
+    assert(g_logs.size() == 1);
+
+    /* =1: the vector fast path only; nothing to allocate. */
+    reset_stubs();
+    g_has_flagm = true;
+    g_flagm = 1u;
+    assert(configure_shim() == kFlagFlagmFast && g_malloc_calls == 0);
+    assert(g_logs.size() == 2 && g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u)\n");
+
+    /* =3 with fips_mode=4: every flag, and a zeroed kept table published before the flags. */
+    reset_stubs();
+    g_has_flagm = true;
+    g_flagm = 3u;
+    g_has_fips = true;
+    g_fips = 4u;
+    assert(configure_shim() == (kFlagCorecryptoRw | kFlagFlagmFast | kFlagFlagmNop));
+    assert(g_malloc_calls == 1);
+    uint64_t *kept = ravyn_trap_census_abi.flagm_kept;
+    assert(kept != nullptr);
+    for (uint32_t i = 0; i < kFlagmKeptSlots; ++i)
+        assert(kept[i] == 0u);
+    std::free(kept);
+    ravyn_trap_census_abi.flagm_kept = nullptr;
+
+    /* No memory for the table: the rewrite stays off; the fast path does not need it. */
+    reset_stubs();
+    g_has_flagm = true;
+    g_flagm = 3u;
+    g_malloc_fail_at = 1;
+    assert(configure_shim() == kFlagFlagmFast && ravyn_trap_census_abi.flagm_kept == nullptr);
+    reset_stubs();
+    assert(configure_shim() == 0u);
+}
+
 } // namespace
 
 namespace ravyn::status {
@@ -685,7 +739,8 @@ int kpi_PE_parse_boot_argn(const char *name, void *out, int max_len) {
         uint32_t value;
     } args[] = {{"malum_trapstat", g_has_arg, g_arg},
                 {"malum_pacrw", g_has_pacrw, g_pacrw},
-                {"fips_mode", g_has_fips, g_fips}};
+                {"fips_mode", g_has_fips, g_fips},
+                {"malum_flagm_patch", g_has_flagm, g_flagm}};
     for (const auto &a : args) {
         if (std::strcmp(name, a.name) != 0) continue;
         if (!a.has) return 0;
@@ -757,6 +812,7 @@ int main() {
     test_report();
     test_start_and_abi();
     test_pac_rewrite_policy();
+    test_flagm_policy();
     std::printf("trap_census_driver: all assertions passed\n");
     return 0;
 }
