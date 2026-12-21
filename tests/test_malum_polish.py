@@ -144,6 +144,31 @@ class TestMalumPolish(unittest.TestCase):
         tool.write_text('#!/bin/sh\necho "set $1 $2 $3"\n')
         self.assertEqual((run().returncode, run().stdout), (0, "set ceilings 3300 1400\n"))
 
+    def test_check_judges_reports_by_boot_session_and_crash(self) -> None:
+        text = CHECK.read_text()
+        block = text[text.index("files="):text.index("# 3. Setup Assistant")].replace("{/Library,", f"{{{self.tmp}/none,")
+        helpers = "".join(line + "\n" for line in text.splitlines() if re.match(r"(pass|fail|known|info)\(\) ", line))
+        logs = self.tmp / "Library/Logs/DiagnosticReports"
+        (logs / "Retired").mkdir(parents=True)
+
+        def report(name: str, session: str, offset: int) -> None:
+            (logs / name).write_text(f'{{"bootSessionUUID" : "{session}", "f":[{{"imageOffset":{offset},"x":1}}]}}')
+
+        # Named before the boot because the clock was behind, but from this session.
+        report("mobileactivationd-2026-12-21-155849.ips", "NOW", 369668)
+        report("Retired/mobileactivationd-2026-12-21-160900.000.ips", "NOW", 369668)
+        report("ManagedClient-2026-12-21-160500.ips", "NOW", 214200)
+        report("ManagedClient-2026-12-21-160600.ips", "NOW", 2142001)
+        report("Setup Assistant-2026-12-21-160700.ips", "OLD", 1)
+        proc = subprocess.run(["bash", "-uc", f'FAILS=0 KNOWNS=0 session=NOW HOME_DIR="{self.tmp}"\n{helpers}{block}'
+                               'echo "$FAILS $KNOWNS"'], capture_output=True, text=True, check=True)
+        lines = proc.stdout.splitlines()
+        self.assertEqual(lines[-1], "1 2", proc.stdout)
+        self.assertTrue(lines[0].startswith("KNOWN 2 mobileactivationd"), proc.stdout)
+        self.assertTrue(lines[1].startswith("KNOWN 1 ManagedClient"), proc.stdout)
+        self.assertTrue(lines[2].startswith("FAIL  1 ManagedClient"), proc.stdout)
+        self.assertIn("PASS  no Setup Assistant report this boot", lines)
+
     def test_bad_arguments_change_nothing(self) -> None:
         for args in (("--user", "cam", "--hostname", "a b"), ("--user",), ("--nope",), ("--undo",)):
             self.assertNotEqual(self.run_script(*args).returncode, 0, args)

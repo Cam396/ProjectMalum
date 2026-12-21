@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # malum-polish-check.sh: is the desktop free of crash loops and of alerts a normal Mac wouldn't show?
 # Read-only, under two minutes. Run on the Pi as root, at least five minutes after boot.
-# PASS/FAIL lines decide the exit status; INFO lines are evidence for faults whose cause isn't settled.
+# PASS/FAIL lines decide the exit status. KNOWN lines are faults Malum can't fix and don't count; INFO lines are
+# evidence for faults whose cause isn't settled.
 # nsattributedstringagent is INFO only: a stock MacBook Air logs the same icon cache fault.
 #
 #   sudo ./malum-polish-check.sh [--user SHORTNAME]
@@ -9,9 +10,10 @@ set -uo pipefail
 
 LABELS="com.apple.peakpowermanagerd com.apple.iomfb_fdr_loader"
 SU=/Library/Preferences/com.apple.SoftwareUpdate
-FAILS=0
+FAILS=0 KNOWNS=0
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
+known() { echo "KNOWN $*"; KNOWNS=$((KNOWNS + 1)); }
 info() { echo "INFO  $*"; }
 
 # bounded SECONDS COMMAND...: macOS has no timeout(1).
@@ -58,15 +60,35 @@ done
 # launchd's own idle and memory-pressure exits are SIGKILL and SIGTERM; a healthy Mac is full of them.
 awk 'NR > 1 && $2 != 0 && $2 != "-" && $2 != -9 && $2 != -15 { print "INFO  last exit status " $2 (($1 == "-") ? ", not running" : ", running") ": " $3 }' <<< "$listed"
 
-# 2. crash reports written since boot
-since="$(date -r "$boot" '+%Y-%m-%d %H:%M:%S')"
-reports="$(find /Library/Logs/DiagnosticReports "$HOME_DIR/Library/Logs/DiagnosticReports" -maxdepth 1 -name '*.ips' \
-    -newermt "$since" 2>/dev/null | sed -e 's|.*/||' -e 's/-20[0-9][0-9]-.*//' | sort | uniq -c)"
-for name in mobileactivationd ManagedClient "Setup Assistant"; do
-    count="$(awk -v n="$name" '{ c = $1; sub(/^ *[0-9]+ /, ""); if ($0 == n) print c }' <<< "$reports")"
-    if [ -n "$count" ]; then fail "$count new $name report(s) this boot"; else pass "no $name report this boot"; fi
-done
-if [ -n "$reports" ]; then sed 's/^ */INFO  new reports: /' <<< "$reports"; fi
+# 2. crash reports from this boot. Without an RTC battery the clock is behind until the network sets it, so file
+# names and times can predate kern.boottime; the boot session UUID in each report can't be wrong.
+session="$(sysctl -n kern.bootsessionuuid)"
+files="$(grep -l -F "\"$session\"" {/Library,"$HOME_DIR/Library"}/Logs/DiagnosticReports/{,Retired/}*.ips 2>/dev/null)"
+# count_reports NAME [OFFSET]: this boot's reports for NAME, or only those with a frame at that image offset.
+count_reports() {
+    local file count=0
+    while IFS= read -r file; do
+        case "${file##*/}" in "$1"-20[0-9][0-9]-*) ;; *) continue ;; esac
+        if [ -z "${2:-}" ] || grep -E -q "\"imageOffset\" ?: ?$2[^0-9]" "$file"; then count=$((count + 1)); fi
+    done <<< "$files"
+    echo "$count"
+}
+# check_reports NAME OFFSET WHY: the crash at OFFSET (26B131's binary) is known, any other crash of NAME isn't.
+check_reports() {
+    local all same
+    all="$(count_reports "$1")"
+    same="$(count_reports "$1" "$2")"
+    if [ "$same" -gt 0 ]; then known "$same $1 report(s) this boot: $3"; fi
+    if [ "$all" -gt "$same" ]; then fail "$((all - same)) $1 report(s) this boot, not the known crash"; fi
+    if [ "$all" -eq 0 ]; then pass "no $1 report this boot"; fi
+}
+check_reports mobileactivationd 369668 "needs a Secure Enclave, and launchd doesn't allow disabling it"
+check_reports ManagedClient 214200 "Apple's race at login, when login takes longer than 20 seconds"
+count="$(count_reports "Setup Assistant")"
+if [ "$count" -gt 0 ]; then fail "$count Setup Assistant report(s) this boot"; else pass "no Setup Assistant report this boot"; fi
+if [ -n "$files" ]; then
+    sed -e 's|.*/||' -e 's/-20[0-9][0-9]-.*//' <<< "$files" | sort | uniq -c | sed 's/^ */INFO  reports this boot: /'
+fi
 
 # 3. Setup Assistant
 if [ -e /private/var/db/.AppleSetupDone ]; then pass ".AppleSetupDone exists"; else fail ".AppleSetupDone is missing"; fi
@@ -152,7 +174,8 @@ PREDICATE='(process == "syspolicyd" AND eventMessage CONTAINS "XProtect.app")
     OR (process == "nsattributedstringagent" AND eventMessage CONTAINS "icon cache")
     OR (process == "ManagedClient" AND eventMessage CONTAINS "mUID")'
 info "log lines since boot about XProtect, PerfPowerServices, the icon cache and ManagedClient:"
-bounded 60 log show --start "$since" --style compact --predicate "$PREDICATE" | cut -c1-300 | tail -40
+bounded 60 log show --last boot --style compact --predicate "$PREDICATE" | cut -c1-300 | tail -40
 
-if [ "$FAILS" -eq 0 ]; then echo "RESULT: PASS"; else echo "RESULT: $FAILS failure(s)"; fi
+if [ "$FAILS" -eq 0 ]; then result=PASS; else result="$FAILS failure(s)"; fi
+echo "RESULT: $result, $KNOWNS known fault(s) remain"
 [ "$FAILS" -eq 0 ]
