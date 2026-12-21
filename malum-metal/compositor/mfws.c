@@ -178,11 +178,14 @@ static uint64_t now_us(void) {
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
+static void maybe_revive(void);
+
 int mfws_enabled(void) {
     if (g_env < 0) {
         const char *e = getenv("MALUM_WS_GPU");
         g_env = (e && e[0] == '0') ? 0 : 1;
     }
+    if (g_dead) maybe_revive();
     return g_env && !g_dead;
 }
 
@@ -268,12 +271,42 @@ static bool mfws_off(const char *word) {
     return false;
 }
 
+/* A job that times out or cannot be submitted turns the GPU path off for a while, not for good.
+ * FAIL_BUDGET failures inside FAIL_WINDOW_US switch it off; it is tried again after a back-off that
+ * doubles each time it has to be switched off again (30 s, 1 min, 2 min, ... at most 15 min) and starts
+ * over once the path has stayed up for RETRY_MAX_US. Counting failures over the whole life of the
+ * process instead meant four unrelated GPU timeouts, however far apart, left WindowServer rasterising
+ * every draw on the CPU (one core busy all the time) until it restarted. Init failures still turn it
+ * off for good: g_retry_at_us stays 0 for them. */
+#define FAIL_BUDGET 4u
+#define FAIL_WINDOW_US (60ull * 1000000ull)
+#define RETRY_FIRST_US (30ull * 1000000ull)
+#define RETRY_MAX_US (15ull * 60ull * 1000000ull)
+static uint64_t g_fail_at[FAIL_BUDGET]; /* times of the last FAIL_BUDGET failures (ring) */
+static uint64_t g_retry_at_us;          /* when a runtime-disabled GPU path is tried again; 0 = never */
+static uint64_t g_retry_wait_us, g_revived_at_us;
+static unsigned g_times_off;
+
 static void go_dead(const char *why) {
+    const uint64_t now = now_us();
     g_stats.failures++;
-    if (g_stats.failures >= 4) {
+    g_fail_at[g_stats.failures % FAIL_BUDGET] = now;
+    const uint64_t oldest = g_fail_at[(g_stats.failures + 1u) % FAIL_BUDGET];
+    if (g_dead) { /* a job still in flight when the path went off: already handled */
+        logf_("mfws: %s (failure #%llu, GPU path already off)", why, (unsigned long long)g_stats.failures);
+        return;
+    }
+    if (g_stats.failures >= FAIL_BUDGET && now - oldest <= FAIL_WINDOW_US) {
+        if (g_revived_at_us && now - g_revived_at_us >= RETRY_MAX_US) g_retry_wait_us = 0;
+        g_retry_wait_us = g_retry_wait_us ? g_retry_wait_us * 2u : RETRY_FIRST_US;
+        if (g_retry_wait_us > RETRY_MAX_US) g_retry_wait_us = RETRY_MAX_US;
+        g_retry_at_us = now + g_retry_wait_us;
         g_dead = true;
-        logf_("mfws: %s (failure #%llu) - GPU path disabled for this process", why,
-              (unsigned long long)g_stats.failures);
+        g_times_off++;
+        logf_("mfws: %s (failure #%llu, %u within %llu s) - GPU path off, trying again in %llu s", why,
+              (unsigned long long)g_stats.failures, FAIL_BUDGET,
+              (unsigned long long)((now - oldest) / 1000000u),
+              (unsigned long long)(g_retry_wait_us / 1000000u));
     } else {
         logf_("mfws: %s (failure #%llu, continuing after GPU reset)", why,
               (unsigned long long)g_stats.failures);
@@ -2533,6 +2566,27 @@ static struct {
     uint64_t gen;
 } g_synced[SYNCED_MAX];
 static uint32_t g_synced_next;
+
+/* mfws_enabled() runs before the entry points take g_lock; trylock, so a caller that does hold it just
+ * sees the path off a little longer. */
+static void maybe_revive(void) {
+    if (!g_retry_at_us || now_us() < g_retry_at_us) return;
+    if (pthread_mutex_trylock(&g_lock) != 0) return;
+    if (g_dead && g_retry_at_us && now_us() >= g_retry_at_us) {
+        /* Jobs that were in flight were reset with the GPU, and a held clear never ran: drop them.
+         * The CPU drew everything while the path was off, and CPU writes give textures new
+         * generations, so forgetting the synced list only costs one extra cache clean each. */
+        for (int k = 0; k < NSUB; k++)
+            g_slots[k].pending = false;
+        g_pclear.active = false;
+        memset(g_synced, 0, sizeof(g_synced));
+        g_retry_at_us = 0;
+        g_revived_at_us = now_us();
+        g_dead = false;
+        logf_("mfws: GPU path back on (it has been off %u time(s))", g_times_off);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
 
 static bool synced_at(const struct mfws_surface *s) {
     if (!s->gen || !s->handle) return false;
