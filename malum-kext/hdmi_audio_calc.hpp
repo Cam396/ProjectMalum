@@ -146,12 +146,14 @@ inline constexpr uint64_t acr_cts(uint64_t tmds_hz, uint32_t fs_hz, uint32_t n) 
     return (tmds_hz * static_cast<uint64_t>(n) + 64ULL * fs_hz) / (128ULL * fs_hz);
 }
 
-/* ACR N for a TMDS clock (round 9). The recommended N of the rate table stays whenever its rounded CTS
+/* ACR N for a TMDS clock (spec 11.4). The recommended N of the rate table stays whenever its rounded CTS
  * reproduces the sample rate to 0.2 ppm. The 1000/1001 video clocks do not divide evenly: at 148.35 MHz
  * the recommended 6144 leaves a 2.4 ppm error at 48 kHz, which the sink sees as a slow drift between
  * its regenerated clock and the samples it receives. There the nearest N within the HDMI limits
- * (128 fs / 1500 <= N <= 128 fs / 300) whose CTS is exact enough is used, or the best one found. */
+ * (128 fs / 1500 <= N <= 128 fs / 300) whose CTS is exact enough is used, or the best one found. The ACR
+ * block wants N to be a multiple of 128, as every recommended value is. */
 inline constexpr uint32_t kCtsLimit = 1u << 20; /* CTS and N are 20-bit fields */
+inline constexpr uint32_t kAcrNStep = 128u;
 
 inline constexpr uint32_t pick_acr_n(uint64_t tmds_hz, uint32_t fs_hz, uint32_t recommended) noexcept {
     if (tmds_hz == 0u || fs_hz == 0u || recommended == 0u) return recommended;
@@ -160,7 +162,7 @@ inline constexpr uint32_t pick_acr_n(uint64_t tmds_hz, uint32_t fs_hz, uint32_t 
     const uint32_t hi = static_cast<uint32_t>(unit / 300u);
     uint32_t best = recommended;
     uint64_t best_dist = ~0ULL;
-    for (uint32_t step = 0u; step <= hi - lo; ++step) {
+    for (uint32_t step = 0u; step <= hi - lo; step += kAcrNStep) {
         for (uint32_t side = 0u; side < (step ? 2u : 1u); ++side) {
             if (side == 0u ? recommended + step > hi : recommended < lo + step) continue;
             const uint32_t n = side == 0u ? recommended + step : recommended - step;
@@ -707,6 +709,28 @@ inline constexpr uint32_t soft_frame(uint32_t anchor, uint64_t dt_ns, uint32_t f
 inline constexpr uint32_t retry_delay_ms(uint32_t attempts) noexcept {
     return attempts == 0u ? 1000u : attempts == 1u ? 5000u : attempts == 2u ? 30000u : 0u;
 }
+
+/* How long bringing the transport up may take. It runs on the work loop that hands out loop timestamps, so
+ * the whole attempt with everything it has to undo stays within kStartLimitMs (spec 13.4). Both InfoFrame
+ * handshakes together get until kStartForwardMs after the beginning; an undo gets until kStartUndoMs. In
+ * between lie the busy waits for the DMA channel. A stop has kStopUndoMs for its handshake. */
+inline constexpr uint32_t kStartLimitMs = 250u;
+inline constexpr uint32_t kStartForwardMs = 120u;
+inline constexpr uint32_t kStartUndoMs = 210u;
+inline constexpr uint32_t kStopUndoMs = 90u;
+inline constexpr uint32_t kDmaPollUs = 50u;
+inline constexpr uint32_t kDmaStartPolls = 200u; /* until ACTIVE */
+inline constexpr uint32_t kDmaDrainPolls = 200u; /* until the bus transactions are done */
+inline constexpr uint32_t kDmaIdlePolls = 200u;  /* until the reset has cleared CB */
+
+/* The longest attempt: the DMA fails at the last moment and the undo handshake never ends. `extra_ms` is
+ * what oversleeping and log lines add after the last deadline. */
+inline constexpr uint32_t worst_start_ms(uint32_t extra_ms) noexcept {
+    const uint32_t dma = (kDmaStartPolls + kDmaDrainPolls + kDmaIdlePolls) * kDmaPollUs / 1000u;
+    const uint32_t before_undo = kStartForwardMs + dma;
+    return (before_undo > kStartUndoMs ? before_undo : kStartUndoMs) + extra_ms;
+}
+static_assert(worst_start_ms(40u) <= kStartLimitMs);
 
 /* Sink state word (spec 12.3): bit 0 READY, bit 1 INVALIDATED, [31:2] generation. */
 inline constexpr bool sink_word_ready(uint32_t word) noexcept {

@@ -59,6 +59,9 @@ inline constexpr uint32_t kMaiCtlDlate = 1u << 15;    /* spec 5.2: DLATE (W1C) *
 /* Running stream: 2 channels, whole samples, channel-aligned, enabled. */
 inline constexpr uint32_t kMaiCtlRun =
     (2u << kMaiCtlChnumShift) | kMaiCtlWholeSmp | kMaiCtlChalign | kMaiCtlEnable;
+/* The bits software sets, without the status and write-one-to-clear ones. */
+inline constexpr uint32_t kMaiCtlSetup = kMaiCtlReset | kMaiCtlEnable | (0xFu << kMaiCtlChnumShift) |
+                                         kMaiCtlParen | kMaiCtlWholeSmp | kMaiCtlChalign;
 inline constexpr uint32_t kMaiThr = 0x04u;               /* spec 5.2/7.1: HDMI_MAI_THR */
 inline constexpr uint32_t kMaiFmt = 0x08u;               /* spec 5.2: HDMI_MAI_FMT */
 inline constexpr uint32_t kMaiFmtSampleRateShift = 8u;   /* spec 5.2: SAMPLE_RATE [15:8] */
@@ -175,16 +178,15 @@ inline constexpr uint32_t kSinkInvalidated = 1u << 1; /* spec 12.3: INVALIDATED 
 inline constexpr uint32_t kSinkGenerationShift = 2u;  /* spec 12.3: generation [31:2] */
 
 /* ------------------------------------------------------------------ */
-/* Sections 3.2 / 7.3 / 15: boot arguments and capture limits.          */
+/* Section 3.2: capture limits.                                         */
 /* ------------------------------------------------------------------ */
-inline constexpr size_t kBootEdidMax = 256u;   /* spec 3.2: base + one CTA extension */
 inline constexpr size_t kMonitorNameMax = 32u; /* spec 3.2: 31 characters plus NUL */
 
-/* Bounded polling budgets (spec 8.3: "tens to ~100 ms"; implementer's choice). */
-inline constexpr uint32_t kPacketSlotPollIterations = 100u; /* spec 8.3: ~100 x 1 ms poll */
-inline constexpr uint32_t kDmaStartPollIterations = 200u;   /* spec 9.3: ~200 x 50 us poll */
-inline constexpr uint32_t kDmaDrainPollIterations = 200u;   /* spec 9.4: bounded AXI drain wait */
-inline constexpr uint32_t kDmaIdlePollIterations = 100u;    /* spec 9.4: bounded CB-clear wait */
+inline uint64_t mach_ms(uint32_t ms) noexcept {
+    uint64_t t = 0;
+    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(ms) * 1000000ULL, &t);
+    return t;
+}
 
 /* Watchdog timing (spec 13.4, implementer's choice; see NOTES.md): poll period 10 ms is well
  * under half the 64 ms ring period at 192 kHz; stall threshold 50 ms is 5 poll periods and
@@ -283,12 +285,17 @@ uint64_t hw_sink_key() noexcept;
 /* MAI sticky error flags (ERRORF | ERRORE | DLATE) seen since the last call; clears them. */
 uint32_t hw_take_mai_errors() noexcept;
 
-/* What the running (or last) stream was programmed with, for the published counters. */
+/* What the running (or last) stream was programmed with, and how the hardware has behaved since boot, for
+ * the published counters. */
 struct hw_stream_info {
     uint32_t port;
     uint32_t acr_n;
     uint32_t acr_cts;
     uint64_t tmds_hz;
+    uint32_t start_us;      /* duration of the last start attempt, good or bad */
+    uint32_t start_max_us;  /* the longest one */
+    uint32_t mai_recovered; /* MAIs left running by a lost link and reset by the next start */
+    uint32_t ctl_changed;   /* times clearing the FIFO flags disturbed the MAI setup */
 };
 hw_stream_info hw_get_stream_info() noexcept;
 
@@ -301,7 +308,7 @@ hw_stream_info hw_get_stream_info() noexcept;
 bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr, uint32_t &len_rem) noexcept;
 
 /* Spec 14 item 14 one-shot diagnostic snapshot: read the DMA40 CS/SRC/SRCI/LEN/DEBUG and
- * the HDMI_MAI_CTL registers in one pass with no logging (so logging latency cannot
+ * the HDMI_MAI_CTL registers (0 when the link is gone) in one pass with no logging (so logging latency cannot
  * perturb DMA or timer timing). Returns false when the DMA mapping is unavailable. */
 struct hw_transport_snapshot {
     uint32_t cs;

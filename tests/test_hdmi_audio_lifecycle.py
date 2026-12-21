@@ -107,8 +107,27 @@ class TestHdmiAudioLifecycle(unittest.TestCase):
 
     def test_timer_is_not_released_from_its_own_action(self) -> None:
         releases = {self._span_of(m.start())[0]
-                    for m in re.finditer(r"\brelease_watchdog\(es\)", self.code)}
+                    for m in re.finditer(r"\bdrop_tick_timer\(es\)", self.code)}
         self.assertEqual(releases, {"eng_stop", "eng_free"})
+
+    def test_overrides_are_listed_by_slot(self) -> None:
+        """Slot numbers of the macOS 27.2 IOAudioFamily classes; the build resolves the names."""
+        slots = {"DtorD0": 1, "GetMetaClass": 7, "Free": 22, "Stop": 191, "AudioFormatExtended": 272,
+                 "AudioErase": 277, "AudioDeviceInitHardware": 304, "AudioEngineInitHardware": 322,
+                 "AudioCurrentFrame": 333, "AudioStartEngine": 338, "AudioStopEngine": 339, "AudioClip": 351,
+                 "AudioFormat": 357, "AudioStartClient": 384, "AudioIncrementClients": 386, "AudioHiRes": 389}
+        for table, count in (("g_dev_vtable", 3), ("g_eng_vtable", 15)):
+            used = [slots[n] for n in re.findall(rf"set_vslot\({table}, kpi::kSlot(\w+),", self.code)]
+            self.assertEqual(len(used), count)
+            self.assertEqual(used, sorted(set(used)))
+
+    def test_timer_arm_failure_returns_the_timers_error(self) -> None:
+        start = next(s for s in self.spans if s[0] == "eng_start_engine")
+        body = self.code[start[1]:start[2]]
+        m = re.search(r"const int32_t (\w+) = kpi_IOTimerEventSource_setTimeoutMS\(.*?\n    \}", body, re.S)
+        self.assertIsNotNone(m)
+        self.assertIn("hw_stop_stream()", m.group(0))
+        self.assertRegex(m.group(0), rf"return {m.group(1)};")
 
 
 class TestHdmiAudioHardwareRules(unittest.TestCase):
@@ -135,16 +154,53 @@ class TestHdmiAudioHardwareRules(unittest.TestCase):
             self.assertIn("kDmaCsProt", value)
             self.assertNotIn("dma_rd", value)
 
+    def _in_order(self, body: str, *steps: str) -> None:
+        at = [body.index(s) for s in steps]
+        self.assertEqual(at, sorted(at), steps)
+
     def test_every_failed_start_undoes_what_it_did(self) -> None:
-        body = self._body("hw_start_stream")
-        gate = body.index("kDvpMiscConfigOffset")
-        for m in re.finditer(r"return kOfflineReturn;", body[gate:]):
-            block = body[gate:gate + m.start()]
-            self.assertIn("release_port();", block[block.rindex("if ("):] if "if (" in block else block)
+        body = self._body("start_transport")
+        touched = body.index("mmio.dvp.wr32(")
+        returns = re.findall(r"return ([^;]+);", body[touched:])
+        self.assertGreater(len(returns), 5)
+        self.assertEqual(set(returns[:-1]), {"undo_start()"})
+        self.assertEqual(returns[-1], "kIOReturnSuccess")
+        self.assertNotIn("wr32(", body[:touched])
+        self.assertIn("release_port();", self._body("undo_start"))
 
     def test_sink_is_checked_before_any_port_register(self) -> None:
-        body = self._body("hw_start_stream")
-        self.assertLess(body.index("pick_port("), body.index("rd32("))
+        body = self._body("start_transport")
+        self._in_order(body, "pick_port(", "rd32(", "link_and_clock_unchanged()", "recover_tmds_hz(")
+
+    def test_teardown_order(self) -> None:
+        """Specification 6.5: no sample or ACR packet goes out while the slot describes the old stream."""
+        body = self._body("release_port")
+        self._in_order(body, "slot_transmit(false)", "mai_reset_and_flush()", "kHdmiCrpDisable",
+                       "saved_infoframe_words", "slot_transmit(true)", "restore_dvp_gate()",
+                       "mai_abandoned[g_hw->port] = true")
+        self.assertGreaterEqual(body.count("link_and_clock_unchanged()"), 3)
+
+    def test_waits_end_at_a_deadline(self) -> None:
+        """The start runs on the work loop: nothing may sleep except the handshake, and that has a deadline
+        and stops looking at the port when its link goes."""
+        for name in ("start_transport", "release_port", "hw_start_stream", "hw_stop_stream"):
+            self.assertNotIn("IOSleep", self._body(name))
+        wait = self._body("wait_slot")
+        self._in_order(wait, "sink_word(", "rd32(", ">= deadline", "IOSleep")
+        self.assertEqual(self._body("start_transport").count("forward_by"), 2)
+        self.assertIn("wait_slot(false, g_hw->undo_by)", self._body("release_port"))
+        for name in ("hw_start_stream", "hw_stop_stream"):
+            self.assertIn("undo_by = ", self._body(name))
+
+    def test_abandoned_mai_is_seen_to_stop(self) -> None:
+        body = self._body("start_transport")
+        self._in_order(body, "if (!g_hw->mai_abandoned[", "mai_reset_and_flush();", "after = mai_rd(kMaiCtl)",
+                       "(after & kMaiCtlEnable) != 0u", "mai_abandoned[g_hw->port] = false")
+        self.assertEqual(self.code.count("] = false;"), 1 + self.code.count("route_ok[p] = false;"))
+
+    def test_snapshot_reads_the_mai_only_with_a_link(self) -> None:
+        self.assertRegex(self._body("hw_read_transport_snapshot"),
+                         r"link_and_clock_unchanged\(\) \? mai_rd\(kMaiCtl\) : 0u")
 
     def test_halt_path_does_not_sleep(self) -> None:
         for name in ("quiesce", "dma_halt"):

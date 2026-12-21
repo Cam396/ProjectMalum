@@ -157,8 +157,8 @@ struct engine_state {
      * engine start after boot, while the one-shot 20-poll capture is running, a
      * position-source fault (first-tick probe, consecutive-rejects trigger or
      * reject-path probe) is recorded here once — reason, R_raw, dB, measured
-     * T_probe and the consecutive-reject count at detection — and raised through
-     * the normal fault path only after the diag flush, so a broken transport on
+     * T_probe and the consecutive-reject count at detection — and acted on (the
+     * transport is dropped) only after the diag flush, so a broken transport on
      * tick 1 still delivers the full capture. Reset per start (13.4 step 3). */
     calc::deferred_position_fault deferred_fault = {};
 
@@ -229,12 +229,6 @@ uint8_t current_fs_code(const engine_state *es) noexcept {
 
 void flush_diag(engine_state *es) noexcept; /* defined with the diag helpers below */
 
-uint64_t mach_ms(uint32_t ms) noexcept {
-    uint64_t t = 0;
-    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(ms) * 1000000ULL, &t);
-    return t;
-}
-
 bool hw_is_up(const engine_state *es) noexcept {
     return __atomic_load_n(&es->hw_up, __ATOMIC_ACQUIRE);
 }
@@ -262,6 +256,10 @@ void publish_counters(engine_state *es) noexcept {
     put("MalumAudioTmdsHz", info.tmds_hz);
     put("MalumAudioAcrN", info.acr_n);
     put("MalumAudioAcrCts", info.acr_cts);
+    put("MalumAudioStartUs", info.start_us);
+    put("MalumAudioStartMaxUs", info.start_max_us);
+    put("MalumAudioMaiRecovered", info.mai_recovered);
+    put("MalumAudioCtlChanged", info.ctl_changed);
     put("MalumAudioRate", es->sample_rate_hz);
     put("MalumAudioStarts", es->starts);
     put("MalumAudioTransportStarts", es->transport_starts);
@@ -300,6 +298,16 @@ uint32_t soft_position(void *ctx) noexcept {
     return calc::soft_frame(es->soft_frame, dt_ns, es->sample_rate_hz, kRingFrames);
 }
 
+/* When to try the HDMI side again after a failure (calc::retry_delay_ms). */
+void schedule_retry(engine_state *es) noexcept {
+    const uint32_t delay = calc::retry_delay_ms(es->retry_count);
+    es->retry_at = delay ? kpi_mach_absolute_time() + mach_ms(delay) : 0u;
+    if (delay == 0u)
+        klog("[MALUM-AUDIO] HDMI given up after %u retries: silent until the monitor changes or playback "
+             "starts anew\n",
+             es->retry_count);
+}
+
 /* Drop the HDMI transport and carry on from the last accepted position on the software clock. CoreAudio
  * sees loops of the same length as before, so apps keep playing (silently) through an unplug or a mode
  * change instead of getting an error. Faults with the link up are retried a few times. */
@@ -315,9 +323,8 @@ void transport_down(engine_state *es, const char *reason) noexcept {
     const uint64_t now = kpi_mach_absolute_time();
     if (now - es->t_hw_up >= mach_ms(kTransportStableMs)) es->retry_count = 0u;
     es->retry_key = hw_sink_key();
-    const uint32_t delay = calc::retry_delay_ms(es->retry_count);
-    es->retry_at = delay ? now + mach_ms(delay) : 0u;
     klog("[MALUM-AUDIO] HDMI transport down (%s): continuing on the software clock\n", reason);
+    schedule_retry(es);
 }
 
 /* A fresh transport: nothing measured about the previous one applies. */
@@ -337,8 +344,7 @@ void transport_reset_tracking(engine_state *es) noexcept {
 bool transport_up(engine_state *es, bool join) noexcept {
     es->retry_key = hw_sink_key();
     if (hw_start_stream(es->sample_rate_hz, join ? soft_position : nullptr, es) != kIOReturnSuccess) {
-        const uint32_t delay = calc::retry_delay_ms(es->retry_count);
-        es->retry_at = delay ? kpi_mach_absolute_time() + mach_ms(delay) : 0u;
+        schedule_retry(es);
         return false;
     }
     transport_reset_tracking(es);
@@ -365,15 +371,11 @@ void transport_poll(engine_state *es) noexcept {
     if (transport_up(es, true)) klog("[MALUM-AUDIO] HDMI transport joined the running stream\n");
 }
 
-/* Raise a position-source fault detected on this tick (spec 13.4 revision 7.2).
- * Returns true when the fault was raised now — fault log line, item 9 transport
- * dump, engine stop, no rearm — or false when it was deferred: on the first engine
- * start after boot, while the one-shot 20-poll capture is still running, the
- * detection (reason, R_raw, dB, measured T_probe, consecutive-reject count) is
- * recorded once — a later trigger in the same capture window preserves it — and
- * the stream keeps polling; the recorded fault is raised through the normal fault
- * path by raise_deferred_position_fault() only after the diag flush. Later starts
- * in the same boot keep the 7.1 behaviour: immediate fault. */
+/* Act on a position-source fault detected on this tick (spec 13.4): log it and drop the transport; the
+ * stream carries on from the software clock and the retry schedule decides when to try again. Returns true
+ * when that happened. While the one-shot capture of the first start is still running the fault is only
+ * noted (the first one counts) and false is returned: raise_deferred_position_fault() acts on it once the
+ * capture has been written out. */
 bool raise_position_fault(engine_state *es, const char *reason, uint32_t rejects, uint64_t db, uint64_t dt_ns,
                           uint64_t rate) noexcept {
     if (calc::defer_position_fault(!es->diag_done)) {
@@ -387,11 +389,7 @@ bool raise_position_fault(engine_state *es, const char *reason, uint32_t rejects
     return true;
 }
 
-/* Raise the recorded deferred position-source fault (spec 13.4 revision 7.2): the
- * one-shot capture is already flushed — every diag line and the summary logged and
- * the capture marked complete. Raise through the normal fault path: fault log line,
- * which also says the fault was deferred for the diagnostic capture, then the
- * item 9 transport dump and the engine stop via fault_stop. No rearm. */
+/* Act on the fault noted during the one-shot capture, now that all of its lines are in the log. */
 void raise_deferred_position_fault(engine_state *es) noexcept {
     const calc::deferred_position_fault d = es->deferred_fault;
     klog("[MALUM-AUDIO] position-source fault (deferred for the diagnostic capture): %s: "
@@ -652,10 +650,9 @@ void track_position(engine_state *es) noexcept {
 
         /* Spec 13.4 revision 7.2: if the one-shot capture just completed — poll 20
          * captured, diag_capture_tick flushed every diag line and the summary and
-         * marked the capture complete — raise the recorded deferred position-source
-         * fault through the normal fault path now: fault log line (which also says it
-         * was deferred for the diagnostic capture) + item 9 transport dump + engine
-         * stop, no rearm. */
+         * marked the capture complete — act on the position-source fault noted
+         * meanwhile: the transport is dropped and the next tick runs on the software
+         * clock. */
         if (hw && es->diag_done && es->deferred_fault.pending) {
             raise_deferred_position_fault(es);
             return;
@@ -776,10 +773,9 @@ void track_position(engine_state *es) noexcept {
          * has been classified, so the recorded detection carries the consecutive-reject
          * count at detection (spec 16.9 seq 5 row 1).
          * Revision 7.2: raise_position_fault defers the fault while the one-shot
-         * first-start capture is running — the detection is recorded once and raised
-         * through the normal fault path only after the diag flush; every later start
-         * in the same boot faults immediately (7.1 behaviour). Returns true when the
-         * fault was raised now (engine stopped, no rearm). */
+         * first-start capture is running — the detection is recorded once and acted on
+         * only after the diag flush; every later start in the same boot acts at once.
+         * True means the transport is down now and this tick has nothing left to do. */
         const char *pos_reason = nullptr;
         uint64_t pos_db = 0, pos_dt = 0, pos_rate = 0;
         if (first_tick_runaway) {
@@ -840,7 +836,7 @@ void watchdog_trampoline(OSObject *owner, IOTimerEventSource *timer) noexcept {
 }
 
 /* The timer outlives a stop: stopping may run inside the timer's own action, where it cannot be freed. */
-void release_watchdog(engine_state *es) noexcept {
+void drop_tick_timer(engine_state *es) noexcept {
     if (!es->timer) return;
     kpi_IOTimerEventSource_cancelTimeout(es->timer);
     if (IOWorkLoop *wl = kpi_IOAudioEngine_getWorkLoop(es->engine_obj))
@@ -959,13 +955,13 @@ const OSMetaClass *eng_get_meta(void *self) noexcept {
 
 void eng_stop(void *self, IOService *provider) noexcept {
     engine_state *es = state_for(self);
-    if (es) release_watchdog(es);
+    if (es) drop_tick_timer(es);
     kpi_IOAudioEngine_stop(self, provider);
 }
 
 void eng_free(void *self) noexcept {
     engine_state *es = state_for(self);
-    if (es) release_watchdog(es);
+    if (es) drop_tick_timer(es);
     kpi_IOAudioEngine_free(self);
     /* Release the PCM buffer only AFTER IOAudioEngine_free, so IOAudioFamily releases the
      * IOAudioStream before its sample buffer disappears (spec 13.3). */
@@ -1240,13 +1236,14 @@ int32_t eng_start_engine(void *self) noexcept {
     es->soft_frame = 0u;
     es->soft_time = t_start;
 
-    /* Spec 13.4 step 6: arm the watchdog for the poll period. On arm failure, stop the hardware and
-     * return the error. */
-    if (kpi_IOTimerEventSource_setTimeoutMS(es->timer, kWatchdogPollMs) != kIOReturnSuccess) {
-        klog("[MALUM-AUDIO] startEngine: watchdog timer arm failure\n");
+    /* Spec 13.4 step 6: arm the watchdog for the poll period. Without it nothing would report loops: stop
+     * the hardware and hand the timer's own error to the caller. */
+    const int32_t armed = kpi_IOTimerEventSource_setTimeoutMS(es->timer, kWatchdogPollMs);
+    if (armed != kIOReturnSuccess) {
+        klog("[MALUM-AUDIO] startEngine: the watchdog timer could not be armed (0x%x)\n", armed);
         __atomic_store_n(&es->hw_up, false, __ATOMIC_RELEASE);
         (void)hw_stop_stream();
-        return kIOReturnError;
+        return armed;
     }
 
     /* Spec 13.4 step 7: mark running, clear post-fault restart, publish active state. */
@@ -1451,24 +1448,25 @@ bool engine_register_device(const char *compatible) noexcept {
         klog("[MALUM-AUDIO] vtable clone allocation failed\n");
         return false;
     }
+    /* both lists by slot number */
     set_vslot(g_dev_vtable, kpi::kSlotDtorD0, dev_dtor);
     set_vslot(g_dev_vtable, kpi::kSlotGetMetaClass, dev_get_meta);
     set_vslot(g_dev_vtable, kpi::kSlotAudioDeviceInitHardware, dev_init_hardware);
     set_vslot(g_eng_vtable, kpi::kSlotDtorD0, eng_dtor);
     set_vslot(g_eng_vtable, kpi::kSlotGetMetaClass, eng_get_meta);
-    set_vslot(g_eng_vtable, kpi::kSlotStop, eng_stop);
     set_vslot(g_eng_vtable, kpi::kSlotFree, eng_free);
+    set_vslot(g_eng_vtable, kpi::kSlotStop, eng_stop);
+    set_vslot(g_eng_vtable, kpi::kSlotAudioFormatExtended, eng_format_extended);
+    set_vslot(g_eng_vtable, kpi::kSlotAudioErase, eng_erase);
     set_vslot(g_eng_vtable, kpi::kSlotAudioEngineInitHardware, eng_init_hardware);
     set_vslot(g_eng_vtable, kpi::kSlotAudioCurrentFrame, eng_current_frame);
-    set_vslot(g_eng_vtable, kpi::kSlotAudioHiRes, eng_hi_res);
-    set_vslot(g_eng_vtable, kpi::kSlotAudioStartClient, eng_start_client);
-    set_vslot(g_eng_vtable, kpi::kSlotAudioIncrementClients, eng_increment_clients);
     set_vslot(g_eng_vtable, kpi::kSlotAudioStartEngine, eng_start_engine);
     set_vslot(g_eng_vtable, kpi::kSlotAudioStopEngine, eng_stop_engine);
-    set_vslot(g_eng_vtable, kpi::kSlotAudioFormat, eng_format);
-    set_vslot(g_eng_vtable, kpi::kSlotAudioFormatExtended, eng_format_extended);
     set_vslot(g_eng_vtable, kpi::kSlotAudioClip, eng_clip);
-    set_vslot(g_eng_vtable, kpi::kSlotAudioErase, eng_erase);
+    set_vslot(g_eng_vtable, kpi::kSlotAudioFormat, eng_format);
+    set_vslot(g_eng_vtable, kpi::kSlotAudioStartClient, eng_start_client);
+    set_vslot(g_eng_vtable, kpi::kSlotAudioIncrementClients, eng_increment_clients);
+    set_vslot(g_eng_vtable, kpi::kSlotAudioHiRes, eng_hi_res);
     klog("[MALUM-AUDIO] IOAudioDevice/IOAudioEngine vtables patched (%u / %u slots)\n",
          kpi::kVtableSlotsIOAudioDevice, kpi::kVtableSlotsIOAudioEngine);
 

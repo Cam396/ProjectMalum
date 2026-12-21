@@ -1568,10 +1568,128 @@ void test_acr_n_choice() {
     report("r9 N 148.5 MHz 44.1k", 6272u, calc::pick_acr_n(148500000u, 44100u, 6272u));
     report("r9 N 0 Hz falls back", 6144u, calc::pick_acr_n(0u, 48000u, 6144u));
 
-    /* Every rate on every common clock: inside the HDMI limits, 20-bit CTS, and never further off than
-     * the recommended N. The bounds are recomputed here with 128-bit-free cross multiplication. */
-    const uint32_t clocks[] = {25174825u,  25200000u,  74175824u,  74250000u,  108000000u, 148351648u,
-                               148500000u, 241500000u, 296703297u, 297000000u, 593406593u, 594000000u};
+    /* Specification 16.2a: the N/CTS pair programmed for every clock and rate. */
+    struct acr_pair {
+        uint32_t n, cts;
+    };
+    static const struct {
+        uint32_t tmds;
+        acr_pair pair[7]; /* 32, 44.1, 48, 88.2, 96, 176.4, 192 kHz */
+    } rows[] = {
+        {25174825u,
+         {{12928u, 79458u},
+          {18048u, 80491u},
+          {10496u, 43007u},
+          {36992u, 82489u},
+          {18304u, 37500u},
+          {74880u, 83488u},
+          {18304u, 18750u}}},
+        {25175000u,
+         {{4096u, 25175u},
+          {12032u, 53661u},
+          {6144u, 25175u},
+          {15744u, 35108u},
+          {12288u, 25175u},
+          {31488u, 35108u},
+          {24576u, 25175u}}},
+        {65000000u,
+         {{4096u, 65000u},
+          {6656u, 76644u},
+          {6144u, 65000u},
+          {13312u, 76644u},
+          {12288u, 65000u},
+          {26624u, 76644u},
+          {24576u, 65000u}}},
+        {74175824u,
+         {{13568u, 245707u},
+          {14464u, 190065u},
+          {10880u, 131353u},
+          {28928u, 190065u},
+          {21760u, 131353u},
+          {29056u, 95453u},
+          {43136u, 130194u}}},
+        {108000000u,
+         {{4096u, 108000u},
+          {6272u, 120000u},
+          {6144u, 108000u},
+          {12544u, 120000u},
+          {12288u, 108000u},
+          {25088u, 120000u},
+          {24576u, 108000u}}},
+        {148351648u,
+         {{10752u, 389423u},
+          {7296u, 191747u},
+          {6016u, 145261u},
+          {14464u, 190065u},
+          {12416u, 149897u},
+          {28928u, 190065u},
+          {24448u, 147579u}}},
+        {148500000u,
+         {{4096u, 148500u},
+          {6272u, 165000u},
+          {6144u, 148500u},
+          {12544u, 165000u},
+          {12288u, 148500u},
+          {25088u, 165000u},
+          {24576u, 148500u}}},
+        {241500000u,
+         {{4096u, 241500u},
+          {6016u, 257381u},
+          {6144u, 241500u},
+          {12160u, 260119u},
+          {12288u, 241500u},
+          {24320u, 260119u},
+          {24576u, 241500u}}},
+        {296703297u,
+         {{5376u, 389423u},
+          {7296u, 383494u},
+          {6016u, 290522u},
+          {14464u, 380130u},
+          {12416u, 299794u},
+          {28928u, 380130u},
+          {24448u, 295158u}}},
+        {297000000u,
+         {{4096u, 297000u},
+          {6272u, 330000u},
+          {6144u, 297000u},
+          {12544u, 330000u},
+          {12288u, 297000u},
+          {25088u, 330000u},
+          {24576u, 297000u}}},
+        {593406593u,
+         {{3072u, 445055u},
+          {5760u, 605517u},
+          {6016u, 581044u},
+          {11648u, 612245u},
+          {12416u, 599588u},
+          {23424u, 615609u},
+          {24448u, 590316u}}},
+        {594000000u,
+         {{4096u, 594000u},
+          {6272u, 660000u},
+          {6144u, 594000u},
+          {12544u, 660000u},
+          {12288u, 594000u},
+          {25088u, 660000u},
+          {24576u, 594000u}}},
+    };
+    static const uint32_t rates[7] = {32000u, 44100u, 48000u, 88200u, 96000u, 176400u, 192000u};
+    char label[80];
+    for (const auto &row : rows) {
+        for (uint32_t i = 0; i < 7u; ++i) {
+            const uint32_t n = calc::pick_acr_n(row.tmds, rates[i], calc::find_rate(rates[i])->hdmi_n);
+            std::snprintf(label, sizeof(label), "16.2a N %u/%u", row.tmds, rates[i]);
+            report(label, row.pair[i].n, n);
+            std::snprintf(label, sizeof(label), "16.2a CTS %u/%u", row.tmds, rates[i]);
+            report(label, row.pair[i].cts, calc::acr_cts(row.tmds, rates[i], n));
+        }
+    }
+
+    /* The rules on every common clock: a multiple of 128 inside the HDMI limits, 20-bit CTS, never further
+     * off than the recommended N and never more than 1.7 ppm. */
+    const uint32_t clocks[] = {25174825u,  25175000u,  25200000u,  65000000u,  74175824u,
+                               74250000u,  108000000u, 148351648u, 148500000u, 241500000u,
+                               296703297u, 297000000u, 593406593u, 594000000u};
     char name[80];
     for (uint32_t tmds : clocks) {
         for (const calc::rate_info &r : calc::kRates) {
@@ -1580,7 +1698,7 @@ void test_acr_n_choice() {
             const uint64_t unit = 128ULL * r.hz;
             std::snprintf(name, sizeof(name), "r9 N limits %u/%u", tmds, r.hz);
             report_bool(name, true,
-                        n == r.hdmi_n || (1500ULL * n >= unit && 300ULL * n <= unit && cts < (1u << 20)));
+                        n % 128u == 0u && 1500ULL * n >= unit && 300ULL * n <= unit && cts < (1u << 20));
             /* rate the sink regenerates: tmds * n / (128 * cts); error in ppb */
             const auto ppb = [&](uint64_t nn) {
                 const uint64_t c = calc::acr_cts(tmds, r.hz, static_cast<uint32_t>(nn));
@@ -1590,9 +1708,26 @@ void test_acr_n_choice() {
                 return e < 0 ? -e : e;
             };
             std::snprintf(name, sizeof(name), "r9 N error %u/%u", tmds, r.hz);
-            report_bool(name, true, ppb(n) <= ppb(r.hdmi_n) + 0.5 && ppb(n) <= 300.0);
+            report_bool(name, true, ppb(n) <= ppb(r.hdmi_n) + 0.5 && ppb(n) <= 1705.0);
         }
     }
+}
+
+void test_start_budget() {
+    /* A start waits for the packet slot twice; whatever moment it fails at, the undo is over in time. */
+    for (uint32_t fail_at = 0u; fail_at <= calc::kStartForwardMs; ++fail_at) {
+        const uint32_t dma_ms =
+            (calc::kDmaStartPolls + calc::kDmaDrainPolls + calc::kDmaIdlePolls) * calc::kDmaPollUs / 1000u;
+        const uint32_t undo_from = fail_at + dma_ms;
+        const uint32_t end = undo_from > calc::kStartUndoMs ? undo_from : calc::kStartUndoMs;
+        if (end + 40u > calc::kStartLimitMs || undo_from + 50u > calc::kStartUndoMs) {
+            report("r10 budget", 0u, fail_at);
+            break;
+        }
+    }
+    report("r10 worst start", 210u, calc::worst_start_ms(0u));
+    report_bool("r10 worst start leaves 40 ms", true, calc::worst_start_ms(40u) <= 250u);
+    report("r10 limit", 250u, calc::kStartLimitMs);
 }
 
 void test_resume_block() {
@@ -1722,6 +1857,7 @@ void test_sinks_and_clip() {
 
 int main() {
     test_acr_n_choice();
+    test_start_budget();
     test_resume_block();
     test_software_clock();
     test_sinks_and_clip();

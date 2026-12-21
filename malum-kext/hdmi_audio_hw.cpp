@@ -19,7 +19,9 @@ namespace malum::hdmi_audio {
 namespace {
 
 /* ------------------------------------------------------------------ */
-/* File-scope driver state. All POD; nothing is heap-allocated here.    */
+/* Driver state. The sinks are static, they are filled before anything   */
+/* can be allocated; the rest is allocated by hw_prepare(), because the  */
+/* kext's writable data segment is nearly full.                         */
 /* ------------------------------------------------------------------ */
 
 /* One per HDMI connector. Written under the sink writer lock while the state word is not ready (spec
@@ -54,11 +56,10 @@ struct port_blocks {
     MmioRegion packet; /* spec 5.4: packet RAM */
 };
 
-mmio_blocks g_mmio = {};
-port_blocks g_ports[2] = {};
-platform::UncachedDmaRegion g_ring = {};
-
 struct hw_state {
+    mmio_blocks mmio = {};
+    port_blocks ports[2] = {};
+    platform::UncachedDmaRegion ring = {};
     bool prepared = false;
     bool dma_stuck = false;
     bool quiesced = false; /* halt/restart in progress (atomic) */
@@ -79,21 +80,23 @@ struct hw_state {
     bool mai_touched = false;   /* MAI programmed by the current stream */
     bool mai_abandoned[2] = {}; /* left running when its link went away: ours to reset */
     uint32_t saved_infoframe_words[kPacketSlotWords] = {};
+    uint64_t forward_by = 0; /* Mach time at which the current start stops waiting for the packet slot */
+    uint64_t undo_by = 0;    /* the same for undoing a start or a stream */
     hw_stream_info info = {};
 };
 
-hw_state g_hw = {};
+hw_state *g_hw = nullptr;
 
 port_blocks &regs() noexcept {
-    return g_ports[g_hw.port];
+    return g_hw->ports[g_hw->port];
 }
 
 /* Spec 5.3/9.1: DMA40 channel 10 register access via the controller mapping. */
 uint32_t dma_rd(uint32_t off) noexcept {
-    return g_mmio.dma.rd32(kDmaChannel10Offset + off);
+    return g_hw->mmio.dma.rd32(kDmaChannel10Offset + off);
 }
 void dma_wr(uint32_t off, uint32_t val) noexcept {
-    g_mmio.dma.wr32(kDmaChannel10Offset + off, val);
+    g_hw->mmio.dma.wr32(kDmaChannel10Offset + off, val);
 }
 
 /* Spec 4.1/5.2: every HDMI_MAI_* access goes through the active port's MAI window.
@@ -101,10 +104,10 @@ void dma_wr(uint32_t off, uint32_t val) noexcept {
  * register's 5.2 offset); the hd MmioRegion is mapped at the block base, so the region
  * offset is the address minus the block base. */
 uint32_t mai_rd(uint32_t reg) noexcept {
-    return g_mmio.hd.rd32(static_cast<uint32_t>(calc::mai_reg_addr(g_hw.port, reg) - kHdMaiBase));
+    return g_hw->mmio.hd.rd32(static_cast<uint32_t>(calc::mai_reg_addr(g_hw->port, reg) - kHdMaiBase));
 }
 void mai_wr(uint32_t reg, uint32_t val) noexcept {
-    g_mmio.hd.wr32(static_cast<uint32_t>(calc::mai_reg_addr(g_hw.port, reg) - kHdMaiBase), val);
+    g_hw->mmio.hd.wr32(static_cast<uint32_t>(calc::mai_reg_addr(g_hw->port, reg) - kHdMaiBase), val);
 }
 
 /* Spec 9.2: a DMA40 channel is idle iff CB == 0 and (CS & (ACTIVE|TRANSACTIONS|ERR)) == 0. */
@@ -126,53 +129,40 @@ bool hdmi_active() noexcept {
 /* Spec 11.3 / 12.3: same sink generation and, only while that holds, unchanged clock registers. The state
  * word goes first: once the display driver has invalidated the link it may be reprogramming the port. */
 bool link_and_clock_unchanged() noexcept {
-    return sink_word(g_hw.port) == g_hw.snap_state && calc::sink_word_ready(g_hw.snap_state) &&
-           regs().rm.rd32(kRmOffset) == g_hw.snap_rm_offset &&
-           regs().phy.rd32(kPhyVcoClkDiv) == g_hw.snap_vcodiv;
+    return sink_word(g_hw->port) == g_hw->snap_state && calc::sink_word_ready(g_hw->snap_state) &&
+           regs().rm.rd32(kRmOffset) == g_hw->snap_rm_offset &&
+           regs().phy.rd32(kPhyVcoClkDiv) == g_hw->snap_vcodiv;
 }
 
-/* Spec 8.3: bounded poll for HDMI_RAM_PACKET_STATUS bit 4 to read 0 (slot parked). */
-bool wait_slot_parked() noexcept {
-    for (uint32_t i = 0; i < kPacketSlotPollIterations; ++i) {
-        if ((regs().hdmi.rd32(kHdmiRamPacketStatus) & kAudioInfoFrameSlotBit) == 0u) return true;
+/* Ask for packet slot 4 to be transmitted or not. */
+void slot_transmit(bool on) noexcept {
+    const uint32_t cfg = regs().hdmi.rd32(kHdmiRamPacketConfig);
+    regs().hdmi.wr32(kHdmiRamPacketConfig, on ? cfg | kAudioInfoFrameSlotBit : cfg & ~kAudioInfoFrameSlotBit);
+}
+
+/* Spec 8.3: wait until the hardware does what slot_transmit() asked for. Ends at the deadline, and at once
+ * when the display driver takes the link away: its registers are off limits from then on. */
+bool wait_slot(bool on, uint64_t deadline) noexcept {
+    while (sink_word(g_hw->port) == g_hw->snap_state) {
+        const bool sending = (regs().hdmi.rd32(kHdmiRamPacketStatus) & kAudioInfoFrameSlotBit) != 0u;
+        if (sending == on) return true;
+        if (kpi_mach_absolute_time() >= deadline) break;
         kpi_IOSleep(1u);
     }
     return false;
 }
 
-/* Spec 8.3: bounded poll for HDMI_RAM_PACKET_STATUS bit 4 to read 1 (slot transmitting). */
-bool wait_slot_active() noexcept {
-    for (uint32_t i = 0; i < kPacketSlotPollIterations; ++i) {
-        if ((regs().hdmi.rd32(kHdmiRamPacketStatus) & kAudioInfoFrameSlotBit) != 0u) return true;
-        kpi_IOSleep(1u);
-    }
-    return false;
-}
-
-/* Write the 9 saved firmware words back into packet RAM slot 4 and re-arm the slot when
- * firmware had it enabled (spec 8.4 restore, steps 2-4). Returns false when parking timed
- * out (caller logs and aborts the restore). */
-bool infoframe_restore() noexcept {
-    regs().hdmi.wr32(kHdmiRamPacketConfig, regs().hdmi.rd32(kHdmiRamPacketConfig) & ~kAudioInfoFrameSlotBit);
-    if (!wait_slot_parked()) return false;
-    auto *slot =
-        reinterpret_cast<volatile uint32_t *>(regs().packet.raw() + kAudioInfoFrameSlot * kPacketSlotStride);
-    for (uint32_t w = 0; w < kPacketSlotWords; ++w)
-        slot[w] = g_hw.saved_infoframe_words[w];
-    if (g_hw.snap_infoframe_was_enabled) {
-        regs().hdmi.wr32(kHdmiRamPacketConfig,
-                         regs().hdmi.rd32(kHdmiRamPacketConfig) | kAudioInfoFrameSlotBit);
-        wait_slot_active();
-    }
-    return true;
+volatile uint32_t *slot_words() noexcept {
+    return reinterpret_cast<volatile uint32_t *>(regs().packet.raw() +
+                                                 kAudioInfoFrameSlot * kPacketSlotStride);
 }
 
 /* Spec 6.5 step 5 / 6.1: re-gate the DVP audio clock when the driver itself opened it. */
 void restore_dvp_gate() noexcept {
-    if (!g_hw.snap_dvp_ungated) return;
-    g_hw.snap_dvp_ungated = false;
-    const uint32_t bit = (g_hw.port == 1u) ? kDvpGateHdmi1Bit : kDvpGateHdmi0Bit;
-    g_mmio.dvp.wr32(kDvpMiscConfigOffset, g_mmio.dvp.rd32(kDvpMiscConfigOffset) | (1u << bit));
+    if (!g_hw->snap_dvp_ungated) return;
+    g_hw->snap_dvp_ungated = false;
+    const uint32_t bit = (g_hw->port == 1u) ? kDvpGateHdmi1Bit : kDvpGateHdmi0Bit;
+    g_hw->mmio.dvp.wr32(kDvpMiscConfigOffset, g_hw->mmio.dvp.rd32(kDvpMiscConfigOffset) | (1u << bit));
 }
 
 /* Spec 6.5 step 2: MAI back to reset with ENABLE clear, FIFO flushed, sticky flags cleared. */
@@ -186,42 +176,67 @@ void mai_reset_and_flush() noexcept {
  * so the pause writes the known configuration instead of the value read. Busy-waits only. Returns false
  * when the channel stays busy. */
 bool dma_halt() noexcept {
-    dma_wr(kDmaCs, kDmaCsProt | g_hw.route[g_hw.port].cs_flags);
-    for (uint32_t i = 0; i < kDmaDrainPollIterations; ++i) {
+    dma_wr(kDmaCs, kDmaCsProt | g_hw->route[g_hw->port].cs_flags);
+    for (uint32_t i = 0; i < calc::kDmaDrainPolls; ++i) {
         if ((dma_rd(kDmaCs) & kDmaCsTransactions) == 0u) break;
-        kpi_IODelay(50u);
+        kpi_IODelay(calc::kDmaPollUs);
     }
     dma_wr(kDmaDebug, kDmaDebugReset); /* clear the internal DMA state machine, zero CB */
-    for (uint32_t i = 0; i < kDmaIdlePollIterations; ++i) {
+    for (uint32_t i = 0; i < calc::kDmaIdlePolls; ++i) {
         if (dma_idle()) return true;
-        kpi_IODelay(100u);
+        kpi_IODelay(calc::kDmaPollUs);
     }
     /* Spec 9.4 stuck-channel invariant: refuse future starts, never free the ring. */
-    g_hw.dma_stuck = true;
+    g_hw->dma_stuck = true;
     klog("[MALUM-AUDIO] DMA40 channel 10 stuck on stop (CS=0x%08x CB=0x%08x DEBUG=0x%08x); "
          "sample ring stays pinned for the rest of the boot\n",
          dma_rd(kDmaCs), dma_rd(kDmaCb), dma_rd(kDmaDebug));
     return false;
 }
 
-/* Undo everything a start (complete or not) did to the port, after the DMA stopped (spec 6.5, 8.4). Only
- * the same live link may be touched; otherwise the display driver owns the port again: it reprograms the
- * packet RAM and clocks, and the MAI is marked so the next start on this port resets it. */
+/* Undo what a start (complete or not) did to the port, after the DMA stopped (spec 6.5): stop sending the
+ * InfoFrame, reset the MAI, stop ACR, and only then hand the packet slot and the clock gate back. Only the
+ * link the stream was started on may be touched. Once it is gone the display driver owns the port and
+ * reprograms it; the rest is skipped, and the MAI is marked so that the next start on this port resets it. */
 void release_port() noexcept {
-    if (link_and_clock_unchanged() && hdmi_active()) {
-        if (g_hw.snap_infoframe_taken && !infoframe_restore())
-            klog("[MALUM-AUDIO] InfoFrame restore timed out: slot 4 left disabled\n");
-        if (g_hw.mai_touched) {
-            mai_reset_and_flush();                          /* spec 6.5 step 2 */
-            regs().hdmi.wr32(kHdmiCrpCfg, kHdmiCrpDisable); /* spec 6.5 step 3 */
-        }
-        restore_dvp_gate(); /* spec 6.5 step 5 */
-    } else if (g_hw.mai_touched) {
-        g_hw.mai_abandoned[g_hw.port] = true;
+    bool live = link_and_clock_unchanged() && hdmi_active();
+    bool parked = false;
+    if (live && g_hw->snap_infoframe_taken) {
+        slot_transmit(false);
+        parked = wait_slot(false, g_hw->undo_by);
+        live = link_and_clock_unchanged();
     }
-    g_hw.snap_infoframe_taken = false;
-    g_hw.snap_dvp_ungated = false;
-    g_hw.mai_touched = false;
+    if (live && g_hw->mai_touched) {
+        mai_reset_and_flush();
+        regs().hdmi.wr32(kHdmiCrpCfg, kHdmiCrpDisable);
+        live = link_and_clock_unchanged();
+    }
+    if (live && g_hw->snap_infoframe_taken) {
+        if (parked) {
+            volatile uint32_t *slot = slot_words();
+            for (uint32_t w = 0; w < kPacketSlotWords; ++w)
+                slot[w] = g_hw->saved_infoframe_words[w];
+            if (g_hw->snap_infoframe_was_enabled) slot_transmit(true);
+            klog("[MALUM-AUDIO] port %u: boot InfoFrame put back\n", g_hw->port);
+        } else {
+            klog("[MALUM-AUDIO] port %u: packet slot still busy, boot InfoFrame not put back (cfg %x, stat "
+                 "%x)\n",
+                 g_hw->port, regs().hdmi.rd32(kHdmiRamPacketConfig), regs().hdmi.rd32(kHdmiRamPacketStatus));
+        }
+    }
+    if (live)
+        restore_dvp_gate();
+    else if (g_hw->mai_touched)
+        g_hw->mai_abandoned[g_hw->port] = true;
+    g_hw->snap_infoframe_taken = false;
+    g_hw->snap_dvp_ungated = false;
+    g_hw->mai_touched = false;
+}
+
+/* The way out of a start that has begun to change the port. */
+int32_t undo_start() noexcept {
+    release_port();
+    return kOfflineReturn;
 }
 
 void sink_writer_enter() noexcept {
@@ -237,7 +252,7 @@ void sink_writer_exit() noexcept {
  * Returns true when the port can play now. */
 bool adopt_sink(uint32_t p, const uint8_t *edid, size_t length, uint32_t hvs_version,
                 const char *monitor) noexcept {
-    if (p >= 2u || !edid || length > kBootEdidMax) return false;
+    if (p >= 2u || !edid) return false;
     if (hvs_version != 0x53u && hvs_version != 0x54u) {
         klog("[MALUM-AUDIO] sink rejected: unsupported HVS revision 0x%x on port %u\n", hvs_version, p);
         return false;
@@ -325,7 +340,9 @@ bool enabled() noexcept {
 void capture_boot_sink(uint32_t port, const uint8_t *edid, size_t length, uint32_t hvs_version,
                        const char *monitor) noexcept {
     if (!enabled()) return;
-    if (!adopt_sink(port, edid, length, hvs_version, monitor))
+    if (adopt_sink(port, edid, length, hvs_version, monitor))
+        __atomic_store_n(&g_preferred_port, port, __ATOMIC_RELEASE);
+    else
         klog("[MALUM-AUDIO] boot sink on port %u not used for audio\n", port);
 }
 
@@ -360,11 +377,11 @@ namespace {
  * WAIT_RESP = 1, bit 30 -> BURST_LENGTH = 3 in both SRCI and DESTI. The destination is the port's
  * HDMI_MAI_DATA FIFO; its address includes the window (spec 5.2). */
 calc::cb_geometry port_geometry(uint32_t p) noexcept {
-    const calc::dma_route &route = g_hw.route[p];
+    const calc::dma_route &route = g_hw->route[p];
     calc::cb_geometry geom = {};
-    geom.ring_phys = g_hw.ring_phys;
+    geom.ring_phys = g_hw->ring_phys;
     geom.ring_bytes = kRingBytes;
-    geom.cb_phys = g_hw.cb_phys;
+    geom.cb_phys = g_hw->cb_phys;
     geom.fifo_phys = calc::mai_reg_addr(p, kMaiData);
     geom.dreq = route.dreq;
     geom.wait_resp = !route.no_wait_resp;
@@ -375,7 +392,7 @@ calc::cb_geometry port_geometry(uint32_t p) noexcept {
 }
 
 void write_cb(uint32_t index, const calc::cb_words &w) noexcept {
-    auto *cb = reinterpret_cast<volatile uint32_t *>(g_ring.uncached_va + kRingBytes + index * kCbSize);
+    auto *cb = reinterpret_cast<volatile uint32_t *>(g_hw->ring.uncached_va + kRingBytes + index * kCbSize);
     cb[0] = w.ti;
     cb[1] = w.src;
     cb[2] = w.srci;
@@ -393,6 +410,14 @@ void write_cb(uint32_t index, const calc::cb_words &w) noexcept {
 /* ------------------------------------------------------------------ */
 
 bool hw_prepare() noexcept {
+    auto *state = static_cast<hw_state *>(kpi_IOMallocData(sizeof(hw_state)));
+    if (!state) {
+        klog("[MALUM-AUDIO] setup: no memory for the driver state\n");
+        return false;
+    }
+    mem_zero(state, sizeof(hw_state));                /* every member's initial value is zero */
+    __atomic_store_n(&g_hw, state, __ATOMIC_RELEASE); /* kept for the rest of the boot */
+
     /* --- Spec 4.2 step 0: read /chosen "firmware-fdt" (16-byte OSData). --- */
     IORegistryEntry *chosen = kpi_IOBSDRegistryEntryForDeviceTree("/chosen");
     if (!chosen) {
@@ -451,21 +476,21 @@ bool hw_prepare() noexcept {
     /* --- Spec 4.2: FDT DMA40 route discovery (pure parse). --- */
     firmware::Tree tree(fdt_copy, static_cast<uint32_t>(fdt_len));
     for (uint32_t p = 0; p < 2u; ++p)
-        g_hw.route_ok[p] = calc::parse_dma_route(tree, p, g_hw.route[p]);
+        g_hw->route_ok[p] = calc::parse_dma_route(tree, p, g_hw->route[p]);
     kpi_IOFreeData(fdt_copy, static_cast<size_t>(fdt_len) + 8u);
-    if (!g_hw.route_ok[0] && !g_hw.route_ok[1]) {
+    if (!g_hw->route_ok[0] && !g_hw->route_ok[1]) {
         klog("[MALUM-AUDIO] prepare failed: FDT DMA40 route discovery failed for both ports "
              "(controller, hdmi node, dmas cell or channel mask)\n");
         return false;
     }
 
     /* --- Spec 4.1: map every register bank, both ports: a sink may turn up on either later. --- */
-    if (!g_mmio.dvp.map(kDvpClockBase, 0x10u) || !g_mmio.hd.map(kHdMaiBase, 0x100u) ||
-        !g_mmio.dma.map(kDma40Base, 0x600u) || !g_ports[0].hdmi.map(kHdmiCoreBase0, 0x300u) ||
-        !g_ports[0].phy.map(kHdmiPhyBase0, 0x300u) || !g_ports[0].rm.map(kHdmiRmBase0, 0x80u) ||
-        !g_ports[0].packet.map(kPacketRamBase0, 0x200u) || !g_ports[1].hdmi.map(kHdmiCoreBase1, 0x300u) ||
-        !g_ports[1].phy.map(kHdmiPhyBase1, 0x300u) || !g_ports[1].rm.map(kHdmiRmBase1, 0x80u) ||
-        !g_ports[1].packet.map(kPacketRamBase1, 0x200u)) {
+    if (!g_hw->mmio.dvp.map(kDvpClockBase, 0x10u) || !g_hw->mmio.hd.map(kHdMaiBase, 0x100u) ||
+        !g_hw->mmio.dma.map(kDma40Base, 0x600u) || !g_hw->ports[0].hdmi.map(kHdmiCoreBase0, 0x300u) ||
+        !g_hw->ports[0].phy.map(kHdmiPhyBase0, 0x300u) || !g_hw->ports[0].rm.map(kHdmiRmBase0, 0x80u) ||
+        !g_hw->ports[0].packet.map(kPacketRamBase0, 0x200u) ||
+        !g_hw->ports[1].hdmi.map(kHdmiCoreBase1, 0x300u) || !g_hw->ports[1].phy.map(kHdmiPhyBase1, 0x300u) ||
+        !g_hw->ports[1].rm.map(kHdmiRmBase1, 0x80u) || !g_hw->ports[1].packet.map(kPacketRamBase1, 0x200u)) {
         klog("[MALUM-AUDIO] prepare failed: MMIO mapping failed (dvp/hd/hdmi/phy/rm/packet/dma)\n");
         return false;
     }
@@ -474,31 +499,31 @@ bool hw_prepare() noexcept {
     const uint32_t cs = dma_rd(kDmaCs);
     const uint32_t cb = dma_rd(kDmaCb);
     if (!dma_idle()) {
-        klog("[MALUM-AUDIO] prepare failed: DMA40 channel 10 busy or faulted (CS=0x%08x CB=0x%08x "
-             "DEBUG=0x%08x)\n",
-             cs, cb, dma_rd(kDmaDebug));
+        klog(
+            "[MALUM-AUDIO] setup: DMA channel %u already belongs to someone (cs %08x, cb %08x, debug %08x)\n",
+            kDmaChannel, cs, cb, dma_rd(kDmaDebug));
         return false;
     }
 
     /* --- Spec 10.1: allocate the pinned DMA region: 98,304-byte sample ring followed by the cyclic and
      * the one-shot 32-byte control blocks, 16 KiB host page aligned. --- */
-    if (!g_ring.alloc(kRingBytes + 2u * kCbSize, kHostPageSize)) {
+    if (!g_hw->ring.alloc(kRingBytes + 2u * kCbSize, kHostPageSize)) {
         klog("[MALUM-AUDIO] prepare failed: DMA ring allocation failed (%u bytes)\n",
              kRingBytes + 2u * kCbSize);
         return false;
     }
-    g_hw.ring_phys = g_ring.phys;
-    g_hw.cb_phys = g_ring.phys + kRingBytes;
+    g_hw->ring_phys = g_hw->ring.phys;
+    g_hw->cb_phys = g_hw->ring.phys + kRingBytes;
     for (uint32_t p = 0; p < 2u; ++p) {
         calc::cb_words words = {};
-        if (g_hw.route_ok[p] && !calc::build_cb(port_geometry(p), words)) {
+        if (g_hw->route_ok[p] && !calc::build_cb(port_geometry(p), words)) {
             klog("[MALUM-AUDIO] port %u unusable: DMA control block geometry invalid (ring 0x%llx dreq %u)\n",
-                 p, static_cast<uint64_t>(g_hw.ring_phys), g_hw.route[p].dreq);
-            g_hw.route_ok[p] = false;
+                 p, static_cast<uint64_t>(g_hw->ring_phys), g_hw->route[p].dreq);
+            g_hw->route_ok[p] = false;
         }
     }
-    if (!g_hw.route_ok[0] && !g_hw.route_ok[1]) {
-        g_ring.release();
+    if (!g_hw->route_ok[0] && !g_hw->route_ok[1]) {
+        g_hw->ring.release();
         return false;
     }
 
@@ -510,10 +535,10 @@ bool hw_prepare() noexcept {
              "HDMI_MAI_THR\n",
              thr);
 
-    g_hw.prepared = true;
-    klog("[MALUM-AUDIO] prepare ok: DREQ HDMI0 %u (%s) HDMI1 %u (%s) ring phys 0x%llx\n", g_hw.route[0].dreq,
-         g_hw.route_ok[0] ? "ok" : "no route", g_hw.route[1].dreq, g_hw.route_ok[1] ? "ok" : "no route",
-         static_cast<uint64_t>(g_hw.ring_phys));
+    g_hw->prepared = true;
+    klog("[MALUM-AUDIO] prepare ok: DREQ HDMI0 %u (%s) HDMI1 %u (%s) ring phys 0x%llx\n", g_hw->route[0].dreq,
+         g_hw->route_ok[0] ? "ok" : "no route", g_hw->route[1].dreq, g_hw->route_ok[1] ? "ok" : "no route",
+         static_cast<uint64_t>(g_hw->ring_phys));
     return true;
 }
 
@@ -521,30 +546,40 @@ bool hw_prepare() noexcept {
 /* Spec 6.2 / 8.4 / 9.3 / 10.3 / 11: stream start.                      */
 /* ------------------------------------------------------------------ */
 
-int32_t hw_start_stream(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noexcept {
-    if (!g_hw.prepared) {
-        klog("[MALUM-AUDIO] start rejected: no DMA ring (hardware not prepared)\n");
+namespace {
+
+/* One attempt. Until the clock gate is touched it only reads; from there on every exit goes through
+ * undo_start(). */
+int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noexcept {
+    if (hw_unusable()) {
+        klog("[MALUM-AUDIO] cannot start: %s\n",
+             g_hw->dma_stuck ? "the DMA channel never came to rest after an earlier stop"
+                             : "the machine is going down");
         return kOfflineReturn;
     }
-    if (hw_unusable()) {
-        klog("[MALUM-AUDIO] start rejected: DMA40 channel 10 %s\n",
-             g_hw.dma_stuck ? "stuck from an earlier stop" : "stopped for halt or restart");
+    if (__atomic_load_n(&g_hw->owned, __ATOMIC_ACQUIRE)) {
+        klog("[MALUM-AUDIO] cannot start: port %u is playing already\n", g_hw->port);
         return kOfflineReturn;
     }
     /* The sink comes first: without a live link the display driver may have the port's clocks off, and
      * no register of it is read. */
     const uint32_t word[2] = {sink_word(0u), sink_word(1u)};
-    const uint32_t chosen = calc::pick_port(__atomic_load_n(&g_preferred_port, __ATOMIC_ACQUIRE),
-                                            g_hw.route_ok[0] ? word[0] : 0u, g_hw.route_ok[1] ? word[1] : 0u);
+    const uint32_t chosen =
+        calc::pick_port(__atomic_load_n(&g_preferred_port, __ATOMIC_ACQUIRE),
+                        g_hw->route_ok[0] ? word[0] : 0u, g_hw->route_ok[1] ? word[1] : 0u);
     if (chosen == calc::kNoPort) {
-        klog("[MALUM-AUDIO] start rejected: no sink ready (state words 0x%08x 0x%08x)\n", word[0], word[1]);
+        klog("[MALUM-AUDIO] cannot start: no monitor that takes audio (port states %x and %x)\n", word[0],
+             word[1]);
         return kOfflineReturn;
     }
-    g_hw.port = chosen;
-    g_hw.snap_state = word[chosen];
+    g_hw->port = chosen;
+    g_hw->snap_state = word[chosen];
+    g_hw->snap_infoframe_taken = false;
+    g_hw->snap_dvp_ungated = false;
+    g_hw->mai_touched = false;
     const uint32_t rate_mask = g_sinks[chosen].rate_mask;
 
-    /* Spec 14.6: full start-attempt diagnostics. */
+    /* Everything the decisions below rest on, read in one go and logged (spec 14.6). */
     const uint32_t hotplug = regs().hdmi.rd32(kHdmiHotplug);
     const uint32_t sched = regs().hdmi.rd32(kHdmiSchedulerControl);
     const uint32_t ram_cfg = regs().hdmi.rd32(kHdmiRamPacketConfig);
@@ -557,104 +592,110 @@ int32_t hw_start_stream(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     const uint32_t rm_control = regs().rm.rd32(kRmControl);
     const uint32_t rm_offset = regs().rm.rd32(kRmOffset);
     const uint32_t rm_format = regs().rm.rd32(kRmFormat);
+    /* What the re-validation points and the watchdog compare the live registers with (spec 11.3, 12.3). */
+    g_hw->snap_rm_offset = rm_offset;
+    g_hw->snap_vcodiv = vcoclk;
+    if (!link_and_clock_unchanged()) {
+        klog(
+            "[MALUM-AUDIO] cannot start: port %u changed while its clock was being read (state %x, now %x)\n",
+            chosen, word[chosen], sink_word(chosen));
+        return kOfflineReturn;
+    }
     calc::phy_rm_readback rb = {refclk, post_kdiv, vcoclk, rm_offset};
     const uint64_t tmds_hz = calc::recover_tmds_hz(rb);
-    klog("[MALUM-AUDIO] start attempt: rate %u Hz, EDID rate mask 0x%02x, HOTPLUG=0x%x, "
-         "SCHEDULER=0x%x, RAM_PACKET_CONFIG=0x%x, RAM_PACKET_STATUS=0x%x\n",
-         rate_hz, rate_mask, hotplug, sched, ram_cfg, ram_status);
-    klog("[MALUM-AUDIO] start diagnostics: PHY REFCLK=0x%x POST_KDIV=0x%x VCOCLK_DIV=0x%x "
-         "PLL_CFG=0x%x WORD_SEL=0x%x | RM CONTROL=0x%x OFFSET=0x%x FORMAT=0x%x | TMDS=%llu Hz\n",
-         refclk, post_kdiv, vcoclk, pll_cfg, word_sel, rm_control, rm_offset, rm_format, tmds_hz);
+    klog("[MALUM-AUDIO] port %u at %llu Hz TMDS, %u Hz wanted, monitor rates %02x | sched %x, hpd %x, "
+         "packets %x/%x\n",
+         chosen, tmds_hz, rate_hz, rate_mask, sched, hotplug, ram_cfg, ram_status);
+    klog("[MALUM-AUDIO] port %u clock tree: rm %x %x %x | phy ref %x, vco %x, kdiv %x, cfg %x, word %x\n",
+         chosen, rm_offset, rm_control, rm_format, refclk, vcoclk, post_kdiv, pll_cfg, word_sel);
 
     const calc::rate_info *ri = calc::find_rate(rate_hz);
     if (!ri || !calc::rate_in_mask(rate_mask, rate_hz)) {
-        klog("[MALUM-AUDIO] start rejected: unsupported PCM rate %u Hz (EDID mask 0x%02x)\n", rate_hz,
+        klog("[MALUM-AUDIO] cannot start: the monitor does not take %u Hz (its rates: %02x)\n", rate_hz,
              rate_mask);
         return kOfflineReturn;
     }
-    /* Spec 9.2: both initial preparation and stream startup must verify the channel is idle. */
+    /* Spec 9.2: idle is checked at every start, not only when the channel is claimed. */
     if (!dma_idle()) {
-        klog("[MALUM-AUDIO] start rejected: DMA40 channel 10 busy or faulted (CS=0x%08x CB=0x%08x "
-             "DEBUG=0x%08x)\n",
-             dma_rd(kDmaCs), dma_rd(kDmaCb), dma_rd(kDmaDebug));
+        klog("[MALUM-AUDIO] cannot start: DMA channel %u is not at rest (cs %08x, cb %08x, debug %08x)\n",
+             kDmaChannel, dma_rd(kDmaCs), dma_rd(kDmaCb), dma_rd(kDmaDebug));
         return kOfflineReturn;
     }
     if ((sched & kHdmiSchedulerHdmiActive) == 0u) {
-        klog("[MALUM-AUDIO] start rejected: HDMI scheduler inactive (SCHEDULER=0x%x)\n", sched);
+        klog("[MALUM-AUDIO] cannot start: port %u sends no HDMI packets (sched %x)\n", chosen, sched);
         return kOfflineReturn;
     }
     if (tmds_hz == 0u) {
-        klog("[MALUM-AUDIO] start rejected: invalid PHY/RM readback, recovered TMDS rate is 0\n");
+        klog("[MALUM-AUDIO] cannot start: no TMDS clock from ref %x, kdiv %x, vco %x, rm %x\n", refclk,
+             post_kdiv, vcoclk, rm_offset);
         return kOfflineReturn;
     }
-
-    /* Spec 11.3 / 12.3: snapshot the clock registers for the live-change checkpoints below and for the
-     * watchdog (the state word was taken above). */
-    g_hw.snap_rm_offset = rm_offset;
-    g_hw.snap_vcodiv = vcoclk;
-    g_hw.snap_infoframe_taken = false;
-    g_hw.mai_touched = false;
 
     /* Spec 6.1: open the DVP audio clock gate, recording whether the driver opened it. */
-    const uint32_t gate_bit = (g_hw.port == 1u) ? kDvpGateHdmi1Bit : kDvpGateHdmi0Bit;
-    const uint32_t misc = g_mmio.dvp.rd32(kDvpMiscConfigOffset);
-    g_hw.snap_dvp_ungated = false;
+    const uint32_t gate_bit = (g_hw->port == 1u) ? kDvpGateHdmi1Bit : kDvpGateHdmi0Bit;
+    const uint32_t misc = g_hw->mmio.dvp.rd32(kDvpMiscConfigOffset);
     if ((misc >> gate_bit) & 1u) {
-        g_mmio.dvp.wr32(kDvpMiscConfigOffset, misc & ~(1u << gate_bit));
-        g_hw.snap_dvp_ungated = true;
+        g_hw->mmio.dvp.wr32(kDvpMiscConfigOffset, misc & ~(1u << gate_bit));
+        g_hw->snap_dvp_ungated = true;
     }
 
-    /* Spec 6.2 item 1: MAI must be idle (ENABLE == 0) before taking ownership, unless it is still running
-     * because our own last stream lost its link. */
+    /* Spec 6.2: an enabled MAI is somebody else's, unless our own last stream on this port lost its link and
+     * had to leave it running. That one is reset, and the mark goes only when the reset is seen to work. */
     const uint32_t mai_ctl = mai_rd(kMaiCtl);
     if ((mai_ctl & kMaiCtlEnable) != 0u) {
-        if (!g_hw.mai_abandoned[g_hw.port]) {
-            klog("[MALUM-AUDIO] start rejected: MAI already enabled by another owner (HDMI_MAI_CTL=0x%08x)\n",
+        if (!g_hw->mai_abandoned[g_hw->port]) {
+            klog("[MALUM-AUDIO] cannot start: something else runs the MAI of port %u (ctl %08x)\n", chosen,
                  mai_ctl);
-            release_port();
-            return kOfflineReturn;
+            return undo_start();
         }
         mai_reset_and_flush();
-    }
-    g_hw.mai_abandoned[g_hw.port] = false;
-
-    /* Spec 8.4 takeover: park packet RAM slot 4, save the firmware words. */
-    if ((regs().hdmi.rd32(kHdmiRamPacketConfig) & (1u << kHdmiRamPacketEnableBit)) == 0u) {
-        klog("[MALUM-AUDIO] start rejected: packet RAM globally disabled (bit 16 clear)\n");
-        release_port();
-        return kOfflineReturn;
-    }
-    g_hw.snap_infoframe_was_enabled = (regs().hdmi.rd32(kHdmiRamPacketConfig) & kAudioInfoFrameSlotBit) != 0u;
-    regs().hdmi.wr32(kHdmiRamPacketConfig, regs().hdmi.rd32(kHdmiRamPacketConfig) & ~kAudioInfoFrameSlotBit);
-    if (!wait_slot_parked()) {
-        if (g_hw.snap_infoframe_was_enabled) {
-            regs().hdmi.wr32(kHdmiRamPacketConfig,
-                             regs().hdmi.rd32(kHdmiRamPacketConfig) | kAudioInfoFrameSlotBit);
+        const uint32_t after = mai_rd(kMaiCtl);
+        if ((after & kMaiCtlEnable) != 0u) {
+            klog("[MALUM-AUDIO] cannot start: the MAI of port %u keeps running after a reset (ctl %08x, was "
+                 "%08x)\n",
+                 chosen, after, mai_ctl);
+            return undo_start();
         }
-        klog("[MALUM-AUDIO] start failed: InfoFrame slot 4 did not go idle (CONFIG=0x%x STATUS=0x%x, "
-             "was enabled: %d)\n",
-             regs().hdmi.rd32(kHdmiRamPacketConfig), regs().hdmi.rd32(kHdmiRamPacketStatus),
-             g_hw.snap_infoframe_was_enabled ? 1 : 0);
-        release_port();
-        return kOfflineReturn;
+        ++g_hw->info.mai_recovered;
+        klog("[MALUM-AUDIO] port %u: MAI left running by the lost link reset (ctl %08x, was %08x)\n", chosen,
+             after, mai_ctl);
     }
-    /* Spec 8.4 step 4: re-verify link and clock after taking the slot. */
+    g_hw->mai_abandoned[g_hw->port] = false;
+
+    /* Spec 8.4: take packet slot 4 over from the boot firmware. */
+    if ((ram_cfg & (1u << kHdmiRamPacketEnableBit)) == 0u) {
+        klog("[MALUM-AUDIO] cannot start: port %u has its packet RAM off (cfg %x)\n", chosen, ram_cfg);
+        return undo_start();
+    }
+    g_hw->snap_infoframe_was_enabled = (ram_cfg & kAudioInfoFrameSlotBit) != 0u;
+    slot_transmit(false);
+    const bool parked = wait_slot(false, g_hw->forward_by);
     if (!link_and_clock_unchanged()) {
-        klog("[MALUM-AUDIO] start aborted: link or clock changed during InfoFrame takeover\n");
-        release_port();
-        return kOfflineReturn;
+        klog(
+            "[MALUM-AUDIO] start dropped: port %u changed while its packet slot was being emptied (state %x, "
+            "now %x)\n",
+            chosen, g_hw->snap_state, sink_word(chosen));
+        return undo_start();
     }
-    auto *slot =
-        reinterpret_cast<volatile uint32_t *>(regs().packet.raw() + kAudioInfoFrameSlot * kPacketSlotStride);
+    if (!parked) {
+        if (g_hw->snap_infoframe_was_enabled) slot_transmit(true);
+        klog(
+            "[MALUM-AUDIO] cannot start: port %u goes on sending packet slot %u (cfg %x, stat %x, on before: "
+            "%s)\n",
+            chosen, kAudioInfoFrameSlot, regs().hdmi.rd32(kHdmiRamPacketConfig),
+            regs().hdmi.rd32(kHdmiRamPacketStatus), g_hw->snap_infoframe_was_enabled ? "yes" : "no");
+        return undo_start();
+    }
+    volatile uint32_t *slot = slot_words();
     for (uint32_t w = 0; w < kPacketSlotWords; ++w)
-        g_hw.saved_infoframe_words[w] = slot[w];
-    g_hw.snap_infoframe_taken = true;
-    klog("[MALUM-AUDIO] InfoFrame slot 4 acquired (firmware had it enabled: %s)\n",
-         g_hw.snap_infoframe_was_enabled ? "yes" : "no");
+        g_hw->saved_infoframe_words[w] = slot[w];
+    g_hw->snap_infoframe_taken = true;
+    klog("[MALUM-AUDIO] port %u: packet slot %u is ours, the firmware had it %s\n", chosen,
+         kAudioInfoFrameSlot, g_hw->snap_infoframe_was_enabled ? "on" : "off");
 
     /* Spec 6.2 items 2-10: program MAI, HDMI input, packet config and ACR. The format, divider and
      * thresholds are in place before ENABLE. */
-    g_hw.mai_touched = true;
+    g_hw->mai_touched = true;
     mai_reset_and_flush();
     mai_wr(kMaiSmp, calc::smp_register_value(rate_hz));
     /* Spec 5.2/6.2/6.4: AUDIO_FORMAT = 2 (LPCM) in bits [23:16], the MAI rate code in
@@ -681,61 +722,89 @@ int32_t hw_start_stream(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     calc::infoframe_packet_words(words);
     for (uint32_t w = 0; w < kPacketSlotWords; ++w)
         slot[w] = words[w];
-    regs().hdmi.wr32(kHdmiRamPacketConfig, regs().hdmi.rd32(kHdmiRamPacketConfig) | kAudioInfoFrameSlotBit);
-    if (!wait_slot_active()) {
-        klog("[MALUM-AUDIO] start failed: InfoFrame slot 4 did not start (CONFIG=0x%x STATUS=0x%x)\n",
-             regs().hdmi.rd32(kHdmiRamPacketConfig), regs().hdmi.rd32(kHdmiRamPacketStatus));
-        release_port();
-        return kOfflineReturn;
-    }
+    slot_transmit(true);
+    const bool sending = wait_slot(true, g_hw->forward_by);
 
-    /* Spec 12.3: final pre-kick checkpoint (link, clock, state word). */
+    /* The one-off control block depends on the time of the kick; the cyclic one can be ready before the last
+     * look at the link. */
+    const calc::cb_geometry geom = port_geometry(g_hw->port);
+    calc::cb_words words_cb = {};
+    (void)calc::build_cb(geom, words_cb); /* validated in hw_prepare */
+    write_cb(0u, words_cb);
+
+    /* Spec 12.3: the last look at link, clock and state word. */
     if (!link_and_clock_unchanged() || hw_unusable()) {
-        klog("[MALUM-AUDIO] start aborted: link or clock changed before DMA kick\n");
-        release_port();
-        return kOfflineReturn;
+        klog("[MALUM-AUDIO] start dropped: port %u changed just before the DMA was to run (state %x, now "
+             "%x)\n",
+             chosen, g_hw->snap_state, sink_word(chosen));
+        return undo_start();
+    }
+    if (!sending) {
+        klog("[MALUM-AUDIO] cannot start: port %u does not send our InfoFrame (cfg %x, stat %x)\n", chosen,
+             regs().hdmi.rd32(kHdmiRamPacketConfig), regs().hdmi.rd32(kHdmiRamPacketStatus));
+        return undo_start();
     }
 
     /* Spec 9.3: kick DMA40 channel 10, at frame 0 with the cyclic block or at the timeline's current frame
      * with the one-shot block that links to it. */
-    const calc::cb_geometry geom = port_geometry(g_hw.port);
-    calc::cb_words words_cb = {};
-    (void)calc::build_cb(geom, words_cb); /* validated in hw_prepare */
-    write_cb(0u, words_cb);
     const uint32_t first = resume ? calc::align_resume_frame(resume(ctx), kRingFrames) : 0u;
-    uint64_t kick_cb = g_hw.cb_phys;
+    uint64_t kick_cb = g_hw->cb_phys;
     if (first != 0u && calc::build_resume_cb(geom, first, words_cb)) {
         write_cb(1u, words_cb);
         kick_cb += kCbSize;
     }
     platform::dsb_sy();
     dma_wr(kDmaCb, static_cast<uint32_t>(kick_cb >> 5));
-    dma_wr(kDmaCs, kDmaCsActive | kDmaCsProt | g_hw.route[g_hw.port].cs_flags);
+    dma_wr(kDmaCs, kDmaCsActive | kDmaCsProt | g_hw->route[g_hw->port].cs_flags);
     bool active = false;
-    for (uint32_t i = 0; i < kDmaStartPollIterations; ++i) {
+    for (uint32_t i = 0; i < calc::kDmaStartPolls; ++i) {
         const uint32_t cs_now = dma_rd(kDmaCs);
         if ((cs_now & (kDmaCsActive | kDmaCsErr)) == kDmaCsActive) {
             active = (cs_now & kDmaCsErr) == 0u;
             break;
         }
         if ((cs_now & kDmaCsErr) != 0u) break;
-        kpi_IODelay(50u);
+        kpi_IODelay(calc::kDmaPollUs);
     }
     if (!active) {
-        klog("[MALUM-AUDIO] start failed: DMA40 channel 10 did not enter active state without error "
-             "(CS=0x%08x CB=0x%08x DEBUG=0x%08x)\n",
-             dma_rd(kDmaCs), dma_rd(kDmaCb), dma_rd(kDmaDebug));
-        (void)dma_halt(); /* spec 9.3 step 4: run the stop/abort procedure */
-        release_port();
-        return kOfflineReturn;
+        klog("[MALUM-AUDIO] cannot start: DMA channel %u did not take off (cs %08x, cb %08x, debug %08x)\n",
+             kDmaChannel, dma_rd(kDmaCs), dma_rd(kDmaCb), dma_rd(kDmaDebug));
+        (void)dma_halt(); /* spec 9.3 step 4 */
+        return undo_start();
     }
 
-    g_hw.info = {g_hw.port, acr_n, static_cast<uint32_t>(cts), tmds_hz};
-    __atomic_store_n(&g_hw.owned, true, __ATOMIC_RELEASE);
+    g_hw->info.port = g_hw->port;
+    g_hw->info.acr_n = acr_n;
+    g_hw->info.acr_cts = static_cast<uint32_t>(cts);
+    g_hw->info.tmds_hz = tmds_hz;
+    __atomic_store_n(&g_hw->owned, true, __ATOMIC_RELEASE);
     klog("[MALUM-AUDIO] stream started: port %u DMA channel %u PCM %u Hz TMDS %llu Hz N %u CTS %llu frame "
          "%u\n",
-         g_hw.port, kDmaChannel, rate_hz, tmds_hz, acr_n, cts, first);
+         g_hw->port, kDmaChannel, rate_hz, tmds_hz, acr_n, cts, first);
     return kIOReturnSuccess;
+}
+
+} // namespace
+
+/* Runs on the engine's work loop, which also hands out the loop timestamps: the attempt has to be over,
+ * undone if need be, within calc::kStartLimitMs (spec 13.4). */
+int32_t hw_start_stream(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noexcept {
+    if (!g_hw || !g_hw->prepared) {
+        klog("[MALUM-AUDIO] cannot start: the hardware was never set up\n");
+        return kOfflineReturn;
+    }
+    const uint64_t begin = kpi_mach_absolute_time();
+    g_hw->forward_by = begin + mach_ms(calc::kStartForwardMs);
+    g_hw->undo_by = begin + mach_ms(calc::kStartUndoMs);
+    const int32_t rc = start_transport(rate_hz, resume, ctx);
+    uint64_t took_ns = 0;
+    kpi_absolutetime_to_nanoseconds(kpi_mach_absolute_time() - begin, &took_ns);
+    g_hw->info.start_us = static_cast<uint32_t>(took_ns / 1000u);
+    if (g_hw->info.start_us > g_hw->info.start_max_us) g_hw->info.start_max_us = g_hw->info.start_us;
+    if (g_hw->info.start_us > calc::kStartLimitMs * 1000u)
+        klog("[MALUM-AUDIO] a start took %u us, more than the %u ms it may\n", g_hw->info.start_us,
+             calc::kStartLimitMs);
+    return rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -743,7 +812,8 @@ int32_t hw_start_stream(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
 /* ------------------------------------------------------------------ */
 
 int32_t hw_stop_stream() noexcept {
-    if (!__atomic_exchange_n(&g_hw.owned, false, __ATOMIC_ACQ_REL)) return kIOReturnSuccess;
+    if (!g_hw || !__atomic_exchange_n(&g_hw->owned, false, __ATOMIC_ACQ_REL)) return kIOReturnSuccess;
+    g_hw->undo_by = kpi_mach_absolute_time() + mach_ms(calc::kStopUndoMs);
     const bool idle = dma_halt();
     release_port();
     return idle ? kIOReturnSuccess : kIOReturnIOError;
@@ -752,9 +822,9 @@ int32_t hw_stop_stream() noexcept {
 /* Halt/restart: PSCI does not stop the DMA40, which would keep reading the ring while the next kernel
  * loads over it. Runs in the shutdown path, so no sleeping and no InfoFrame handshake. */
 void quiesce() noexcept {
-    if (!g_hw.prepared) return;
-    __atomic_store_n(&g_hw.quiesced, true, __ATOMIC_RELEASE);
-    if (!__atomic_exchange_n(&g_hw.owned, false, __ATOMIC_ACQ_REL)) return;
+    if (!__atomic_load_n(&g_hw, __ATOMIC_ACQUIRE) || !g_hw->prepared) return;
+    __atomic_store_n(&g_hw->quiesced, true, __ATOMIC_RELEASE);
+    if (!__atomic_exchange_n(&g_hw->owned, false, __ATOMIC_ACQ_REL)) return;
     const bool idle = dma_halt();
     if (link_and_clock_unchanged()) mai_reset_and_flush();
     klog("[MALUM-AUDIO] stopped for halt/restart (DMA %s)\n", idle ? "idle" : "stuck");
@@ -765,7 +835,7 @@ void quiesce() noexcept {
 /* ------------------------------------------------------------------ */
 
 bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr, uint32_t &len_rem) noexcept {
-    if (!g_hw.prepared || !g_mmio.dma.valid()) return false;
+    if (!g_hw || !g_hw->prepared) return false;
     const uint32_t cs = dma_rd(kDmaCs);
     if ((cs & (kDmaCsActive | kDmaCsErr)) != kDmaCsActive)
         return false; /* channel not running: position unavailable */
@@ -774,10 +844,10 @@ bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr, uint32_t &len_re
     const uint64_t addr = static_cast<uint64_t>(src_lo) | ((static_cast<uint64_t>(srci & 0xFFu)) << 32);
     source_addr = addr; /* raw 40-bit source address A, retained for diagnostics (spec 10.4 step 2) */
     len_rem = dma_rd(kDmaLen) & 0x3FFFFFFFu; /* live remaining byte count (spec 10.4 step 2) */
-    const uint64_t end = g_hw.ring_phys + kRingBytes;
-    if (addr < g_hw.ring_phys || addr > end) return false; /* out of ring: position unavailable */
-    uint64_t k = (addr - g_hw.ring_phys) / 8u;             /* 8 bytes per stereo frame */
-    if (k == kRingFrames) k = kRingFrames - 1u;            /* end-of-descriptor clamp (spec 10.4 step 5) */
+    const uint64_t end = g_hw->ring_phys + kRingBytes;
+    if (addr < g_hw->ring_phys || addr > end) return false; /* out of ring: position unavailable */
+    uint64_t k = (addr - g_hw->ring_phys) / 8u;             /* 8 bytes per stereo frame */
+    if (k == kRingFrames) k = kRingFrames - 1u;             /* end-of-descriptor clamp (spec 10.4 step 5) */
     frame = static_cast<uint32_t>(k);
     return true;
 }
@@ -787,7 +857,7 @@ bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr, uint32_t &len_re
 /* ------------------------------------------------------------------ */
 
 void hw_ring_write_silence(uint32_t first, uint32_t count, uint8_t fs_code) noexcept {
-    if (!g_ring.valid()) return;
+    if (!g_hw->ring.valid()) return;
     volatile uint64_t *ring = hw_ring_base();
     uint32_t last = first + count;
     if (last > kRingFrames) last = kRingFrames;
@@ -805,7 +875,7 @@ bool hw_link_ready() noexcept {
 }
 
 bool hw_unusable() noexcept {
-    return g_hw.dma_stuck || __atomic_load_n(&g_hw.quiesced, __ATOMIC_ACQUIRE);
+    return !g_hw || g_hw->dma_stuck || __atomic_load_n(&g_hw->quiesced, __ATOMIC_ACQUIRE);
 }
 
 bool hw_stream_link_ok() noexcept {
@@ -819,20 +889,24 @@ uint64_t hw_sink_key() noexcept {
 uint32_t hw_take_mai_errors() noexcept {
     if (!link_and_clock_unchanged()) return 0u;
     const uint32_t flags = mai_rd(kMaiCtl) & (kMaiCtlErrorf | kMaiCtlErrore | kMaiCtlDlate);
-    if (flags != 0u) mai_wr(kMaiCtl, kMaiCtlRun | flags); /* write-one-to-clear */
+    if (flags != 0u) {
+        mai_wr(kMaiCtl, kMaiCtlRun | flags); /* write-one-to-clear */
+        /* whether that is harmless on a running MAI is only known for a stopped one: keep count */
+        if ((mai_rd(kMaiCtl) & kMaiCtlSetup) != kMaiCtlRun) ++g_hw->info.ctl_changed;
+    }
     return flags;
 }
 
 hw_stream_info hw_get_stream_info() noexcept {
-    return g_hw.info;
+    return g_hw->info;
 }
 
 /* Spec 14.9: watchdog fault / transport dump. Raw hex for every DMA40 and MAI/packet
  * register, plus a named flag decode of CS and HDMI_MAI_CTL alongside their raw values
  * (spec 14 item 9). */
 void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept {
-    klog("[MALUM-AUDIO] fault stop: %s (last polled frame %u)\n", reason, last_frame);
-    if (g_mmio.dma.valid()) {
+    klog("[MALUM-AUDIO] HDMI transport lost at frame %u: %s\n", last_frame, reason);
+    if (g_hw->mmio.dma.valid()) {
         const uint32_t cs = dma_rd(kDmaCs);
         klog("[MALUM-AUDIO] DMA40 ch10: CS=0x%08x CB=0x%08x DEBUG=0x%08x TI=0x%08x SRC=0x%08x "
              "SRCI=0x%08x DEST=0x%08x DESTI=0x%08x LEN=0x%08x NEXT_CB=0x%08x\n",
@@ -859,7 +933,7 @@ void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept {
 }
 
 volatile uint64_t *hw_ring_base() noexcept {
-    return g_ring.valid() ? reinterpret_cast<volatile uint64_t *>(g_ring.uncached_va) : nullptr;
+    return g_hw->ring.valid() ? reinterpret_cast<volatile uint64_t *>(g_hw->ring.uncached_va) : nullptr;
 }
 
 /* The device keeps the name and rates of the sink it was published for. */
@@ -883,18 +957,18 @@ uint32_t hw_thr_override() noexcept {
 }
 
 bool hw_read_transport_snapshot(hw_transport_snapshot &out) noexcept {
-    if (!g_mmio.dma.valid()) return false;
+    if (!g_hw->mmio.dma.valid()) return false;
     out.cs = dma_rd(kDmaCs);
     out.src = dma_rd(kDmaSrc);
     out.srci = dma_rd(kDmaSrci);
     out.len = dma_rd(kDmaLen) & 0x3FFFFFFFu;
     out.debug = dma_rd(kDmaDebug);
-    out.mai_ctl = g_mmio.hd.valid() ? mai_rd(kMaiCtl) : 0u;
+    out.mai_ctl = link_and_clock_unchanged() ? mai_rd(kMaiCtl) : 0u; /* a port register: spec 6.1 */
     return true;
 }
 
 uint64_t hw_ring_phys() noexcept {
-    return g_hw.ring_phys;
+    return g_hw->ring_phys;
 }
 
 /* Spec 10.4: the probe's burst-derived byte floor, 2 x B_burst with
@@ -907,9 +981,9 @@ uint64_t hw_ring_phys() noexcept {
  * active, i.e. always after hw_prepare() succeeded; the !valid() guard covers the
  * theoretical pre-prepare call with the smallest floor (1 beat, SIZE_32). */
 uint32_t hw_probe_floor_bytes() noexcept {
-    if (!g_ring.valid()) return 2u * 1u * 4u;
+    if (!g_hw->ring.valid()) return 2u * 1u * 4u;
     const volatile uint32_t *cb_mem =
-        reinterpret_cast<const volatile uint32_t *>(g_ring.uncached_va + kRingBytes);
+        reinterpret_cast<const volatile uint32_t *>(g_hw->ring.uncached_va + kRingBytes);
     const uint32_t srci = cb_mem[2];                                    /* CB word 2 = SRCI */
     const uint32_t burst_length = (srci >> 8) & 0xFu;                   /* SRCI[11:8] */
     const uint32_t beat_bytes = ((srci >> 13) & 0x3u) == 2u ? 16u : 4u; /* SRCI[14:13] */
