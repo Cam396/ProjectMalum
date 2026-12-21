@@ -283,7 +283,7 @@ struct State {
     BoFailure bo_failure;   /* lock */
     uint64_t bo_failures;   /* client CREATE/IMPORT requests that failed */
     IOSurfaceRoot *surface_root;
-    DisplayMapping primary, secondary;
+    DisplayMapping scanouts[MALUM_DISPLAY_BUFFERS]; /* one per scanout buffer index */
     /* Scanout telemetry: TFU jobs whose output is the HDMI framebuffer BO, i.e. the
      * WindowServer present path (Metal commit -> TFU -> FB). */
     uint64_t fb_presents;
@@ -1589,7 +1589,8 @@ bool get_or_map_scanout_gpu_va(uint32_t index, uint64_t base, size_t bytes, BoCr
     auto *md = display::retain_scanout_memory(index, dram, base, bytes);
     if (!md) return false;
     kpi_IOLockLock(g.lock);
-    auto &slot = index ? g.secondary : g.primary;
+    if (index >= MALUM_DISPLAY_BUFFERS) return false;
+    auto &slot = g.scanouts[index];
     auto *old = slot.buffer.handle ? find_bo_locked(slot.buffer.handle) : nullptr;
     const bool in_use = old && (old->pins || g.direct_owner || g.recovery.blocked());
     const bool ok = slot.resolve(
@@ -1676,8 +1677,8 @@ display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t tas
     using display::CopyResult;
     waits = {};
     // All destination arguments come from the in-kernel display's acquired buffer.
-    if (!g.online || !task || port >= 2u || buffer >= 2u || !output.width || output.width > 4096u ||
-        !output.height || output.height > 2160u || !phys || (phys & 4095u))
+    if (!g.online || !task || port >= 2u || buffer >= MALUM_DISPLAY_BUFFERS || !output.width ||
+        output.width > 4096u || !output.height || output.height > 2160u || !phys || (phys & 4095u))
         return CopyResult::InvalidTarget;
 
     struct Target {
@@ -1685,7 +1686,7 @@ display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t tas
         uint32_t size;
         uint32_t handle;
     };
-    static Target targets[2][2]{};
+    static Target targets[2][MALUM_DISPLAY_BUFFERS]{};
     const uint64_t begin = now_usec();
     kpi_IOLockLock(g.hw_lock);
     const uint64_t hardware = now_usec();
@@ -1875,14 +1876,26 @@ bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept {
 
 namespace {
 
+// Is the handle, or the GPU address, one of the scanout buffers' mappings? Under the V3D lock.
+bool scanout_mapping(uint32_t handle) noexcept {
+    for (const auto &m : g.scanouts)
+        if (m.owns(handle)) return true;
+    return false;
+}
+
+bool scanout_target(uint32_t address) noexcept {
+    for (const auto &m : g.scanouts)
+        if (m.contains(address)) return true;
+    return false;
+}
+
 bool owner_can_reference_bo_locked(const BoEntry &bo, uintptr_t owner, bool allow_fb) noexcept {
     if (!bo.used) return false;
     if (owner == kKernelOwner) return true;
     if (bo.owner == owner) return true;
     /* Only the shared scanout FB BOs (never internal OOM overflow pool BOs!) may be referenced:
      * the firmware framebuffer and the second scanout buffer of the two-buffer flip. */
-    return allow_fb && (g.primary.owns(bo.handle) || g.secondary.owns(bo.handle)) &&
-           v3d_svc::can_access_scanout();
+    return allow_fb && scanout_mapping(bo.handle) && v3d_svc::can_access_scanout();
 }
 
 // The address index proves containment only. Every path still applies
@@ -1924,7 +1937,7 @@ bool submit_tfu(const TfuJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noe
     bool to_fb = false;
     uint64_t presents = 0ULL, gap_us = 0ULL;
     uint32_t prev_ios = 0u;
-    if (ok && (g.primary.contains(req.ioa) || g.secondary.contains(req.ioa))) {
+    if (ok && scanout_target(req.ioa)) {
         to_fb = true;
         const uint64_t now = now_usec();
         if (g.fb_last_present_us != 0ULL && now > g.fb_last_present_us) gap_us = now - g.fb_last_present_us;

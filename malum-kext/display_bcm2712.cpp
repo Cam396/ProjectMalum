@@ -13,6 +13,7 @@
 #include "display_software_frame.hpp"
 #include "display_swap.hpp"
 #include "display_scanout.hpp"
+#include "display_scanout_ring.hpp"
 #include "display_underscan.hpp"
 #include "hvs_plane.hpp"
 #include "display_firmware_scanout.hpp"
@@ -115,14 +116,19 @@ struct DisplayState {
     void *mfb_instance = nullptr;
     uint32_t mfb_display_id = 1u;
     platform::UncachedDmaRegion scan1{};
-    uint32_t scan_front = 0u;     /* buffer the newest armed display list scans out */
+    platform::UncachedDmaRegion scan_more[2]{};         // buffers 2 and 3 (malum_scanout_buffers=3|4)
+    platform::UncachedDmaRegion scan_more_retired[2]{}; // freed one change later, as scan1_retired
+    ring::Ring flips{};             /* which buffer each list scans; flips.armed: the newest armed one */
+    uint8_t scan_target = 0u;       /* buffers wanted (boot-arg), 0 until the first setup */
+    uint8_t scan_alloc_failed = 0u; /* bit mask of buffers that could not be allocated for this mode */
+    uint32_t list_frcnt = 0u;       /* FRCNT when the newest list was armed (flip or cursor) */
+    uint64_t scan_arm_us = 0ULL;    /* when the newest flip was armed */
     uint64_t scan_address = 0;    // expected primary plane address
     uint32_t scan_arm_frcnt = 0u; /* SCALER6_DISPX_STATUS.FRCNT when it was armed */
     bool scan_pending = false;    /* armed, not yet known to be taken over by HVS6 */
     bool scan_broken = false;     /* setup failed or a flip was never taken over: single buffer */
     uintptr_t scan_owner = 0u;    /* the one client that flips (WindowServer's) */
     ScanoutStats scan_stats{};
-    uint64_t scan_waits = 0ULL;
     uint32_t port = 0u;
     uint32_t firmware_index = 0u;
     bool secondary = false;
@@ -140,6 +146,9 @@ struct DisplayState {
     uint32_t direct_gen = 0u;
     uint32_t direct_shown = 0u; /* the surface of the last flip, if it came this way */
     uint64_t direct_time = 0ULL;
+    uint64_t direct_acquired = 0ULL; /* when its buffer was handed out */
+    uint64_t direct_finished = 0ULL; /* when the picture was handed over (0: not yet) */
+    DirectStats direct_stats{};      /* present_lock; read without it, word by word */
     uint64_t direct_flips = 0ULL;
     uint64_t direct_skips = 0ULL;
     IOLock *present_lock = nullptr;
@@ -147,6 +156,49 @@ struct DisplayState {
 
 DisplayState g_primary;
 DisplayState g_secondary;
+
+// Scanout buffer `index` other than the framebuffer (buffer 0): scan1, then scan_more.
+platform::UncachedDmaRegion *scan_region(DisplayState &d, uint32_t index) noexcept {
+    if (index == 1u) return &d.scan1;
+    return index - 2u < 2u ? &d.scan_more[index - 2u] : nullptr;
+}
+
+// Is `address` (low 32 bits as in a plane's PTR word, or a full address) one of the driver's buffers?
+bool driver_scan_buffer(DisplayState &d, uint64_t address) noexcept {
+    for (uint32_t i = 1u; i < ring::kMaxBuffers; ++i) {
+        const auto *r = scan_region(d, i);
+        if (r->valid() && (address == r->phys || address == static_cast<uint32_t>(r->phys))) return true;
+    }
+    return false;
+}
+
+// The previously retired extra buffers, to release outside fb_lock.
+struct RetiredScans {
+    platform::UncachedDmaRegion regions[3]{};
+    void release() noexcept {
+        for (auto &r : regions)
+            r.release();
+    }
+};
+
+/* Under fb_lock, for a new framebuffer of `frame_bytes`: every extra buffer too small for it is retired
+ * (scanout_setup allocates it again on the next acquire). Returns what the change before retired. */
+RetiredScans retire_small_scans_locked(DisplayState &d, size_t frame_bytes) noexcept {
+    RetiredScans old{};
+    for (uint32_t i = 1u; i < ring::kMaxBuffers; ++i) {
+        auto &retired = i == 1u ? d.scan1_retired : d.scan_more_retired[i - 2u];
+        auto &live = *scan_region(d, i);
+        old.regions[i - 1u] = retired;
+        retired = platform::UncachedDmaRegion{};
+        if (live.valid() && live.size_bytes < frame_bytes) {
+            retired = live;
+            live = platform::UncachedDmaRegion{};
+        }
+    }
+    d.scan_alloc_failed = 0u;
+    d.flips.restart();
+    return old;
+}
 IOLock *g_dual_lock = nullptr;
 uintptr_t g_dual_owner = 0;
 task_t g_dual_task = nullptr;
@@ -190,6 +242,16 @@ constexpr unsigned filter_address(bool secondary) noexcept {
 static_assert(2 * hvs::Plane::limit + 1 <= kListWords);
 static_assert(filter_address(false) + hvs::filter_words <= list_base(true));
 static_assert(filter_address(true) + hvs::filter_words <= 4096);
+static_assert(cursor::banks == ring::kLists);
+
+// The number (0..2) of one of this output's lists from its list address, or -1 for any other list.
+constexpr int list_number(bool secondary, uint32_t address) noexcept {
+    const uint32_t offset = address - list_base(secondary);
+    return offset < ring::kLists * kListWords && offset % kListWords == 0u
+               ? static_cast<int>(offset / kListWords)
+               : -1;
+}
+static_assert(list_number(false, kListBase + kListWords) == 1 && list_number(true, kListBase) == -1);
 
 MmioRegion g_hvs{};
 bool g_hvs_d0 = false;
@@ -241,11 +303,8 @@ void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
     const uint32_t lact = g_hvs.rd32(hvs_dl_reg(d.hvs_ch)) & 0xfffu;
     const uint32_t armed = g_hvs.rd32(hvs_lptrs_reg(d.hvs_ch)) & 0xfffu;
     const uint32_t slot_a = list_base(d.secondary);
-    const uint32_t slot_b = slot_a + kListWords;
-    const uint32_t slot_c = slot_b + kListWords;
-    const uint32_t slot = (slot_a != lact && slot_a != armed)   ? slot_a
-                          : (slot_b != lact && slot_b != armed) ? slot_b
-                                                                : slot_c;
+    const unsigned list = ring::pick_list(list_number(d.secondary, lact), list_number(d.secondary, armed));
+    const uint32_t slot = slot_a + list * kListWords;
     const uint32_t base = kHvs6DlistOff + slot * 4u;
 
     const unsigned filter = filter_address(d.secondary);
@@ -283,6 +342,9 @@ void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
      * SCALER6_DISPX_DL is the read-only hardware-latched LACT status! */
     g_hvs.wr32(hvs_lptrs_reg(d.hvs_ch), slot & 0xfffu);
     d.hvs_active_slot = slot;
+    // Every list carries the newest desktop buffer, so a cursor-only list keeps that buffer busy too.
+    d.flips.wrote(list, d.flips.armed);
+    d.list_frcnt = (g_hvs.rd32(hvs_status_reg(d.hvs_ch)) >> 16) & 0x3fu;
 }
 
 /* Runs at boot and again after every hot-plug framebuffer change (the HVS6 is mapped and the
@@ -308,7 +370,6 @@ void hvs_cursor_init(DisplayState &d) noexcept {
     g_hvs_d0 = (ver_id == 0x54u);
 
     const uint32_t fb_lo = static_cast<uint32_t>(d.fb.phys_addr & 0xFFFFFFFFu);
-    const uint32_t scan1_lo = d.scan1.valid() ? static_cast<uint32_t>(d.scan1.phys & 0xFFFFFFFFu) : 0u;
     bool found = false;
     uint32_t last_w6[3]{0u, 0u, 0u};
     for (uint32_t attempt = 0; attempt < 5u && !found; ++attempt) {
@@ -332,7 +393,7 @@ void hvs_cursor_init(DisplayState &d) noexcept {
                 }
                 last_w6[ch] = w[6];
                 const bool match_fb = (w[6] == fb_lo || (w[6] & 0x3FFFFFFFu) == (fb_lo & 0x3FFFFFFFu));
-                const bool match_s1 = (scan1_lo != 0u) && (w[6] == scan1_lo);
+                const bool match_s1 = w[6] != 0u && driver_scan_buffer(d, w[6]);
                 if ((w[0] & (1u << 30)) != 0u && (match_fb || match_s1)) {
                     d.hvs_ch = ch;
                     d.hvs_orig_dl = dl;
@@ -340,7 +401,7 @@ void hvs_cursor_init(DisplayState &d) noexcept {
                     for (uint32_t i = 0; i < 8u; ++i)
                         d.hvs_primary[i] = w[i];
                     if (match_s1 && !match_fb) {
-                        /* HVS6 was still scanning our two-buffer scan1 after a no-op hotplug alloc:
+                        /* HVS6 was still scanning one of our scanout buffers after a no-op hotplug alloc:
                          * restore primary plane address to buffer 0 (d.fb.phys_addr). */
                         d.hvs_primary[5] = (d.hvs_primary[5] & ~0xffu) |
                                            static_cast<uint32_t>((d.fb.phys_addr >> 32) & 0xffu);
@@ -841,7 +902,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
         d.hvs_cursor_ready = false;
         d.scan_stats.settle();
         d.scan_pending = false;
-        d.scan_front = 0u;
+        d.flips.armed = 0u;
         d.scan_broken = true;
         kpi_IOLockUnlock(d.fb_lock);
     }
@@ -871,7 +932,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
     IOMemoryDescriptor *free_md = nullptr;
     IOMemoryMap *free_map = nullptr;
     platform::UncachedDmaRegion free_kms{};
-    platform::UncachedDmaRegion free_scan{};
+    RetiredScans free_scan{};
 
     if (d.fb_lock) kpi_IOLockLock(d.fb_lock);
     free_md = d.fb_md_retired;
@@ -906,13 +967,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
     for (uint32_t i = 0u; i < 8u; ++i)
         d.hvs_primary[i] = res.hvs_primary[i];
 
-    free_scan = d.scan1_retired;
-    d.scan1_retired = platform::UncachedDmaRegion{};
-    if (d.scan1.valid() && d.scan1.size_bytes < static_cast<size_t>(frame_bytes)) {
-        d.scan1_retired = d.scan1;
-        d.scan1 = platform::UncachedDmaRegion{};
-    }
-    d.scan_front = 0u;
+    free_scan = retire_small_scans_locked(d, frame_bytes);
     d.scan_stats.settle();
     d.scan_pending = false;
     d.scan_broken = false;
@@ -2727,59 +2782,82 @@ uint32_t fb_snapshot(FramebufferDesc &out) noexcept {
 }
 
 /* =========================================================================
- * Tear-free scanout: two framebuffers, flipped on the HVS6 display list.
+ * Tear-free scanout: two to four framebuffers, flipped on the HVS6 display list.
  *
- * Buffer 0 is the firmware framebuffer (g_primary.fb), buffer 1 a physically contiguous copy of the same
- * size and pitch. The V3D client renders a whole frame into the buffer that is not scanned out
- * (scanout_acquire), then scanout_flip() rewrites the primary plane's address in a fresh display
- * list slot and arms it in SCALER6_DISPX_LPTRS. HVS6 takes the armed list at the start of the
- * next frame, so a frame is never shown half old, half new. A buffer is handed out for rendering
- * only once the flip away from it has been taken over by the hardware (scanout_latched_locked).
+ * Buffer 0 is the firmware framebuffer (d.fb), buffers 1..3 physically contiguous allocations of the same
+ * size and pitch (d.scan1, d.scan_more). malum_scanout_buffers=2|3|4 sets how many (default 3; fewer when
+ * memory runs out). The V3D client renders a whole frame into a buffer that HVS6 does not read
+ * (scanout_acquire), then scanout_flip() rewrites the primary plane's address in a fresh display list slot
+ * and arms it in SCALER6_DISPX_LPTRS. HVS6 takes the armed list at the start of the next frame, so a frame
+ * is never shown half old, half new. display_scanout_ring.hpp records which buffer each list scans, so the
+ * list registers tell which buffers are busy (scanout_busy_locked).
+ *
+ * With two buffers, an acquire after a flip has to wait for the next frame start. A frame can then only
+ * start at a frame start and must be flipped before the following one, or the display runs at half rate.
+ * With three, the next frame is drawn while the flip waits for its frame start. A flip that arrives while
+ * an earlier one is still armed replaces it (MalumPrimaryFlipsReplaced); the earlier frame is never shown.
  * Uses the same HVS6 display lists as cursor-only updates and is
- * not used with the firmware virtual-offset double buffer (g_primary.fb_double_buffered).
+ * not used with the firmware virtual-offset double buffer (d.fb_double_buffered).
  * ========================================================================= */
 namespace {
 
+// An acquire that finds every buffer busy polls this often: a buffer frees up at a frame start.
+constexpr uint64_t kScanPollNs = 250000ULL;
+
 uint64_t scan_phys(DisplayState &d, uint32_t idx) noexcept {
-    return idx ? static_cast<uint64_t>(d.scan1.phys) : d.fb.phys_addr;
+    if (!idx) return d.fb.phys_addr;
+    const auto *r = scan_region(d, idx);
+    return r && r->valid() ? static_cast<uint64_t>(r->phys) : 0u;
 }
 
 uint32_t hvs_frame_count(DisplayState &d) noexcept {
     return (g_hvs.rd32(hvs_status_reg(d.hvs_ch)) >> 16) & 0x3fu; /* SCALER6_DISPX_STATUS_FRCNT */
 }
 
-/* Has HVS6 taken over the last armed display list? Either the list it executes (DISPX_DL.LACT) is
- * the armed head and scans the armed buffer, or two frame-counter steps have passed since it was
- * armed (at least one frame start, where LPTRS is latched, lies in between). */
-bool scanout_latched_locked(DisplayState &d) noexcept {
-    if (!d.scan_pending) return true;
-    auto retire = [&d](bool confirmed) noexcept {
-        d.scan_stats.settle(confirmed);
-        d.scan_pending = false;
-        return true;
-    };
-    /* a disabled display channel (DPMS off, mode change) scans nothing out: the armed list is
-     * taken when it starts again, and no buffer can tear until then. (INIT/RUN/EOF are phases of a
-     * running channel and do not count.) */
-    if (((g_hvs.rd32(hvs_status_reg(d.hvs_ch)) >> 13) & 3u) == 0u) { /* SCALER6_DISPX_STATUS_MODE_DISABLED */
-        return retire(false);
-    }
+unsigned configured_scanout_buffers() noexcept {
+    // cmdline.txt can be edited on any computer, so it overrides the packed boot-args.
+    unsigned n = ring::buffers_arg(kpi_PE_boot_args());
+    if (const unsigned c = ring::buffers_arg(bootdev::firmware_cmdline())) n = c;
+    return n ? n : 3u;
+}
+
+/* Which buffers may HVS6 read now or from the next frame start on? Also records whether the newest flip
+ * was taken over: confirmed when the list it executes (DISPX_DL.LACT) is the armed head and scans the
+ * armed buffer, unconfirmed once two frame-counter steps have passed since it was armed (at least one frame
+ * start, where LPTRS is latched, lies in between). */
+uint32_t scanout_busy_locked(DisplayState &d) noexcept {
+    const uint32_t status = g_hvs.rd32(hvs_status_reg(d.hvs_ch));
     const uint32_t lact = g_hvs.rd32(hvs_dl_reg(d.hvs_ch)) & 0xfffu;
-    const uint32_t armed = g_hvs.rd32(hvs_lptrs_reg(d.hvs_ch)) & 0xfffu;
-    if (lact == armed) {
-        const uint32_t base = kHvs6DlistOff + lact * 4u;
-        const auto pointer = base + hvs::pointer_word(g_hvs.rd32(base)) * 4u;
-        const uint32_t low = g_hvs.rd32(pointer + 4u);
-        if (low == static_cast<uint32_t>(d.scan_address)) {
-            const uint64_t high = g_hvs.rd32(pointer) & 0xffu;
-            // Keep the existing reuse decision. Count only a verified
-            // 40-bit address with the same list still active.
-            return retire(((high << 32) | low) == d.scan_address &&
-                          (g_hvs.rd32(hvs_dl_reg(d.hvs_ch)) & 0xfffu) == lact);
+    const uint32_t head = g_hvs.rd32(hvs_lptrs_reg(d.hvs_ch)) & 0xfffu;
+    /* a disabled display channel (DPMS off, mode change) scans nothing out: the armed list is taken when it
+     * starts again. (INIT/RUN/EOF are phases of a running channel and do not count.) */
+    const bool stopped = ((status >> 13) & 3u) == 0u; /* SCALER6_DISPX_STATUS_MODE_DISABLED */
+    const uint32_t frcnt = (status >> 16) & 0x3fu;
+    if (d.scan_pending) {
+        auto retire = [&d](bool confirmed) noexcept {
+            d.scan_stats.settle(confirmed);
+            d.scan_pending = false;
+        };
+        bool seen = false;
+        if (stopped) {
+            retire(false);
+            seen = true;
+        } else if (lact == head) {
+            const uint32_t base = kHvs6DlistOff + lact * 4u;
+            const auto pointer = base + hvs::pointer_word(g_hvs.rd32(base)) * 4u;
+            const uint32_t low = g_hvs.rd32(pointer + 4u);
+            if (low == static_cast<uint32_t>(d.scan_address)) {
+                const uint64_t high = g_hvs.rd32(pointer) & 0xffu;
+                // Count only a verified 40-bit address with the same list still active.
+                retire(((high << 32) | low) == d.scan_address &&
+                       (g_hvs.rd32(hvs_dl_reg(d.hvs_ch)) & 0xfffu) == lact);
+                seen = true;
+            }
         }
+        if (!seen && ((frcnt - d.scan_arm_frcnt) & 0x3fu) >= 2u) retire(false);
     }
-    if (((hvs_frame_count(d) - d.scan_arm_frcnt) & 0x3fu) >= 2u) return retire(false);
-    return false;
+    return d.flips.busy({list_number(d.secondary, lact), list_number(d.secondary, head), stopped,
+                         ((frcnt - d.list_frcnt) & 0x3fu) >= 2u});
 }
 
 void scanout_arm_locked(DisplayState &d, uint32_t idx, Raster layout = {}) noexcept {
@@ -2789,8 +2867,8 @@ void scanout_arm_locked(DisplayState &d, uint32_t idx, Raster layout = {}) noexc
         (d.hvs_primary[5] & ~0xffu) | static_cast<uint32_t>((pa >> 32) & 0xffu); /* PTR0 upper addr */
     d.hvs_primary[6] = static_cast<uint32_t>(pa & 0xffffffffu);                  /* PTR1 */
     asm volatile("dsb sy" ::: "memory");
+    d.flips.flipped(idx);
     commit_planes_locked(d); /* new list: primary plane (this buffer) + cursor plane, armed in LPTRS */
-    d.scan_front = idx;
     d.scan_address = pa;
     d.scan_stats.settle();
     d.scan_arm_frcnt = hvs_frame_count(d);
@@ -2801,9 +2879,10 @@ void scanout_arm_locked(DisplayState &d, uint32_t idx, Raster layout = {}) noexc
  * the console) draws into buffer 0, so buffer 0 must be on screen again, with the newest frame. */
 void scanout_single_locked(DisplayState &d) noexcept {
     d.scan_broken = true;
-    if (d.scan_front != 0u && d.scan1.valid() && d.fb_pixels) {
+    const auto *front = scan_region(d, d.flips.armed);
+    if (d.flips.armed != 0u && front && front->valid() && d.fb_pixels) {
         const size_t bytes = static_cast<size_t>(d.fb.stride) * d.fb.height;
-        mem_copy(d.fb_pixels, reinterpret_cast<const void *>(d.scan1.uncached_va), bytes);
+        mem_copy(d.fb_pixels, reinterpret_cast<const void *>(front->uncached_va), bytes);
         cpu_cache_clean_inv(d.fb_pixels, bytes);
         scanout_arm_locked(d, 0u);
     }
@@ -2811,20 +2890,71 @@ void scanout_single_locked(DisplayState &d) noexcept {
     d.scan_pending = false;
 }
 
+/* Buffers 2 and 3, as many as malum_scanout_buffers asks for. A buffer that cannot be allocated is not
+ * tried again until the next mode or framebuffer change; the output keeps the buffers it has. */
+void scanout_extra(DisplayState &d, uint32_t gen, size_t bytes) noexcept {
+    kpi_IOLockLock(d.fb_lock);
+    const unsigned want = d.scan_target;
+    const bool done = d.flips.count >= want || gen != d.fb_phys_gen;
+    kpi_IOLockUnlock(d.fb_lock);
+    if (done) return;
+    for (uint32_t i = 2u; i < want; ++i) {
+        kpi_IOLockLock(d.fb_lock);
+        auto *r = scan_region(d, i);
+        const bool needed = !r->valid() && !(d.scan_alloc_failed & ring::bit(i)) && gen == d.fb_phys_gen;
+        kpi_IOLockUnlock(d.fb_lock);
+        if (!needed) continue;
+        platform::UncachedDmaRegion fresh{};
+        const bool ok = fresh.alloc_scanout(bytes, 65536u);
+        kpi_IOLockLock(d.fb_lock);
+        if (!ok) {
+            d.scan_alloc_failed = static_cast<uint8_t>(d.scan_alloc_failed | ring::bit(i));
+        } else if (gen == d.fb_phys_gen && !r->valid()) {
+            *r = fresh; // zeroed; it is drawn completely before it is first shown
+            fresh = platform::UncachedDmaRegion{};
+        }
+        kpi_IOLockUnlock(d.fb_lock);
+        fresh.release();
+        if (!ok) {
+            klog("[malum:scanout] scanout buffer %u (%lu bytes) could not be allocated\n", i,
+                 static_cast<unsigned long>(bytes));
+            break;
+        }
+    }
+    kpi_IOLockLock(d.fb_lock);
+    unsigned n = 2u;
+    while (n < want) {
+        const auto *r = scan_region(d, n);
+        if (!r->valid() || r->size_bytes < bytes) break;
+        ++n;
+    }
+    const bool changed = gen == d.fb_phys_gen && n != d.flips.count;
+    if (changed) d.flips.count = static_cast<uint8_t>(n);
+    kpi_IOLockUnlock(d.fb_lock);
+    if (changed)
+        klog("[malum:scanout] %u scanout buffers (malum_scanout_buffers=%u): fb2 pa=0x%llx fb3 pa=0x%llx\n",
+             n, want, static_cast<unsigned long long>(scan_phys(d, 2u)),
+             static_cast<unsigned long long>(scan_phys(d, 3u)));
+}
+
 bool scanout_setup(DisplayState &d) noexcept {
     if (d.scan_broken) return false;
+    if (!d.scan_target) {
+        d.scan_target = static_cast<uint8_t>(configured_scanout_buffers());
+        klog("[malum:scanout] %s: %u scanout buffers wanted\n", d.secondary ? "secondary" : "primary",
+             d.scan_target);
+    }
     // Readiness first, also for a scan1 preallocated at boot: a buffer alone does not make a
     // flippable output (no lock, no armed HVS list, or a framebuffer it cannot hold).
     if (!d.hvs_cursor_ready && d.fb.phys_addr != 0ULL) hvs_cursor_init(d);
-    // The primary plane must scan the buffer in front. That is buffer 1 after every other flip,
-    // so comparing it with buffer 0 alone broke two-buffer scanout on the second acquire.
+    // The primary plane must scan the buffer in front, which is any of the buffers after a flip.
     bool plane = false;
     uint32_t front = 0u, address = 0u;
     if (d.fb_lock) {
         kpi_IOLockLock(d.fb_lock);
-        front = d.scan_front;
+        front = d.flips.armed;
         address = d.hvs_primary[6];
-        plane = scanout::plane_on_front(address, front, d.fb.phys_addr, d.scan1.valid() ? d.scan1.phys : 0u);
+        plane = scanout::plane_scans(address, scan_phys(d, front));
         kpi_IOLockUnlock(d.fb_lock);
     }
     if (!d.hvs_cursor_ready || !d.cursor_memory.valid() || d.fb_double_buffered || !d.fb_lock ||
@@ -2836,7 +2966,7 @@ bool scanout_setup(DisplayState &d) noexcept {
         } else {
             d.scan_broken = true;
         }
-        klog("[malum:scanout] two-buffer scanout unavailable (hvs=%u cursor=%u fwdbl=%u plane=%u front=%u "
+        klog("[malum:scanout] flipped scanout unavailable (hvs=%u cursor=%u fwdbl=%u plane=%u front=%u "
              "w6=0x%08x)\n",
              d.hvs_cursor_ready ? 1u : 0u, d.cursor_memory.valid() ? 1u : 0u, d.fb_double_buffered ? 1u : 0u,
              plane ? 1u : 0u, front, address);
@@ -2853,8 +2983,10 @@ bool scanout_setup(DisplayState &d) noexcept {
             d.scan_broken = true;
             klog("[malum:scanout] preallocated second buffer (%lu bytes) is smaller than the frame (%lu)\n",
                  static_cast<unsigned long>(d.scan1.size_bytes), static_cast<unsigned long>(bytes));
+            return false;
         }
-        return fits;
+        scanout_extra(d, gen, bytes);
+        return true;
     }
     kpi_IOLockUnlock(d.fb_lock);
     platform::UncachedDmaRegion r{};
@@ -2879,20 +3011,23 @@ bool scanout_setup(DisplayState &d) noexcept {
     mem_copy(reinterpret_cast<void *>(r.uncached_va), d.fb_pixels, bytes);
     asm volatile("dsb sy" ::: "memory");
     d.scan1 = r;
-    d.scan_front = 0u;
+    d.flips.restart();
     d.scan_stats.settle();
     d.scan_pending = false;
     kpi_IOLockUnlock(d.fb_lock);
-    klog("[malum:scanout] two-buffer scanout ready: fb0 pa=0x%llx fb1 pa=0x%llx %ux%u stride=%u ch%u\n",
+    klog("[malum:scanout] flipped scanout ready: fb0 pa=0x%llx fb1 pa=0x%llx %ux%u stride=%u ch%u\n",
          static_cast<unsigned long long>(d.fb.phys_addr), static_cast<unsigned long long>(d.scan1.phys),
          d.fb.width, d.fb.height, d.fb.stride, d.hvs_ch);
+    scanout_extra(d, gen, bytes);
     return true;
 }
 
 } // namespace
 
+// `buffers`: how many buffers the client can map. `surface`: prefer the buffer that holds its last picture.
 static ScanoutResult scanout_acquire_for_display(DisplayState &d, uintptr_t owner, uint64_t timeout_us,
-                                                 ScanoutBuffer &out) noexcept {
+                                                 ScanoutBuffer &out, uint32_t buffers = 2u,
+                                                 uint32_t surface = 0u) noexcept {
     if (!scanout_setup(d)) return ScanoutResult::kUnavailable;
     kpi_IOLockLock(d.fb_lock);
     if (d.scan_broken || !d.scan1.valid()) {
@@ -2907,17 +3042,18 @@ static ScanoutResult scanout_acquire_for_display(DisplayState &d, uintptr_t owne
     const uint32_t generation = d.fb_phys_gen;
     const uint64_t start = now_usec();
     bool waited = false;
-    while (!scanout_latched_locked(d)) {
+    unsigned index;
+    while ((index = d.flips.acquire(scanout_busy_locked(d), buffers, surface)) == ring::kNone) {
         if (now_usec() - start >= timeout_us) {
             if (dual_displays_published()) {
-                // Both buffers may still be in use. Leave the armed flip in
-                // place so a later swap can acquire the back buffer safely.
+                // Every buffer may still be in use. Leave the armed flip in
+                // place so a later swap can acquire a buffer safely.
                 kpi_IOLockUnlock(d.fb_lock);
                 return ScanoutResult::kUnavailable;
             }
             /* HVS6 did not take over an armed list within the timeout (it normally takes one frame):
              * give up on flipping for good and scan out buffer 0 again */
-            const uint32_t front = d.scan_front;
+            const uint32_t front = d.flips.armed;
             scanout_single_locked(d);
             kpi_IOLockUnlock(d.fb_lock);
             klog("[malum:scanout] flip to buffer %u not taken over in %llu us (frcnt %u -> %u): single "
@@ -2926,26 +3062,32 @@ static ScanoutResult scanout_acquire_for_display(DisplayState &d, uintptr_t owne
             return ScanoutResult::kUnavailable;
         }
         waited = true;
-        kpi_IOLockUnlock(d.fb_lock);
-        kpi_IOSleep(1u);
-        kpi_IOLockLock(d.fb_lock);
+        uint64_t now_abs = 0, delta = 0;
+        kpi_clock_get_uptime(&now_abs);
+        kpi_nanoseconds_to_absolutetime(kScanPollNs, &delta);
+        (void)kpi_IOLockSleepDeadline(d.fb_lock, &d.flips, now_abs + delta, kThreadUnint);
         if (d.fb_phys_gen != generation || d.scan_broken || d.scan_owner != owner || !d.scan1.valid()) {
             kpi_IOLockUnlock(d.fb_lock);
             return ScanoutResult::kUnavailable;
         }
     }
-    if (waited) ++d.scan_waits;
-    out.index = d.scan_front ^ 1u;
-    out.front = d.scan_front;
+    if (waited) {
+        ++d.scan_stats.waits;
+        d.scan_stats.wait_us += now_usec() - start;
+    }
+    out.index = index;
+    out.front = d.flips.armed;
     out.phys = scan_phys(d, out.index);
     out.size = static_cast<uint32_t>(static_cast<size_t>(d.fb.stride) * d.fb.height);
     kpi_IOLockUnlock(d.fb_lock);
     return ScanoutResult::kOk;
 }
 
+// `surface`: whose picture the buffer holds (0: not a known surface's), for a later acquire to prefer.
 static ScanoutResult scanout_flip_for_display(DisplayState &d, uintptr_t owner, uint32_t index,
-                                              uint32_t *out_frame, Raster layout = {}) noexcept {
-    if (index > 1u || !d.fb_lock) return ScanoutResult::kUnavailable;
+                                              uint32_t *out_frame, Raster layout = {},
+                                              uint32_t surface = 0u) noexcept {
+    if (index >= ring::kMaxBuffers || !d.fb_lock) return ScanoutResult::kUnavailable;
     kpi_IOLockLock(d.fb_lock);
     if (d.scan_broken || !d.scan1.valid()) {
         kpi_IOLockUnlock(d.fb_lock);
@@ -2955,19 +3097,28 @@ static ScanoutResult scanout_flip_for_display(DisplayState &d, uintptr_t owner, 
         kpi_IOLockUnlock(d.fb_lock);
         return ScanoutResult::kBusy;
     }
-    /* only the buffer handed out by scanout_acquire may be flipped to */
-    if (index == d.scan_front || !scanout_latched_locked(d)) {
+    /* only a buffer that no list reads may be flipped to: one handed out by scanout_acquire */
+    if (!scan_phys(d, index) || !d.flips.flippable(index, scanout_busy_locked(d))) {
         kpi_IOLockUnlock(d.fb_lock);
         return ScanoutResult::kBadState;
     }
+    // Still armed and not seen taken over: this flip takes its place, so it is never shown.
+    if (d.scan_pending) d.scan_stats.replace();
+    const uint64_t now = now_usec();
+    if (d.scan_stats.armed)
+        d.scan_stats.gap(now - d.scan_arm_us < 500000ULL ? (hvs_frame_count(d) - d.scan_arm_frcnt) & 0x3fu
+                                                         : UINT32_MAX);
+    d.scan_arm_us = now;
     scanout_arm_locked(d, index, layout);
+    d.flips.surface[index] = surface;
     d.scan_stats.arm();
     if (out_frame) *out_frame = d.scan_arm_frcnt;
-    const uint64_t flips = d.scan_stats.armed, waits = d.scan_waits;
+    const uint64_t flips = d.scan_stats.armed, waits = d.scan_stats.waits;
+    const uint32_t count = d.flips.count;
     kpi_IOLockUnlock(d.fb_lock);
     if (flips <= 4u || (flips % 3600u) == 0u)
-        klog("[malum:scanout] flip #%llu -> buffer %u (frcnt %u, acquires that waited for vblank: %llu)\n",
-             static_cast<unsigned long long>(flips), index, d.scan_arm_frcnt,
+        klog("[malum:scanout] flip #%llu -> buffer %u of %u (frcnt %u, acquires that waited: %llu)\n",
+             static_cast<unsigned long long>(flips), index, count, d.scan_arm_frcnt,
              static_cast<unsigned long long>(waits));
     return ScanoutResult::kOk;
 }
@@ -2980,17 +3131,19 @@ static void scanout_release_for_display(DisplayState &d, uintptr_t owner) noexce
     if (d.scan_owner == owner) {
         /* the flipping client is gone: put its last frame into buffer 0 and scan that out again,
          * so every other writer of the firmware framebuffer is visible */
+        const auto *front = scan_region(d, d.flips.armed);
         if (d.scan_layout.width && !d.scan_broken) {
             // A compact source cannot be exposed as the firmware's native raster.
             mem_zero(d.fb_pixels, d.fb_frame_bytes);
             cpu_cache_clean_inv(d.fb_pixels, d.fb_frame_bytes);
             scanout_arm_locked(d, 0u);
-        } else if (d.scan_front != 0u && !d.scan_broken && d.scan1.valid()) {
-            mem_copy(d.fb_pixels, reinterpret_cast<const void *>(d.scan1.uncached_va),
+        } else if (d.flips.armed != 0u && !d.scan_broken && front && front->valid()) {
+            mem_copy(d.fb_pixels, reinterpret_cast<const void *>(front->uncached_va),
                      static_cast<size_t>(d.fb.stride) * d.fb.height);
             cpu_cache_clean_inv(d.fb_pixels, static_cast<size_t>(d.fb.stride) * d.fb.height);
             scanout_arm_locked(d, 0u);
         }
+        d.flips.lent = ring::kNone;
         d.scan_owner = 0u;
     }
     kpi_IOLockUnlock(d.fb_lock);
@@ -3001,13 +3154,19 @@ ScanoutStats primary_scanout_stats() noexcept {
     if (!d.fb_lock) return {};
     kpi_IOLockLock(d.fb_lock);
     auto stats = d.scan_stats;
+    stats.buffers = d.scan1.valid() && !d.scan_broken ? d.flips.count : 1u;
     kpi_IOLockUnlock(d.fb_lock);
     stats.presentation = d.conversions.snapshot();
+    // Updated under present_lock, which a transfer may hold for a long time: each total stands alone.
+    stats.direct = {__atomic_load_n(&d.direct_stats.frames, __ATOMIC_RELAXED),
+                    __atomic_load_n(&d.direct_stats.encode_us, __ATOMIC_RELAXED),
+                    __atomic_load_n(&d.direct_stats.gpu_us, __ATOMIC_RELAXED)};
     return stats;
 }
 
-ScanoutResult scanout_acquire(uintptr_t owner, uint64_t timeout_us, ScanoutBuffer &out) noexcept {
-    return scanout_acquire_for_display(g_primary, owner, timeout_us, out);
+ScanoutResult scanout_acquire(uintptr_t owner, uint64_t timeout_us, ScanoutBuffer &out,
+                              uint32_t buffers) noexcept {
+    return scanout_acquire_for_display(g_primary, owner, timeout_us, out, buffers);
 }
 
 ScanoutResult scanout_flip(uintptr_t owner, uint32_t index, uint32_t *out_frame) noexcept {
@@ -3020,11 +3179,13 @@ void scanout_release(uintptr_t owner) noexcept {
 
 IOMemoryDescriptor *retain_scanout_memory(uint32_t index, bool &dram, uint64_t base, size_t bytes) noexcept {
     auto &d = g_primary;
-    if (!d.fb_lock || index > 1) return nullptr;
+    if (!d.fb_lock || index >= ring::kMaxBuffers) return nullptr;
     kpi_IOLockLock(d.fb_lock);
-    auto *md = index ? reinterpret_cast<IOMemoryDescriptor *>(d.scan1.desc) : d.fb_md;
-    const uint64_t address = index ? d.scan1.phys : d.fb.phys_addr;
-    const size_t available = index ? d.scan1.size_bytes : d.fb.size;
+    const auto *r = scan_region(d, index);
+    auto *md = r ? reinterpret_cast<IOMemoryDescriptor *>(r->desc) : d.fb_md;
+    const uint64_t address = r ? static_cast<uint64_t>(r->phys) : d.fb.phys_addr;
+    const size_t available = r ? r->size_bytes : d.fb.size;
+    if (r && !r->valid()) md = nullptr;
     if ((base && base != address) || bytes > available) md = nullptr;
     if (md) kpi_OSObject_retain(reinterpret_cast<const OSObject *>(md));
     dram = index || d.fb_dram;
@@ -3077,8 +3238,13 @@ void direct_show_locked(DisplayState &d, bool good) noexcept {
     __atomic_store_n(&d.direct_seq, 0ULL, __ATOMIC_SEQ_CST);
     if (!good) d.conversions.failed();
     if (good && current && owner &&
-        scanout_flip_for_display(d, owner, d.direct_index, nullptr) == ScanoutResult::kOk) {
+        scanout_flip_for_display(d, owner, d.direct_index, nullptr, {}, d.direct_sid) == ScanoutResult::kOk) {
         d.direct_shown = d.direct_sid;
+        if (d.direct_finished) {
+            __atomic_fetch_add(&d.direct_stats.frames, 1ULL, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&d.direct_stats.gpu_us, now_usec() - d.direct_finished, __ATOMIC_RELAXED);
+            d.direct_finished = 0ULL;
+        }
         if (++d.direct_flips <= 3u || (d.direct_flips % 36000u) == 0u) {
             klog("[malum:direct] flip #%llu surface=%u buffer=%u, left out %llu\n",
                  static_cast<unsigned long long>(d.direct_flips), d.direct_sid, d.direct_index,
@@ -3144,7 +3310,7 @@ IOReturn present_display_swap(MfbUcState *st, uint32_t sid) noexcept {
         }
     }
     const uint64_t acquiring = now_usec();
-    if (scanout_acquire_for_display(d, owner, 45000u, back) == ScanoutResult::kOk) {
+    if (scanout_acquire_for_display(d, owner, 45000u, back, ring::kMaxBuffers) == ScanoutResult::kOk) {
         const uint64_t acquired = now_usec();
         // Its own picture is still there however late the swap is: whoever else writes the buffer clears the state.
         const bool prepared = d.direct_sid == sid && d.direct_state == 2u && d.direct_index == back.index &&
@@ -3184,7 +3350,7 @@ IOReturn present_display_swap(MfbUcState *st, uint32_t sid) noexcept {
         // The presentation lock pins the timing and DMA pair. Only driver-owned
         // buffers may use space beyond the firmware-visible native frame.
         const auto &front = d.secondary ? g_kms_fb1 : g_kms_fb0;
-        const auto &allocation = back.index ? d.scan1 : front;
+        const auto &allocation = back.index ? *scan_region(d, back.index) : front;
         const auto capacity = allocation.valid() && allocation.phys == back.phys
                                   ? static_cast<uint32_t>(allocation.size_bytes)
                                   : back.size;
@@ -3345,9 +3511,10 @@ IOReturn enable_dual_presentation(task_t task, uintptr_t owner) noexcept {
 
 /* with one monitor, WindowServer's driver converts a finished frame straight into the back buffer and the
  * swap only flips to it, instead of converting into a buffer of its own that the swap then copies (8 MB, 5.7 ms).
- * kUnavailable / kBusy: the driver uses the copying way for this frame. */
+ * kUnavailable / kBusy: the driver uses the copying way for this frame. `buffers`: how many scanout buffers
+ * the driver can map (2 for drivers that know only MALUM_FB_PRIMARY and MALUM_FB_BACK). */
 ScanoutResult direct_acquire(task_t task, uintptr_t owner, uint32_t sid, uint32_t width, uint32_t height,
-                             uint32_t pitch, ScanoutBuffer &out, bool &lost) noexcept {
+                             uint32_t pitch, ScanoutBuffer &out, bool &lost, uint32_t buffers) noexcept {
     auto &d = g_primary;
     lost = false;
     if (!sid || !owns_dual_presentation(task, owner) || !d.present_lock ||
@@ -3365,7 +3532,8 @@ ScanoutResult direct_acquire(task_t task, uintptr_t owner, uint32_t sid, uint32_
         if (!held && d.direct_state != 0u) d.conversions.expire();
         if (held && d.direct_state == 2u) d.conversions.supersede();
         d.direct_state = 0u;
-        r = scanout_acquire_for_display(d, owner, 45000u, out);
+        // Prefer the buffer with this surface's previous picture: the driver then converts only what changed.
+        r = scanout_acquire_for_display(d, owner, 45000u, out, buffers, sid);
         if (r == ScanoutResult::kOk) {
             d.direct_state = 1u;
             d.direct_swapped = false;
@@ -3374,6 +3542,8 @@ ScanoutResult direct_acquire(task_t task, uintptr_t owner, uint32_t sid, uint32_
             d.direct_gen = gen;
             d.direct_seq = 0ULL;
             d.direct_time = now_usec();
+            d.direct_acquired = d.direct_time;
+            d.direct_finished = 0ULL;
             lost = d.conversions.acquire();
         }
     }
@@ -3402,6 +3572,11 @@ bool direct_finish(task_t task, uintptr_t owner, uint32_t sid, uint32_t index, b
         d.direct_state = drawn ? 2u : 0u;
         __atomic_store_n(&d.direct_seq, drawn ? seqno : 0ULL, __ATOMIC_SEQ_CST);
         d.direct_time = now_usec();
+        if (drawn) {
+            __atomic_fetch_add(&d.direct_stats.encode_us, d.direct_time - d.direct_acquired,
+                               __ATOMIC_RELAXED);
+            d.direct_finished = d.direct_time;
+        }
         if (drawn && d.direct_swapped) {
             // Its swap was accepted while it was drawn: present it now, or when its GPU job is
             // done (direct_job_done handles state 3), as present_display_swap would have.
@@ -3553,17 +3728,11 @@ bool hp_switch_fb(const mbox::FramebufferInfo &fbi) noexcept {
     g_primary.hvs_cursor_ready = false;
     g_primary.scan_stats.settle();
     g_primary.scan_pending = false;
-    g_primary.scan_front = 0u;
     g_primary.scan_broken = true;
-    platform::UncachedDmaRegion free_scan = g_primary.scan1_retired;
-    g_primary.scan1_retired = platform::UncachedDmaRegion{};
-    bool scan_realloc = false;
-    if (g_primary.scan1.valid() && g_primary.scan1.size_bytes < static_cast<size_t>(frame)) {
-        /* too small for the new mode: scanout_setup(g_primary) allocates a new one on the next acquire */
-        g_primary.scan1_retired = g_primary.scan1;
-        g_primary.scan1 = platform::UncachedDmaRegion{};
-        scan_realloc = true;
-    }
+    /* buffers too small for the new mode: scanout_setup(g_primary) allocates new ones on the next acquire */
+    const bool had_scan1 = g_primary.scan1.valid();
+    RetiredScans free_scan = retire_small_scans_locked(g_primary, frame);
+    const bool scan_realloc = had_scan1 && !g_primary.scan1.valid();
     kpi_IOLockUnlock(g_primary.fb_lock);
     free_scan.release();
     if (free_map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(free_map));
@@ -3737,7 +3906,7 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
                 bool armed_buf0 = false;
                 kpi_IOLockLock(g_primary.fb_lock);
                 cursor_was_ready = g_primary.hvs_cursor_ready;
-                if (cursor_was_ready && g_primary.scan_front != 0u && g_primary.scan1.valid()) {
+                if (cursor_was_ready && g_primary.flips.armed != 0u) {
                     scanout_arm_locked(g_primary, 0u);
                     armed_buf0 = true;
                 }
@@ -3881,10 +4050,10 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
         HvsPlane plane{};
         uint32_t ctl0 = 0u;
         kpi_IOLockLock(d.fb_lock);
-        const bool has_buffer =
-            channel.running() && read_c0_linear_plane(d.port, channel.list, plane, ctl0) &&
-            (plane.address == d.fb.phys_addr || (d.scan1.valid() && plane.address == d.scan1.phys)) &&
-            plane.width == d.fb.width && plane.height == d.fb.height;
+        const bool has_buffer = channel.running() &&
+                                read_c0_linear_plane(d.port, channel.list, plane, ctl0) &&
+                                (plane.address == d.fb.phys_addr || driver_scan_buffer(d, plane.address)) &&
+                                plane.width == d.fb.width && plane.height == d.fb.height;
         kpi_IOLockUnlock(d.fb_lock);
         if (!has_buffer) {
             monitor.scanout_failed(id);

@@ -95,17 +95,17 @@ bool window_server() noexcept {
 IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options,
                                 IOMemoryDescriptor **memory) noexcept {
     if (!memory || !v3d::is_online()) return kIOReturnBadArgument;
-    const bool plane = type == MALUM_FB_PRIMARY || type == MALUM_FB_BACK;
+    const bool plane = type >= MALUM_FB_PRIMARY && type <= MALUM_FB_LAST;
     if (plane && !can_access_scanout()) return kIOReturnNotPrivileged;
     bool dram = false;
-    auto *md = plane ? display::retain_scanout_memory(type == MALUM_FB_BACK, dram)
+    auto *md = plane ? display::retain_scanout_memory(type - MALUM_FB_PRIMARY, dram)
                      : v3d::retain_bo_memory(type, uc_owner(self));
     if (!md) return kIOReturnNotFound;
     *memory = md;
     /* kIOMapCopybackCache (0x300) maps V3D BOs as Normal Cacheable WB RAM (SIMD memcpy-safe + fast CPU writes,
-     * flushed via dc civac in SUBMIT_CL_BATCH / CACHE_SYNC); keep default for HDMI FB (0xFB00). The second
-     * scanout buffer (0xFB01, RAM the display reads directly) is mapped write-combined (kIOMapWriteCombineCache)
-     * so CPU-written frames reach memory without cache maintenance. */
+     * flushed via dc civac in SUBMIT_CL_BATCH / CACHE_SYNC); keep default for HDMI FB (0xFB00). The other
+     * scanout buffers (0xFB01..0xFB03, RAM the display reads directly) are mapped write-combined
+     * (kIOMapWriteCombineCache) so CPU-written frames reach memory without cache maintenance. */
     if (options) {
         *options = plane ? (dram ? 0x400u : 0u) : 0x300u;
     }
@@ -272,16 +272,19 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             log_wait_failure(args->scalarInput[0], args->scalarInput[1], waited_us, rc, uc_owner(self), st);
         return rc;
     }
-    case MALUM_ACQUIRE_SCANOUT: { /* SCANOUT_ACQUIRE */
-        if (args->scalarInputCount != 1u || !args->scalarInput || !args->scalarOutput ||
-            args->scalarOutputCount < 4u) {
+    case MALUM_ACQUIRE_SCANOUT: { /* SCANOUT_ACQUIRE: timeout_us[, buffers the client can map (2..4)] */
+        if (args->scalarInputCount < 1u || args->scalarInputCount > 2u || !args->scalarInput ||
+            !args->scalarOutput || args->scalarOutputCount < 4u) {
             return kIOReturnBadArgument;
         }
+        const uint64_t buffers = args->scalarInputCount > 1u ? args->scalarInput[1] : 2u;
+        if (buffers < 2u || buffers > MALUM_DISPLAY_BUFFERS) return kIOReturnBadArgument;
         uint64_t timeout_us = args->scalarInput[0];
         if (timeout_us > 200000ULL) timeout_us = 200000ULL;
         display::ScanoutBuffer buf;
         mem_zero(&buf, sizeof(buf));
-        const display::ScanoutResult r = display::scanout_acquire(uc_owner(self), timeout_us, buf);
+        const display::ScanoutResult r =
+            display::scanout_acquire(uc_owner(self), timeout_us, buf, static_cast<uint32_t>(buffers));
         if (r == display::ScanoutResult::kBusy) return kIOReturnBusy;
         if (r != display::ScanoutResult::kOk) return kIOReturnUnsupported;
         v3d::BoCreateResult res{};
@@ -352,6 +355,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
                    : kIOReturnBadArgument;
     }
     case MALUM_DIRECT_SCANOUT: { /* DIRECT_SCANOUT: (0, surface, width, height, pitch) -> index, gpu va, size, handle
+                     *                 (3, ...): as 0, for a driver that maps all MALUM_DISPLAY_BUFFERS buffers
                      *                 (1, surface, index[, seqno]): drawn, or being drawn by that job.
                      *                 (2, surface, index): given up. Bit 8 requests a full redraw after history loss. */
         const auto *in = args->scalarInput;
@@ -371,9 +375,9 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         display::ScanoutBuffer buf;
         mem_zero(&buf, sizeof(buf));
         bool lost = false;
-        const auto r =
-            display::direct_acquire(task, owner, sid, static_cast<uint32_t>(in[2]),
-                                    static_cast<uint32_t>(in[3]), static_cast<uint32_t>(in[4]), buf, lost);
+        const auto r = display::direct_acquire(task, owner, sid, static_cast<uint32_t>(in[2]),
+                                               static_cast<uint32_t>(in[3]), static_cast<uint32_t>(in[4]),
+                                               buf, lost, in[0] == 3u ? uint32_t{MALUM_DISPLAY_BUFFERS} : 2u);
         if (r == display::ScanoutResult::kBusy) return kIOReturnBusy;
         if (r != display::ScanoutResult::kOk) return kIOReturnUnsupported;
         v3d::BoCreateResult res{};
@@ -573,7 +577,7 @@ void update_perf_stats() noexcept {
     const uint64_t til_pct = pct(d_cl + d_tfu);
 
     const auto display_stats = display::primary_scanout_stats();
-    auto *dict = kpi_OSDictionary_withCapacity(39u);
+    auto *dict = kpi_OSDictionary_withCapacity(52u);
     if (!dict) return;
     auto put_u64 = [dict](const char *key, uint64_t val) noexcept {
         if (OSObject *n = kpi_OSNumber_withNumber(val, 64u)) {
@@ -595,6 +599,22 @@ void update_perf_stats() noexcept {
     put_u64("MalumPrimaryFlipsArmed", display_stats.armed);
     put_u64("MalumPrimaryFlipsConfirmed", display_stats.confirmed);
     put_u64("MalumPrimaryFlipsUncertain", display_stats.uncertain);
+    // Frame pacing: how many frame starts separate consecutive flips (Gap2 dominant = 30 frames a second
+    // on a 60 Hz display), flips a newer one replaced before they were shown, and acquires that had to
+    // wait because every scanout buffer was busy.
+    put_u64("MalumPrimaryScanoutBuffers", display_stats.buffers);
+    put_u64("MalumPrimaryFlipsReplaced", display_stats.replaced);
+    put_u64("MalumPrimaryFlipGap0", display_stats.gaps[0]);
+    put_u64("MalumPrimaryFlipGap1", display_stats.gaps[1]);
+    put_u64("MalumPrimaryFlipGap2", display_stats.gaps[2]);
+    put_u64("MalumPrimaryFlipGap3", display_stats.gaps[3]);
+    put_u64("MalumPrimaryAcquireWaits", display_stats.waits);
+    put_u64("MalumPrimaryAcquireWaitUs", display_stats.wait_us);
+    // WindowServer's direct path, per flipped picture: buffer handed out -> picture handed over, and
+    // picture handed over -> flip armed (its GPU job).
+    put_u64("MalumPrimaryDirectFrames", display_stats.direct.frames);
+    put_u64("MalumPrimaryDirectEncodeUs", display_stats.direct.encode_us);
+    put_u64("MalumPrimaryDirectGpuUs", display_stats.direct.gpu_us);
     const auto &p = display_stats.presentation;
     put_u64("MalumPrimaryCopiesRejected", p.rejected);
     put_u64("MalumPrimaryCopiesStarted", p.copies);

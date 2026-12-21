@@ -29,9 +29,13 @@ enum MalumV3DMethod {
     MALUM_SUBMIT_CSD2 = 22,
 };
 
+// Memory types of the scanout buffers: MALUM_FB_PRIMARY + index. Buffer 0 is the framebuffer,
+// buffer 1 the first driver buffer; 2 and 3 exist with malum_scanout_buffers=3 or 4.
 enum MalumDisplayMemory {
     MALUM_FB_PRIMARY = 0xFB00,
     MALUM_FB_BACK = 0xFB01,
+    MALUM_FB_LAST = 0xFB03,
+    MALUM_DISPLAY_BUFFERS = MALUM_FB_LAST - MALUM_FB_PRIMARY + 1,
 };
 
 // Optional third WAIT_SEQNO input. Only the submitting client can cancel

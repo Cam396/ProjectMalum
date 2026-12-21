@@ -110,3 +110,5 @@ seconds. Count armed, uncertain and failed swaps separately, and look at the scr
 color or cursor errors. App FPS end to end is a separate number. When comparing builds, keep the board,
 firmware, clocks, temperature, throttling, resolution, workload and warmup the same. Keep the raw samples, and
 log cold and warm runs separately.
+
+The same dictionary says why a flip rate is what it is. `MalumPrimaryScanoutBuffers` is how many buffers the display flips between. `MalumPrimaryFlipGap0` to `MalumPrimaryFlipGap3` count flips by how many display frames passed since the one before (`Gap1` is every refresh, `Gap2` every other one, `Gap3` three or more or unknown, `Gap0` a flip in the same frame). `MalumPrimaryAcquireWaits` and `MalumPrimaryAcquireWaitUs` count how often and how long a client waited for a free buffer, and `MalumPrimaryFlipsReplaced` counts flips that replaced one the display never showed. For frames drawn straight into a scanout buffer, `MalumPrimaryDirectEncodeUs` is the time from handing out the buffer to the conversion being submitted and `MalumPrimaryDirectGpuUs` the time from submission to the flip, both summed over `MalumPrimaryDirectFrames`.

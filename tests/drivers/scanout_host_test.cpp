@@ -370,6 +370,22 @@ static void observations() {
     counters.arm();         // a mode transition invalidates outstanding work
     counters.settle(true);
     assert(counters.armed == 4 && counters.confirmed == 2 && counters.uncertain == 2);
+    // A newer flip replaces one that was never seen taken over.
+    counters.arm();
+    counters.replace();
+    counters.replace(); // nothing outstanding any more
+    counters.arm();
+    counters.settle(true);
+    assert(counters.armed == 6 && counters.replaced == 1 && counters.confirmed == 3 &&
+           counters.uncertain == 2);
+    counters.gap(1);
+    counters.gap(2);
+    counters.gap(7);
+    counters.gap(UINT32_MAX);
+    assert(counters.gaps[0] == 0 && counters.gaps[1] == 1 && counters.gaps[2] == 1 && counters.gaps[3] == 2);
+    using ravyn::display::scanout::plane_scans;
+    assert(plane_scans(0x12345000u, 0x412345000ull) && !plane_scans(0x12345000u, 0) &&
+           !plane_scans(0x12346000u, 0x12345000u) && plane_scans(0xc2345000u, 0x2345000u));
 }
 
 int main() {

@@ -580,11 +580,20 @@ static void scanout_requests() {
     assert(!valid_direct_input(in, 5));
     in[3] = 0;
     assert(valid_direct_input(in, 5) && valid_direct_input(in, 3));
-    in[2] = 2;
+    in[2] = 3; // the fourth scanout buffer
+    assert(valid_direct_input(in, 5));
+    in[2] = MALUM_DISPLAY_BUFFERS;
     assert(!valid_direct_input(in, 5));
+    // Operation 3 acquires like 0, from all scanout buffers.
+    uint64_t any[] = {3, 7, 1920, 1080, 7680};
+    assert(valid_direct_input(any, 5) && !valid_direct_input(any, 4));
+    any[0] = 4;
+    assert(!valid_direct_input(any, 5));
     uint32_t next = MALUM_FB_PRIMARY - 1;
     assert(ravyn::v3d::issue_handle(next) == MALUM_FB_PRIMARY - 1);
-    assert(ravyn::v3d::issue_handle(next) == MALUM_FB_BACK + 1);
+    assert(ravyn::v3d::issue_handle(next) == MALUM_FB_LAST + 1);
+    next = MALUM_FB_LAST;
+    assert(ravyn::v3d::issue_handle(next) == MALUM_FB_LAST + 1);
     next = UINT32_MAX;
     assert(ravyn::v3d::issue_handle(next) == UINT32_MAX);
     assert(!ravyn::v3d::issue_handle(next) && !next);

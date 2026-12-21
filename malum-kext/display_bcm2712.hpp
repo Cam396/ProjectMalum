@@ -49,24 +49,45 @@ struct PresentationStats {
     RejectionStats rejection;
 };
 
+// WindowServer's direct path: its driver draws a picture into a scanout buffer, then swaps.
+struct DirectStats {
+    uint64_t frames;    // pictures flipped to
+    uint64_t encode_us; // buffer handed out -> picture handed over (the driver's CPU work)
+    uint64_t gpu_us;    // picture handed over -> flip armed (waiting for its GPU job)
+};
+
 struct ScanoutStats {
     uint64_t armed, confirmed, uncertain;
+    uint64_t replaced; // flips replaced by a newer flip before the HVS was seen taking them
+    uint64_t gaps[4];  // flips armed 0, 1, 2 and 3 or more frame starts after the previous flip
+    uint64_t waits;    // acquires that found every buffer busy
+    uint64_t wait_us;  // time those acquires waited
+    uint32_t buffers;  // scanout buffers in use
+    DirectStats direct;
     PresentationStats presentation;
 
     // One outstanding primary flip at most. Cursor-only list changes and
     // resets with no outstanding flip must not advance any counter.
     void settle(bool observed = false) noexcept {
-        if (armed == confirmed + uncertain) return;
+        if (armed == confirmed + uncertain + replaced) return;
         if (observed)
             ++confirmed;
         else
             ++uncertain;
     }
 
+    // The outstanding flip will never be shown: a newer one took its place in the armed list.
+    void replace() noexcept {
+        if (armed != confirmed + uncertain + replaced) ++replaced;
+    }
+
     void arm() noexcept {
         settle();
         ++armed;
     }
+
+    // `frames`: frame starts since the previous flip (UINT32_MAX: unknown, or a long time).
+    void gap(uint32_t frames) noexcept { ++gaps[frames < 3u ? frames : 3u]; }
 };
 ScanoutStats primary_scanout_stats() noexcept;
 
@@ -76,15 +97,18 @@ struct ScanoutBuffer {
     uint64_t phys;  /* physical address of `index` */
     uint32_t size;  /* stride * height */
 };
-/* Waits (up to timeout_us) until the previous flip has been taken over by the display. */
-ScanoutResult scanout_acquire(uintptr_t owner, uint64_t timeout_us, ScanoutBuffer &out) noexcept;
+/* A buffer the display does not read. With two buffers that means waiting (up to timeout_us) until the
+ * previous flip has been taken over; with three or four, normally none. `buffers` is how many buffers the
+ * client can map (indices 0 .. buffers-1, memory types MALUM_FB_PRIMARY + index). */
+ScanoutResult scanout_acquire(uintptr_t owner, uint64_t timeout_us, ScanoutBuffer &out,
+                              uint32_t buffers = 2u) noexcept;
 /* Shows buffer `index` from the next frame start on. */
 ScanoutResult scanout_flip(uintptr_t owner, uint32_t index, uint32_t *out_frame) noexcept;
 /* Owner closed: its last frame goes back to buffer 0, which is scanned out again. */
 void scanout_release(uintptr_t owner) noexcept;
 /* draw a surface's picture straight into the back buffer; its swap then only flips */
 ScanoutResult direct_acquire(void *task, uintptr_t owner, uint32_t sid, uint32_t width, uint32_t height,
-                             uint32_t pitch, ScanoutBuffer &out, bool &lost) noexcept;
+                             uint32_t pitch, ScanoutBuffer &out, bool &lost, uint32_t buffers = 2u) noexcept;
 void direct_forget(uint32_t sid) noexcept;
 bool direct_finish(void *task, uintptr_t owner, uint32_t sid, uint32_t index, bool drawn,
                    uint64_t seqno) noexcept;

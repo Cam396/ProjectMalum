@@ -4,10 +4,10 @@
 
 namespace ravyn::v3d {
 
-// Zero is the exhausted state. Both framebuffer memory types are reserved.
+// Zero is the exhausted state. The scanout buffers' memory types are reserved.
 inline uint32_t issue_handle(uint32_t &next) noexcept {
     if (!next) return 0;
-    if (next == MALUM_FB_PRIMARY || next == MALUM_FB_BACK) next = MALUM_FB_BACK + 1;
+    if (next >= MALUM_FB_PRIMARY && next <= MALUM_FB_LAST) next = MALUM_FB_LAST + 1;
     return next++;
 }
 
