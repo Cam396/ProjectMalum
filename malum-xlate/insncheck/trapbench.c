@@ -1,10 +1,12 @@
-// trapbench: wall time per trapped FRINT32Z / FJCVTZS on the system under test, to compare shim builds.
+// trapbench: wall time per trapped FRINT32Z / FJCVTZS / CFINV on the system under test, to compare shim builds.
 //
 // Each case calls a stub of 64 copies of one instruction N times, from the binary's own (readable) text page
 // and from a MAP_JIT page (JavaScriptCore's JIT code lives in one; on Malum such pages may be execute-only to
 // EL0, which the shim handles differently, so both are timed). frintz is the native control: its time is
 // the loop overhead. Run it with the trap census off (no malum_trapstat), on an otherwise idle system, and
-// compare the "ns/insn" columns between two boots.
+// compare the "ns/insn" columns between two boots. CFINV takes the EL0-vector fast path with
+// malum_flagm_patch=1 (in the text stub, only the last of its 64 can become a NOP with =2: each of the others
+// is followed by a CFINV, which reads the carry).
 //
 // Build (on the Mac): clang -O2 trapbench.c tbrun.s -o trapbench
 // Usage: trapbench [N]   (stub calls per case, default 20000: 1.28M instructions)
@@ -23,9 +25,9 @@
 extern const uint32_t tb_text_stubs[], tb_text_end[];
 void tb_run(const void *stub, uint64_t n, uint64_t out[2], double in);
 
-enum { STUB_WORDS = 65, NSTUBS = 4 };
+enum { STUB_WORDS = 65, NSTUBS = 5 };
 static const char *const names[NSTUBS] = {"frint32z d1, d0", "fjcvtzs w1, d0", "frint32z v1.4s, v0.4s",
-                                          "frintz d1, d0 (native)"};
+                                          "cfinv", "frintz d1, d0 (native)"};
 
 static sigjmp_buf probe_jump;
 static void on_fault(int sig) {
@@ -52,8 +54,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "stub layout mismatch\n");
         return 2;
     }
-    printf("hw.optional.arm.FEAT_FRINTTS=%d FEAT_JSCVT=%d\n", sysctl_int("hw.optional.arm.FEAT_FRINTTS"),
-           sysctl_int("hw.optional.arm.FEAT_JSCVT"));
+    printf("hw.optional.arm.FEAT_FRINTTS=%d FEAT_JSCVT=%d FEAT_FlagM=%d\n",
+           sysctl_int("hw.optional.arm.FEAT_FRINTTS"), sysctl_int("hw.optional.arm.FEAT_JSCVT"),
+           sysctl_int("hw.optional.arm.FEAT_FlagM"));
 
     uint32_t *jit =
         mmap(NULL, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
@@ -84,8 +87,8 @@ int main(int argc, char **argv) {
             float lane;
             memcpy(&lane, &out[1], 4);
             // frint32z / frintz of 1234.75 is 1234; fjcvtzs gives 1234 in w1; the 4s form sees the double's
-            // two halves as floats: the low half 0x00000000 rounds to 0.
-            const int ok = s == 1 ? out[0] == 1234u : s == 2 ? lane == 0.0f : d1 == 1234.0;
+            // two halves as floats: the low half 0x00000000 rounds to 0. cfinv leaves d1 and x1 alone.
+            const int ok = s == 1 ? out[0] == 1234u : s == 2 ? lane == 0.0f : s == 3 ? 1 : d1 == 1234.0;
             bad |= !ok;
             printf("%-5s %-24s %8.1f ns/insn%s\n", page ? "jit" : "text", names[s], ns,
                    ok ? "" : "  WRONG RESULT");

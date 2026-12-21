@@ -1,5 +1,5 @@
 // Stubs and runner for trapbench.c. Each stub is 64 copies of one instruction and a RET; the instructions
-// read only d0 / x2 and write only d1 / x1.
+// read only d0 / x2 and write only d1 / x1 (CFINV: only NZCV).
 .section __TEXT,__text
 .p2align 14
 .globl _tb_text_stubs, _tb_text_end
@@ -14,6 +14,10 @@ _tb_text_stubs:
     ret
     .rept 64
     .inst 0x4e21e801 // frint32z v1.4s, v0.4s
+    .endr
+    ret
+    .rept 64
+    .inst 0xd500401f // cfinv (FEAT_FlagM; Rosetta 2's most frequent trap)
     .endr
     ret
     .rept 64
