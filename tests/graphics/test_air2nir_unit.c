@@ -1,21 +1,22 @@
 /* test_air2nir_unit.c - air2nir cases contributed from darwin-pi5 (tests/graphics/air-unit/int64.ll and
- * dp5_*.ll).
+ * dp5_*.ll), and pointers chosen among thread arrays (alloca_select.ll).
  *
  * Usage: test_air2nir_unit AIRDIR
- *   AIRDIR holds the .bc files tests/air.sh assembles: int64.bc and dp5_*.bc from the .ll of the same
- *   name, and the pairs a draw needs, each linked into one module (llvm-link), as darwin-pi5 packs them
- *   into one library: dp5_as_pair.bc (dp5_as_vertex + dp5_as_fragment), dp5_caploop3x3_pair.bc and
- *   dp5_caploopbuf_pair.bc (dp5_caploop_vs + the fragment function).
+ *   AIRDIR holds the .bc files tests/air.sh assembles: int64.bc, alloca_select.bc and dp5_*.bc from
+ *   the .ll of the same name, and the pairs a draw needs, each linked into one module (llvm-link),
+ *   as darwin-pi5 packs them into one library: dp5_as_pair.bc (dp5_as_vertex + dp5_as_fragment),
+ *   dp5_caploop3x3_pair.bc and dp5_caploopbuf_pair.bc (dp5_caploop_vs + the fragment function).
  *
  * Each case must translate to the stage and bindings it names and QPU-compile: a fragment function
  * with its vertex partner when it has one (shared varyings), otherwise beside a trivial other stage.
- * The headers of the .ll files also give the values darwin-pi5 reads back in softpipe. This harness
- * has no way to run a shader (the offline V3D back end only compiles and validates command lists),
- * so those values are not checked here. Nor is darwin-pi5's loop-iteration cap, which this
- * translator does not have: the caploop cases only translate and compile.
+ * The headers of the .ll files also give the expected values (darwin-pi5 reads its own back in
+ * softpipe). This harness has no way to run a shader (the offline V3D back end only compiles and
+ * validates command lists), so those values are not checked here. Nor is darwin-pi5's loop-iteration
+ * cap, which this translator does not have: the caploop cases only translate and compile.
  *
  * A known failure is a translator gap, given as part of the error it must still fail with; the run
  * passes. If it starts to pass, or fails for another reason, the run fails so the note is updated.
+ * A refused case must fail with the given error rather than give a wrong shader.
  * Each case runs in its own process, so one that crashes the back end is reported and the others
  * still run. */
 #define main test_air2nir_main
@@ -34,6 +35,7 @@ struct unit_case {
    int stage;
    uint32_t buffers, tg_buffers, textures, render_targets; /* ANY: not checked */
    const char *known_failure; /* NULL, or part of the error a known failure gives */
+   const char *refused;       /* NULL, or part of the error the case must be refused with */
 };
 
 static const struct unit_case cases[] = {
@@ -56,6 +58,16 @@ static const struct unit_case cases[] = {
    { "dp5_caploop3x3_pair", "caploop_vs", NULL, MESA_SHADER_VERTEX, 0, ANY, 0, ANY, NULL },
    { "dp5_caploop3x3_pair", "caploop3x3", "caploop_vs", MESA_SHADER_FRAGMENT, 0, ANY, 0x1, 0x1, NULL },
    { "dp5_caploopbuf_pair", "caploopbuf", "caploop_vs", MESA_SHADER_FRAGMENT, 0x1, ANY, 0x1, 0x1, NULL },
+   /* a pointer select or phi over two thread arrays, and choices that must be refused */
+   { "alloca_select", "alloca_select", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL },
+   { "alloca_select", "alloca_phi", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL },
+   { "alloca_select", "alloca_select_ptrs", NULL, MESA_SHADER_COMPUTE, 0x7, 0, 0, 0, NULL },
+   { "alloca_select", "alloca_select_tg", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
+     "select between pointers into different buffers" },
+   { "alloca_select", "alloca_phi_tg", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
+     "phi of pointers into different" },
+   { "alloca_select", "alloca_ptrs_late", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
+     "stored in grouped thread arrays after a load" },
 };
 
 static nir_shader *
@@ -185,7 +197,11 @@ main(int argc, char **argv)
       const struct unit_case *c = &cases[i];
       char msg[512];
       const bool ok = run_isolated(&dev, argv[1], c, msg, sizeof(msg));
-      if (c->known_failure) {
+      if (c->refused) {
+         const bool refused = !ok && strstr(msg, c->refused);
+         CHECK(refused, "%s must be refused with '%s' (got '%s')", c->name, c->refused, msg);
+         printf("%s %s: refused: %s\n", refused ? "OK   " : "FAIL ", c->name, msg);
+      } else if (c->known_failure) {
          const bool as_known = !ok && strstr(msg, c->known_failure);
          CHECK(as_known, "%s: known failure '%s' %s: update the note", c->name, c->known_failure,
                ok ? "now passes" : "fails for another reason");

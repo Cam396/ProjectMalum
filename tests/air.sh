@@ -46,6 +46,8 @@ done
 for frag in caploop3x3 caploopbuf; do
     "$("$llvm" --bindir)/llvm-link" "$unit/dp5_caploop_vs.ll" "$unit/dp5_$frag.ll" -o "dp5_${frag}_pair.bc"
 done
+# Pointers chosen among thread arrays by a select or phi.
+"$("$llvm" --bindir)/llvm-as" "$unit/alloca_select.ll" -o alloca_select.bc
 ./air2nir_unit .
 xcrun clang -fobjc-arc -framework Foundation -framework Metal -framework CoreImage \
     "$fixtures/air_stitch/stitch_oracle.m" -o stitch_oracle
