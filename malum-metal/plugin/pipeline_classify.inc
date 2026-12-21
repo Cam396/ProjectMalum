@@ -81,6 +81,13 @@ static inline int rv_ws_air_queue(void) {
 static inline int rv_ws_hand_queue(void) {
     return rv_ws_ordered() && !rv_off_word("wsbarrier") && !rv_off_word("blurtfu");
 }
+/* csqueue: a compute kernel (QuartzCore's backdrop blur) is queued behind the passes and the
+ * compositor's jobs instead of after a barrier, and its texture copies are queued too
+ * (mfcs_bindings.queue_behind); it still returns once its job is done. "csqueue" in malum_off:
+ * barrier, synchronous copies, as before. */
+static inline int rv_ws_cs_queue(void) {
+    return rv_ws_hand_queue() && !rv_off_word("csqueue");
+}
 /* mfws_set_pre_flush: once hand-drawn work stops draining the AIR passes, every compositor flush
  * (they all precede CPU access or untracked GPU work) drains them instead. Adapted from Jeff
  * Geerling's Pectin pre-flush hook (MIT). */
@@ -89,6 +96,69 @@ static void rv_ws_pre_flush(void) {
 }
 static void rv_ws_wait_frame(void) {
     mf_waitstat_frame("/private/tmp/malum_waits");
+}
+extern void mf_waitstat_set_extra(int (*fn)(char *buf, size_t cap, double seconds, uint64_t frames));
+/* The wait table's last lines (diagnostic builds): where the GPU's time goes, as the kernel measures
+ * it for every process (PerformanceStatistics, refreshed once a second). Its three percentages are
+ * render + compute + TFU (Device), render + compute (Renderer) and render + TFU (Tiler), so each
+ * engine's share is a difference of two; per frame at WindowServer's frame rate. The display's
+ * counters are totals: per second and per direct conversion since the last table. */
+static BOOL rv_dict_get_u64(id dict, NSString *key, unsigned long long *v);
+static unsigned long long rv_stat_u64(id d, NSString *key) {
+    unsigned long long x = 0;
+    return rv_dict_get_u64(d, key, &x) ? x : 0;
+}
+static int rv_ws_gpu_report(char *buf, size_t cap, double seconds, uint64_t frames) {
+    static mach_port_t svc;
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        void *m = IOServiceMatching("RavynV3DAccelerator");
+        if (m) svc = IOServiceGetMatchingService(0u, m);
+    }
+    if (!svc || seconds <= 0 || !frames) return 0;
+    void *v = IORegistryEntryCreateCFProperty(svc, (void *)@"PerformanceStatistics", NULL, 0u);
+    if (!v) return 0;
+    id d = [(id)v respondsToSelector:@selector(objectForKey:)] ? (id)v : nil;
+#define RV_STAT(k) rv_stat_u64(d, k)
+    const long long dev = (long long)RV_STAT(@"Device Utilization %"),
+                    ren = (long long)RV_STAT(@"Renderer Utilization %"),
+                    til = (long long)RV_STAT(@"Tiler Utilization %");
+    const unsigned long long flips = RV_STAT(@"MalumPrimaryFlipsConfirmed"),
+                             directs = RV_STAT(@"MalumPrimaryDirectFrames"),
+                             gpuUs = RV_STAT(@"MalumPrimaryDirectGpuUs"),
+                             encUs = RV_STAT(@"MalumPrimaryDirectEncodeUs");
+#undef RV_STAT
+    const int have = d != nil;
+    CFRelease(v);
+    if (!have) return 0;
+    static unsigned long long lastFlips, lastDirects, lastGpuUs, lastEncUs;
+    const unsigned long long dFlips = flips - lastFlips, dDirects = directs - lastDirects,
+                             dGpuUs = gpuUs - lastGpuUs, dEncUs = encUs - lastEncUs;
+    const int first = !lastFlips && !lastDirects;
+    lastFlips = flips;
+    lastDirects = directs;
+    lastGpuUs = gpuUs;
+    lastEncUs = encUs;
+    long long render = ren + til - dev, compute = dev - til, tfu = dev - ren;
+    if (render < 0) render = 0;
+    if (compute < 0) compute = 0;
+    if (tfu < 0) tfu = 0;
+    const double msPerPct = 10.0 * seconds / (double)frames; /* 1 % of a second, per frame */
+    int n = snprintf(
+        buf, cap,
+        "kernel (every process): GPU busy %lld%% = %.1f ms/frame: render %.1f, compute %.1f, TFU %.1f\n", dev,
+        (double)dev * msPerPct, (double)render * msPerPct, (double)compute * msPerPct,
+        (double)tfu * msPerPct);
+    if (n < 0 || (size_t)n >= cap || first) return n;
+    const int m =
+        snprintf(buf + n, cap - (size_t)n,
+                 "display: %.1f flips/s, %.1f direct conversions/s, each %.2f ms encode + %.2f ms GPU "
+                 "(hand-over to flip armed)\n",
+                 (double)dFlips / seconds, (double)dDirects / seconds,
+                 dDirects ? (double)dEncUs / (double)dDirects / 1e3 : 0.0,
+                 dDirects ? (double)dGpuUs / (double)dDirects / 1e3 : 0.0);
+    return m > 0 ? n + m : n;
 }
 static int gRvCsLogs = 0, gRvCsU = 0; /* compute log caps (reset when tracing is switched on) */
 static int gRvCsBackdropLogs = 0;

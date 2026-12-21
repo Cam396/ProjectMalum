@@ -984,19 +984,39 @@ void mf_wait_site_leave(const enum mf_wait_site *saved);
 /* One wait of 'ns', counted at the thread's site, or at 'unnamed' outside every scope. */
 void mf_waitstat_add(enum mf_wait_site unnamed, uint64_t ns);
 
+/* The GPU work this process hands the kernel, by kind (always on, like the waits): jobs, the
+ * pixels they render or copy, and 'px2', the part of those a render job first loads from memory
+ * (hand, pass) or a conversion redoes in full (convert). */
+enum mf_job_kind {
+    MF_JOB_HAND,        /* mfws render job */
+    MF_JOB_PASS,        /* mfrp render job: an AIR pass, or a part of one */
+    MF_JOB_COPY_SYNC,   /* texture copy for sampling (TFU), run synchronously: one per mip level */
+    MF_JOB_COPY_QUEUED, /* the same, queued */
+    MF_JOB_BLUR_COPY,   /* mfws tiled blur's TFU copy */
+    MF_JOB_COMPUTE,     /* compute dispatch (all its slices) */
+    MF_JOB_CONVERT,     /* scanout conversion (RGBA16F -> BGRA) */
+    MF_JOB_KINDS
+};
+const char *mf_job_kind_name(enum mf_job_kind kind);
+void mf_jobstat_add(enum mf_job_kind kind, uint64_t px, uint64_t px2);
+
 struct mf_waitstat {
     uint64_t frames;
     uint64_t n[MF_WAIT_SITES][2]; /* [site][0]: main thread, [1]: other threads */
     uint64_t ns[MF_WAIT_SITES][2];
+    uint64_t jobs[MF_JOB_KINDS], px[MF_JOB_KINDS], px2[MF_JOB_KINDS];
 };
 void mf_waitstat_get(struct mf_waitstat *out);
 /* One presented frame. At most once a second, 'path' (if not NULL) is replaced with a
- * table of the waits per frame since the last write and in total. */
+ * table of the waits and the work per frame since the last write and in total. */
 void mf_waitstat_frame(const char *path);
 /* The table mf_waitstat_frame writes, for 'now' against 'then' (the totals at the last write;
  * zeroed: since start), over 'seconds'. Returns the length, as snprintf does. */
 int mf_waitstat_format(char *buf, size_t cap, const struct mf_waitstat *now, const struct mf_waitstat *then,
                        double seconds);
+/* More lines for that table (the kernel's view of the GPU, from the caller's process), written after
+ * it: returns the length as snprintf does. NULL: none. */
+void mf_waitstat_set_extra(int (*fn)(char *buf, size_t cap, double seconds, uint64_t frames));
 
 #ifdef __cplusplus
 }

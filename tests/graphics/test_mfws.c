@@ -1080,7 +1080,22 @@ static void test_submit_pending(uint32_t conn, struct mf_offline *off) {
         printf("FAIL submit_pending: an idle compositor submitted %u jobs\n", off->cl_count - n0);
         fails++;
     }
-    printf("submit_pending: %s\n", fails ? "FAILED" : "3 cases checked");
+
+    /* submit_for: a held clear on A stays held for work on B only, and goes for work on A */
+    n0 = off->cl_count;
+    mfws_clear(conn, &sa, z4);
+    mfws_submit_for(&(struct mfws_use){bb->handle, 0}, 1);
+    const uint32_t kept = off->cl_count - n0;
+    mfws_submit_for(&(struct mfws_use){ba->handle, 0}, 1);
+    const uint32_t sent = off->cl_count - n0;
+    mfws_flush();
+    if (kept != 0 || sent != 1 || off->cl_count - n0 != 1) {
+        printf(
+            "FAIL submit_for: held clear gave %u jobs for B, %u for A, %u after the flush (want 0, 1, 1)\n",
+            kept, sent, off->cl_count - n0);
+        fails++;
+    }
+    printf("submit_pending: %s\n", fails ? "FAILED" : "4 cases checked");
     g_fail += fails;
 }
 
@@ -1099,6 +1114,7 @@ static void test_waitstat(void) {
         mf_waitstat_add(MF_WAIT_SYNC_TFU, 1000); /* still the outer name */
     }
     mf_waitstat_add(MF_WAIT_SYNC_TFU, 2000); /* unnamed: the default */
+    mf_jobstat_add(MF_JOB_CONVERT, 1000000, 500000);
     mf_waitstat_frame(NULL);
     mf_waitstat_frame(NULL);
     mf_waitstat_get(&b);
@@ -1119,8 +1135,10 @@ static void test_waitstat(void) {
     char buf[2048];
     const int n = mf_waitstat_format(buf, sizeof(buf), &b, &a, 1.0);
     /* 2 frames: 1 barrier wait (2 waits / 2 frames) of 2 us per frame */
+    /* and one conversion of 1 Mpx, half of it in full: 0.5 jobs, 0.5 Mpx, 0.25 Mpx per frame */
     if (n <= 0 || n >= (int)sizeof(buf) || !strstr(buf, "2 frames (2.0 fps)") || !strstr(buf, "rp-barrier") ||
-        !strstr(buf, "        1.00        2.0") || !strstr(buf, "sync-tfu")) {
+        !strstr(buf, "        1.00        2.0") || !strstr(buf, "sync-tfu") || !strstr(buf, "convert") ||
+        !strstr(buf, "0.50      0.500        0.250")) {
         printf("FAIL waitstat table:\n%s\n", buf);
         fails++;
     }
@@ -1129,7 +1147,7 @@ static void test_waitstat(void) {
         printf("FAIL waitstat: a short buffer must truncate and report the full length\n");
         fails++;
     }
-    printf("waitstat: %s\n", fails ? "FAILED" : "scopes, defaults and table checked");
+    printf("waitstat: %s\n", fails ? "FAILED" : "scopes, defaults, work rows and table checked");
     g_fail += fails;
 }
 

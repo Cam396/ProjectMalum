@@ -281,8 +281,29 @@ MALUM_COMMAND_ERRORS("compute command encoder")
 /* clearkeep: the compositor's queued GPU work lands before a kernel runs. QuartzCore clears a window's
  * layer, blurs the backdrop in compute, then draws the layer: the clear stays held for that draw when the kernel
  * provably cannot touch its target, so every bound resource must be private GPU memory known by its handle. An
- * IOSurface can be imported under a second handle, and memory without a handle is read on the CPU. */
-- (void)rvFlushForDispatch {
+ * IOSurface can be imported under a second handle, and memory without a handle is read on the CPU.
+ * Returns YES when the kernel may instead queue behind that work (csqueue): every texture is in GPU
+ * memory already (no host mirror to fill now) and no buffer is the application's own memory. */
+- (BOOL)rvFlushForDispatch {
+    BOOL queue = rv_ws_cs_queue() && !_usesIndirect;
+    for (int i = 0; i < 16 && queue; ++i) {
+        MalumV3DTexture *r = rv_tex_root(_boundTexs[i]);
+        if (r && (r->_parentBuf || !r->_boHandle || !r->_gpuVa)) queue = NO;
+    }
+    for (int i = 0; i < 31 && queue; ++i) {
+        MalumV3DBuffer *b = _csBytesLen[i] ? nil : _boundBufs[i];
+        if (b && (b->_isNoCopy || b->_iosurface)) queue = NO;
+    }
+    if (queue) {
+        /* the job's user-space cache sync of a texture that is not GPU-clean must not race a
+         * queued pass on it (mfrp_wait_queued_access); mirrors are filled ordered (rv_mirror_upload) */
+        for (int i = 0; i < 16; ++i) {
+            MalumV3DTexture *r = rv_tex_root(_boundTexs[i]);
+            if (!r) continue;
+            mfrp_wait_queued_access(r->_boHandle, r->_iosurface ? IOSurfaceGetID(r->_iosurface) : 0u,
+                                    !rv_tex_is_gpu_clean(r));
+        }
+    }
     struct mfws_use h[47];
     unsigned n = 0;
     BOOL known = !_usesIndirect;
@@ -306,13 +327,18 @@ MALUM_COMMAND_ERRORS("compute command encoder")
         else if (b->_boHandle)
             h[n++] = (struct mfws_use){b->_boHandle, 0};
     }
-    if (known) {
+    if (queue && known) {
+        mfws_submit_for(h, n);
+    } else if (queue) {
+        mfws_submit_pending();
+    } else if (known) {
         if (gIsWindowServer) mfrp_draw_barrier();
         mfws_flush_for(h, n);
     } else {
         if (gIsWindowServer) mfrp_desktop_barrier();
         mfws_flush();
     }
+    return queue;
 }
 /* Run an AIR kernel (mfcs): resolve the bound resources to GPU memory and dispatch on the
  * CSD; the job has finished and the caches are synchronised when this returns. */
@@ -336,7 +362,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
     }
     /* WindowServer: what the compositor's batched GPU work (mfws) still has to write lands
      * before the kernel reads it */
-    if (gIsWindowServer) [self rvFlushForDispatch];
+    if (gIsWindowServer) b->queue_behind = [self rvFlushForDispatch] ? 1 : 0;
     for (int i = 0; i < 31; ++i) {
         if (_csBytesLen[i]) {
             b->buffers[i].bytes = _csBytes[i];

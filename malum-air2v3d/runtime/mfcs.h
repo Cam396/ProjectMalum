@@ -128,6 +128,10 @@ struct mfcs_bindings {
     struct mfcs_sampler samplers[MFCS_MAX_SAMPLERS];
     uint32_t imageblock_width, imageblock_height;     /* setImageblockWidth:height: (0 = tg/min) */
     uint32_t threadgroup_length[MFCS_MAX_TG_BUFFERS]; /* setThreadgroupMemoryLength:atIndex: (bytes) */
+    /* With mfrp_set_async on: the dispatch's texture copies join the kernel queue and its job runs
+     * behind them and every earlier job (CSD2), so the caller needs no barrier before it. The
+     * dispatch still returns once its job is done. Ignored when passes are not ordered. */
+    uint8_t queue_behind;
 };
 
 struct mfcs_pipeline;

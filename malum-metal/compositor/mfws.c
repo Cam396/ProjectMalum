@@ -3849,6 +3849,7 @@ static int draw_locked(const struct mfws_draw *d) {
         if (queued ? !mf_iokit_submit_tfu_async((struct mf_iokit *)g_dev.backend, &tfu)
                    : !g_dev.ops->submit_tfu(g_dev.backend, &tfu))
             return decline("blur-uif-copy", d);
+        mf_jobstat_add(MF_JOB_BLUR_COPY, (uint64_t)crop.w * crop.h, 0);
         dp->blur_crop[0] = crop.x;
         dp->blur_crop[1] = crop.y;
         dp->blur_crop[2] = 1.0f / crop.w;
@@ -4159,6 +4160,44 @@ void mfws_submit_pending(void) {
     pthread_mutex_unlock(&g_lock);
 }
 
+void mfws_count_conversion(uint64_t px, uint64_t full_px) {
+    mf_jobstat_add(MF_JOB_CONVERT, px, full_px);
+}
+
+/* The open jobs and the held clear go out for a job that uses exactly 'uses', without waiting, except what
+ * that job has nothing to do with: a large target's job, a clear. True: something was submitted. */
+static bool submit_uses_locked(const struct mfws_use *uses, unsigned n) {
+    bool had_work = false;
+    for (int k = 0; k < 2; k++, g_cur = other_batch()) {
+        if (!g_batch.active) continue;
+        bool keep = large_target(&g_batch.dst) && g_batch.draws && merging("offreorder");
+        for (unsigned i = 0; i < n && keep; i++)
+            keep = !batch_writes(&g_batch, uses[i].handle, uses[i].surface_id) &&
+                   !batch_reads(&g_batch, uses[i].handle, uses[i].surface_id);
+        if (keep) continue;
+        g_submit_why = 'F';
+        had_work |= submit_batch_locked(false); /* a batch that only clears becomes the held clear */
+    }
+    bool hit = false;
+    for (unsigned i = 0; i < n && g_pclear.active && !hit; i++)
+        hit = same_memory(g_pclear.dst.handle, g_pclear.dst.surface_id, uses[i].handle, uses[i].surface_id);
+    if (hit) pclear_submit_locked();
+    return had_work || hit;
+}
+
+/* mfws_flush_for for a job queued behind this work: it is not waited for. "clearkeep" in malum_off: the
+ * held clear is submitted as well. */
+void mfws_submit_for(const struct mfws_use *uses, unsigned n) {
+    if (!g_inited) return;
+    if (mfws_off("clearkeep")) {
+        mfws_submit_pending();
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    if (!g_dead) submit_uses_locked(uses, n);
+    pthread_mutex_unlock(&g_lock);
+}
+
 void mfws_wait_queued(const struct mf_submit_cl *next) {
     if (!g_inited || !has_async_v2()) return;
     uint64_t need = 0;
@@ -4226,25 +4265,7 @@ void mfws_flush_for(const struct mfws_use *uses, unsigned n) {
     MF_WAIT_SCOPE(MF_WAIT_WS_FLUSH);
     const uint64_t t0 = mf_perf_now_ns();
     pthread_mutex_lock(&g_lock);
-    /* a large target's job the kernel has nothing to do with stays open */
-    bool had_work = false;
-    for (int k = 0; k < 2; k++, g_cur = other_batch()) {
-        if (!g_batch.active) continue;
-        bool keep = large_target(&g_batch.dst) && g_batch.draws && merging("offreorder");
-        for (unsigned i = 0; i < n && keep; i++)
-            keep = !batch_writes(&g_batch, uses[i].handle, uses[i].surface_id) &&
-                   !batch_reads(&g_batch, uses[i].handle, uses[i].surface_id);
-        if (keep) continue;
-        g_submit_why = 'F';
-        had_work |= submit_batch_locked(false); /* a batch that only clears becomes the held clear */
-    }
-    bool hit = false;
-    for (unsigned i = 0; i < n && g_pclear.active && !hit; i++)
-        hit = same_memory(g_pclear.dst.handle, g_pclear.dst.surface_id, uses[i].handle, uses[i].surface_id);
-    if (hit) {
-        pclear_submit_locked();
-        had_work = true;
-    }
+    bool had_work = submit_uses_locked(uses, n);
     for (int k = 0; k < NSUB; k++)
         had_work = had_work || g_slots[k].pending;
     wait_all_locked();

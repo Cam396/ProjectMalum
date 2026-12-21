@@ -698,17 +698,21 @@ static void malum_stage_dual_scanout(RavynV3DMTLDevice *device, MalumV3DTexture 
     // owns the output timing and scaling. BGRA needs no Metal conversion.
     os_unfair_lock_lock(&gScanoutStagesLock);
     struct Stage {
-        uint32_t sid;
+        uint32_t sid, take;
         uint64_t lastUse;
         MalumV3DTexture *texture;
     };
     static struct Stage stages[12];
     static uint64_t sequence;
     struct Stage *slot = &stages[0];
-    int fresh = 0; /* the stage does not hold the surface's previous conversion */
+    int fresh = 0; /* the stage holds no conversion of the surface the damage record can patch */
+    /* bufage: a buffer that holds an older conversion (take) of the surface gets what changed since then;
+     * with "bufage" in malum_off only the last conversion is patched, as before */
+    const unsigned ages = rv_off_word("bufage") ? 1u : RV_SD_AGES;
+    uint32_t held = 0; /* the take the stage holds */
     struct Conversion {
         MalumDisplayMode mode;
-        uint32_t sid, handle, va;
+        uint32_t sid, handle, va, take;
     };
     static struct Conversion
         history[MALUM_DISPLAY_BUFFERS]; /* the last conversion into each scanout buffer */
@@ -727,10 +731,12 @@ static void malum_stage_dual_scanout(RavynV3DMTLDevice *device, MalumV3DTexture 
             if (b != directIndex && history[b].sid == sid) otherSlot = 1;
         remapped = prev.handle != next.handle || prev.va != next.va || !malum_same_mode(prev.mode, next.mode);
         fresh = prev.sid != sid || remapped;
-        // Consume both the selected buffer and the old location of this surface.
-        // Only a successful handoff can establish the next reusable conversion.
+        held = fresh ? 0 : prev.take;
+        // Consume the selected buffer: only a successful handoff can establish the
+        // next reusable conversion. Other buffers that hold the surface keep their
+        // older takes (bufage); patching only the last take consumes them too.
         for (int b = 0; b < MALUM_DISPLAY_BUFFERS; ++b)
-            if (b == directIndex || history[b].sid == sid) history[b].sid = 0;
+            if (b == directIndex || (ages == 1u && history[b].sid == sid)) history[b].sid = 0;
     }
     if (direct) {
         for (unsigned i = 0; i < sizeof(stages) / sizeof(stages[0]); ++i) {
@@ -753,30 +759,54 @@ static void malum_stage_dual_scanout(RavynV3DMTLDevice *device, MalumV3DTexture 
             [slot->texture release];
             slot->texture = malum_create_present_stage(device, width, height);
             slot->sid = sid;
+            slot->take = 0;
             fresh = 1;
         }
+        held = slot->take;
         slot->lastUse = ++sequence;
     }
     MalumV3DTexture *stage = direct ? direct : slot->texture;
     if (stage) {
         int rects[RV_SD_MAX_RECTS][4];
-        int nrects = rv_sd_take(sid, width, height, IOSurfaceGetSeed(source->_iosurface), fresh, rects);
+        uint32_t take = 0;
+        int nrects =
+            rv_sd_take(sid, width, height, IOSurfaceGetSeed(source->_iosurface), held, ages, rects, &take);
         if (rv_off_word("stagedamage")) nrects = -1;
+        next.take = take;
+        if (!direct) slot->take = 0; /* until this conversion is in */
         int converted;
         /* onepass: in the job that is still open, or (0) as its own job */
         const bool fused = !fresh && rv_gpu_onepass(source, stage, rects, nrects);
         mfcs_perf_scanout(acquireTime, direct ? directIndex : -1, fresh, nrects < 0, fused, lastSource == sid,
                           otherSlot, lost, remapped);
+        {
+            uint64_t px = (uint64_t)width * height;
+            if (nrects >= 0) {
+                px = 0;
+                for (int i = 0; i < nrects; ++i)
+                    px += (uint64_t)(rects[i][2] - rects[i][0]) * (uint64_t)(rects[i][3] - rects[i][1]);
+            }
+            mfws_count_conversion(px, nrects < 0 ? px : 0);
+        }
         lastSource = sid;
         if (fused) {
             converted = 1;
-        } else if (mfws_flush(), nrects >= 0) {
-            converted = rv_gpu_copy_rects(source, stage, rects, nrects);
         } else {
-            const float rect[4] = {0, 0, (float)(width - 1), (float)(height - 1)};
-            (void)rv_gpu_clear(stage, 0.0f, 0.0f, 0.0f, 1.0f);
-            converted = rv_gpu_copy_quad(source, stage, 0, 0, (int)width, (int)height, 0.0f, 0.0f,
-                                         (float)width, (float)height, rect, 1);
+            /* convflush: the conversion job is queued behind everything that drew the surface
+             * (rv_gpu_surface waits only where cache maintenance could race), so the frame's
+             * work is only submitted here, not waited for. "convflush" in malum_off: wait. */
+            if (direct && mayOverlap && rv_ws_hand_queue() && !rv_off_word("convflush"))
+                mfws_submit_pending();
+            else
+                mfws_flush();
+            if (nrects >= 0) {
+                converted = rv_gpu_copy_rects(source, stage, rects, nrects);
+            } else {
+                const float rect[4] = {0, 0, (float)(width - 1), (float)(height - 1)};
+                (void)rv_gpu_clear(stage, 0.0f, 0.0f, 0.0f, 1.0f);
+                converted = rv_gpu_copy_quad(source, stage, 0, 0, (int)width, (int)height, 0.0f, 0.0f,
+                                             (float)width, (float)height, rect, 1);
+            }
         }
         if (converted) {
             const uint64_t seq = direct && mayOverlap && !rv_off_word("overlap") && rv_overlap_queue()
@@ -784,6 +814,7 @@ static void malum_stage_dual_scanout(RavynV3DMTLDevice *device, MalumV3DTexture 
                                      : 0;
             if (!seq) mfws_flush();
             rv_gpu_onepass_pair(source, stage);
+            if (!direct) slot->take = take;
             if (direct) {
                 const kern_return_t rc = rv_direct_call(1, sid, (uint64_t)directIndex, seq, 0, NULL);
                 if (seq && rc != KERN_SUCCESS)

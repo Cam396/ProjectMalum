@@ -92,6 +92,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
         /* render passes and the compositor share the kernel queue (rv_ws_ordered) */
         mfrp_set_foreign_wait(mfws_wait_queued);
         mfws_set_pre_flush(rv_ws_pre_flush);
+        if (MALUM_GRAPHICS_DIAGNOSTICS) mf_waitstat_set_extra(rv_ws_gpu_report);
     } else {
         /* Apps can opt out with MALUM_NO_METAL_APP.
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */

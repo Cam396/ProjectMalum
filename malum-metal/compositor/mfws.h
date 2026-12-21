@@ -335,6 +335,9 @@ int mfws_fold_finish(uint64_t id);
 /* Submit everything drawn so far, a held clear (clearfold) included, without waiting for it: for
  * a caller whose next GPU work joins the same in-order kernel queue (an ordered mfrp pass). */
 void mfws_submit_pending(void);
+/* mfws_flush_for without the wait: for GPU work that uses exactly these BOs and is queued behind
+ * the compositor's jobs (a compute job with mfcs_bindings.queue_behind). */
+void mfws_submit_for(const struct mfws_use *uses, unsigned n);
 /* mfws_flush, for an AIR render pass about to begin; its waits count as "air-flush" */
 void mfws_flush_before_pass(void);
 
@@ -350,6 +353,10 @@ void mfws_wait_queued(const struct mf_submit_cl *next);
  * drains queued render passes there when hand-drawn work no longer does (adapted from Pectin's
  * pectin_ws_nobarrier pre-flush hook by Jeff Geerling, MIT). NULL: nothing. */
 void mfws_set_pre_flush(void (*fn)(void));
+
+/* A scanout conversion of 'px' pixels, 'full_px' of them because the buffer could not be patched
+ * (the wait table's "convert" row, mf_jobstat_add). */
+void mfws_count_conversion(uint64_t px, uint64_t full_px);
 
 /* One-line statistics (static buffer). */
 const char *mfws_stats(void);

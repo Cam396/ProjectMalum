@@ -193,6 +193,13 @@ void mf_perf_record_shadow_miss(void) {
 }
 
 void mf_perf_record_mfrp(uint64_t ns, const struct mf_job *job, enum mf_rp_end reason, unsigned pending) {
+    if (job && !job->failed) {
+        /* the supertiles it renders, of the target's */
+        const uint64_t all = (uint64_t)job->width * job->height;
+        const uint64_t px = job->perf_st_grid ? all * job->perf_st_emit / job->perf_st_grid : all;
+        const enum mf_load_action load = job->general ? job->rt[0].load : job->load;
+        mf_jobstat_add(MF_JOB_PASS, px, load == MF_LOAD_LOAD ? px : 0);
+    }
     pthread_mutex_lock(&g_perf_lock);
     g_perf.mfrp_ns += ns;
     g_perf.mfrp_passes++;
@@ -300,6 +307,7 @@ void mf_perf_record_flush(uintptr_t caller, uint64_t ns, bool had_work) {
 }
 
 void mf_perf_record_job(uint64_t target_px, uint64_t render_px, int load_action) {
+    mf_jobstat_add(MF_JOB_HAND, render_px, load_action == MF_LOAD_LOAD ? render_px : 0);
     pthread_mutex_lock(&g_perf_lock);
     g_perf.jobs++;
     g_perf.jobs_target_px += target_px;
@@ -405,6 +413,19 @@ void mf_waitstat_add(enum mf_wait_site unnamed, uint64_t ns) {
     __atomic_fetch_add(&g_waits.ns[site][th], ns, __ATOMIC_RELAXED);
 }
 
+const char *mf_job_kind_name(enum mf_job_kind kind) {
+    static const char *const names[MF_JOB_KINDS] = {"hand",      "pass",    "copy-sync", "copy-queued",
+                                                    "blur-copy", "compute", "convert"};
+    return (unsigned)kind < MF_JOB_KINDS ? names[kind] : "?";
+}
+
+void mf_jobstat_add(enum mf_job_kind kind, uint64_t px, uint64_t px2) {
+    if ((unsigned)kind >= MF_JOB_KINDS) return;
+    __atomic_fetch_add(&g_waits.jobs[kind], 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_waits.px[kind], px, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_waits.px2[kind], px2, __ATOMIC_RELAXED);
+}
+
 void mf_waitstat_get(struct mf_waitstat *out) {
     out->frames = __atomic_load_n(&g_waits.frames, __ATOMIC_RELAXED);
     for (unsigned s = 0; s < MF_WAIT_SITES; s++)
@@ -412,6 +433,16 @@ void mf_waitstat_get(struct mf_waitstat *out) {
             out->n[s][t] = __atomic_load_n(&g_waits.n[s][t], __ATOMIC_RELAXED);
             out->ns[s][t] = __atomic_load_n(&g_waits.ns[s][t], __ATOMIC_RELAXED);
         }
+    for (unsigned k = 0; k < MF_JOB_KINDS; k++) {
+        out->jobs[k] = __atomic_load_n(&g_waits.jobs[k], __ATOMIC_RELAXED);
+        out->px[k] = __atomic_load_n(&g_waits.px[k], __ATOMIC_RELAXED);
+        out->px2[k] = __atomic_load_n(&g_waits.px2[k], __ATOMIC_RELAXED);
+    }
+}
+
+static int (*g_waits_extra)(char *buf, size_t cap, double seconds, uint64_t frames);
+void mf_waitstat_set_extra(int (*fn)(char *buf, size_t cap, double seconds, uint64_t frames)) {
+    __atomic_store_n(&g_waits_extra, fn, __ATOMIC_RELEASE);
 }
 
 int mf_waitstat_format(char *buf, size_t cap, const struct mf_waitstat *now, const struct mf_waitstat *then,
@@ -448,6 +479,21 @@ int mf_waitstat_format(char *buf, size_t cap, const struct mf_waitstat *now, con
     }
     WS_APPEND("%-12s %12.2f %10.1f %12.1f | %12llu %10.1f\n", "all", (double)an * per,
               (double)ans * per / 1e3, (double)amain * per / 1e3, (unsigned long long)tn, (double)tns / 1e6);
+    bool head = false;
+    for (unsigned k = 0; k < MF_JOB_KINDS; k++) {
+        if (!now->jobs[k]) continue;
+        if (!head) {
+            /* px2: loaded from memory first (hand, pass), or redone in full (convert) */
+            WS_APPEND("%-12s %12s %10s %12s | %12s %10s\n", "work", "jobs/frame", "Mpx/frame", "px2 Mpx/fr",
+                      "total jobs", "total Mpx");
+            head = true;
+        }
+        WS_APPEND("%-12s %12.2f %10.3f %12.3f | %12llu %10.1f\n", mf_job_kind_name((enum mf_job_kind)k),
+                  (double)(now->jobs[k] - then->jobs[k]) * per,
+                  (double)(now->px[k] - then->px[k]) * per / 1e6,
+                  (double)(now->px2[k] - then->px2[k]) * per / 1e6, (unsigned long long)now->jobs[k],
+                  (double)now->px[k] / 1e6);
+    }
 #undef WS_APPEND
     return (int)len;
 }
@@ -463,9 +509,14 @@ void mf_waitstat_frame(const char *path) {
     if (t - last_ns >= 1000000000ull) {
         struct mf_waitstat now;
         mf_waitstat_get(&now);
-        char buf[2048];
+        char buf[4096];
         const double secs = last_ns ? (double)(t - last_ns) / 1e9 : 0.0;
         int n = mf_waitstat_format(buf, sizeof(buf), &now, &last, secs);
+        int (*extra)(char *, size_t, double, uint64_t) = __atomic_load_n(&g_waits_extra, __ATOMIC_ACQUIRE);
+        if (extra && n > 0 && n < (int)sizeof(buf) - 1) {
+            const int m = extra(buf + n, sizeof(buf) - (size_t)n, secs, now.frames - last.frames);
+            if (m > 0) n += m;
+        }
         if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
         /* written whole, then renamed: a reader never sees half a table */
         char tmp[1024];

@@ -10,20 +10,33 @@
  * full conversion on; with no record the conversion is full. Cells are 128x64 pixels, the size of a supertile
  * of the 1080p BGRA target, so the conversion needs no tile loads.
  *
+ * Buffer age (bufage): the display flips between two to four buffers, and the one a conversion gets back
+ * usually holds the surface as it was two or three conversions ago, not the last one. Every conversion is a
+ * numbered take; the record keeps what changed between each of the last RV_SD_AGES takes, so a buffer that
+ * holds an older take gets everything written since that take. A broken record starts again at the next take
+ * ('base'): buffers that hold an older one are converted in full.
+ *
  * Plain C, no Metal types: tests/graphics/test_damage.c builds it on its own. */
+#include <string.h>
+
 #define RV_SD_CW 128
 #define RV_SD_CH 64
 #define RV_SD_COLS 32   /* 4096 / 128 */
 #define RV_SD_ROWS 34   /* 2160 / 64, rounded up */
 #define RV_SD_MAX_RECTS 96
+#define RV_SD_AGES 4 /* one per scanout buffer */
 typedef struct {
     uint32_t sid, w, h, seed;
-    int valid;
+    int valid; /* every write since the last take is in row[] */
     uint64_t use;
-    uint32_t row[RV_SD_ROWS];
+    uint32_t base;                         /* the first take of the unbroken record */
+    uint32_t takes[RV_SD_AGES];            /* the last takes, newest first (0: none) */
+    uint32_t past[RV_SD_AGES][RV_SD_ROWS]; /* past[k]: written between takes[k + 1] and takes[k] */
+    uint32_t row[RV_SD_ROWS];              /* written since takes[0] */
 } RvStageDamage;
 static RvStageDamage gRvSd[12];
 static uint64_t gRvSdUse;
+static uint32_t gRvSdTake; /* the last take number handed out, for every surface */
 static os_unfair_lock gRvSdLock = OS_UNFAIR_LOCK_INIT;
 
 static RvStageDamage *rv_sd_find(uint32_t sid) {
@@ -95,43 +108,81 @@ static void rv_sd_draw(uint32_t sid, uint32_t w, uint32_t h, const float *xy, un
     }
     os_unfair_lock_unlock(&gRvSdLock);
 }
-/* The surface is about to be converted. Returns the number of rectangles {x0, y0, x1, y1} that changed, or -1
- * for a full conversion ('fresh': its buffer is new). From here on the record starts again, so writes that
- * arrive during the conversion count for the next one. */
-static int rv_sd_take(uint32_t sid, uint32_t w, uint32_t h, uint32_t seed, int fresh, int rects[][4]) {
+/* The cells set in 'mask' as rectangles {x0, y0, x1, y1}; -1 if more than RV_SD_MAX_RECTS. */
+static int rv_sd_rects(const uint32_t *mask, uint32_t w, uint32_t h, int rects[][4]) {
+    int n = 0;
+    const int rows = (int)((h + RV_SD_CH - 1) / RV_SD_CH);
+    for (int r = 0; r < rows && n >= 0;) {
+        int r1 = r + 1;
+        while (r1 < rows && mask[r1] == mask[r])
+            ++r1; /* equal rows become one band */
+        uint32_t m = mask[r];
+        for (int c = 0; m && c < RV_SD_COLS;) {
+            if (!(m >> c & 1u)) {
+                ++c;
+                continue;
+            }
+            int c1 = c;
+            while (c1 < RV_SD_COLS && (m >> c1 & 1u))
+                m &= ~(1u << c1++);
+            if (n == RV_SD_MAX_RECTS) {
+                n = -1;
+                break;
+            }
+            rects[n][0] = c * RV_SD_CW;
+            rects[n][1] = r * RV_SD_CH;
+            rects[n][2] = c1 * RV_SD_CW < (int)w ? c1 * RV_SD_CW : (int)w;
+            rects[n][3] = r1 * RV_SD_CH < (int)h ? r1 * RV_SD_CH : (int)h;
+            ++n;
+            c = c1;
+        }
+        r = r1;
+    }
+    return n;
+}
+
+/* The surface is about to be converted into a buffer that holds take 'held' of it (0: unknown, or nothing).
+ * Returns the number of rectangles {x0, y0, x1, y1} written since that take, or -1 for a full conversion.
+ * 'ages' says how old 'held' may be: 1 accepts only the last take, RV_SD_AGES any the record still has.
+ * '*take' is this conversion's number: the buffer holds it once the conversion lands. From here on the record
+ * starts again, so writes that arrive during the conversion count for the next one. */
+static int rv_sd_take(uint32_t sid, uint32_t w, uint32_t h, uint32_t seed, uint32_t held, unsigned ages,
+                      int rects[][4], uint32_t *take) {
     int n = -1;
+    *take = 0;
     if (!sid || !w || !h || w > RV_SD_COLS * RV_SD_CW || h > RV_SD_ROWS * RV_SD_CH) return -1;
+    if (ages > RV_SD_AGES) ages = RV_SD_AGES;
     os_unfair_lock_lock(&gRvSdLock);
     RvStageDamage *s = rv_sd_find(sid);
     if (!s) {
         s = &gRvSd[0];
         for (unsigned i = 1; i < sizeof(gRvSd) / sizeof(gRvSd[0]); ++i) if (gRvSd[i].use < s->use) s = &gRvSd[i];
-        s->valid = 0;
+        memset(s, 0, sizeof(*s));
     }
-    if (s->valid && !fresh && s->w == w && s->h == h && s->seed == seed) {
-        n = 0;
-        const int rows = (int)((h + RV_SD_CH - 1) / RV_SD_CH);
-        for (int r = 0; r < rows && n >= 0;) {
-            int r1 = r + 1;
-            while (r1 < rows && s->row[r1] == s->row[r]) ++r1;   /* equal rows become one band */
-            uint32_t m = s->row[r];
-            for (int c = 0; m && c < RV_SD_COLS;) {
-                if (!(m >> c & 1u)) { ++c; continue; }
-                int c1 = c;
-                while (c1 < RV_SD_COLS && (m >> c1 & 1u)) m &= ~(1u << c1++);
-                if (n == RV_SD_MAX_RECTS) { n = -1; break; }
-                rects[n][0] = c * RV_SD_CW;
-                rects[n][1] = r * RV_SD_CH;
-                rects[n][2] = c1 * RV_SD_CW < (int)w ? c1 * RV_SD_CW : (int)w;
-                rects[n][3] = r1 * RV_SD_CH < (int)h ? r1 * RV_SD_CH : (int)h;
-                ++n;
-                c = c1;
+    const int unbroken = s->valid && s->sid == sid && s->w == w && s->h == h && s->seed == seed;
+    if (unbroken && held && (int32_t)(held - s->base) >= 0) { /* (take numbers wrap) */
+        uint32_t mask[RV_SD_ROWS];
+        memcpy(mask, s->row, sizeof(mask));
+        for (unsigned k = 0; k < ages && s->takes[k]; ++k) {
+            if (s->takes[k] == held) {
+                n = rv_sd_rects(mask, w, h, rects);
+                break;
             }
-            r = r1;
+            for (int r = 0; r < RV_SD_ROWS; ++r)
+                mask[r] |= s->past[k][r];
         }
     }
+    if (!++gRvSdTake) ++gRvSdTake; /* 0 means none */
+    for (unsigned k = RV_SD_AGES - 1; k > 0; --k) {
+        s->takes[k] = s->takes[k - 1];
+        memcpy(s->past[k], s->past[k - 1], sizeof(s->past[k]));
+    }
+    s->takes[0] = gRvSdTake;
+    memcpy(s->past[0], s->row, sizeof(s->past[0]));
+    if (!unbroken) s->base = gRvSdTake;
     s->sid = sid; s->w = w; s->h = h; s->seed = seed; s->valid = 1; s->use = ++gRvSdUse;
     for (int r = 0; r < RV_SD_ROWS; ++r) s->row[r] = 0;
+    *take = gRvSdTake;
     os_unfair_lock_unlock(&gRvSdLock);
     return n;
 }

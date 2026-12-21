@@ -363,6 +363,7 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
 extern void mfws_flush(void);
 #include "mfws.h"
 extern void mfws_flush_for(const struct mfws_use *uses, unsigned n);
+extern void mfws_submit_for(const struct mfws_use *uses, unsigned n);
 extern int mfws_submit_async(void);
 extern uint64_t mfws_submit_nowait(void);
 extern int mfws_wait_job(uint64_t seq);

@@ -488,7 +488,7 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
     uint32_t oc = 1;
     const uint64_t t0 = mf_perf_now_ns();
     kern_return_t kr;
-    if (k->render_pending && k->queued_compute) {
+    if ((k->render_pending || k->csd_queue) && k->queued_compute) {
         // The CSD scratch arena is reused between slices. The first slice can
         // run beside an independent render, then must retire before reuse.
         MalumQueuedCsd q = {.csd = req, .bo_count = s->bo_handle_count};

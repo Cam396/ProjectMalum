@@ -343,7 +343,8 @@ static uint32_t tex_byte_span(const struct mfcs_texture *bt) {
 }
 
 static int shadow_acquire_and_copy_locked(const struct mfcs_texture *bt, enum mf_format mf,
-                                          struct cs_shadow_ref *out, char *err, size_t err_size);
+                                          struct cs_shadow_ref *out, uint64_t *queued, char *err,
+                                          size_t err_size);
 static void shadow_ref_release_locked(struct cs_shadow_ref *ref);
 static void shadow_cache_invalidate_locked(uint32_t handle, uint32_t sid);
 static void rp_sampler_state(struct mf_texture_binding *tb, const struct sampler_key *k);
@@ -725,6 +726,10 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
     struct cs_shadow_ref cs_sh[MF_CS_MAX_TEXTURES];
     uint32_t ncs_sh = 0;
     memset(cs_sh, 0, sizeof(cs_sh));
+    /* queued copies (bind->queue_behind): the job runs after them; until it has, the copies'
+     * memory stays where it is (the last one's seqno) */
+    const bool cs_queued = bind->queue_behind && rp_ordered();
+    uint64_t copy_receipt = 0;
     for (uint32_t u = 0; u < v->nunits && ok; u++) {
         const struct rp_unit *un = &v->units[u];
         const struct mfcs_texture *bt = &bind->textures[un->tex];
@@ -753,7 +758,8 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
             }
         }
         if (!surf) {
-            if (!shadow_acquire_and_copy_locked(&bt_eff, mf, &cs_sh[ncs_sh], err, err_size)) {
+            if (!shadow_acquire_and_copy_locked(&bt_eff, mf, &cs_sh[ncs_sh], cs_queued ? &copy_receipt : NULL,
+                                                err, err_size)) {
                 ok = 0;
                 break;
             }
@@ -782,7 +788,11 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
     unsigned slices = 0;
     if (ok) {
         const uint64_t t0 = mf_perf_now_ns();
-        if (!cs_run_sliced(v, &d, &job_us, &slices)) {
+        /* CSD2 even without retained passes: a queued copy or job ahead of it is in the queue */
+        if (cs_queued) g_kio_used->csd_queue = true;
+        const bool ran = cs_run_sliced(v, &d, &job_us, &slices);
+        if (cs_queued) g_kio_used->csd_queue = false;
+        if (!ran) {
             char why[300];
             snprintf(
                 err, err_size,
@@ -792,7 +802,13 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
             ok = 0;
         }
         mf_perf_record_csd(mf_perf_now_ns() - t0, p->name);
+        if (ok)
+            mf_jobstat_add(MF_JOB_COMPUTE,
+                           (uint64_t)d.all_x * d.all_y * d.all_z * key.local[0] * key.local[1] * key.local[2],
+                           0);
     }
+    /* A job that ran waited for the copies ahead of it; without one, wait for them here. */
+    if (copy_receipt && !ok) (void)mf_iokit_wait_seqno(g_kio_used, copy_receipt);
     for (uint32_t k = 0; k < ncs_sh; k++)
         shadow_ref_release_locked(&cs_sh[k]);
     if (ok && p->tex_write_mask) {

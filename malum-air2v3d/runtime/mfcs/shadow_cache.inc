@@ -275,6 +275,8 @@ static int tfu_fill_shadow_locked(const struct mf_surface *src_l0, const struct 
                 mf_perf_record_shadow_tfu(mf_perf_now_ns() - t0);
                 return 0;
             }
+            mf_jobstat_add(queued ? MF_JOB_COPY_QUEUED : MF_JOB_COPY_SYNC, (uint64_t)dst.width * dst.height,
+                           0);
         }
         mf_perf_record_shadow_tfu(mf_perf_now_ns() - t0);
         return 1;
@@ -284,12 +286,16 @@ static int tfu_fill_shadow_locked(const struct mf_surface *src_l0, const struct 
         mf_perf_record_shadow_tfu(mf_perf_now_ns() - t0);
         return 0;
     }
+    mf_jobstat_add(queued ? MF_JOB_COPY_QUEUED : MF_JOB_COPY_SYNC, (uint64_t)width * height, 0);
     mf_perf_record_shadow_tfu(mf_perf_now_ns() - t0);
     return 1;
 }
 
+/* 'queued' (mfcs_bindings.queue_behind): a copy into GPU-only memory joins the kernel queue and its
+ * seqno goes there; the caller's job must run behind it. NULL: copies have run on return. */
 static int shadow_acquire_and_copy_locked(const struct mfcs_texture *bt, enum mf_format mf,
-                                          struct cs_shadow_ref *out, char *err, size_t err_size) {
+                                          struct cs_shadow_ref *out, uint64_t *queued, char *err,
+                                          size_t err_size) {
     memset(out, 0, sizeof(*out));
     const uint32_t lvls = bt->levels > 1 ? bt->levels : 1;
     out->handle = bt->handle;
@@ -313,7 +319,8 @@ static int shadow_acquire_and_copy_locked(const struct mfcs_texture *bt, enum mf
                     mf_surface_init_raster(&src, &raster, bt->offset, bt->width, bt->height, bt->pitch, mf);
                     if (!tfu_fill_shadow_locked(&src, &ent->dst, lvls, dirty, ent->level_offset,
                                                 ent->level_pitch, &ent->mt, bt->width, bt->height,
-                                                bt->pixel_format, NULL, err, err_size)) {
+                                                bt->pixel_format, ent->dst.bo->no_sync ? queued : NULL, err,
+                                                err_size)) {
                         ent->valid = false;
                         return 0;
                     }
@@ -364,7 +371,8 @@ static int shadow_acquire_and_copy_locked(const struct mfcs_texture *bt, enum mf
         lpit[l] = bt->level_pitch[l];
     }
     if (!tfu_fill_shadow_locked(&src_surf, &dst_surf, lvls, UINT32_MAX, loff, lpit, &mt, bt->width,
-                                bt->height, bt->pixel_format, NULL, err, err_size)) {
+                                bt->height, bt->pixel_format, dst_bo->no_sync ? queued : NULL, err,
+                                err_size)) {
         rp_bo_give_locked(dst_bo);
         return 0;
     }

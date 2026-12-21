@@ -351,7 +351,7 @@ int main(void)
    imported.surface_id = 7;
    struct cs_shadow_ref pinned;
    char reason[128];
-   CHECK(shadow_acquire_and_copy_locked(&imported, fmt, &pinned, reason, sizeof(reason)));
+   CHECK(shadow_acquire_and_copy_locked(&imported, fmt, &pinned, NULL, reason, sizeof(reason)));
    CHECK(pinned.cache_ent && pinned.cache_ent->surface_id == 7);
    shadow_cache_invalidate_locked(999, 6);
    CHECK(g_shadow_cache_n == 1 && !pinned.cache_ent->evicted);
@@ -368,7 +368,7 @@ int main(void)
    char message[128];
    struct cs_shadow_ref view;
    unsigned initial = gpu.tfu_count;
-   CHECK(shadow_acquire_and_copy_locked(&base, fmt, &view, message, sizeof(message)));
+   CHECK(shadow_acquire_and_copy_locked(&base, fmt, &view, NULL, message, sizeof(message)));
    CHECK(gpu.tfu_count == initial && g_shadow_cache_n == 1);
    CHECK(view.dst.levels == 1 && view.dst.bo == first.bo && view.dst.offset == first.offset);
    shadow_ref_release_locked(&view);
@@ -384,7 +384,7 @@ int main(void)
    write_level(0);
    write_level(1);
    base.gen = chain.gen;
-   CHECK(shadow_acquire_and_copy_locked(&base, fmt, &view, message, sizeof(message)));
+   CHECK(shadow_acquire_and_copy_locked(&base, fmt, &view, NULL, message, sizeof(message)));
    CHECK(view.dst.bo == first.bo && view.dst.levels == 1 && gpu.tfu_count == initial + 2);
    CHECK(gpu.tfu[initial + 1].iia == chain.va);
    shadow_ref_release_locked(&view);
@@ -399,7 +399,7 @@ int main(void)
    struct mf_bo *old = g_shadow_cache[0]->dst.bo;
    write_level(1);
    unsigned start = gpu.tfu_count;
-   CHECK(shadow_acquire_and_copy_locked(&chain, fmt, &cs, err, sizeof(err)));
+   CHECK(shadow_acquire_and_copy_locked(&chain, fmt, &cs, NULL, err, sizeof(err)));
    CHECK(cs.dst.bo == old && gpu.tfu_count == start + 1);
    CHECK(gpu.tfu[start].iia == chain.va + chain.level_offset[1]);
    shadow_ref_release_locked(&cs);

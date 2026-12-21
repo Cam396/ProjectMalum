@@ -35,6 +35,7 @@ struct mf_iokit {
     uint32_t live_bos;
     bool queued_compute;     /* extended queue statistics and CSD2 */
     unsigned render_pending; /* retained AIR passes on this connection */
+    bool csd_queue;          /* queue compute (CSD2) behind earlier jobs even without retained passes */
     bool borrowed;           /* conn belongs to someone else (mf_iokit_attach) */
     uint64_t last_seqno;
     uint32_t wait_timeout_us; /* WAIT_SEQNO timeout for synchronous submits (default 2 s) */
