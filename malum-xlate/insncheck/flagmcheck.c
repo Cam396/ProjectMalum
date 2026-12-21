@@ -17,7 +17,7 @@
 // flagm_emulate() with saved state untouched, and that valid nearby/random non-FlagM ARM64 encodings
 // return 0 without modifying saved state.
 //
-// Build (on the Mac): xcrun clang -std=c11 -Wall -Wextra -Werror -O2 flagmcheck.c flagmrun.s -o flagmcheck
+// Build (on the Mac): xcrun clang -std=c11 -Wall -Wextra -Werror -O2 -I.. flagmcheck.c flagmrun.s -o flagmcheck
 // Usage: flagmcheck [RMIF_SAMPLES]   (Xn samples per (imm6, mask, nzcv), default 32)
 
 #define _DARWIN_C_SOURCE
@@ -32,7 +32,7 @@
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 
-#include "flagm_emulate.h"
+#include "el0_translate.h" /* defines arm_saved_state64_t and includes flagm_emulate.h */
 
 struct flagm_io {
     uint64_t x[31];     // 0..240: X0..X30 in/out (X18 is captured live, never written)
