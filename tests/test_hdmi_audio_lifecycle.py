@@ -121,6 +121,13 @@ class TestHdmiAudioLifecycle(unittest.TestCase):
             self.assertEqual(len(used), count)
             self.assertEqual(used, sorted(set(used)))
 
+    def test_loop_zero_is_anchored_at_the_dma_start(self) -> None:
+        """An anchor taken after the start's log lines is 10 ms late on a serial console."""
+        start = next(s for s in self.spans if s[0] == "eng_start_engine")
+        self.assertRegex(self.code[start[1]:start[2]], r"t_start = up \? hw_get_stream_info\(\)\.kick_time :")
+        hw = ENGINE.with_name("hdmi_audio_hw.cpp").read_text(encoding="utf-8")
+        self.assertRegex(hw, r"dma_wr\(kDmaCs, kDmaCsActive [^;]*;\s*const uint64_t kick_time = kpi_mach_absolute_time")
+
     def test_timer_arm_failure_returns_the_timers_error(self) -> None:
         start = next(s for s in self.spans if s[0] == "eng_start_engine")
         body = self.code[start[1]:start[2]]

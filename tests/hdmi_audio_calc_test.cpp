@@ -1713,6 +1713,46 @@ void test_acr_n_choice() {
     }
 }
 
+void test_clip_stats() {
+    constexpr uint32_t N = 12288u;
+    calc::clip_stats s = {};
+    calc::clip_note(s, 300u, 2000u, 1500u, N); /* the first write of a cold start, 500 frames late */
+    calc::clip_note(s, 311u, 2528u, 2528u, N); /* lead 0 is just in time */
+    calc::clip_note(s, 322u, 12200u, 936u, N); /* 1024 ahead, across the wrap */
+    report("r11 calls", 3u, s.calls);
+    report("r11 late", 1u, s.late);
+    report("r11 a late start is not steady", 0u, s.late_steady);
+    report("r11 late by", 500u, s.max_late_by);
+    report("r11 first late call", 1u, s.first_late_call);
+    report("r11 first clip", 300u, s.first_clip_ms);
+    report("r11 min lead keeps to writes in time", 0u, s.min_lead);
+    report("r11 bin 0", 1u, s.bins[0]);
+    report("r11 bin 1024", 1u, s.bins[6]);
+    for (uint32_t ms = 330u; ms <= 1290u; ms += 10u)
+        calc::clip_note(s, ms, 0u, 1000u, N);
+    calc::clip_note(s, 1300u, 100u, 0u, N);
+    report("r11 late 1000 ms in still counts as start", 0u, s.late_steady);
+    calc::clip_note(s, 1310u, 100u, 0u, N);
+    report("r11 late afterwards is steady", 1u, s.late_steady);
+    report("r11 last late", 1310u, s.last_late_ms);
+    report("r11 first late stays", 300u, s.first_late_ms);
+    calc::clip_note(s, 5000u, 100u, 0u, N); /* after a pause writing begins anew */
+    report("r11 late after a pause is a start", 1u, s.late_steady);
+    report("r11 late total", 4u, s.late);
+    uint32_t in_time = 0u;
+    for (uint32_t b : s.bins)
+        in_time += b;
+    report("r11 every write is counted once", s.calls, in_time + s.late);
+    calc::clip_stats edges = {};
+    for (uint32_t i = 0; i < calc::kLeadBins; ++i) {
+        calc::clip_note(edges, 1u, 0u, calc::kLeadBinFloor[i], N);
+        report("r11 bin floor", 1u, edges.bins[i]);
+    }
+    report("r11 offset default", 512u, calc::pick_offset(0u, 512u, N));
+    report("r11 offset override", 1024u, calc::pick_offset(1024u, 512u, N));
+    report("r11 offset too large", 512u, calc::pick_offset(3073u, 512u, N));
+}
+
 void test_start_budget() {
     /* A start waits for the packet slot twice; whatever moment it fails at, the undo is over in time. */
     for (uint32_t fail_at = 0u; fail_at <= calc::kStartForwardMs; ++fail_at) {
@@ -1858,6 +1898,7 @@ void test_sinks_and_clip() {
 int main() {
     test_acr_n_choice();
     test_start_budget();
+    test_clip_stats();
     test_resume_block();
     test_software_clock();
     test_sinks_and_clip();

@@ -190,10 +190,8 @@ struct engine_state {
     uint32_t fifo_error_checks = 0; /* one-second checks that found a MAI FIFO error */
     uint32_t fifo_error_flags = 0;  /* every flag seen */
     /* Written by the clip path only. */
-    uint32_t clip_calls = 0;
-    uint32_t clip_late = 0;               /* underruns: the DMA was already past the range's start */
-    uint32_t clip_min_lead = kRingFrames; /* closest the DMA got to a range about to be written */
-    uint32_t applied_gain = 65536u;       /* gain at the end of the last clip call */
+    calc::clip_stats clips = {};
+    uint32_t applied_gain = 65536u; /* gain at the end of the last clip call */
 
     uint64_t stall_mach = 0; /* stall threshold in Mach absolute time */
 };
@@ -233,6 +231,13 @@ bool hw_is_up(const engine_state *es) noexcept {
     return __atomic_load_n(&es->hw_up, __ATOMIC_ACQUIRE);
 }
 
+/* How far ahead of the DMA CoreAudio has to write. malum_hdmi_audio_offset=<frames> replaces the default. */
+uint32_t sample_offset() noexcept {
+    uint32_t wanted = 0u;
+    kpi_PE_parse_boot_argn("malum_hdmi_audio_offset", &wanted, static_cast<int>(sizeof(wanted)));
+    return calc::pick_offset(wanted, kSampleOffsetFrames, kRingFrames);
+}
+
 /* Counters for tests and bug reports: `ioreg -r -c MalumHdmiAudioEngine -l`. */
 void publish_counters(engine_state *es) noexcept {
     void *self = es->engine_obj;
@@ -269,9 +274,25 @@ void publish_counters(engine_state *es) noexcept {
     put("MalumAudioLoops", es->counted_wraps);
     put("MalumAudioRejectedSteps", es->rejected_steps);
     put("MalumAudioLateTicks", es->late_ticks);
-    put("MalumAudioClipCalls", __atomic_load_n(&es->clip_calls, __ATOMIC_RELAXED));
-    put("MalumAudioUnderruns", __atomic_load_n(&es->clip_late, __ATOMIC_RELAXED));
-    put("MalumAudioMinLeadFrames", __atomic_load_n(&es->clip_min_lead, __ATOMIC_RELAXED));
+    const auto clip = [put](const char *key, const uint32_t &field) noexcept {
+        put(key, __atomic_load_n(&field, __ATOMIC_RELAXED));
+    };
+    const calc::clip_stats &cs = es->clips;
+    clip("MalumAudioClipCalls", cs.calls);
+    clip("MalumAudioUnderruns", cs.late);
+    clip("MalumAudioUnderrunsSteady", cs.late_steady);
+    clip("MalumAudioMinLeadFrames", cs.min_lead);
+    clip("MalumAudioMaxLateFrames", cs.max_late_by);
+    clip("MalumAudioFirstClipMs", cs.first_clip_ms);
+    clip("MalumAudioFirstLateMs", cs.first_late_ms);
+    clip("MalumAudioFirstLateCall", cs.first_late_call);
+    clip("MalumAudioLastLateMs", cs.last_late_ms);
+    static constexpr const char *kLeadKeys[calc::kLeadBins] = {
+        "MalumAudioLead0",   "MalumAudioLead64",  "MalumAudioLead128",  "MalumAudioLead256",
+        "MalumAudioLead512", "MalumAudioLead768", "MalumAudioLead1024", "MalumAudioLead2048"};
+    for (uint32_t bin = 0; bin < calc::kLeadBins; ++bin)
+        clip(kLeadKeys[bin], cs.bins[bin]);
+    put("MalumAudioOffset", sample_offset());
     put("MalumAudioFifoErrorSeconds", es->fifo_error_checks);
     put("MalumAudioFifoErrorFlags", es->fifo_error_flags);
     put("MalumAudioGainQ16", gain & 0x1FFFFu);
@@ -1020,13 +1041,13 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
     if (!es) return false;
     if (!kpi_IOAudioEngine_initHardware(self, provider)) return false;
     klog("[MALUM-AUDIO] engine initHardware: rate %u Hz, buffer %u frames, offset %u frames\n",
-         es->sample_rate_hz, kRingFrames, kSampleOffsetFrames);
+         es->sample_rate_hz, kRingFrames, sample_offset());
 
     kpi_IOAudioEngine_setDescription(self, hw_sink_name());
     const audio_sample_rate rate = {es->sample_rate_hz, 0u};
     kpi_IOAudioEngine_setSampleRate(self, reinterpret_cast<const _IOAudioSampleRate *>(&rate));
     kpi_IOAudioEngine_setNumSampleFramesPerBuffer(self, kRingFrames);
-    kpi_IOAudioEngine_setSampleOffset(self, kSampleOffsetFrames);
+    kpi_IOAudioEngine_setSampleOffset(self, sample_offset());
 
     /* Page-aligned PCM buffer: 12,288 frames * 2 channels * 2 bytes = 49,152 bytes
      * (3 x 16 KiB host pages, spec 13.1). */
@@ -1205,9 +1226,7 @@ int32_t eng_start_engine(void *self) noexcept {
     transport_reset_tracking(es);
     es->fifo_error_checks = 0u;
     es->fifo_error_flags = 0u;
-    __atomic_store_n(&es->clip_calls, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&es->clip_late, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&es->clip_min_lead, kRingFrames, __ATOMIC_RELAXED);
+    es->clips = calc::clip_stats{};
     es->retry_count = 0u;
     es->last_fault = nullptr;
     if (es->pcm_va) mem_zero(es->pcm_va, kRingFrames * 2u * 2u);
@@ -1226,11 +1245,13 @@ int32_t eng_start_engine(void *self) noexcept {
      * address to takeTimeStamp with the loop-count increment disabled, then t_start
      * becomes t_prev (the first previous loop timestamp), t_L, the raw-motion
      * reference t_move the stall timer runs from, and the stream-start t_0. */
-    uint64_t t_start = kpi_mach_absolute_time();
+    /* Frame 0 was read when the DMA was let go, not now: the log lines in between take some 10 ms on a
+     * serial console, and an anchor that late made the first loop look short by that much. */
+    uint64_t t_start = up ? hw_get_stream_info().kick_time : kpi_mach_absolute_time();
     kpi_IOAudioEngine_takeTimeStamp(self, false, &t_start);
     es->t_prev = t_start;
     es->t_L = t_start;
-    es->t_move = t_start;
+    es->t_move = kpi_mach_absolute_time();
     es->t_stream_start = t_start;
     es->t_publish = t_start;
     es->soft_frame = 0u;
@@ -1348,16 +1369,11 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
     /* Underrun accounting against the live DMA position. */
     uint32_t dma_frame = 0u, dma_len = 0u;
     uint64_t dma_addr = 0u;
-    __atomic_fetch_add(&es->clip_calls, 1u, __ATOMIC_RELAXED);
     if (hw_is_up(es) && hw_dma_frame_index(dma_frame, dma_addr, dma_len)) {
-        if (calc::clip_is_late(dma_frame, first_sample_frame, kRingFrames)) {
-            __atomic_fetch_add(&es->clip_late, 1u, __ATOMIC_RELAXED);
-            __atomic_store_n(&es->clip_min_lead, 0u, __ATOMIC_RELAXED);
-        } else {
-            const uint32_t lead = calc::forward_distance(dma_frame, first_sample_frame, kRingFrames);
-            if (lead < __atomic_load_n(&es->clip_min_lead, __ATOMIC_RELAXED))
-                __atomic_store_n(&es->clip_min_lead, lead, __ATOMIC_RELAXED);
-        }
+        uint64_t since_ns = 0;
+        kpi_absolutetime_to_nanoseconds(kpi_mach_absolute_time() - es->t_stream_start, &since_ns);
+        calc::clip_note(es->clips, static_cast<uint32_t>(since_ns / 1000000u), dma_frame, first_sample_frame,
+                        kRingFrames);
     }
 
     auto *pcm = static_cast<int16_t *>(sample_buf);

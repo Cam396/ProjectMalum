@@ -756,6 +756,7 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     platform::dsb_sy();
     dma_wr(kDmaCb, static_cast<uint32_t>(kick_cb >> 5));
     dma_wr(kDmaCs, kDmaCsActive | kDmaCsProt | g_hw->route[g_hw->port].cs_flags);
+    const uint64_t kick_time = kpi_mach_absolute_time();
     bool active = false;
     for (uint32_t i = 0; i < calc::kDmaStartPolls; ++i) {
         const uint32_t cs_now = dma_rd(kDmaCs);
@@ -777,6 +778,7 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     g_hw->info.acr_n = acr_n;
     g_hw->info.acr_cts = static_cast<uint32_t>(cts);
     g_hw->info.tmds_hz = tmds_hz;
+    g_hw->info.kick_time = kick_time;
     __atomic_store_n(&g_hw->owned, true, __ATOMIC_RELEASE);
     klog("[MALUM-AUDIO] stream started: port %u DMA channel %u PCM %u Hz TMDS %llu Hz N %u CTS %llu frame "
          "%u\n",

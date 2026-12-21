@@ -755,6 +755,63 @@ inline constexpr bool clip_is_late(uint32_t dma_frame, uint32_t first, uint32_t 
     return forward_distance(dma_frame, first, ring) >= (ring >> 1);
 }
 
+/* Statistics on how far ahead of the DMA the client's samples are written, to tell a late first write of a
+ * stream from a margin that is too thin in steady playback. One writer (the clip path); the work loop only
+ * reads single words. */
+inline constexpr uint32_t kLeadBins = 8u;
+inline constexpr uint32_t kLeadBinFloor[kLeadBins] = {0u, 64u, 128u, 256u, 512u, 768u, 1024u, 2048u};
+inline constexpr uint32_t kClipPauseMs = 200u;   /* no write for this long: the next one begins anew */
+inline constexpr uint32_t kClipSettleMs = 1000u; /* late writes after this much writing count as steady */
+
+struct clip_stats {
+    uint32_t calls;
+    uint32_t late;          /* the DMA had already passed the first frame of the range */
+    uint32_t late_steady;   /* those more than kClipSettleMs after writing began */
+    uint32_t max_late_by;   /* frames */
+    uint32_t min_lead;      /* smallest lead of a write that was in time */
+    uint32_t first_clip_ms; /* times since the start of the stream */
+    uint32_t first_late_ms;
+    uint32_t last_late_ms;
+    uint32_t first_late_call; /* 1 = the very first write; 0 = none was late */
+    uint32_t began_ms;
+    uint32_t last_ms;
+    uint32_t bins[kLeadBins]; /* writes in time, by lead: bins[i] from kLeadBinFloor[i] up */
+};
+
+inline void clip_note(clip_stats &s, uint32_t now_ms, uint32_t dma_frame, uint32_t first,
+                      uint32_t ring) noexcept {
+    const auto set = [](uint32_t &field, uint32_t v) { __atomic_store_n(&field, v, __ATOMIC_RELAXED); };
+    if (s.calls == 0u) {
+        set(s.first_clip_ms, now_ms);
+        set(s.min_lead, ring);
+    }
+    if (s.calls == 0u || now_ms - s.last_ms > kClipPauseMs) set(s.began_ms, now_ms);
+    set(s.last_ms, now_ms);
+    set(s.calls, s.calls + 1u);
+    const uint32_t lead = forward_distance(dma_frame, first, ring);
+    if (clip_is_late(dma_frame, first, ring)) {
+        if (s.late == 0u) {
+            set(s.first_late_ms, now_ms);
+            set(s.first_late_call, s.calls);
+        }
+        set(s.last_late_ms, now_ms);
+        set(s.late, s.late + 1u);
+        if (now_ms - s.began_ms > kClipSettleMs) set(s.late_steady, s.late_steady + 1u);
+        if (ring - lead > s.max_late_by) set(s.max_late_by, ring - lead);
+        return;
+    }
+    if (lead < s.min_lead) set(s.min_lead, lead);
+    uint32_t bin = 0u;
+    while (bin + 1u < kLeadBins && lead >= kLeadBinFloor[bin + 1u])
+        ++bin;
+    set(s.bins[bin], s.bins[bin] + 1u);
+}
+
+/* The playback offset in frames: the boot argument when it is sane, else the default. */
+inline constexpr uint32_t pick_offset(uint32_t wanted, uint32_t fallback, uint32_t ring) noexcept {
+    return wanted >= 64u && wanted <= ring / 4u ? wanted : fallback;
+}
+
 /* Gain for sample i of a ramp of `len` samples; volume steps and mute do not click. */
 inline constexpr uint32_t ramp_gain(uint32_t from, uint32_t to, uint32_t i, uint32_t len) noexcept {
     if (from == to || i >= len) return to;

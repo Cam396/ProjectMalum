@@ -292,6 +292,7 @@ struct hw_stream_info {
     uint32_t acr_n;
     uint32_t acr_cts;
     uint64_t tmds_hz;
+    uint64_t kick_time;     /* Mach time at which the DMA was let go */
     uint32_t start_us;      /* duration of the last start attempt, good or bad */
     uint32_t start_max_us;  /* the longest one */
     uint32_t mai_recovered; /* MAIs left running by a lost link and reset by the next start */
