@@ -390,6 +390,13 @@ bool upload_cyw43455_firmware(const MmioRegion &uarta, const MmioRegion &hcd, ui
              rec, hcd_bytes, resp[4], hci_rev, mfr, lmp_sub);
     }
 
+    /* HCI_LE_Read_Local_Supported_Features: bit 8 of the feature mask is the LE 2M PHY, bit 11 LE Coded. */
+    if (hci_cmd_sync(uarta, 0x2003u, nullptr, 0u, resp, sizeof(resp), &rlen, 500u) && rlen >= 12u) {
+        const uint32_t le = resp[4] | (static_cast<uint32_t>(resp[5]) << 8) |
+                            (static_cast<uint32_t>(resp[6]) << 16) | (static_cast<uint32_t>(resp[7]) << 24);
+        klog("[RAVYN-BT] LE features=0x%08x (2M PHY=%u Coded PHY=%u)\n", le, (le >> 8) & 1u, (le >> 11) & 1u);
+    }
+
     /* 7. Program unique Raspberry Pi 5 BD_ADDR (LSB-first per Broadcom 0xfc01) */
     uint8_t mac[6] = {0x02u, 0x27u, 0x12u, 0x43u, 0x45u, 0x55u};
     bool have_mac = mbox::get_board_mac(mac);
