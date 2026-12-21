@@ -48,6 +48,12 @@ computes what an M1 computes (`malum-xlate/nep_emulate.h`); on any other machine
 patched Rosetta is only for the Pi. Native code is not affected: the shim only takes the markers from Rosetta
 threads.
 
+The same hook fixes x86 PF after `ucomisd`/`comisd`. Rosetta reads PF from NZCV bit 26 (`mrs x24, nzcv` then
+`ubfx w24, w24, #26, #1`), an Apple-only bit that is always 0 on the A76, so a NaN compared "equal" to any
+number. The patched translator reads bit 28 (V) there instead, and for Rosetta threads the shim's AXFLAG
+emulation leaves V set for an unordered compare. Rewritten are only such UBFX words that follow an
+`mrs Xn, nzcv` of the same register within 4 instructions, with no instruction writing that register in between.
+
 Copy `/Library/Apple/usr/libexec/oah/libRosettaRuntime` and `/Library/Apple/usr/lib/libRosettaAot.dylib` from the
 Pi to a Mac (the patching itself works anywhere Python 3 runs; the signing needs macOS `codesign`) and patch them:
 
@@ -56,9 +62,10 @@ python3 malum-xlate/rosetta_nep_patch.py --sign libRosettaRuntime     # keeps li
 python3 malum-xlate/rosetta_nep_patch.py --sign libRosettaAot.dylib
 ```
 
-`--sign` re-signs the file ad hoc (keeping its identifier) and prints its CDHash. The Rosetta runtime and
-`oahd-helper` only load libraries the kernel trusts, so build the next boot image with both patched files in the
-TrustCache (add them to any `--extra-bins` list you already pass; the single-module `--trustcache` path ignores
+`--sign` re-signs the file ad hoc (keeping its identifier) and prints its CDHash. A file patched by the first
+version of the script (FP markers only) is upgraded in place; `--check` exits 0 only for the current version. The
+Rosetta runtime and `oahd-helper` only load libraries the kernel trusts, so build the next boot image with both
+patched files in the TrustCache (add them to any `--extra-bins` list you already pass; the single-module `--trustcache` path ignores
 `--extra-bins`, see [malum-xlate/README.md](../malum-xlate/README.md)):
 
 ```sh
@@ -79,6 +86,14 @@ sudo rm -rf /var/db/oah/*
 Boot the new image before running anything x86: until the CDHashes are in the TrustCache, every x86 program fails
 to start.
 
+The patched AOT library also needs a kernel built from this tree. Apple lists the CDHash of every AOT file its own
+translator makes for a system binary (`dyld.aot`, the AOT of `/usr/bin/true`, ...) in the static TrustCache, and
+AMFI requires the AOT of a trust-cached binary to be listed too. AOT made by the patched library differs, so every
+x86 launch failed with `Attachment of code signature supplement failed: 1`. `inject_el1_shim.py` turns that
+requirement off (one instruction in `supplementalVnodeCheckSignature`). Such AOT files then need the AMFI
+signature that `oahd-helper` gets from the kernel for each file, as the AOT of every non-system x86 program
+always has.
+
 `rosetta_nep_patch.py --check FILE` says whether a file is patched. The script finds the emitter by the shape of
 its code and refuses, changing nothing, on a Rosetta build where it doesn't match exactly once. To undo, put the
 `.nep-orig` files (Apple's originals, which need no TrustCache entry) back the same way and clear `/var/db/oah`
@@ -92,7 +107,10 @@ instructions, since it must not use the FP registers), so FP-heavy x86 code gets
 yet.
 
 `malum-xlate/insncheck/sselanes.c` tests all of this from the x86 side; `sselanes_m1.txt` and `sselanes_m1_avx.txt`
-are its output on an M1 (`./sselanes`, `ROSETTA_ADVERTISE_AVX=1 ./sselanes`).
+are its output on an M1 (`./sselanes`, `ROSETTA_ADVERTISE_AVX=1 ./sselanes`). `malum-xlate/insncheck/pfcheck.c` does
+the same for PF after FP compares (`pfcheck_m1.txt`, identical to a real x86 CPU). On the Pi, with the patched
+translator, expect its `OF=` column to read 1 for unordered compares, and its `int` lines (PF after `test`/`add`)
+and the `lahf` AF bit to differ.
 
 ## Tested
 
@@ -102,8 +120,8 @@ On a Pi 5 at 3.1 GHz:
   (the Intel-only release build) give output identical to the native tools.
 - An AppKit/Core Animation app (the x86_64 slice of a universal binary) opens its window and animates.
 - A SIMD test (SSE2, SSE4.2, and with `ROSETTA_ADVERTISE_AVX=1` AVX and AVX2) gives the expected results.
-- Node.js 22 (darwin-x64) starts and runs worker threads, but `Buffer.toString('hex')` throws `RangeError`, even
-  with `--jitless`. See the first known limit below.
+- Node.js 22 (darwin-x64) starts and runs worker threads. Without the patched translator `Buffer.toString('hex')`
+  throws `RangeError`, even with `--jitless` (see "PF" under Known limits); with it, not yet tested on the Pi.
 - A TSO litmus suite (message passing, load buffering, store buffering with MFENCE) with 4 pairs of threads:
   0 forbidden outcomes.
 
@@ -154,9 +172,8 @@ instructions were added to the vector, `3` took gzip to 4.1 s, bzip2 to 63 s and
   `roundsd`/`sqrtsd`/`cvtsd2ss` clear the upper bits of the XMM register where x86 keeps them, and `minsd`/`maxsd`
   with NaN or zero inputs and arithmetic with NaN inputs return Arm's choice instead of x86's. `cvtsi2sd` and
   `sqrtsd`/`cvtss2sd` into a different register are correct. Code that keeps a value in the upper half across such
-  an instruction gets a wrong result without any error; Node.js 22 is one program that breaks, very likely from
-  this. The SIMD test above only looks at the low half, which is why it passes. See "Scalar SSE: patching the
-  translator" above for the fix and what it leaves.
+  an instruction gets a wrong result without any error. The SIMD test above only looks at the low half, which is
+  why it passes. See "Scalar SSE: patching the translator" above for the fix and what it leaves.
 - **One CPU.** All x86 threads of all x86 processes share CPU 3. Multithreaded Intel apps don't scale, and a
   thread that spins waiting for another translated thread holds the CPU until it is preempted.
 - **Threads are bound lazily**, at their first trap into the shim. Rosetta code traps within microseconds of
@@ -164,9 +181,12 @@ instructions were added to the vector, `3` took gzip to 4.1 s, bzip2 to 63 s and
   another thread's reordering.
 - **Real-time x86 threads** (audio I/O threads, for example) are bound to the same CPU as everything else. Audio
   apps under Rosetta may glitch.
-- **PF and AF flags read as 0.** Rosetta keeps the x86 parity and adjust flags in Apple-only NZCV bits that the A76
-  doesn't have. Code that tests parity after a floating-point compare (`ucomisd` followed by `jp`, a common NaN
-  check) takes the wrong branch.
+- **PF and AF flags.** Rosetta keeps the x86 parity and adjust flags in Apple-only NZCV bits that the A76 doesn't
+  have, so with Apple's translator both read as 0. Code that tests parity after a floating-point compare
+  (`ucomisd` followed by `jp`, the NaN check compilers and V8 emit) takes the wrong branch: in Node.js 22,
+  `Math.trunc(undefined)` gives -2147483648 instead of NaN and `Buffer.toString('hex')` throws `RangeError`. The
+  patched translator fixes PF after FP compares. AF still reads 0; PF after integer instructions reads as OF instead
+  of 0 (both wrong), and OF reads 1 after an unordered `ucomisd` instead of 0 (compilers don't read it there).
 - **MXCSR flush-to-zero / denormals-are-zero** are ignored: writes to AFPCR_EL0 are dropped, so x86 code that turns
   on FTZ/DAZ still gets IEEE denormals.
 - No Rosetta for Linux VMs.
