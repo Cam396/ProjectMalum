@@ -145,8 +145,13 @@ struct NvmeDriver {
     platform::UncachedDmaRegion scratch_dma;
     platform::UncachedDmaRegion slot_pages; /* one 4 KiB page per I/O slot: its PRP list, or its DSM ranges */
     slots::Table<kIoSlots> io;
-    uint64_t
-        io_progress_us; /* when the last I/O completion was reaped, or the queue last went from idle to busy */
+    /* When the last I/O completion was reaped, or the queue last went from idle to busy. */
+    uint64_t io_progress_us;
+    /* One waiter polls the CQ, so a 4-core Pi keeps one core busy however many threads wait; the others sleep
+     * on their slot's entry here until a reap finds their command done. Threads waiting for a free slot sleep on io_free_waiters. All under the lock. */
+    bool io_poller;
+    uint8_t io_sleeping[kIoSlots];
+    uint32_t io_free_waiters;
     HostMemory hmb;
     ControllerInfo info;
     uint8_t controller_id[smart::kIdentifySize];
@@ -413,12 +418,23 @@ void setup_host_memory(NvmeDriver &d) noexcept {
          (uint64_t(info.hmpre_pages) * hmb::kPageSize) >> 20);
 }
 
+/* Wakes every sleeping waiter whose command is done. */
+void wake_done_locked(NvmeDriver &d) noexcept {
+    for (uint32_t j = 0; j < kIoSlots; ++j) {
+        if (d.io_sleeping[j] && d.io.done(static_cast<int>(j))) {
+            d.io_sleeping[j] = 0u;
+            (void)kpi_thread_wakeup_prim(&d.io_sleeping[j], true, kThreadAwakened);
+        }
+    }
+}
+
 bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
     ++d.resets;
     klog("[PI5-NVME] Controller timeout/CFS detected; executing reset recovery #%u\n", d.resets);
     /* A controller reset disables the host memory buffer. Return the same one. */
     const bool ok = enable_controller_and_create_ioq(d) && (!d.hmb.count || enable_host_memory(d, true));
     d.io.fail_issued(); /* CC.EN was cleared: nothing in flight will complete */
+    wake_done_locked(d);
     if (!ok) {
         d.online = false;
         d.info.online = false;
@@ -443,6 +459,7 @@ void reap_io_locked(NvmeDriver &d) noexcept {
     if (n) {
         ring_cq_doorbell(d, q);
         __atomic_store_n(&d.io_progress_us, now_usec(), __ATOMIC_RELAXED);
+        wake_done_locked(d);
     }
 }
 
@@ -467,19 +484,42 @@ int try_acquire_slot(NvmeDriver &d) noexcept {
     return d.io.try_acquire();
 }
 
+/* Called with the lock held; drops it and sleeps on chan for at most 1 ms, so a missed wakeup costs no more.
+ * The wait is queued before the lock is dropped, so a wakeup sent under the lock is never lost, and the
+ * woken thread doesn't take the lock again, as IOLockSleep would. */
+void unlock_and_sleep(NvmeDriver &d, void *chan) noexcept {
+    uint64_t now_abs = 0ULL, delta_abs = 0ULL;
+    kpi_clock_get_uptime(&now_abs);
+    kpi_nanoseconds_to_absolutetime(1000000ULL, &delta_abs);
+    const int w = kpi_assert_wait_deadline(chan, kThreadUnint, now_abs + delta_abs);
+    kpi_IOLockUnlock(d.lock);
+    if (w == kThreadWaiting) (void)kpi_thread_block(nullptr);
+}
+
 /* Only for a caller that holds no other slot, so the ones it waits for are released by others. */
 int acquire_slot(NvmeDriver &d) noexcept {
     for (;;) {
-        const int i = try_acquire_slot(d);
-        if (i != -1) return i < 0 ? -1 : i;
-        poll_io(d);
-        pause_io();
+        kpi_IOLockLock(d.lock);
+        if (!d.online) {
+            kpi_IOLockUnlock(d.lock);
+            return -1;
+        }
+        const int i = d.io.try_acquire();
+        if (i >= 0) {
+            kpi_IOLockUnlock(d.lock);
+            return i;
+        }
+        __atomic_add_fetch(&d.io_free_waiters, 1u, __ATOMIC_RELAXED);
+        unlock_and_sleep(d, &d.io_free_waiters);
+        __atomic_sub_fetch(&d.io_free_waiters, 1u, __ATOMIC_RELAXED);
     }
 }
 
 void release_slot(NvmeDriver &d, int i) noexcept {
     platform::ScopedIoLock guard(d.lock);
     d.io.release(i);
+    if (__atomic_load_n(&d.io_free_waiters, __ATOMIC_RELAXED))
+        (void)kpi_thread_wakeup_prim(&d.io_free_waiters, true, kThreadAwakened);
 }
 
 /* The page slot i owns, for its PRP list or DSM ranges. */
@@ -520,9 +560,28 @@ bool stalled(const NvmeDriver &d, uint64_t start, uint64_t timeout_us) noexcept 
 
 bool await_io(NvmeDriver &d, int i, uint64_t timeout_us) noexcept {
     const uint64_t start = now_usec();
+    bool polling = false; /* this thread is the one that polls the CQ */
     while (!d.io.done(i)) {
-        poll_io(d);
-        if (d.io.done(i)) break;
+        if (polling) {
+            poll_io(d);
+            if (d.io.done(i)) break;
+        } else {
+            kpi_IOLockLock(d.lock);
+            reap_io_locked(d);
+            if (d.io.done(i)) {
+                kpi_IOLockUnlock(d.lock);
+                break;
+            }
+            if (!d.io_poller) {
+                d.io_poller = polling = true;
+                kpi_IOLockUnlock(d.lock);
+            } else {
+                d.io_sleeping[i] = 1u;
+                unlock_and_sleep(d, &d.io_sleeping[i]);
+                __atomic_store_n(&d.io_sleeping[i], 0u, __ATOMIC_RELAXED);
+                if (d.io.done(i)) break;
+            }
+        }
         if (stalled(d, start, timeout_us)) {
             platform::ScopedIoLock guard(d.lock);
             reap_io_locked(d);
@@ -533,7 +592,17 @@ bool await_io(NvmeDriver &d, int i, uint64_t timeout_us) noexcept {
             (void)nvme_recover_controller_locked(d);
             break;
         }
-        pause_io();
+        if (polling) pause_io();
+    }
+    if (polling) { /* hand the CQ to a waiter whose command is still in flight */
+        platform::ScopedIoLock guard(d.lock);
+        d.io_poller = false;
+        for (uint32_t j = 0; j < kIoSlots; ++j) {
+            if (d.io_sleeping[j] && !d.io.done(static_cast<int>(j))) {
+                (void)kpi_thread_wakeup_prim(&d.io_sleeping[j], true, kThreadAwakened);
+                break;
+            }
+        }
     }
     const uint16_t st = d.io.slots[i].status;
     if (st != 0u && st != slots::kAborted) {
