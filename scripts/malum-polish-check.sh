@@ -103,9 +103,33 @@ for key in ComputerName LocalHostName HostName; do
 done
 full="$(dscl . -read "/Users/$CHECK_USER" RealName | tr '\n' ' ' | sed 's/^RealName: *//')"
 case "$full" in *[Rr]avyn*) fail "the account's full name is $full" ;; *) pass "the account's full name is $full" ;; esac
-shown="$(mount | grep ' on /Volumes/' | grep -v nobrowse | sed 's/^.* on \(\/Volumes\/.*\) (.*$/\1/')"
-if grep -E -q 'Base System|SystemCryptex' <<< "$shown"; then
-    fail "Finder shows: $(tr '\n' ';' <<< "$shown")"
+# The list Finder draws the sidebar's Locations from. The mount options don't settle it: a volume that was saved in
+# the list earlier is shown although it's mounted nobrowse.
+sidebar="$(launchctl asuser "$(id -u "$CHECK_USER")" sudo -u "$CHECK_USER" osascript -l JavaScript - <<'JS'
+function run() {
+    ObjC.import("Foundation");
+    ObjC.import("CoreServices");
+    ObjC.bindFunction("LSSharedFileListCreate", ["id", ["void *", "id", "id"]]);
+    ObjC.bindFunction("LSSharedFileListCopySnapshot", ["id", ["id", "void *"]]);
+    ObjC.bindFunction("LSSharedFileListItemCopyResolvedURL", ["id", ["id", "unsigned int", "void *"]]);
+    const list = $.LSSharedFileListCreate(null, $("com.apple.LSSharedFileList.FavoriteVolumes"), $());
+    const items = $.LSSharedFileListCopySnapshot(list, null), out = [];
+    for (let i = 0; i < items.count; i++) {
+        const url = $.LSSharedFileListItemCopyResolvedURL(items.objectAtIndex(i), 3, null);
+        if (!url.isNil() && url.isFileURL) out.push(ObjC.unwrap(url.path));
+    }
+    return out.join("\n");
+}
+JS
+)"
+info "Finder's sidebar lists: $(tr '\n' ';' <<< "$sidebar")"
+browsable="$(mount | grep ' on /Volumes/' | grep -v nobrowse)"
+if [ -z "$sidebar" ]; then
+    fail "couldn't read Finder's sidebar (is $CHECK_USER logged in?)"
+elif grep -E -q 'Base System|SystemCryptex' <<< "$sidebar"; then
+    fail "a system volume is in Finder's sidebar"
+elif grep -E -q 'Base System|SystemCryptex' <<< "$browsable"; then
+    fail "a system volume is mounted without nobrowse, so Finder will list it"
 else
     pass "no system volume in Finder's sidebar"
 fi

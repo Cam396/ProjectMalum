@@ -20,8 +20,10 @@ import macos_account as acct  # noqa: E402
 UUID = "11111111-2222-3333-4444-555555555555"
 STUBS = {
     "id": 'if [ "$1" = -u ]; then echo 0; fi',
+    "osascript": 'log; cat > /dev/null; echo hidden > "$MALUM_POLISH_SIDEBAR"; echo "Removed x"',
+    "killall": "log",
     "sudo": 'shift 2; exec "$@"',
-    "launchctl": 'if [ "$1" = print-disabled ]; then echo \'"com.apple.iomfb_fdr_loader" => disabled\'; else log; fi',
+    "launchctl": 'if [ "$1" = print-disabled ]; then echo \'"com.apple.iomfb_fdr_loader" => disabled\'; elif [ "$1" = asuser ]; then shift 2; exec "$@"; else log; fi',
     "defaults": 'case "$1" in read) echo "v-$3" ;; export) if [ "$3" = - ]; then echo old; else echo old > "$3"; fi ;; '
                 'import) log; if [ "$3" = - ]; then cat > /dev/null; fi ;; *) log ;; esac',
     "scutil": 'if [ "$1" = --get ]; then [ "$2" != HostName ] && echo "old-$2"; else log; fi',
@@ -43,7 +45,8 @@ class TestMalumPolish(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.log, self.state, self.fstab = self.tmp / "log", self.tmp / "state", self.tmp / "fstab"
-        self.perf = self.tmp / "perf.plist"
+        self.perf, self.sidebar = self.tmp / "perf.plist", self.tmp / "sidebar.sfl4"
+        self.sidebar.write_text("old list\n")
         (self.tmp / "bin").mkdir()
         for name, body in STUBS.items():
             tool = self.tmp / "bin" / name
@@ -54,7 +57,8 @@ class TestMalumPolish(unittest.TestCase):
     def run_script(self, *args: str) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ, PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
                    MALUM_POLISH_STATE=str(self.state), MALUM_POLISH_FSTAB=str(self.fstab),
-                   MALUM_POLISH_PERF_PLIST=str(self.perf))
+                   MALUM_POLISH_PERF_PLIST=str(self.perf),
+                   MALUM_POLISH_SIDEBAR=str(self.sidebar))
         return subprocess.run([str(APPLY), *args], capture_output=True, text=True, env=env, check=False)
 
     def calls(self) -> list[str]:
@@ -89,6 +93,8 @@ class TestMalumPolish(unittest.TestCase):
             self.assertIn(want, calls)
         self.assertEqual(self.fstab.read_text(),
                          f"UUID=keep none apfs ro\nUUID={UUID} none apfs rw,nobrowse\n")
+        self.assertIn(f"osascript -l JavaScript - {UUID}", calls)
+        self.assertEqual(self.sidebar.read_text(), "hidden\n")
         self.assertIn("already applied", self.run_script("--user", "cam").stderr)
         self.assertEqual(self.calls(), [])
 
@@ -101,14 +107,16 @@ class TestMalumPolish(unittest.TestCase):
         self.assertIn("scutil --set HostName ", calls)
         self.assertIn("dscl . -create /Users/cam RealName Old Name", calls)
         self.assertEqual(self.fstab.read_text(), "UUID=keep none apfs ro\n")
+        self.assertEqual(self.sidebar.read_text(), "old list\n")
+        self.assertIn("killall -9 -u cam sharedfilelistd", calls)
         self.assertFalse(self.state.exists())
 
     def test_names_and_volumes_are_optional(self) -> None:
         self.assertEqual(self.run_script("--user", "cam").returncode, 0)
-        self.assertFalse([c for c in self.calls() if c.startswith(("scutil", "dscl"))])
+        self.assertFalse([c for c in self.calls() if c.startswith(("scutil", "dscl", "osascript"))])
         self.assertFalse(self.fstab.exists())
         self.assertEqual(self.run_script("--undo").returncode, 0)
-        self.assertFalse([c for c in self.calls() if c.startswith(("scutil", "dscl"))])
+        self.assertFalse([c for c in self.calls() if c.startswith(("scutil", "dscl", "killall"))])
 
     def test_perf_job_is_guarded_only_if_installed(self) -> None:
         self.assertEqual(self.run_script("--user", "cam").returncode, 0)
