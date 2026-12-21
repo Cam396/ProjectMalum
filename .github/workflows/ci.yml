@@ -32,6 +32,7 @@ jobs:
             clang-format \
             gcc-aarch64-linux-gnu \
             binutils-aarch64-linux-gnu \
+            qemu-user \
             python3-pip
           python3 -m pip install --break-system-packages ruff==0.9.6
 
