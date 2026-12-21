@@ -4,6 +4,9 @@
 ;  @ptr_array_null:      a null pointer and a pointer that may be null in one array
 ;  @ptr_array_two_kinds: device pointers in one array, threadgroup pointers in another
 ;  @ptr_array_mixed:     device and threadgroup pointers in the same array (must fail)
+; Expected (a[i] = 100 + i, b[i] = 1000 + i, 64 groups of one thread; darwin-pi5's translator in softpipe):
+;    ptr_array_device:    100, 1001, 102, 1003, ... (a[] at even threads, b[] at odd ones)
+;    ptr_array_two_kinds: 100, 102, 104, ... at the even indices only (odd ones are undefined)
 ; Every array is read at a run-time index, so the cleanup passes (SROA) cannot fold it away.
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 target triple = "air64_v29-apple-macosx27.2.0"
