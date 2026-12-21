@@ -122,7 +122,13 @@ static void emulate(struct hframe *f, uint32_t w) {
     memcpy(b + CTX_NEON_Q_OFF, f->q, sizeof f->q);
     *(uint32_t *)(b + CTX_FPSR_OFF) = (uint32_t)f->fpsr;
     *(uint32_t *)(b + CTX_FPCR_OFF) = (uint32_t)f->fpcr;
-    if (fp_fast_emulate(ss, w) != SHIM_HANDLED && !flagm_emulate(ss, w)) ss->pc += 4;
+    const uint32_t cpsr_before = ss->cpsr;
+    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) {
+    } else if (!flagm_emulate(ss, w)) {
+        ss->pc += 4; /* any other undefined instruction: skip it */
+    } else if (w == 0xd500405fu && (fake_thread[0x120 / 8] & 1u) != 0u) {
+        ss->cpsr |= cpsr_before & 0x10000000u; /* the C shim's AXFLAG keeps V on translated threads */
+    }
     for (int i = 0; i < 29; ++i)
         f->x[i] = ss->x[i];
     f->x[29] = ss->fp;
@@ -371,9 +377,15 @@ void harness_main(void) {
     fake_thread[0x120 / 8] = 1; /* translated, not yet bound */
     run_case(0xd500401fu, 0, 0);
     run_case(fp_word(1, 9, 10, 0), 0, 0);
+    /* AXFLAG through the C shim keeps V (the x86 "unordered" the patched Rosetta reads PF from) */
+    for (int k = 0; k < 32; ++k)
+        run_case(0xd500405fu, 0, 0);
     fake_thread[0x270 / 8] = 0xfffffe0012345678ull; /* bound */
     run_case(0xd500401fu, 0, 1);
     run_case(fp_word(1, 9, 10, 0), 0, 1);
+    /* and through the fast path */
+    for (int k = 0; k < 32; ++k)
+        run_case(0xd500405fu, 0, 1);
     fake_thread[0x120 / 8] = 0;
     fake_thread[0x270 / 8] = 0;
     /* Site rewriting on: only FlagM sites in the kept table are emulated here; FP traps are never kept or

@@ -190,6 +190,10 @@ flagm_fast_entry:
     bic     w6, w6, w5
     lsl     w0, w6, #1
     orr     w0, w0, w7, lsl #2
+    mrs     x3, tpidr_el1                   // translated thread: V stays ("unordered"), the patched
+    ldr     x3, [x3, #THREAD_TRANSLATED_OFF] // translator reads x86 PF from it (nep_emulate.h)
+    and     w3, w3, w5
+    orr     w0, w0, w3
     bfi     x1, x0, #28, #4
     b       .Ldone
 
