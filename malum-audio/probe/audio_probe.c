@@ -4,9 +4,13 @@
  * malum-audio-probe: checks a CoreAudio output device from the client side of the HAL.
  *
  *   malum-audio-probe list                    every output device: UID, transport, rates, controls, default
- *   malum-audio-probe clock [secs] [UID]      play silence for secs (default 20) and compare the device's
+ *   malum-audio-probe clock [secs] [UID] [n]  play silence for secs (default 20) and compare the device's
  *                                             sample position with the host clock
- *   malum-audio-probe controls [UID]          set volume and mute, read them back, put them back
+ *                                             n: IO buffer in frames, for this program only
+ *   malum-audio-probe controls [UID]          set volume and mute, read them back, put them back; goes no
+ *                                             louder than 0.5 or the volume it found
+ *   malum-audio-probe volume [UID]            print volume (0 to 1) and mute (0 or 1)
+ *   malum-audio-probe setvolume <v> <m> [UID] set both
  *   malum-audio-probe tone [dBFS] [UID]       left 440 Hz, right 660 Hz, both 550 Hz, 2 s each at dBFS
  *                                             (default -30, at most -12)
  *   malum-audio-probe modes                   the main display's modes; [current] marks the active one
@@ -206,8 +210,15 @@ static OSStatus on_overload(AudioObjectID dev, UInt32 count, const AudioObjectPr
 }
 
 /* Device position against host time: sampled up to four times a second, fitted with a least-squares line. */
-static int clock_check(AudioObjectID dev, double secs) {
+static int clock_check(AudioObjectID dev, double secs, UInt32 io_frames) {
     Player p = {.rate = 0};
+    if (io_frames) {
+        const AudioObjectPropertyAddress size = global(kAudioDevicePropertyBufferFrameSize);
+        UInt32 got = 0;
+        AudioObjectSetPropertyData(dev, &size, 0, NULL, sizeof io_frames, &io_frames);
+        get(dev, size, &got, sizeof got);
+        printf("IO buffer %u frames (asked for %u)\n", (unsigned)got, (unsigned)io_frames);
+    }
     get(dev, global(kAudioDevicePropertyNominalSampleRate), &p.rate, sizeof p.rate);
     AudioDeviceIOProcID proc = NULL;
     const AudioObjectPropertyAddress overload = global(kAudioDeviceProcessorOverload);
@@ -259,9 +270,31 @@ static int clock_check(AudioObjectID dev, double secs) {
         p.rate, slope, ppm, span, n, worst, backwards, failed);
     printf("IOProc %.0f frames/s, %u timeline gaps, %u overloads\n",
            (double)(frames1 - frames0) / (span + step), (unsigned)gaps, (unsigned)overloads);
+    printf("in the first second, not judged: %u timeline gaps, %u overloads\n", (unsigned)gaps0,
+           (unsigned)overloads0);
     const int ok = fabs(ppm) < 1000 && backwards == 0 && failed == 0 && gaps == 0 && overloads == 0;
     printf("%s clock\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
+}
+
+static int show_volume(AudioObjectID dev) {
+    Float32 v = 0;
+    UInt32 m = 0;
+    if (get(dev, control(kAudioDevicePropertyVolumeScalar), &v, sizeof v) != noErr ||
+        get(dev, control(kAudioDevicePropertyMute), &m, sizeof m) != noErr)
+        return 1;
+    printf("%.4f %u\n", v, (unsigned)m);
+    return 0;
+}
+
+static int set_volume(AudioObjectID dev, Float32 v, UInt32 m) {
+    const AudioObjectPropertyAddress vol = control(kAudioDevicePropertyVolumeScalar),
+                                     mute = control(kAudioDevicePropertyMute);
+    if (!(v >= 0.0f && v <= 1.0f) || m > 1) return 2;
+    const OSStatus a = AudioObjectSetPropertyData(dev, &vol, 0, NULL, sizeof v, &v);
+    const OSStatus b = AudioObjectSetPropertyData(dev, &mute, 0, NULL, sizeof m, &m);
+    usleep(200000);
+    return a != noErr || b != noErr || show_volume(dev);
 }
 
 static int controls_check(AudioObjectID dev) {
@@ -277,8 +310,9 @@ static int controls_check(AudioObjectID dev) {
     int bad = 0;
     get(dev, vol, &vol0, sizeof vol0);
     get(dev, mute, &mute0, sizeof mute0);
-    static const Float32 steps[] = {0.0f, 0.1f, 0.25f, 0.5f, 0.75f, 1.0f};
+    static const Float32 steps[] = {0.0f, 0.1f, 0.25f, 0.4f, 0.5f, 0.75f, 1.0f};
     for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++) {
+        if (steps[i] > fmaxf(0.5f, vol0)) break; /* something else may be playing */
         OSStatus st = AudioObjectSetPropertyData(dev, &vol, 0, NULL, sizeof steps[i], &steps[i]);
         usleep(200000);
         get(dev, vol, &back, sizeof back);
@@ -379,18 +413,21 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "list") && argc == 2) return list_devices();
     if (!strcmp(cmd, "modes") && argc == 2) return display_modes(NULL);
     if (!strcmp(cmd, "mode") && argc == 3) return display_modes(argv[2]);
-    const bool number = !strcmp(cmd, "clock") || !strcmp(cmd, "tone");
-    if (!number && strcmp(cmd, "controls")) {
+    const bool number = !strcmp(cmd, "clock") || !strcmp(cmd, "tone"), set = !strcmp(cmd, "setvolume");
+    if ((!number && !set && strcmp(cmd, "controls") && strcmp(cmd, "volume")) || (set && argc < 4)) {
         fprintf(stderr,
-                "usage: %s list | clock [secs] [UID] | controls [UID] | tone [dBFS] [UID] | modes | mode "
-                "<WxH@Hz>\n",
+                "usage: %s list | clock [secs] [UID] [frames] | controls [UID] | volume [UID] |\n"
+                "       setvolume <0..1> <0|1> [UID] | tone [dBFS] [UID] | modes | mode <WxH@Hz>\n",
                 argv[0]);
         return 2;
     }
-    const int uid_at = number ? 3 : 2;
+    const int uid_at = set ? 4 : number ? 3 : 2;
     const AudioObjectID dev = find_device(argc > uid_at ? argv[uid_at] : NULL);
     if (dev == kAudioObjectUnknown) return 1;
-    if (!strcmp(cmd, "clock")) return clock_check(dev, argc > 2 ? atof(argv[2]) : 20.0);
+    if (!strcmp(cmd, "clock"))
+        return clock_check(dev, argc > 2 ? atof(argv[2]) : 20.0, argc > 4 ? (UInt32)atoi(argv[4]) : 0);
+    if (!strcmp(cmd, "volume")) return show_volume(dev);
+    if (set) return set_volume(dev, (Float32)atof(argv[2]), (UInt32)atoi(argv[3]));
     if (!strcmp(cmd, "tone")) return tones(dev, argc > 2 ? atof(argv[2]) : -30.0);
     return controls_check(dev);
 }

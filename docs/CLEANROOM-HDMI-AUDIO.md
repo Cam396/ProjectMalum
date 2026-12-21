@@ -88,6 +88,11 @@ threshold register for tuning.
    - The diagnostic snapshot reads the MAI only while the link is up.
    - Log messages that earlier revisions had worded are now the implementer's own.
    - The hardware state moved to the heap, which frees 344 bytes of the kext's writable data.
+8. **First run of that code on a Pi (round 11).** Playback ran on the clock with no transport fault, but two of the
+   first 365 writes came after the DMA had passed them. From the test's counters alone the implementer:
+   - anchored loop 0 at the moment the DMA starts. It had been taken after a log line, about 11 ms late.
+   - added counters for when writes are late and by how much, and a histogram of their lead.
+   - added `malum_hdmi_audio_offset` to try other distances between CoreAudio and the DMA.
 
 ## Living with the null output device
 
