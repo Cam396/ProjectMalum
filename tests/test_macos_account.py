@@ -68,6 +68,9 @@ class TestInstall(unittest.TestCase):
         template = self.system / "System/Library/User Template/Non_localized/Library"
         template.mkdir(parents=True)
         (template / "x").write_text("t")
+        version = self.system / "System/Library/CoreServices/SystemVersion.plist"
+        version.parent.mkdir(parents=True)
+        version.write_bytes(plistlib.dumps({"ProductVersion": "27.2.1", "ProductBuildVersion": "26B131"}))
         self.record = root / "account.plist"
         acct.write_private(self.record, plistlib.dumps(acct.record("cam", SECRET)))
         self.kc = root / "kcpassword"
@@ -96,6 +99,16 @@ class TestInstall(unittest.TestCase):
         login = plistlib.loads((self.data / "Library/Preferences/com.apple.loginwindow.plist").read_bytes())
         self.assertEqual(login, {"SHOWFULLNAME": True})
         self.assertFalse((self.data / "private/etc/kcpassword").exists())
+
+    def test_setup_assistant_has_nothing_left_to_show(self) -> None:
+        self.install()
+        path = self.data / "Users/cam/Library/Preferences/com.apple.SetupAssistant.plist"
+        prefs = plistlib.loads(path.read_bytes())
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertTrue(all(v is True for k, v in prefs.items() if k.startswith("DidSee")))
+        self.assertEqual({v for k, v in prefs.items() if k.endswith("ProductVersion")}, {"27.2.1"})
+        self.assertEqual(prefs["LastSeenBuddyBuildVersion"], "26B131")
+        self.assertIs(prefs["MiniBuddyShouldLaunchToResumeSetup"], False)
 
     def test_automatic_login(self) -> None:
         self.install(kcpassword_file=self.kc)

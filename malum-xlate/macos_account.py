@@ -32,6 +32,20 @@ WALLPAPER_INDEX = "Library/Application Support/com.apple.wallpaper/Store/Index.p
 # disables, and DumpPanic, whose crash malum_pack.drop_product_util removes at the cause (it still saves panics).
 SEPLESS_DAEMONS = ("com.apple.AppSSODaemon",)
 SEPLESS_AGENTS = ("com.apple.ScreenTimeAgent",)
+# .AppleSetupDone only stops the first-boot Setup Assistant. At login a second one (MiniBuddy) shows every pane
+# the user hasn't seen, tracked by these keys in the user's com.apple.SetupAssistant. All are in 26B131's
+# Setup Assistant binary; the *ProductVersion ones hold the macOS version that showed the pane.
+SETUP_SEEN = ("DidSeeAccessibility", "DidSeeActivationLock", "DidSeeAppStore", "DidSeeAppearanceSetup",
+              "DidSeeApplePaySetup", "DidSeeCloudSetup", "DidSeeLockdownMode", "DidSeePrivacy",
+              "DidSeeScreenTime", "DidSeeSiriSetup", "DidSeeSyncSetup", "DidSeeSyncSetup2",
+              "DidSeeTermsOfAddress", "DidSeeTouchIDSetup", "DidSeeiCloudLoginForStorageServices")
+SETUP_SEEN_VERSION = ("LastPreLoginTasksPerformedVersion", "LastSeenAgeRangeSelectionProductVersion",
+                      "LastSeenCloudProductVersion", "LastSeenDiagnosticsProductVersion",
+                      "LastSeenGlassTintUpsellProductVersion", "LastSeenIntelligenceProductVersion",
+                      "LastSeenSiriProductVersion", "LastSeenSyncProductVersion",
+                      "LastSeeniCloudStorageServicesProductVersion")
+SETUP_SEEN_BUILD = ("LastPreLoginTasksPerformedBuild", "LastSeenBuddyBuildVersion")
+SETUP_NOT_PENDING = ("MiniBuddyLaunchedPostMigration", "MiniBuddyShouldLaunchToResumeSetup")
 
 
 def check_name(name: str) -> str:
@@ -115,6 +129,14 @@ def wallpaper_index(url: str = WALLPAPER_URL, now: datetime | None = None) -> di
     return {"AllSpacesAndDisplays": spaces, "Displays": {}, "Spaces": {}, "SystemDefault": spaces}
 
 
+def setup_assistant_prefs(system: Path) -> dict:
+    """com.apple.SetupAssistant for a user who has been through every pane of this macOS version."""
+    macos = plistlib.loads((system / "System/Library/CoreServices/SystemVersion.plist").read_bytes())
+    return {**dict.fromkeys(SETUP_SEEN, True), **dict.fromkeys(SETUP_NOT_PENDING, False),
+            **dict.fromkeys(SETUP_SEEN_VERSION, macos["ProductVersion"]),
+            **dict.fromkeys(SETUP_SEEN_BUILD, macos["ProductBuildVersion"])}
+
+
 def disable_sepless(data: Path, uid: int = UID) -> None:
     """Add SEPLESS_DAEMONS and SEPLESS_AGENTS to launchd's disabled overrides; explicit settings stay."""
     db = data / "private/var/db/com.apple.xpc.launchd"
@@ -154,6 +176,10 @@ def install(data: Path, system: Path, account: Path, kcpassword_file: Path | Non
     wallpaper = plistlib.dumps(wallpaper_index(), fmt=plistlib.FMT_BINARY)
     (home / WALLPAPER_INDEX).parent.mkdir(parents=True, exist_ok=True)
     (home / WALLPAPER_INDEX).write_bytes(wallpaper)
+    setup = home / "Library/Preferences/com.apple.SetupAssistant.plist"
+    setup.parent.mkdir(parents=True, exist_ok=True)
+    setup.write_bytes(plistlib.dumps(setup_assistant_prefs(system), fmt=plistlib.FMT_BINARY))
+    setup.chmod(0o600)
     for path in [home, *home.rglob("*")]:
         os.lchown(path, UID, GID)
     home.chmod(0o750)
