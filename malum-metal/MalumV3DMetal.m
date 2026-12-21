@@ -9105,16 +9105,17 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         ++gRvStatSkips;
         return YES;
     }
-    /* videocolor: a Y'CbCr surface is converted to the display's colour space by the image's colour program. Images
-     * and windows have such programs too; they are drawn without, as before. "videocolor" in malum_off: off. */
+    /* videocolor: a Y'CbCr surface is converted to the display's colour space by the image's colour program. So is
+     * an RGBA16Float image (the Dock's Display P3 icons). 8-bit images and windows have such programs too; they are
+     * drawn without, as before. "videocolor" / "imgcolor" in malum_off: off. */
     if (pso->_rvVs == RV_VS_QC_SPC || pso->_rvVs == RV_VS_QC_GEN) {
         const uint8_t *cp = NULL;
         NSUInteger cl = 0;
         for (int k = 0; k < 2; ++k) {
             MalumV3DTexture *ct = k ? tex1 : tex0;
-            if (!ct || !ct->_rvYccOrder || ct->_rvYccRaw ||
+            if (!ct || (ct->_rvYccOrder ? ct->_rvYccRaw : ct->_pixelFormat != 115u) ||
                 !(cops[k][0] | cops[k][1] | cops[k][2] | cops[k][3] | cops[k][4] | cops[k][5]) ||
-                rv_off_word("videocolor"))
+                rv_off_word(ct->_rvYccOrder ? "videocolor" : "imgcolor"))
                 continue;
             if (!cp && _fbufs[4] && _fbufs[4]->_contents && _foffs[4] < _fbufs[4]->_length &&
                 !(_foffs[4] & 3u)) {

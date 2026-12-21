@@ -2767,6 +2767,66 @@ main(int argc, char **argv)
          y9_declined += !mfws_draw(conn, &d);
       }
    }
+   /* a premultiplied Display P3 RGBA16F image with QuartzCore's colour program (curve to linear 5, 3x3 matrix 1,
+    * curve from linear 6) is drawn in sRGB: the colour without its alpha goes through the program */
+   static uint32_t ref_p3[32 * 32];
+   struct mf_bo *p3_dst = mf_bo_create(&g_dev, 32 * 32 * 4, "p3_dst");
+   struct mf_bo *p3_src = mf_bo_create(&g_dev, 32 * 32 * 8, "p3_src");
+   if (!p3_dst || !p3_src) return 1;
+   {
+       static const float to_srgb[3][3] = {{1.2249401f, -0.2249402f, 0},
+                                           {-0.0420569f, 1.0420571f, 0},
+                                           {-0.0196376f, -0.0786361f, 1.0982735f}};
+       static float prog[6][7][4];
+       for (int i = 0; i < 3; i++) {
+           const float lin[5] = {2.4f, 1 / 1.055f, 0.055f / 1.055f, 1 / 12.92f, 0.04045f};
+           const float enc[7] = {1 / 2.4f, 1.1371188f /* 1.055^2.4 */, 0, 12.92f, 0.0031308f, -0.055f, 0};
+           for (int p = 0; p < 5; p++)
+               prog[0][p][i] = lin[p];
+           for (int p = 0; p < 3; p++)
+               prog[1][p][i] = to_srgb[i][p];
+           for (int p = 0; p < 7; p++)
+               prog[2][p][i] = enc[p];
+       }
+       for (int y = 0; y < 32; y++)
+           for (int x = 0; x < 32; x++) {
+               const float a = y < 16 ? 1.0f : 0.5f, p3[3] = {x / 31.0f, 230 / 255.0f, (y % 16) / 15.0f};
+               __fp16 *texel = (__fp16 *)p3_src->map + 4 * (32 * y + x);
+               float l[3], o[3];
+               for (int i = 0; i < 3; i++) {
+                   texel[i] = p3[i] * a;
+                   l[i] = p3[i] <= 0.04045f ? p3[i] / 12.92f : powf((p3[i] + 0.055f) / 1.055f, 2.4f);
+               }
+               texel[3] = a;
+               for (int i = 0; i < 3; i++) {
+                   const float v = to_srgb[i][0] * l[0] + to_srgb[i][1] * l[1] + to_srgb[i][2] * l[2];
+                   o[i] = v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1 / 2.4f) - 0.055f;
+               }
+               ref_p3[32 * y + x] = pack(o[0] * a, o[1] * a, o[2] * a, a);
+           }
+       struct mfws_vertex quad[4];
+       const float white[4] = {1, 1, 1, 1};
+       rect(quad, 0, 0, 32, 32, 0, 0, 1, 1, white);
+       memset(&d, 0, sizeof(d));
+       d.dst = surf(p3_dst, 32, 32, 32 * 4, 4);
+       d.op = MFWS_OP_IMG;
+       d.in[0] = MFWS_IN_TEX;
+       d.in[1] = MFWS_IN_WHT;
+       d.blend = MFWS_BLEND_NONE;
+       d.tex[0] = surf(p3_src, 32, 32, 32 * 8, 8);
+       d.tex[0].fmt = MFWS_FMT_RGBA16F;
+       d.tex[0].normalized = 1;
+       d.tex[0].cprog = 5 | 1 << 5 | 6 << 10;
+       d.tex[0].cparams = &prog[0][0][0];
+       d.clip_x1 = d.clip_y1 = 32;
+       d.verts = quad;
+       d.count = 4;
+       d.strip = 1;
+       if (!mfws_draw(conn, &d)) {
+           puts("FAIL colour-managed RGBA16F image declined");
+           g_fail++;
+       }
+   }
    printf("w9 ycc 2-plane: %d of 4 draws queued, %d of 3 bad draws (odd chroma offset, chroma past the BO, "
           "blur) declined\n", y9_q, y9_declined);
    if (y9_q != 4 || y9_declined != 3)
@@ -2991,6 +3051,7 @@ main(int argc, char **argv)
       sb += compare_region("w9 420v 709 2x lin", y9_dst->map, ref_y9, Y9_W, 0, 0, 64, 32, 2) > 0;
       sb += compare_region("w9 420f 601 1:1 nn", y9_dst->map, ref_y9, Y9_W, 64, 0, 96, 16, 2) > 0;
       sb += compare_region("w9 422v 601 2x lin", y9_dst->map, ref_y9, Y9_W, 0, 32, 64, 64, 2) > 0;
+      sb += compare_region("display p3 rgba16f image", p3_dst->map, ref_p3, 32, 0, 0, 32, 32, 2) > 0;
       sb += compare_region("w9 444v 709 2x staged", y9_dst->map, ref_y9, Y9_W, 64, 32, 128, 64, 2) > 0;
       if (sb)
          g_fail++;

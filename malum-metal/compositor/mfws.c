@@ -1089,17 +1089,20 @@ static nir_def *color_opcode(nir_builder *b, unsigned op, nir_def *c, int off) {
 #undef PX
 }
 
-/* Y'CbCr has alpha 1, so nothing has to be divided by it */
+/* The program works on colour without its alpha (UberShader divides by max(a, 0.0005)); Y'CbCr has alpha 1 */
 static nir_def *color_program(nir_builder *b, uint64_t key, unsigned s, nir_def *t) {
     const unsigned id = KEY_CPROG(key, s);
     if (!id) return t;
     const uint32_t prog = g_cprogs[id - 1];
     const int block = (int)PARAM_STRIDE * (s && KEY_CPROG(key, 0) ? 2 : 1);
-    nir_def *c = nir_channels(b, t, 0x7);
+    nir_def *c = nir_channels(b, t, 0x7), *a = nir_channel(b, t, 3);
+    const bool premultiplied = !mfws_fmt_is_ycc((int)KEY_FMT(key, s));
+    if (premultiplied) c = nir_fdiv(b, c, nir_fmax(b, a, nir_imm_float(b, 0.0005f)));
     for (int k = 0; k < MFWS_CPROG_OPS; k++)
         c = color_opcode(b, (prog >> (5 * k)) & 31u, c, block + k * 7 * 16);
     if (KEY_CCLAMP(key, s)) c = nir_fsat(b, c);
-    return with_alpha(b, c, nir_channel(b, t, 3));
+    if (premultiplied) c = nir_fmul(b, c, a);
+    return with_alpha(b, c, a);
 }
 
 static nir_def *stage_input(nir_builder *b, uint64_t key, unsigned s, nir_def *uv, nir_def *dst) {
@@ -3338,7 +3341,8 @@ static int draw_locked(const struct mfws_draw *d) {
     uint32_t cp_blocks = 0;
     for (int t = 0; t < ntex; t++) {
         const struct mfws_surface *s = &d->tex[t];
-        const unsigned id = n.used[t] && s->cparams && mfws_fmt_is_ycc(n.fmt[t]) ? cprog_id(s->cprog) : 0;
+        const bool managed = mfws_fmt_is_ycc(n.fmt[t]) || n.fmt[t] == MFWS_FMT_RGBA16F;
+        const unsigned id = n.used[t] && s->cparams && managed ? cprog_id(s->cprog) : 0;
         if (id) {
             cp_key |= (uint64_t)id << (t ? 52 : 47) | (uint64_t)(s->cclamp != 0) << (t ? 58 : 57);
             cp_blocks++;

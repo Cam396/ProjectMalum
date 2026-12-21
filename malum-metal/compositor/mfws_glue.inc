@@ -548,7 +548,7 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
             d.tex[s].fmt = MFWS_FMT_RGBA16F_RAW;
         d.tex[s].normalized = rt->normalized > 0;
         d.tex[s].linear = rt->linear != 0;
-        if (t->_rvYccOrder) {
+        if (t->_rvYccOrder || d.tex[s].fmt == MFWS_FMT_RGBA16F) {
             d.tex[s].cprog = R->cprog[s];
             d.tex[s].cparams = R->cparams[s];
             d.tex[s].cclamp = (uint8_t)R->cclamp;
