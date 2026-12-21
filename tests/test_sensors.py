@@ -23,6 +23,9 @@ CASES = [
     "target_rpm_decode",
     "pmic_parse_full_output",
     "pmic_parse_rejects_malformed",
+    "smc_fan_encoding_and_decode",
+    "smc_write_permissions_and_validation",
+    "smc_write_fan_semantics",
 ]
 
 

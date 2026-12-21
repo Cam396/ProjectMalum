@@ -6,8 +6,8 @@
  *   - Tp01, Tp05, TC0P, TC0D and Tg0f share the SoC temperature (mailbox / watchdog cache).
  *   - NVMe SSD temperature: NVMe Admin Get Log Page SMART/Health (when PCIe1 NVMe is online).
  *   - VDD_CORE supplies voltage and current. All PMIC rails are published on RavynPi5Status.
- *   - F0Ac reports measured RPM. Malum's fan controller and overclock safeguards stay in charge,
- *     so SMC fan keys are read-only and cannot override the 68 C lock or 82 C thermal watchdog.
+ *   - F0Ac reports measured RPM; F0Mn/F0Mx report calibrated tach limits; F0Md/F0md/FS! /F0Tg
+ *     accept manual RPM control with 85 C overtemp, stall, temp-fail, and OC non-stop safeguards.
  *
  * Compiled with `-mgeneral-regs-only`: IEEE-754 binary32 (`'flt '`) conversion uses pure 64-bit
  * integer arithmetic with zero FP/NEON instructions. All runtime metadata lives on the heap
@@ -74,11 +74,27 @@ void fill_key_value(const KeyDef &def, uint32_t key_count, const fan::Telemetry 
     case KeyKind::FanActualRpm:
         put_le32(out.bytes, u64_ratio_to_f32_bits(ft.tach_rpm, 1ULL));
         break;
+    case KeyKind::FanMinRpm:
+        put_le32(out.bytes, u64_ratio_to_f32_bits(ft.min_rpm, 1ULL));
+        break;
+    case KeyKind::FanMaxRpm:
+        put_le32(out.bytes, u64_ratio_to_f32_bits(ft.max_rpm, 1ULL));
+        break;
     case KeyKind::FanTargetRpm:
         put_le32(out.bytes, u64_ratio_to_f32_bits(ft.requested_rpm, 1ULL));
         break;
+    case KeyKind::FanModeUpper:
     case KeyKind::FanMode:
         out.bytes[0] = ft.manual ? 1u : 0u;
+        break;
+    case KeyKind::FanDesc:
+        put_fan0_desc(out.bytes);
+        break;
+    case KeyKind::FanForceBits:
+        put_be16(out.bytes, ft.manual ? 1u : 0u);
+        break;
+    case KeyKind::FanTestMode:
+        out.bytes[0] = ft.test_mode ? 1u : 0u;
         break;
     }
 }
@@ -195,9 +211,28 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
         break;
     }
     case kSmcCmdWriteKey: {
-        /* Read-only: Malum's fan controller and overclock safeguards stay in charge. */
-        const KeyDef *def = find_key_by_code(in.key, has_nvme, ft);
-        out.result = def ? kSmcResultNotWritable : kSmcResultKeyNotFound;
+        const WriteOutcome w = decode_write(in, has_nvme, ft);
+        out.result = w.result;
+        if (w.result == kSmcResultSuccess) {
+            bool ok = false;
+            switch (w.action) {
+            case WriteAction::SetManual:
+                ok = fan::set_manual_mode(w.value != 0u);
+                break;
+            case WriteAction::SetTargetRpm:
+                ok = fan::set_target_rpm(w.value);
+                break;
+            case WriteAction::SetTestMode:
+                ok = fan::set_test_mode(w.value != 0u);
+                break;
+            case WriteAction::None:
+                break;
+            }
+            if (ok)
+                out.key = in.key;
+            else
+                out.result = kSmcResultNotWritable;
+        }
         break;
     }
     default:

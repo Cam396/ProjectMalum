@@ -37,6 +37,13 @@ CASES = [
     "temp_fail_keeps_safeguard",
     "log_rate_limit",
     "timers_survive_ms_wrap",
+    "tach_curve_monotonic_clamping",
+    "tach_curve_steady_calibration",
+    "manual_closed_loop_trim",
+    "manual_to_auto_no_pi_windup",
+    "manual_zero_rpm_stock_vs_oc",
+    "manual_overtemp_and_temp_fail_override",
+    "manual_stall_override",
 ]
 
 

@@ -24,6 +24,8 @@ inline constexpr uint8_t kSmcCmdGetKeyInfo = 9u;
 inline constexpr uint8_t kSmcResultSuccess = 0x00u;
 inline constexpr uint8_t kSmcResultKeyNotFound = 0x84u;
 inline constexpr uint8_t kSmcResultNotWritable = 0x86u;
+inline constexpr uint8_t kSmcResultKeySizeMismatch = 0x87u;
+inline constexpr uint8_t kSmcResultBadParameter = 0x88u;
 
 inline constexpr uint8_t kSmcAttrReadable = 0x80u;
 
@@ -80,8 +82,11 @@ constexpr uint32_t fourcc(char a, char b, char c, char d) noexcept {
 
 inline constexpr uint32_t kTypeFlt = fourcc('f', 'l', 't', ' ');
 inline constexpr uint32_t kTypeSp78 = fourcc('s', 'p', '7', '8');
+inline constexpr uint32_t kTypeFpe2 = fourcc('f', 'p', 'e', '2');
 inline constexpr uint32_t kTypeUi32 = fourcc('u', 'i', '3', '2');
+inline constexpr uint32_t kTypeUi16 = fourcc('u', 'i', '1', '6');
 inline constexpr uint32_t kTypeUi8 = fourcc('u', 'i', '8', ' ');
+inline constexpr uint32_t kTypeFds = fourcc('{', 'f', 'd', 's');
 
 enum class KeyKind : uint8_t {
     KeyCount,
@@ -92,8 +97,14 @@ enum class KeyKind : uint8_t {
     VddCoreCurr,
     FanNum,
     FanActualRpm,
+    FanMinRpm,
+    FanMaxRpm,
     FanTargetRpm,
+    FanModeUpper,
     FanMode,
+    FanDesc,
+    FanForceBits,
+    FanTestMode,
 };
 
 struct KeyDef {
@@ -117,17 +128,35 @@ inline constexpr KeyDef kAllKeys[] = {
     {fourcc('I', 'D', '0', 'R'), kTypeFlt, 4u, KeyKind::VddCoreCurr, false, false},
     {fourcc('F', 'N', 'u', 'm'), kTypeUi8, 1u, KeyKind::FanNum, false, false},
     {fourcc('F', '0', 'A', 'c'), kTypeFlt, 4u, KeyKind::FanActualRpm, false, true},
+    {fourcc('F', '0', 'M', 'n'), kTypeFlt, 4u, KeyKind::FanMinRpm, false, true},
+    {fourcc('F', '0', 'M', 'x'), kTypeFlt, 4u, KeyKind::FanMaxRpm, false, true},
     {fourcc('F', '0', 'T', 'g'), kTypeFlt, 4u, KeyKind::FanTargetRpm, false, true},
+    {fourcc('F', '0', 'M', 'd'), kTypeUi8, 1u, KeyKind::FanModeUpper, false, true},
     {fourcc('F', '0', 'm', 'd'), kTypeUi8, 1u, KeyKind::FanMode, false, true},
+    {fourcc('F', '0', 'I', 'D'), kTypeFds, 16u, KeyKind::FanDesc, false, true},
+    {fourcc('F', 'S', '!', ' '), kTypeUi16, 2u, KeyKind::FanForceBits, false, true},
+    {fourcc('F', 't', 's', 't'), kTypeUi8, 1u, KeyKind::FanTestMode, false, true},
 };
 
 inline bool key_active(const KeyDef &k, bool has_nvme, const fan::Telemetry &ft) noexcept {
     if (k.require_nvme && !has_nvme) return false;
     if (k.require_fan && !ft.active) return false;
-    if (k.kind == KeyKind::FanActualRpm) return ft.measured;
-    if (k.kind == KeyKind::FanTargetRpm) return ft.controllable || ft.manual;
-    if (k.kind == KeyKind::FanMode) return ft.automatic;
-    return true;
+    switch (k.kind) {
+    case KeyKind::FanActualRpm:
+        return ft.measured;
+    case KeyKind::FanMinRpm:
+    case KeyKind::FanMaxRpm:
+    case KeyKind::FanTargetRpm:
+    case KeyKind::FanModeUpper:
+    case KeyKind::FanDesc:
+    case KeyKind::FanForceBits:
+    case KeyKind::FanTestMode:
+        return ft.controllable || ft.manual;
+    case KeyKind::FanMode:
+        return ft.automatic;
+    default:
+        return true;
+    }
 }
 
 inline uint32_t active_key_count(bool has_nvme, const fan::Telemetry &ft) noexcept {
@@ -158,10 +187,21 @@ inline const KeyDef *find_key_by_code(uint32_t code, bool has_nvme, const fan::T
 
 /* Observed on Mac17,7. Only advertise writable attributes for real controls. */
 inline uint8_t attributes(KeyKind kind, const fan::Telemetry &ft) noexcept {
-    if (kind == KeyKind::FanActualRpm) return 0x84u;
-    if (kind == KeyKind::FanMode && (ft.controllable || ft.manual)) return 0xd0u;
-    if (kind == KeyKind::FanTargetRpm) return ft.controllable ? 0xd4u : 0x84u;
-    return kSmcAttrReadable;
+    switch (kind) {
+    case KeyKind::FanActualRpm:
+    case KeyKind::FanMinRpm:
+    case KeyKind::FanMaxRpm:
+        return 0x84u;
+    case KeyKind::FanTargetRpm:
+        return (ft.controllable || ft.manual) ? 0xd4u : 0x84u;
+    case KeyKind::FanModeUpper:
+    case KeyKind::FanMode:
+    case KeyKind::FanForceBits:
+    case KeyKind::FanTestMode:
+        return (ft.controllable || ft.manual) ? 0xd0u : kSmcAttrReadable;
+    default:
+        return kSmcAttrReadable;
+    }
 }
 
 /* Pure-integer IEEE-754 binary32 conversion (zero FP/NEON instructions for -mgeneral-regs-only). */
@@ -223,6 +263,22 @@ inline void put_sp78_from_millic(uint8_t *dst, uint32_t mc) noexcept {
     dst[1] = static_cast<uint8_t>(v & 0xFFu);
 }
 
+inline void put_be16(uint8_t *dst, uint16_t v) noexcept {
+    dst[0] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    dst[1] = static_cast<uint8_t>(v & 0xFFu);
+}
+
+/* 16-byte AppleSMC `{fds` FanTypeDescStruct: {type=1, zone=1, location=0, pad=0, name[12]}. */
+inline void put_fan0_desc(uint8_t *dst) noexcept {
+    for (unsigned i = 0u; i < 16u; ++i)
+        dst[i] = 0u;
+    dst[0] = 1u;
+    dst[1] = 1u;
+    constexpr char kName[] = "Pi 5 Fan";
+    for (unsigned i = 0u; i < sizeof(kName) - 1u; ++i)
+        dst[4u + i] = static_cast<uint8_t>(kName[i]);
+}
+
 /* Apple Silicon flt is little-endian binary32. Accept only positive finite
  * RPM, rounding to whole revolutions without using FP in the kernel. */
 inline uint32_t target_rpm(const uint8_t *bytes) noexcept {
@@ -233,6 +289,101 @@ inline uint32_t target_rpm(const uint8_t *bytes) noexcept {
     if (exponent < 127u || exponent > 150u) return 0u;
     const uint32_t shift = 150u - exponent;
     return ((bits & 0x7FFFFFu) + 0x800000u + ((1u << shift) >> 1)) >> shift;
+}
+
+/* Decode little-endian binary32 RPM for SMC writes: accepts >= 0.0f finite values (including +0.0/-0.0 for
+ * fan stop at stock clocks and saturating large finite floats for F0Mx clamping) while rejecting NaN/Inf/<0. */
+inline bool decode_f32_rpm(const uint8_t *bytes, uint32_t &out_rpm) noexcept {
+    uint32_t bits = 0u;
+    for (unsigned i = 0u; i < 4u; ++i)
+        bits |= static_cast<uint32_t>(bytes[i]) << (8u * i);
+    const uint32_t sign = bits >> 31;
+    const uint32_t exp = (bits >> 23) & 0xFFu;
+    const uint32_t frac = bits & 0x7FFFFFu;
+    if (exp == 0xFFu) return false;
+    if ((bits & 0x7FFFFFFFu) == 0u) {
+        out_rpm = 0u;
+        return true;
+    }
+    if (sign != 0u) return false;
+    if (exp < 126u) {
+        out_rpm = 0u;
+        return true;
+    }
+    if (exp == 126u) {
+        out_rpm = 1u;
+        return true;
+    }
+    if (exp > 150u) {
+        out_rpm = 0xFFFFFFu;
+        return true;
+    }
+    const uint32_t shift = 150u - exp;
+    const uint32_t half = (shift > 0u) ? (1u << (shift - 1u)) : 0u;
+    out_rpm = (0x800000u + frac + half) >> shift;
+    return true;
+}
+
+enum class WriteAction : uint8_t {
+    None,
+    SetManual,
+    SetTargetRpm,
+    SetTestMode,
+};
+
+struct WriteOutcome {
+    uint8_t result;
+    WriteAction action;
+    uint32_t value;
+};
+
+inline WriteOutcome decode_write(const SmcKeyData &in, bool has_nvme, const fan::Telemetry &ft) noexcept {
+    const KeyDef *def = find_key_by_code(in.key, has_nvme, ft);
+    if (!def) return {kSmcResultKeyNotFound, WriteAction::None, 0u};
+    if (!(ft.controllable || ft.manual)) return {kSmcResultNotWritable, WriteAction::None, 0u};
+
+    if (def->kind == KeyKind::FanTargetRpm && in.key_info.data_size == 2u &&
+        (in.key_info.data_type == kTypeFpe2 || in.key_info.data_type == 0u)) {
+        const uint32_t q2 = (static_cast<uint32_t>(in.bytes[0]) << 8) | in.bytes[1];
+        return {kSmcResultSuccess, WriteAction::SetTargetRpm, (q2 + 2u) >> 2};
+    }
+
+    switch (def->kind) {
+    case KeyKind::FanModeUpper:
+    case KeyKind::FanMode:
+    case KeyKind::FanForceBits:
+    case KeyKind::FanTestMode:
+    case KeyKind::FanTargetRpm:
+        break;
+    default:
+        return {kSmcResultNotWritable, WriteAction::None, 0u};
+    }
+
+    if (in.key_info.data_size != 0u && in.key_info.data_size != def->data_size)
+        return {kSmcResultKeySizeMismatch, WriteAction::None, 0u};
+    if (in.key_info.data_type != 0u && in.key_info.data_type != def->data_type)
+        return {kSmcResultBadParameter, WriteAction::None, 0u};
+
+    switch (def->kind) {
+    case KeyKind::FanModeUpper:
+    case KeyKind::FanMode:
+        if (in.bytes[0] > 1u) return {kSmcResultBadParameter, WriteAction::None, 0u};
+        return {kSmcResultSuccess, WriteAction::SetManual, in.bytes[0]};
+    case KeyKind::FanForceBits: {
+        const uint16_t mask = (static_cast<uint16_t>(in.bytes[0]) << 8) | in.bytes[1];
+        return {kSmcResultSuccess, WriteAction::SetManual, (mask & 1u) ? 1u : 0u};
+    }
+    case KeyKind::FanTestMode:
+        if (in.bytes[0] > 1u) return {kSmcResultBadParameter, WriteAction::None, 0u};
+        return {kSmcResultSuccess, WriteAction::SetTestMode, in.bytes[0]};
+    case KeyKind::FanTargetRpm: {
+        uint32_t rpm = 0u;
+        if (!decode_f32_rpm(in.bytes, rpm)) return {kSmcResultBadParameter, WriteAction::None, 0u};
+        return {kSmcResultSuccess, WriteAction::SetTargetRpm, rpm};
+    }
+    default:
+        return {kSmcResultNotWritable, WriteAction::None, 0u};
+    }
 }
 
 } // namespace ravyn::smc

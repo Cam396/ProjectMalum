@@ -1,7 +1,8 @@
 #pragma once
 /* Pi 5 fan policy: mode selection, Raspberry Pi OS curve, target-temperature controller, overclock
- * safeguard, stall and temperature-failure handling. Pure integer logic with no MMIO or kernel calls, so
- * the kext (freestanding, no FP) and the host unit tests (tests/test_fan_control.py) share it.
+ * safeguard, stall and temperature-failure handling, and AppleSMC manual RPM control. Pure integer logic with
+ * no MMIO or kernel calls, so the kext (freestanding, no FP) and the host unit tests
+ * (tests/test_fan_control.py) share it.
  * Temperatures are milli-degrees C, times are milliseconds (uint32, wrap-safe), duty is 0..255. */
 
 #include <stdint.h>
@@ -27,6 +28,8 @@ inline constexpr uint32_t kFlagSpinUp = 1u;
 inline constexpr uint32_t kFlagSafeguard = 2u;
 inline constexpr uint32_t kFlagStalled = 4u;
 inline constexpr uint32_t kFlagTempFail = 8u;
+inline constexpr uint32_t kFlagManual = 16u;
+inline constexpr uint32_t kFlagOvertemp = 32u;
 
 /* bcm2712-rpi-5-b.dts rpm-regmap points at PWM1 + 0x3c. With that
  * binding Linux drivers/hwmon/pwm-fan.c reports the word directly as RPM. */
@@ -59,8 +62,84 @@ inline constexpr uint32_t kStallMs = 6000u;
 inline constexpr uint32_t kTachStopped = 64u; /* the register reads 0 at rest and thousands when turning */
 inline constexpr uint32_t kTempFailLimit = 3u;
 inline constexpr uint32_t kLogEveryMs = 10000u;
+inline constexpr uint32_t kManualPanicOnMilliC = 85000u;
+inline constexpr uint32_t kManualPanicOffMilliC = 78000u;
+inline constexpr uint32_t kMinSpinDuty = kQuietFloor; /* 55 (~21.6%): lowest reliable 4-wire PWM spin */
+inline constexpr uint32_t kDefaultMinRpm = 1500u;
+inline constexpr uint32_t kDefaultMaxRpm = 5050u; /* Pi 5 PWM fan bench: duty 102->~2650, 255->~5050 RPM */
+inline constexpr uint32_t kCalMinRpmLo = 600u;
+inline constexpr uint32_t kCalMinRpmHi = 3500u;
+inline constexpr uint32_t kCalMaxRpmLo = 2500u;
+inline constexpr uint32_t kCalMaxRpmHi = 12000u;
+inline constexpr uint32_t kCalMinSpanRpm = 500u;
+inline constexpr int32_t kManualTrimMax = 25;
 /* The smoothed temperature stays within this of the raw read (about the sensor's noise envelope). */
 inline constexpr int64_t kFiltLagMilliC = 1000;
+
+/* Self-calibrating affine duty <-> RPM curve. Seeded with bench defaults at boot so F0Mn/F0Mx/F0Tg are
+ * immediately usable, then refined from steady tach readings (4 s spin-up at 255 and low-duty plateaus). */
+struct TachCurve {
+    uint32_t min_duty = kMinSpinDuty;
+    uint32_t min_rpm = kDefaultMinRpm;
+    uint32_t max_rpm = kDefaultMaxRpm;
+
+    constexpr void observe_steady(uint32_t duty, uint32_t rpm) noexcept {
+        if (rpm < kTachStopped) return;
+        if (duty == kFull && rpm >= kCalMaxRpmLo && rpm <= kCalMaxRpmHi) {
+            if (rpm >= min_rpm + kCalMinSpanRpm) {
+                max_rpm = rpm;
+            } else if (rpm > kCalMinRpmLo + kCalMinSpanRpm) {
+                max_rpm = rpm;
+                min_rpm = rpm - kCalMinSpanRpm;
+            }
+            return;
+        }
+        if (duty == min_duty && rpm >= kCalMinRpmLo && rpm <= kCalMinRpmHi &&
+            rpm + kCalMinSpanRpm <= max_rpm) {
+            min_rpm = rpm;
+            min_direct_ = true;
+            return;
+        }
+        if (!min_direct_ && duty > min_duty && duty <= 115u && rpm < max_rpm) {
+            const uint32_t d_hi = kFull - duty;
+            const uint32_t r_hi = max_rpm - rpm;
+            const uint32_t drop = ((duty - min_duty) * r_hi + d_hi / 2u) / d_hi;
+            if (rpm > drop) {
+                const uint32_t est = rpm - drop;
+                if (est >= kCalMinRpmLo && est <= kCalMinRpmHi && est + kCalMinSpanRpm <= max_rpm)
+                    min_rpm = est;
+            }
+        }
+    }
+
+    constexpr uint32_t clamp_target_rpm(uint32_t rpm, bool overclocked) const noexcept {
+        if (rpm == 0u && !overclocked) return 0u;
+        if (rpm <= min_rpm) return min_rpm;
+        if (rpm >= max_rpm) return max_rpm;
+        return rpm;
+    }
+
+    constexpr uint32_t rpm_to_duty(uint32_t rpm, bool overclocked) const noexcept {
+        if (rpm == 0u) return overclocked ? min_duty : 0u;
+        if (rpm <= min_rpm) return min_duty;
+        if (rpm >= max_rpm || max_rpm <= min_rpm) return kFull;
+        const uint32_t span = max_rpm - min_rpm;
+        const uint32_t duty_span = kFull - min_duty;
+        return min_duty + ((rpm - min_rpm) * duty_span + span / 2u) / span;
+    }
+
+    constexpr uint32_t duty_to_rpm(uint32_t duty) const noexcept {
+        if (duty == 0u) return 0u;
+        if (duty <= min_duty) return min_rpm;
+        if (duty >= kFull || max_rpm <= min_rpm) return max_rpm;
+        const uint32_t span = max_rpm - min_rpm;
+        const uint32_t duty_span = kFull - min_duty;
+        return min_rpm + ((duty - min_duty) * span + duty_span / 2u) / duty_span;
+    }
+
+  private:
+    bool min_direct_ = false;
+};
 
 /* Controller gains in duty per degree C, per degree C * s and per degree C/s (inputs are milli-C).
  * On the host thermal model they take frosty from idle to 255 within 5 s of a full-load step and settle
@@ -131,6 +210,49 @@ class Controller {
     constexpr void set_overclocked(bool overclocked) noexcept {
         oc_ = overclocked;
         if (!oc_) safe_ = false;
+        if (oc_ && has_target_ && target_rpm_ == 0u) {
+            target_rpm_ = curve_.min_rpm;
+            trim_ = 0;
+            manual_stable_ = 0u;
+        }
+    }
+
+    constexpr void set_manual(bool enable) noexcept {
+        if (!enable) {
+            manual_ = false;
+            has_target_ = false;
+            target_rpm_ = 0u;
+            trim_ = 0;
+            manual_stable_ = 0u;
+            return;
+        }
+        if (manual_) return;
+        manual_ = true;
+        trim_ = 0;
+        manual_stable_ = 0u;
+        if (!has_target_) {
+            target_rpm_ = curve_.clamp_target_rpm(curve_.duty_to_rpm(applied_), oc_);
+            has_target_ = true;
+        } else {
+            target_rpm_ = curve_.clamp_target_rpm(target_rpm_, oc_);
+        }
+    }
+
+    constexpr void set_target_rpm(uint32_t rpm) noexcept {
+        const uint32_t clamped = curve_.clamp_target_rpm(rpm, oc_);
+        if (!has_target_ || clamped != target_rpm_) {
+            target_rpm_ = clamped;
+            has_target_ = true;
+            trim_ = 0;
+            manual_stable_ = 0u;
+        }
+    }
+
+    constexpr bool manual() const noexcept { return manual_; }
+    constexpr bool overclocked() const noexcept { return oc_; }
+    constexpr const TachCurve &curve() const noexcept { return curve_; }
+    constexpr uint32_t target_rpm() const noexcept {
+        return has_target_ ? curve_.clamp_target_rpm(target_rpm_, oc_) : curve_.duty_to_rpm(applied_);
     }
 
     constexpr uint32_t target_millic() const noexcept {
@@ -141,6 +263,7 @@ class Controller {
     }
 
     constexpr Outputs step(const Inputs &in) noexcept {
+        const uint32_t old_duty = applied_;
         const bool spin_up = in.now_ms - start_ms_ < kSpinUpMs;
 
         if (in.temp_ok)
@@ -155,12 +278,29 @@ class Controller {
             else if (in.temp_millic <= kSafeOffMilliC)
                 safe_ = false;
         }
+        if (in.temp_ok) {
+            if (in.temp_millic >= kManualPanicOnMilliC)
+                overtemp_ = true;
+            else if (in.temp_millic <= kManualPanicOffMilliC)
+                overtemp_ = false;
+        }
 
-        const bool held = spin_up || safe_ || stalled_;
+        const bool held = spin_up || safe_ || stalled_ || overtemp_ || manual_;
         if (in.temp_ok) base_ = base_duty(in.temp_millic, in.now_ms, held); /* else hold the last base */
 
+        const bool measured = in.tach != 0xFFFFFFFFu;
+        const uint32_t rpm = measured ? tach_rpm(in.tach) : 0u;
+
+        /* Calibrate tach endpoints from sustained plateaus (including the 4 s 100% spin-up kick). */
+        if (measured && rpm >= kTachStopped) {
+            const bool tach_steady = prev_rpm_ >= kTachStopped &&
+                                     (rpm > prev_rpm_ ? rpm - prev_rpm_ : prev_rpm_ - rpm) <= prev_rpm_ / 16u;
+            if ((old_duty == kFull && stable_steps_ >= 4u) || (stable_steps_ >= 3u && tach_steady))
+                curve_.observe_steady(old_duty, rpm);
+        }
+
         /* Stall: the duty applied last step should have the fan turning. */
-        const bool stopped = in.tach < kTachStopped;
+        const bool stopped = !measured || rpm < kTachStopped;
         if (applied_ >= kStallDuty && stopped) {
             if (!stall_timing_) {
                 stall_timing_ = true;
@@ -172,9 +312,56 @@ class Controller {
             if (!stopped) stalled_ = false;
         }
 
-        const uint32_t flags = (spin_up ? kFlagSpinUp : 0u) | (safe_ ? kFlagSafeguard : 0u) |
-                               (stalled_ ? kFlagStalled : 0u) | (temp_fail ? kFlagTempFail : 0u);
-        const uint32_t duty = flags ? kFull : base_;
+        uint32_t flags = 0u;
+        uint32_t duty = kFull;
+        if (manual_) {
+            const uint32_t override_flags = (stalled_ ? kFlagStalled : 0u) |
+                                            (temp_fail ? kFlagTempFail : 0u) |
+                                            (overtemp_ ? kFlagOvertemp : 0u);
+            flags = kFlagManual | override_flags;
+            if (override_flags != 0u) {
+                duty = kFull;
+                manual_stable_ = 0u;
+            } else {
+                const uint32_t want_rpm = curve_.clamp_target_rpm(target_rpm_, oc_);
+                const uint32_t est = curve_.rpm_to_duty(want_rpm, oc_);
+                if (est == 0u || est == kFull) {
+                    trim_ = 0;
+                    duty = est;
+                } else {
+                    if (manual_stable_ >= 2u && !stopped) {
+                        const uint32_t band = want_rpm / 32u;
+                        if (rpm + band < want_rpm && trim_ < kManualTrimMax) {
+                            const int32_t step_up = (want_rpm - rpm > want_rpm / 8u) ? 2 : 1;
+                            trim_ = (trim_ + step_up > kManualTrimMax) ? kManualTrimMax : (trim_ + step_up);
+                            manual_stable_ = 0u;
+                        } else if (rpm > want_rpm + band && trim_ > -kManualTrimMax) {
+                            const int32_t step_dn = (rpm - want_rpm > want_rpm / 8u) ? 2 : 1;
+                            trim_ = (trim_ - step_dn < -kManualTrimMax) ? -kManualTrimMax : (trim_ - step_dn);
+                            manual_stable_ = 0u;
+                        }
+                    }
+                    int32_t d = static_cast<int32_t>(est) + trim_;
+                    if (d < static_cast<int32_t>(curve_.min_duty)) d = static_cast<int32_t>(curve_.min_duty);
+                    if (d > static_cast<int32_t>(kFull)) d = static_cast<int32_t>(kFull);
+                    duty = static_cast<uint32_t>(d);
+                }
+            }
+        } else {
+            flags = (spin_up ? kFlagSpinUp : 0u) | (safe_ ? kFlagSafeguard : 0u) |
+                    (stalled_ ? kFlagStalled : 0u) | (temp_fail ? kFlagTempFail : 0u) |
+                    (overtemp_ ? kFlagOvertemp : 0u);
+            duty = flags ? kFull : base_;
+        }
+
+        if (duty == old_duty) {
+            if (stable_steps_ < 16u) ++stable_steps_;
+            if (manual_ && manual_stable_ < 16u) ++manual_stable_;
+        } else {
+            stable_steps_ = 1u;
+            manual_stable_ = 1u;
+        }
+        prev_rpm_ = rpm;
         applied_ = duty;
 
         bool log = first_ || flags != last_flags_;
@@ -235,6 +422,16 @@ class Controller {
 
     uint32_t fails_ = 0;
     bool safe_ = false;
+    bool overtemp_ = false;
+
+    TachCurve curve_{};
+    bool manual_ = false;
+    bool has_target_ = false;
+    uint32_t target_rpm_ = 0;
+    int32_t trim_ = 0;
+    uint32_t stable_steps_ = 0;
+    uint32_t manual_stable_ = 0;
+    uint32_t prev_rpm_ = 0;
 
     uint32_t base_ = kFull;
     uint32_t pios_prev_ = 0;

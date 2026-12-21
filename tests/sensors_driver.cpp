@@ -94,11 +94,49 @@ static int case_smc_directory_controllable_attributes() {
     ft.measured = true;
     ft.controllable = true;
 
-    CHECK(active_key_count(false, ft) == 12u);
-    const KeyDef *mode = find_key_by_code(fourcc('F', '0', 'm', 'd'), false, ft);
+    const uint32_t count = active_key_count(false, ft);
+    CHECK(count == 18u);
+    CHECK(active_key_count(true, ft) == 19u);
+
+    const KeyDef *fnum = find_key_by_code(fourcc('F', 'N', 'u', 'm'), false, ft);
+    const KeyDef *ac = find_key_by_code(fourcc('F', '0', 'A', 'c'), false, ft);
+    const KeyDef *mn = find_key_by_code(fourcc('F', '0', 'M', 'n'), false, ft);
+    const KeyDef *mx = find_key_by_code(fourcc('F', '0', 'M', 'x'), false, ft);
     const KeyDef *target = find_key_by_code(fourcc('F', '0', 'T', 'g'), false, ft);
-    CHECK(mode != nullptr && attributes(mode->kind, ft) == 0xd0u);
-    CHECK(target != nullptr && attributes(target->kind, ft) == 0xd4u);
+    const KeyDef *mode_u = find_key_by_code(fourcc('F', '0', 'M', 'd'), false, ft);
+    const KeyDef *mode_l = find_key_by_code(fourcc('F', '0', 'm', 'd'), false, ft);
+    const KeyDef *desc = find_key_by_code(fourcc('F', '0', 'I', 'D'), false, ft);
+    const KeyDef *force = find_key_by_code(fourcc('F', 'S', '!', ' '), false, ft);
+    const KeyDef *test = find_key_by_code(fourcc('F', 't', 's', 't'), false, ft);
+
+    CHECK(fnum != nullptr && fnum->data_type == kTypeUi8 && fnum->data_size == 1u &&
+          attributes(fnum->kind, ft) == kSmcAttrReadable);
+    CHECK(ac != nullptr && ac->data_type == kTypeFlt && ac->data_size == 4u &&
+          attributes(ac->kind, ft) == 0x84u);
+    CHECK(mn != nullptr && mn->data_type == kTypeFlt && mn->data_size == 4u &&
+          attributes(mn->kind, ft) == 0x84u);
+    CHECK(mx != nullptr && mx->data_type == kTypeFlt && mx->data_size == 4u &&
+          attributes(mx->kind, ft) == 0x84u);
+    CHECK(target != nullptr && target->data_type == kTypeFlt && target->data_size == 4u &&
+          attributes(target->kind, ft) == 0xd4u);
+    CHECK(mode_u != nullptr && mode_u->data_type == kTypeUi8 && mode_u->data_size == 1u &&
+          attributes(mode_u->kind, ft) == 0xd0u);
+    CHECK(mode_l != nullptr && mode_l->data_type == kTypeUi8 && mode_l->data_size == 1u &&
+          attributes(mode_l->kind, ft) == 0xd0u);
+    CHECK(desc != nullptr && desc->data_type == kTypeFds && desc->data_size == 16u &&
+          attributes(desc->kind, ft) == kSmcAttrReadable);
+    CHECK(force != nullptr && force->data_type == kTypeUi16 && force->data_size == 2u &&
+          attributes(force->kind, ft) == 0xd0u);
+    CHECK(test != nullptr && test->data_type == kTypeUi8 && test->data_size == 1u &&
+          attributes(test->kind, ft) == 0xd0u);
+    CHECK(find_key_by_code(fourcc('F', '0', 'S', 'f'), false, ft) == nullptr);
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        const KeyDef *k = find_key_by_index(i, false, ft);
+        CHECK(k != nullptr);
+        CHECK(find_key_by_code(k->key, false, ft) == k);
+    }
+    CHECK(find_key_by_index(count, false, ft) == nullptr);
     return 0;
 }
 
@@ -201,6 +239,229 @@ static int case_pmic_parse_rejects_malformed() {
     return 0;
 }
 
+static SmcKeyData make_write(uint32_t key, uint32_t data_type, uint32_t data_size) {
+    SmcKeyData in{};
+    in.key = key;
+    in.data8 = kSmcCmdWriteKey;
+    in.key_info.data_type = data_type;
+    in.key_info.data_size = data_size;
+    return in;
+}
+
+static int case_smc_fan_encoding_and_decode() {
+    CHECK(kTypeFpe2 == fourcc('f', 'p', 'e', '2'));
+    CHECK(kTypeUi16 == fourcc('u', 'i', '1', '6'));
+    CHECK(kTypeFds == fourcc('{', 'f', 'd', 's'));
+
+    uint8_t be[2] = {};
+    put_be16(be, 0x0001u);
+    CHECK(be[0] == 0x00u && be[1] == 0x01u);
+    put_be16(be, 0x1234u);
+    CHECK(be[0] == 0x12u && be[1] == 0x34u);
+
+    uint8_t desc[16] = {};
+    std::memset(desc, 0xAA, sizeof(desc));
+    put_fan0_desc(desc);
+    CHECK(desc[0] == 1u && desc[1] == 1u && desc[2] == 0u && desc[3] == 0u);
+    static constexpr char kExpectedName[12] = {'P', 'i', ' ', '5', ' ', 'F', 'a', 'n', 0, 0, 0, 0};
+    CHECK(std::memcmp(desc + 4, kExpectedName, sizeof(kExpectedName)) == 0);
+
+    auto f32_bytes = [](float f, uint8_t dst[4]) {
+        uint32_t bits = 0u;
+        std::memcpy(&bits, &f, sizeof(bits));
+        put_le32(dst, bits);
+    };
+
+    uint8_t b[4] = {};
+    uint32_t rpm = 999u;
+    f32_bytes(0.0f, b);
+    CHECK(decode_f32_rpm(b, rpm) && rpm == 0u);
+    f32_bytes(-0.0f, b);
+    CHECK(decode_f32_rpm(b, rpm) && rpm == 0u);
+    f32_bytes(0.25f, b);
+    CHECK(decode_f32_rpm(b, rpm) && rpm == 0u);
+    f32_bytes(0.5f, b);
+    CHECK(decode_f32_rpm(b, rpm) && rpm == 1u);
+    f32_bytes(2317.0f, b);
+    CHECK(decode_f32_rpm(b, rpm) && rpm == 2317u);
+    f32_bytes(2500.6f, b);
+    CHECK(decode_f32_rpm(b, rpm) && rpm == 2501u);
+    f32_bytes(1.0e9f, b);
+    CHECK(decode_f32_rpm(b, rpm) && rpm == 0xFFFFFFu);
+
+    f32_bytes(-1.0f, b);
+    CHECK(!decode_f32_rpm(b, rpm));
+    const uint8_t nan_b[] = {0x00u, 0x00u, 0xC0u, 0x7Fu};
+    const uint8_t inf_b[] = {0x00u, 0x00u, 0x80u, 0x7Fu};
+    const uint8_t ninf_b[] = {0x00u, 0x00u, 0x80u, 0xFFu};
+    CHECK(!decode_f32_rpm(nan_b, rpm));
+    CHECK(!decode_f32_rpm(inf_b, rpm));
+    CHECK(!decode_f32_rpm(ninf_b, rpm));
+    return 0;
+}
+
+static int case_smc_write_permissions_and_validation() {
+    Telemetry ro{};
+    ro.active = true;
+    ro.automatic = true;
+    ro.measured = true;
+    ro.controllable = false;
+    ro.manual = false;
+
+    /* Readonly fan rejects F0md write; controllable-only keys are not found. */
+    SmcKeyData in = make_write(fourcc('F', '0', 'm', 'd'), kTypeUi8, 1u);
+    in.bytes[0] = 1u;
+    WriteOutcome w = decode_write(in, true, ro);
+    CHECK(w.result == kSmcResultNotWritable && w.action == WriteAction::None);
+
+    w = decode_write(make_write(fourcc('F', '0', 'M', 'd'), kTypeUi8, 1u), true, ro);
+    CHECK(w.result == kSmcResultKeyNotFound && w.action == WriteAction::None);
+
+    Telemetry ft = ro;
+    ft.controllable = true;
+
+    /* Unknown key returns KeyNotFound. */
+    w = decode_write(make_write(fourcc('F', '0', 'S', 'f'), kTypeFlt, 4u), true, ft);
+    CHECK(w.result == kSmcResultKeyNotFound && w.action == WriteAction::None);
+
+    /* Read-only keys reject writes with NotWritable. */
+    const uint32_t ro_keys[] = {
+        fourcc('#', 'K', 'E', 'Y'), fourcc('T', 'C', '0', 'P'), fourcc('T', 'H', '0', 'A'),
+        fourcc('F', 'N', 'u', 'm'), fourcc('F', '0', 'A', 'c'), fourcc('F', '0', 'M', 'n'),
+        fourcc('F', '0', 'M', 'x'), fourcc('F', '0', 'I', 'D'),
+    };
+    for (uint32_t code : ro_keys) {
+        w = decode_write(make_write(code, 0u, 0u), true, ft);
+        CHECK(w.result == kSmcResultNotWritable && w.action == WriteAction::None);
+    }
+
+    /* Wrong sizes return KeySizeMismatch. */
+    w = decode_write(make_write(fourcc('F', '0', 'M', 'd'), kTypeUi8, 2u), false, ft);
+    CHECK(w.result == kSmcResultKeySizeMismatch && w.action == WriteAction::None);
+    w = decode_write(make_write(fourcc('F', 'S', '!', ' '), kTypeUi16, 1u), false, ft);
+    CHECK(w.result == kSmcResultKeySizeMismatch && w.action == WriteAction::None);
+    w = decode_write(make_write(fourcc('F', '0', 'T', 'g'), kTypeFlt, 3u), false, ft);
+    CHECK(w.result == kSmcResultKeySizeMismatch && w.action == WriteAction::None);
+    w = decode_write(make_write(fourcc('F', '0', 'T', 'g'), kTypeFlt, 2u), false, ft);
+    CHECK(w.result == kSmcResultKeySizeMismatch && w.action == WriteAction::None);
+    w = decode_write(make_write(fourcc('F', 't', 's', 't'), kTypeUi8, 4u), false, ft);
+    CHECK(w.result == kSmcResultKeySizeMismatch && w.action == WriteAction::None);
+
+    /* Wrong types return BadParameter. */
+    w = decode_write(make_write(fourcc('F', '0', 'M', 'd'), kTypeUi16, 1u), false, ft);
+    CHECK(w.result == kSmcResultBadParameter && w.action == WriteAction::None);
+    w = decode_write(make_write(fourcc('F', 'S', '!', ' '), kTypeUi8, 2u), false, ft);
+    CHECK(w.result == kSmcResultBadParameter && w.action == WriteAction::None);
+    w = decode_write(make_write(fourcc('F', '0', 'T', 'g'), kTypeUi32, 4u), false, ft);
+    CHECK(w.result == kSmcResultBadParameter && w.action == WriteAction::None);
+    w = decode_write(make_write(fourcc('F', '0', 'T', 'g'), kTypeFpe2, 4u), false, ft);
+    CHECK(w.result == kSmcResultBadParameter && w.action == WriteAction::None);
+    w = decode_write(make_write(fourcc('F', 't', 's', 't'), kTypeFlt, 1u), false, ft);
+    CHECK(w.result == kSmcResultBadParameter && w.action == WriteAction::None);
+
+    /* Out-of-range payload values return BadParameter. */
+    in = make_write(fourcc('F', '0', 'M', 'd'), kTypeUi8, 1u);
+    in.bytes[0] = 2u;
+    CHECK(decode_write(in, false, ft).result == kSmcResultBadParameter);
+    in = make_write(fourcc('F', '0', 'm', 'd'), kTypeUi8, 1u);
+    in.bytes[0] = 0xFFu;
+    CHECK(decode_write(in, false, ft).result == kSmcResultBadParameter);
+    in = make_write(fourcc('F', 't', 's', 't'), kTypeUi8, 1u);
+    in.bytes[0] = 2u;
+    CHECK(decode_write(in, false, ft).result == kSmcResultBadParameter);
+
+    in = make_write(fourcc('F', '0', 'T', 'g'), kTypeFlt, 4u);
+    in.bytes[0] = 0x00u;
+    in.bytes[1] = 0x00u;
+    in.bytes[2] = 0xC0u;
+    in.bytes[3] = 0x7Fu; /* NaN */
+    CHECK(decode_write(in, false, ft).result == kSmcResultBadParameter);
+    in.bytes[2] = 0x80u;
+    in.bytes[3] = 0xBFu; /* -1.0f */
+    CHECK(decode_write(in, false, ft).result == kSmcResultBadParameter);
+    return 0;
+}
+
+static int case_smc_write_fan_semantics() {
+    Telemetry ft{};
+    ft.active = true;
+    ft.automatic = true;
+    ft.measured = true;
+    ft.controllable = true;
+
+    /* F0Md and F0md ui8 (explicit metadata and zero-wildcard metadata). */
+    const uint32_t mode_keys[] = {fourcc('F', '0', 'M', 'd'), fourcc('F', '0', 'm', 'd')};
+    for (uint32_t code : mode_keys) {
+        SmcKeyData in = make_write(code, kTypeUi8, 1u);
+        in.bytes[0] = 1u;
+        WriteOutcome w = decode_write(in, false, ft);
+        CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetManual && w.value == 1u);
+
+        in = make_write(code, 0u, 0u);
+        in.bytes[0] = 0u;
+        w = decode_write(in, false, ft);
+        CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetManual && w.value == 0u);
+    }
+
+    /* FS!  big-endian ui16 bit 0 controls manual mode. */
+    SmcKeyData in = make_write(fourcc('F', 'S', '!', ' '), kTypeUi16, 2u);
+    put_be16(in.bytes, 0x0001u);
+    WriteOutcome w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetManual && w.value == 1u);
+
+    put_be16(in.bytes, 0x0000u);
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetManual && w.value == 0u);
+
+    put_be16(in.bytes, 0x0002u); /* bit 0 clear, other bit set */
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetManual && w.value == 0u);
+
+    put_be16(in.bytes, 0xFFFFu); /* bit 0 set */
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetManual && w.value == 1u);
+
+    /* F0Tg flt (little-endian IEEE-754 binary32). */
+    in = make_write(fourcc('F', '0', 'T', 'g'), kTypeFlt, 4u);
+    put_le32(in.bytes, u64_ratio_to_f32_bits(3200ULL, 1ULL));
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetTargetRpm && w.value == 3200u);
+
+    put_le32(in.bytes, 0u); /* 0.0f */
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetTargetRpm && w.value == 0u);
+
+    /* F0Tg legacy fpe2 (2-byte big-endian 14.2 fixed point, rounded to nearest RPM). */
+    in = make_write(fourcc('F', '0', 'T', 'g'), kTypeFpe2, 2u);
+    put_be16(in.bytes, 10000u); /* 2500.00 RPM */
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetTargetRpm && w.value == 2500u);
+
+    put_be16(in.bytes, 2u); /* 0.50 RPM -> 1 */
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetTargetRpm && w.value == 1u);
+
+    put_be16(in.bytes, 1u); /* 0.25 RPM -> 0 */
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetTargetRpm && w.value == 0u);
+
+    /* Untyped 2-byte F0Tg write (data_type == 0, data_size == 2) also decodes as legacy fpe2. */
+    in = make_write(fourcc('F', '0', 'T', 'g'), 0u, 2u);
+    put_be16(in.bytes, 12000u); /* 3000.00 RPM */
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetTargetRpm && w.value == 3000u);
+
+    /* Ftst ui8 test mode flag. */
+    in = make_write(fourcc('F', 't', 's', 't'), kTypeUi8, 1u);
+    in.bytes[0] = 1u;
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetTestMode && w.value == 1u);
+    in.bytes[0] = 0u;
+    w = decode_write(in, false, ft);
+    CHECK(w.result == kSmcResultSuccess && w.action == WriteAction::SetTestMode && w.value == 0u);
+    return 0;
+}
+
 struct Case {
     const char *name;
     int (*fn)();
@@ -216,6 +477,9 @@ static constexpr Case kCases[] = {
     {"target_rpm_decode", case_target_rpm_decode},
     {"pmic_parse_full_output", case_pmic_parse_full_output},
     {"pmic_parse_rejects_malformed", case_pmic_parse_rejects_malformed},
+    {"smc_fan_encoding_and_decode", case_smc_fan_encoding_and_decode},
+    {"smc_write_permissions_and_validation", case_smc_write_permissions_and_validation},
+    {"smc_write_fan_semantics", case_smc_write_fan_semantics},
 };
 
 int main(int argc, char **argv) {

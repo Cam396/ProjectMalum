@@ -1566,10 +1566,14 @@ inline constexpr uint32_t kPwmRangeCounts = 2078u; /* 41566 ns period at 50 MHz,
 /* The policy (modes, controller, safeguard, stall) lives in fan_control.hpp; this file only drives the
  * hardware. Level is 0..255. */
 MmioRegion g_pwm;
+IOLock *g_fan_lock = nullptr;
 bool g_ready = false;
 uint32_t g_level = 0xffffffffu;
 fanctl::Controller g_ctl;
+fanctl::Mode g_mode = fanctl::Mode::Pios;
 bool g_oc = false;
+bool g_prev_manual = false;
+bool g_test_mode = false;
 uint32_t g_flags = 0;
 bool g_throttled = false;
 uint32_t g_last_duty = 0u;
@@ -1628,11 +1632,18 @@ bool init() noexcept {
         static_cast<unsigned long long>(bar), clk0, clk.rd32(kClkPwm1Ctrl), div0, io0, io.rd32(kGpioCtrl),
         pad0, pads.rd32(kPadReg), g0, g_pwm.rd32(kPwmGlobal), c0, g_pwm.rd32(kPwmCtrl), g_pwm.rd32(kPwmTach));
 
+    g_fan_lock = kpi_IOLockAlloc();
+    if (!g_fan_lock) {
+        klog("[RAVYN-FAN] failed to allocate fan state lock\n");
+        return false;
+    }
+
     char arg[16] = {};
     const bool have_arg = kpi_PE_parse_boot_argn("malum_fan", arg, sizeof(arg) - 1) != 0;
     const uint32_t arm_hz = mbox::arm_target_hz();
     const fanctl::ModeChoice mc = fanctl::select_mode(have_arg ? arg : nullptr, arm_hz);
     g_oc = overclocked();
+    g_mode = mc.mode;
     g_ctl.reset(mc.mode, g_oc, static_cast<uint32_t>(now_usec() / 1000u));
     if (mc.unknown_arg)
         klog("[RAVYN-FAN] unknown malum_fan='%s', using %s\n", arg, fanctl::mode_name(mc.mode));
@@ -1646,6 +1657,10 @@ bool init() noexcept {
     }
     if (g_oc) klog("[RAVYN-FAN] overclocked: fan locks at 100%% from 68 C until 60 C\n");
 
+    const uint32_t tach0 = g_pwm.rd32(kPwmTach);
+    __atomic_store_n(&g_last_duty, 255u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_last_rpm, (tach0 != 0xFFFFFFFFu) ? fanctl::tach_rpm(tach0) : 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_last_measured, tach0 != 0xFFFFFFFFu, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ready, true, __ATOMIC_RELEASE); /* the watchdog thread may already be polling */
     return true;
 }
@@ -1654,27 +1669,55 @@ Sample update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttle
     if (!__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE)) return {};
 
     const bool oc = overclocked(); /* the V3D service can change the Arm target at runtime */
+    const uint32_t tach = g_pwm.rd32(kPwmTach);
+    bool oc_changed = false;
+    fanctl::Outputs out{};
+    bool manual_now = false;
+    uint32_t target_now = 0u;
+
+    kpi_IOLockLock(g_fan_lock);
     if (oc != g_oc) {
         g_oc = oc;
         g_ctl.set_overclocked(oc);
+        oc_changed = true;
+    }
+    out = g_ctl.step({now_ms, temp_ok, temp_millic, tach});
+    manual_now = g_ctl.manual();
+    target_now = g_ctl.target_rpm();
+    kpi_IOLockUnlock(g_fan_lock);
+
+    if (out.duty != g_level) set_level(out.duty);
+
+    if (oc_changed) {
         klog("[RAVYN-FAN] arm target now %u MHz -> 68 C fan lock %s\n", mbox::arm_target_hz() / 1000000u,
              oc ? "on" : "off");
     }
-
-    const uint32_t tach = g_pwm.rd32(kPwmTach);
-    const fanctl::Outputs out = g_ctl.step({now_ms, temp_ok, temp_millic, tach});
-    if (out.duty != g_level) set_level(out.duty);
+    if (manual_now != g_prev_manual) {
+        g_prev_manual = manual_now;
+        if (manual_now)
+            klog("[RAVYN-FAN] smc: manual mode on (target=%u RPM, duty=%u/255)\n", target_now, out.duty);
+        else
+            klog("[RAVYN-FAN] smc: returned to auto (%s)\n", fanctl::mode_name(g_mode));
+    }
 
     const uint32_t rose = out.flags & ~g_flags, fell = g_flags & ~out.flags;
     if (rose & fanctl::kFlagStalled) klog("[RAVYN-FAN] stalled: duty>=30%% with tach 0 for 6 s -> 100%%\n");
     if (fell & fanctl::kFlagStalled) klog("[RAVYN-FAN] tach recovered (0x%x)\n", tach);
+    if (rose & fanctl::kFlagOvertemp)
+        klog("[RAVYN-FAN] overtemp: die=%u.%u C >= 85.0 C -> forcing 100%%\n", temp_millic / 1000u,
+             (temp_millic % 1000u) / 100u);
+    if (fell & fanctl::kFlagOvertemp)
+        klog("[RAVYN-FAN] overtemp cleared: die=%u.%u C <= 78.0 C\n", temp_millic / 1000u,
+             (temp_millic % 1000u) / 100u);
     if (out.log_now || throttled != g_throttled) {
-        klog("[RAVYN-FAN] die=%u.%u C%s -> fan %u/255 tach=0x%x%s%s%s%s%s\n", temp_millic / 1000u,
+        klog("[RAVYN-FAN] die=%u.%u C%s -> fan %u/255 tach=0x%x%s%s%s%s%s%s%s\n", temp_millic / 1000u,
              (temp_millic % 1000u) / 100u, temp_ok ? "" : " (read failed)", out.duty, tach,
              (out.flags & fanctl::kFlagSpinUp) ? " [spinup]" : "",
              (out.flags & fanctl::kFlagSafeguard) ? " [safeguard]" : "",
              (out.flags & fanctl::kFlagStalled) ? " [stalled]" : "",
-             (out.flags & fanctl::kFlagTempFail) ? " [tempfail]" : "", throttled ? " [throttled]" : "");
+             (out.flags & fanctl::kFlagTempFail) ? " [tempfail]" : "",
+             (out.flags & fanctl::kFlagManual) ? " [manual]" : "",
+             (out.flags & fanctl::kFlagOvertemp) ? " [overtemp]" : "", throttled ? " [throttled]" : "");
     }
     g_flags = out.flags;
     g_throttled = throttled;
@@ -1691,12 +1734,49 @@ void query_telemetry(Telemetry &out) noexcept {
     if (!__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE)) return;
     out.active = true;
     out.automatic = true;
+    out.controllable = true;
     out.measured = __atomic_load_n(&g_last_measured, __ATOMIC_ACQUIRE);
     out.duty = __atomic_load_n(&g_last_duty, __ATOMIC_RELAXED);
     out.tach_rpm = out.measured ? __atomic_load_n(&g_last_rpm, __ATOMIC_RELAXED) : 0u;
-    out.controllable = false;
-    out.manual = false;
-    out.requested_rpm = 0u;
+    out.test_mode = __atomic_load_n(&g_test_mode, __ATOMIC_ACQUIRE);
+    kpi_IOLockLock(g_fan_lock);
+    out.manual = g_ctl.manual();
+    out.requested_rpm = g_ctl.target_rpm();
+    out.min_rpm = g_ctl.curve().min_rpm;
+    out.max_rpm = g_ctl.curve().max_rpm;
+    kpi_IOLockUnlock(g_fan_lock);
+}
+
+bool set_manual_mode(bool manual) noexcept {
+    if (!__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE)) return false;
+    const bool oc = overclocked();
+    kpi_IOLockLock(g_fan_lock);
+    if (oc != g_oc) {
+        g_oc = oc;
+        g_ctl.set_overclocked(oc);
+    }
+    g_ctl.set_manual(manual);
+    kpi_IOLockUnlock(g_fan_lock);
+    return true;
+}
+
+bool set_target_rpm(uint32_t rpm) noexcept {
+    if (!__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE)) return false;
+    const bool oc = overclocked();
+    kpi_IOLockLock(g_fan_lock);
+    if (oc != g_oc) {
+        g_oc = oc;
+        g_ctl.set_overclocked(oc);
+    }
+    g_ctl.set_target_rpm(rpm);
+    kpi_IOLockUnlock(g_fan_lock);
+    return true;
+}
+
+bool set_test_mode(bool enabled) noexcept {
+    if (!__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE)) return false;
+    __atomic_store_n(&g_test_mode, enabled, __ATOMIC_RELEASE);
+    return true;
 }
 
 } // namespace ravyn::fan

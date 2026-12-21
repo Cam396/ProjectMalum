@@ -375,6 +375,247 @@ void timers_survive_ms_wrap() {
     CHECK(o.flags & kFlagStalled, "stall timer broke across the ms wrap");
 }
 
+void tach_curve_monotonic_clamping() {
+    TachCurve c;
+    CHECK(c.min_duty == kMinSpinDuty && c.min_rpm == kDefaultMinRpm && c.max_rpm == kDefaultMaxRpm,
+          "defaults: duty=%u min=%u max=%u", c.min_duty, c.min_rpm, c.max_rpm);
+
+    CHECK(c.clamp_target_rpm(0u, false) == 0u, "stock allows 0 RPM");
+    CHECK(c.clamp_target_rpm(0u, true) == c.min_rpm, "OC clamps 0 RPM to min_rpm");
+    CHECK(c.clamp_target_rpm(1u, false) == c.min_rpm, "1 RPM clamps to min_rpm");
+    CHECK(c.clamp_target_rpm(3000u, false) == 3000u, "interior RPM unchanged");
+    CHECK(c.clamp_target_rpm(9999u, false) == c.max_rpm, "above max_rpm clamps to max_rpm");
+
+    CHECK(c.rpm_to_duty(0u, false) == 0u, "stock 0 RPM -> duty 0");
+    CHECK(c.rpm_to_duty(0u, true) == c.min_duty, "OC 0 RPM -> min_duty");
+    CHECK(c.rpm_to_duty(c.min_rpm, false) == c.min_duty, "min_rpm -> min_duty");
+    CHECK(c.rpm_to_duty(c.max_rpm, false) == kFull, "max_rpm -> kFull");
+    CHECK(c.rpm_to_duty(c.max_rpm + 1000u, false) == kFull, "above max_rpm -> kFull");
+
+    const bool ocs[] = {false, true};
+    for (bool oc : ocs) {
+        uint32_t prev = 0u;
+        for (uint32_t rpm = 0u; rpm <= c.max_rpm + 500u; rpm += 50u) {
+            const uint32_t d = c.rpm_to_duty(rpm, oc);
+            CHECK(d >= prev && d <= kFull, "rpm_to_duty(%u, oc=%d) = %u < prev %u", rpm, oc, d, prev);
+            prev = d;
+        }
+    }
+
+    CHECK(c.duty_to_rpm(0u) == 0u, "duty 0 -> 0 RPM");
+    CHECK(c.duty_to_rpm(1u) == c.min_rpm, "duty 1 -> min_rpm");
+    CHECK(c.duty_to_rpm(c.min_duty) == c.min_rpm, "min_duty -> min_rpm");
+    CHECK(c.duty_to_rpm(kFull) == c.max_rpm, "kFull -> max_rpm");
+    uint32_t prev_rpm = 0u;
+    for (uint32_t d = 0u; d <= kFull; ++d) {
+        const uint32_t r = c.duty_to_rpm(d);
+        CHECK(r >= prev_rpm && r <= c.max_rpm, "duty_to_rpm(%u) = %u < prev %u", d, r, prev_rpm);
+        prev_rpm = r;
+    }
+
+    for (uint32_t rpm = c.min_rpm; rpm <= c.max_rpm; rpm += 250u) {
+        const uint32_t rt = c.duty_to_rpm(c.rpm_to_duty(rpm, false));
+        const uint32_t diff = rt > rpm ? rt - rpm : rpm - rt;
+        CHECK(diff <= 25u, "round-trip %u -> %u (diff %u)", rpm, rt, diff);
+    }
+}
+
+void tach_curve_steady_calibration() {
+    TachCurve c;
+    c.observe_steady(kFull, kTachStopped - 1u);
+    CHECK(c.max_rpm == kDefaultMaxRpm, "stopped tach ignored");
+    c.observe_steady(kFull, kCalMaxRpmLo - 1u);
+    c.observe_steady(kFull, kCalMaxRpmHi + 1u);
+    CHECK(c.max_rpm == kDefaultMaxRpm, "out-of-range max_rpm ignored");
+
+    c.observe_steady(kFull, 6000u);
+    CHECK(c.max_rpm == 6000u, "steady full duty calibrates max_rpm=%u", c.max_rpm);
+
+    /* Extrapolated min_rpm from low-duty plateau before any direct min_duty observation. */
+    c.observe_steady(105u, 2700u);
+    CHECK(c.min_rpm == 1600u, "extrapolated min_rpm=%u, want 1600", c.min_rpm);
+
+    /* Direct observation at min_duty locks min_direct_ against later extrapolations. */
+    c.observe_steady(c.min_duty, 1300u);
+    CHECK(c.min_rpm == 1300u, "direct min_rpm=%u, want 1300", c.min_rpm);
+    c.observe_steady(105u, 3000u);
+    CHECK(c.min_rpm == 1300u, "direct min_rpm should not be overwritten by extrapolation");
+
+    /* Controller 4 s spin-up at 255 calibrates curve().max_rpm automatically. */
+    Controller ctl;
+    ctl.reset(Mode::Pios, false, 0u);
+    run_fixed(ctl, 0u, 5000u, 40000u, 5600u);
+    CHECK(ctl.curve().max_rpm == 5600u, "spin-up calibrated max_rpm=%u, want 5600", ctl.curve().max_rpm);
+
+    /* Unmeasured tach (0xFFFFFFFF) must not alter calibration. */
+    run_fixed(ctl, 6000u, 12000u, 40000u, 0xFFFFFFFFu);
+    CHECK(ctl.curve().max_rpm == 5600u, "unmeasured tach altered max_rpm=%u", ctl.curve().max_rpm);
+}
+
+void manual_closed_loop_trim() {
+    Controller c;
+    c.reset(Mode::Pios, false, 0u);
+    run_fixed(c, 0u, 4000u, 40000u, kDefaultMaxRpm);
+
+    c.set_manual(true);
+    c.set_target_rpm(3800u);
+    const uint32_t est = c.curve().rpm_to_duty(3800u, false);
+
+    Outputs o = c.step({5000u, true, 45000u, 3000u});
+    CHECK((o.flags & kFlagManual) && o.duty == est, "initial manual duty %u, want %u", o.duty, est);
+
+    /* Sustained under-speed trims duty upward, bounded by +kManualTrimMax. */
+    uint32_t prev = o.duty;
+    for (uint32_t t = 6000u; t <= 45000u; t += 1000u) {
+        o = c.step({t, true, 45000u, 3000u});
+        CHECK(o.duty >= prev && o.duty <= est + static_cast<uint32_t>(kManualTrimMax),
+              "up-trim t=%u duty=%u prev=%u est=%u", t, o.duty, prev, est);
+        prev = o.duty;
+    }
+    CHECK(o.duty == est + static_cast<uint32_t>(kManualTrimMax), "up-trim saturated at %u, want %u", o.duty,
+          est + static_cast<uint32_t>(kManualTrimMax));
+
+    /* Sustained over-speed trims duty downward, bounded by -kManualTrimMax. */
+    for (uint32_t t = 46000u; t <= 120000u; t += 1000u) {
+        o = c.step({t, true, 45000u, 4500u});
+    }
+    const uint32_t want_lo = est - static_cast<uint32_t>(kManualTrimMax);
+    CHECK(o.duty == want_lo, "down-trim saturated at %u, want %u", o.duty, want_lo);
+
+    /* Changing target RPM clears trim immediately back to open-loop estimate. */
+    c.set_target_rpm(3500u);
+    const uint32_t est2 = c.curve().rpm_to_duty(3500u, false);
+    o = c.step({121000u, true, 45000u, 3500u});
+    CHECK(o.duty == est2, "target change reset trim: duty %u, want %u", o.duty, est2);
+}
+
+void manual_to_auto_no_pi_windup() {
+    Controller c;
+    c.reset(Mode::Frosty, false, 0u);
+    run_fixed(c, 0u, 4000u, 40000u, kDefaultMaxRpm);
+
+    c.set_manual(true);
+    c.set_target_rpm(1500u);
+    /* Hold manual mode at 65 C (20 C above Frosty's 45 C target) for 60 s. */
+    Outputs o = run_fixed(c, 5000u, 65000u, 65000u, 1500u);
+    CHECK((o.flags & kFlagManual) && o.duty == kMinSpinDuty, "manual held low: duty=%u flags=%u", o.duty,
+          o.flags);
+
+    /* Cool down and switch F0Md 1 -> 0: PI must not have wound up to 255. */
+    c.set_manual(false);
+    CHECK(!c.manual(), "manual flag should be cleared");
+    o = c.step({66000u, true, 40000u, 1500u});
+    CHECK(!(o.flags & kFlagManual) && o.duty == kFrostyFloor,
+          "F0Md 1->0 at 40 C: duty=%u (want %u, no PI windup)", o.duty, kFrostyFloor);
+
+    /* Staged F0Tg before F0Md=1 is honoured, while F0Md=0 in auto mode clears any staged F0Tg. */
+    const uint32_t auto_rpm = c.target_rpm();
+    c.set_target_rpm(3400u);
+    CHECK(c.target_rpm() == 3400u, "staged target_rpm=%u, want 3400", c.target_rpm());
+    c.set_manual(false);
+    CHECK(c.target_rpm() == auto_rpm, "F0Md=0 in auto cleared staged target_rpm=%u, want %u", c.target_rpm(),
+          auto_rpm);
+    c.set_target_rpm(3400u);
+    c.set_manual(true);
+    CHECK(c.manual() && c.target_rpm() == 3400u, "F0Tg then F0Md=1 kept target_rpm=%u", c.target_rpm());
+}
+
+void manual_zero_rpm_stock_vs_oc() {
+    /* Stock (2.4 GHz): manual 0 RPM stops the fan and does not trip stall detection. */
+    Controller stock;
+    stock.reset(select_mode(nullptr, kStockHz).mode, false, 0u);
+    run_fixed(stock, 0u, 4000u, 40000u, kDefaultMaxRpm);
+    stock.set_manual(true);
+    stock.set_target_rpm(0u);
+    CHECK(stock.target_rpm() == 0u, "stock target_rpm=%u, want 0", stock.target_rpm());
+    Outputs o = run_fixed(stock, 5000u, 15000u, 45000u, 0u);
+    CHECK(o.duty == 0u && o.flags == kFlagManual, "stock 0 RPM: duty=%u flags=%u", o.duty, o.flags);
+
+    /* Switching to OC at runtime bumps an active 0 RPM target up to min_rpm. */
+    stock.set_overclocked(true);
+    CHECK(stock.target_rpm() == stock.curve().min_rpm, "runtime OC bumped target to %u", stock.target_rpm());
+    o = stock.step({16000u, true, 45000u, kDefaultMinRpm});
+    CHECK(o.duty == kMinSpinDuty && (o.flags & kFlagManual), "runtime OC duty=%u, want %u", o.duty,
+          kMinSpinDuty);
+
+    /* OC (3.1 GHz) from boot: 0 RPM request is clamped to min_rpm / min_duty. */
+    Controller oc;
+    oc.reset(select_mode(nullptr, kOcHz).mode, true, 0u);
+    run_fixed(oc, 0u, 4000u, 40000u, kDefaultMaxRpm);
+    oc.set_manual(true);
+    oc.set_target_rpm(0u);
+    CHECK(oc.target_rpm() == oc.curve().min_rpm, "OC target_rpm=%u, want %u", oc.target_rpm(),
+          oc.curve().min_rpm);
+    o = oc.step({5000u, true, 45000u, kDefaultMinRpm});
+    CHECK(o.duty == kMinSpinDuty && (o.flags & kFlagManual), "OC 0 RPM blocked: duty=%u flags=%u", o.duty,
+          o.flags);
+}
+
+void manual_overtemp_and_temp_fail_override() {
+    Controller c;
+    c.reset(Mode::Pios, false, 0u);
+    run_fixed(c, 0u, 4000u, 40000u, kDefaultMaxRpm);
+
+    c.set_manual(true);
+    c.set_target_rpm(2500u);
+    const uint32_t want_duty = c.curve().rpm_to_duty(2500u, false);
+
+    Outputs o = c.step({5000u, true, 84900u, 2500u});
+    CHECK(o.duty == want_duty && o.flags == kFlagManual, "84.9 C: duty=%u flags=%u", o.duty, o.flags);
+
+    o = c.step({6000u, true, 85000u, 2500u});
+    CHECK(o.duty == kFull && o.flags == (kFlagManual | kFlagOvertemp), "85.0 C: duty=%u flags=%u", o.duty,
+          o.flags);
+
+    o = c.step({7000u, true, 78100u, kDefaultMaxRpm});
+    CHECK(o.duty == kFull && o.flags == (kFlagManual | kFlagOvertemp), "78.1 C hysteresis: duty=%u flags=%u",
+          o.duty, o.flags);
+
+    o = c.step({8000u, true, 78000u, kDefaultMaxRpm});
+    CHECK(o.duty == want_duty && o.flags == kFlagManual, "78.0 C resumed manual: duty=%u flags=%u", o.duty,
+          o.flags);
+
+    /* 3x temp-fail forces 255 in manual mode; next good read resumes manual duty. */
+    o = c.step({9000u, false, 0u, 2500u});
+    CHECK(o.duty == want_duty && !(o.flags & kFlagTempFail), "1st temp fail: duty=%u flags=%u", o.duty,
+          o.flags);
+    o = c.step({10000u, false, 0u, 2500u});
+    CHECK(o.duty == want_duty && !(o.flags & kFlagTempFail), "2nd temp fail: duty=%u flags=%u", o.duty,
+          o.flags);
+    o = c.step({11000u, false, 0u, 2500u});
+    CHECK(o.duty == kFull && o.flags == (kFlagManual | kFlagTempFail), "3rd temp fail: duty=%u flags=%u",
+          o.duty, o.flags);
+    o = c.step({12000u, true, 50000u, 2500u});
+    CHECK(o.duty == want_duty && o.flags == kFlagManual, "temp recovery resumed manual: duty=%u flags=%u",
+          o.duty, o.flags);
+}
+
+void manual_stall_override() {
+    Controller c;
+    c.reset(Mode::Pios, false, 0u);
+    run_fixed(c, 0u, 4000u, 40000u, kDefaultMaxRpm);
+
+    c.set_manual(true);
+    c.set_target_rpm(3000u);
+    const uint32_t want_duty = c.curve().rpm_to_duty(3000u, false);
+    CHECK(want_duty >= kStallDuty, "test setup requires duty >= kStallDuty");
+
+    /* Step at t=5000 applies want_duty (>= kStallDuty); stall timer starts on the next step (t=6000). */
+    for (uint32_t t = 5000u; t <= 11000u; t += 1000u) {
+        const Outputs o = c.step({t, true, 45000u, 0u});
+        CHECK(!(o.flags & kFlagStalled) && (o.flags & kFlagManual), "stalled too early at t=%u flags=%u", t,
+              o.flags);
+    }
+    Outputs o = c.step({12000u, true, 45000u, 0u});
+    CHECK(o.duty == kFull && o.flags == (kFlagManual | kFlagStalled), "manual stall 6 s: duty=%u flags=%u",
+          o.duty, o.flags);
+
+    /* Tach recovery clears kFlagStalled and returns to manual control. */
+    o = c.step({13000u, true, 45000u, 3000u});
+    CHECK(o.duty == want_duty && o.flags == kFlagManual, "manual stall recovery: duty=%u flags=%u", o.duty,
+          o.flags);
+}
+
 struct Case {
     const char *name;
     void (*fn)();
@@ -404,6 +645,13 @@ const Case kCases[] = {
     {"temp_fail_keeps_safeguard", temp_fail_keeps_safeguard},
     {"log_rate_limit", log_rate_limit},
     {"timers_survive_ms_wrap", timers_survive_ms_wrap},
+    {"tach_curve_monotonic_clamping", tach_curve_monotonic_clamping},
+    {"tach_curve_steady_calibration", tach_curve_steady_calibration},
+    {"manual_closed_loop_trim", manual_closed_loop_trim},
+    {"manual_to_auto_no_pi_windup", manual_to_auto_no_pi_windup},
+    {"manual_zero_rpm_stock_vs_oc", manual_zero_rpm_stock_vs_oc},
+    {"manual_overtemp_and_temp_fail_override", manual_overtemp_and_temp_fail_override},
+    {"manual_stall_override", manual_stall_override},
 };
 
 } // namespace

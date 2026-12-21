@@ -19,15 +19,21 @@ struct Telemetry {
     uint32_t duty;
     uint32_t tach_rpm;
     uint32_t requested_rpm;
+    uint32_t min_rpm;
+    uint32_t max_rpm;
     bool active;
     bool automatic;
     bool measured;
     bool controllable;
     bool manual;
+    bool test_mode;
 };
 /* Called by the thermal watchdog every fanctl::kPollMs; temp_ok is false when the read failed. */
 Sample update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttled) noexcept;
 void query_telemetry(Telemetry &out) noexcept;
+bool set_manual_mode(bool manual) noexcept;
+bool set_target_rpm(uint32_t rpm) noexcept;
+bool set_test_mode(bool enabled) noexcept;
 } // namespace ravyn::fan
 
 namespace ravyn::mbox {
