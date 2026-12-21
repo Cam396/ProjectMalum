@@ -882,6 +882,11 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
                 a->offset = nir_imm_int(b, 0);
                 c->info->buffer_mask |= 1u << loc;
                 if (loc < 31) c->info->buffer_size[loc] = sz >= 0 ? (uint32_t)md_int(ops[sz + 1], 0) : 0;
+                const int tn = md_find(ops, n, "air.arg_type_name");
+                const char *type = tn >= 0 && (unsigned)tn + 1 < n ? md_str(ops[tn + 1]) : NULL;
+                if (type && loc < 31 && b->shader->info.stage == MESA_SHADER_FRAGMENT &&
+                    !strcmp(type, MF_AIR_CONFIG_TYPE))
+                    c->info->config_buffer = (uint8_t)(1 + loc);
             }
         } else if (!strcmp(kind, "air.texture")) {
             new_val(c, arg, AV_TEXTURE)->res = loc;

@@ -412,6 +412,11 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
     struct sampler_key fs_smp_full[RP_NUM_SMP];
     memcpy(fs_smp_full, key.fs_smp, sizeof(fs_smp_full));
     rp_canonical_key(p, &key);
+    uint32_t config_size = 0;
+    if (mfrp_pipeline_config(p, &config_size) >= 0 && st->config && st->config_size >= config_size) {
+        key.config_size = config_size;
+        memcpy(key.config, st->config, config_size);
+    }
 
     int ret = 0;
     struct rp_variant *v = rp_get_variant(p, &key, err, err_size);

@@ -79,6 +79,12 @@ xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_
     "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" libdiagnostics.a "$out/lib/libmalum_mesa.a" \
     "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
 ./clip
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/config.ll" -o config.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_config.c" -o config "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./config
 "$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/mirror_bounds.ll" -o mirror_bounds.bc
 xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
     "$root/tests/graphics/test_mirror_bounds.c" -o mirror_bounds "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \

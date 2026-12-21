@@ -1,5 +1,6 @@
 /* Compiling one variant of a render pipeline.
  * Part of mfcs.c, which is compiled as a whole. */
+
 /* fragment [[buffer(n)]] -> UBO RP_UBO_FS_BUF + n */
 static void rp_remap_fs_buffers(nir_shader *s) {
     nir_foreach_function_impl(impl, s) {
@@ -200,6 +201,13 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
     const uint64_t t0 = rp_now_us();
 
     nir_shader *fs = rp_clone_template(&p->fs);
+    if (key->config_size) {
+        const struct rp_config cfg = {
+            .slot = p->fs.info.config_buffer - 1u, .size = key->config_size, .bytes = key->config};
+        rp_fold(fs, &cfg);
+        logf_("mfrp: %s variant #%u: configuration of %u bytes compiled in, %llu us", p->name, v->serial,
+              key->config_size, (unsigned long long)(rp_now_us() - t0));
+    }
     NIR_PASS(_, fs, nir_lower_returns);
     rp_remap_fs_buffers(fs);
     if (p->nrt && p->rt_fmt[0] == MF_FORMAT_BGR10_XR) {

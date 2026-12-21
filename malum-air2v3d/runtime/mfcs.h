@@ -396,6 +396,10 @@ struct mfrp_draw_state {
     /* 1: a texture that is also a colour attachment of the pass is copied for the TMU before the
     * job, as other textures are, instead of being read from the target (mfrp_self_read_mask) */
     uint8_t copy_self_reads;
+    /* the bytes at the binding of mfrp_pipeline_config's buffer, as the CPU wrote them (NULL: not
+     * readable, or none), config_size of them */
+    const void *config;
+    uint32_t config_size;
 };
 
 struct mfrp_draw {
@@ -438,6 +442,13 @@ uint32_t mfrp_self_read_mask(const struct mfrp_pass *pass, const struct mfrp_dra
 /* 1 when the pipeline's vertex or fragment function can store to memory. Valid after a successful
  * mfrp_draw with it (the pipeline is translated by then). */
 int mfrp_pipeline_writes_memory(const struct mfrp_pipeline *p);
+/* QuartzCore draws with one generic fragment shader while it specialises the one it wants, and tells
+ * the generic one what to do in a small configuration buffer. That shader is 41,000 instructions on
+ * the V3D and takes tens of seconds to compile on a Pi, inside the draw, because Core Animation
+ * takes a pipeline that exists for one that is compiled. So a draw compiles it for the
+ * configuration it has: the same shader with those bytes as constants. Returns the fragment buffer
+ * slot of the configuration and its size (then mfrp_draw_state.config is wanted), or -1. */
+int mfrp_pipeline_config(const struct mfrp_pipeline *p, uint32_t *size);
 /* Whether the variant a draw with this state needs is compiled: 1 yes (mfrp_draw will not
  * compile or wait), 0 not yet (its compile is queued on the compile threads now if nobody had
  * started it), -1 it cannot be (err says why). For callers that must not block on a cold

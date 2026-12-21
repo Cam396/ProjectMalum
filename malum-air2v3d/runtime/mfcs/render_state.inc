@@ -464,6 +464,9 @@ struct vertex_bindings {
     struct sampler_key sampler[RP_NUM_SMP];
 };
 
+#define RP_MAX_CONFIG 64
+/* NIR instructions from which an application's fragment shader is compiled at pipeline creation */
+#define RP_LARGE_FS 8000
 struct rp_key {
     /* a vertex function writing [[render_target_array_index]]: 1 + the MF_GS_PRIM_* class of
     * the draw's primitives, which the layer geometry shader takes in; 0: no geometry shader */
@@ -476,4 +479,7 @@ struct rp_key {
     uint8_t fs_tex[MFCS_MAX_TEXTURES];
     uint32_t fs_swz[MFCS_MAX_TEXTURES]; /* swz_norm; 0 = none */
     struct sampler_key fs_smp[RP_NUM_SMP];
+    /* the draw's configuration, compiled in (mfrp_pipeline_config); 0 bytes: read from the buffer */
+    uint32_t config_size;
+    uint8_t config[RP_MAX_CONFIG];
 };

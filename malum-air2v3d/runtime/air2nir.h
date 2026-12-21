@@ -86,6 +86,11 @@ struct mf_air_varyings {
     char names[MF_AIR_MAX_VARYINGS][128];
 };
 
+/* The argument type through which QuartzCore's unspecialised ("generic") fragment shader learns, for
+ * each draw, what its specialised versions have compiled in: small enumerations and flags, each
+ * read once at a constant offset. */
+#define MF_AIR_CONFIG_TYPE "CA::OGL::Metal::FragmentShaderConfig"
+
 struct mf_air_info {
     int stage;                  /* MESA_SHADER_VERTEX / _FRAGMENT */
     uint32_t vertex_input_mask; /* by [[attribute(n)]] */
@@ -119,6 +124,9 @@ struct mf_air_info {
     bool writes_layer, reads_layer;
     /* vertex: writes [[point_size]]; fragment: reads [[point_coord]] (2t) */
     bool writes_point_size, reads_point_coord;
+    /* fragment: 1 + the [[buffer(n)]] of QuartzCore's shader configuration (MF_AIR_CONFIG_TYPE),
+     * 0: none. Its size is buffer_size[n]. */
+    uint8_t config_buffer;
 };
 
 /* Translate function 'name' of one AIR bitcode module. Returns NULL and a

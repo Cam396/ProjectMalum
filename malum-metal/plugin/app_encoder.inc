@@ -1003,6 +1003,27 @@ static void rv_app_note_draw(MalumV3DAppRenderEncoder *e, const struct mfrp_draw
     rv_mirror_note_draw(&e->_mir, 0, &e->_st, dr, bufs, n, e->_bufObj[0], e->_bufObj[1], MFCS_MAX_BUFFERS,
                         NULL, NULL, ib);
 }
+/* The bytes a pipeline's configuration argument has for this draw (mfrp_pipeline_config), when the CPU
+ * can see them; otherwise the shader reads the buffer itself, with everything it can do compiled in. */
+static void rv_app_draw_config(MalumV3DAppRenderEncoder *e) {
+    uint32_t size = 0;
+    const int slot = mfrp_pipeline_config(e->_st.pipeline, &size);
+    e->_st.config = NULL;
+    e->_st.config_size = 0;
+    if (slot < 0) return;
+    const struct mfcs_buffer *mb = &e->_st.fs.buffers[slot];
+    MalumV3DBuffer *b = e->_bufObj[1][slot];
+    if (mb->bytes && mb->bytes_len >= size)
+        e->_st.config = mb->bytes;
+    else if (b && b->_contents && (uint64_t)mb->offset + size <= b->_length)
+        e->_st.config = (const uint8_t *)b->_contents + mb->offset;
+    if (e->_st.config) e->_st.config_size = size;
+    static int used, missing;
+    if (e->_st.config && !__atomic_exchange_n(&used, 1, __ATOMIC_RELAXED))
+        malum_public_log("V3D: draws with a configuration buffer have it compiled in");
+    if (!e->_st.config && !__atomic_exchange_n(&missing, 1, __ATOMIC_RELAXED))
+        malum_public_log("V3D: a draw's configuration buffer is not readable: its whole shader is compiled");
+}
 - (void)rvDraw:(struct mfrp_draw *)dr {
     [self rvDraw:dr index:nil];
 }
@@ -1027,7 +1048,16 @@ static void rv_app_note_draw(MalumV3DAppRenderEncoder *e, const struct mfrp_draw
     char err[360];
     /* A/B: "selfcopy" copies a texture that is also this pass's target for the TMU, as before */
     _st.copy_self_reads = (uint8_t)rv_off_word("selfcopy");
-    if (!mfrp_draw(_pass, &_st, dr, err, sizeof(err))) {
+    rv_app_draw_config(self);
+    const uint64_t t0 = rv_uptime_ns();
+    const int drawn = mfrp_draw(_pass, &_st, dr, err, sizeof(err));
+    const uint64_t ms = (rv_uptime_ns() - t0) / 1000000u;
+    if (ms >= 250) {
+        char m[96];
+        snprintf(m, sizeof(m), "V3D: a draw took %llu ms (shader compile)", (unsigned long long)ms);
+        malum_public_log(m);
+    }
+    if (!drawn) {
         [self rvFail:err];
         return;
     }

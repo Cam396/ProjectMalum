@@ -26,6 +26,7 @@ struct mfrp_pipeline {
     char name[160];
     bool qc_fixed_position;
     struct rp_stage vs, fs;
+    uint32_t fs_instrs; /* the fragment shader's NIR instructions */
     struct mfrp_color_desc color[MFRP_MAX_RTS];
     enum mf_format rt_fmt[MFRP_MAX_RTS];
     uint32_t nrt;
@@ -398,6 +399,8 @@ static void rp_unref(struct mfrp_pipeline *p) {
 }
 
 static bool rp_predict_key(const struct mfrp_pipeline *p, struct rp_key *key);
+static struct rp_variant *rp_get_variant(struct mfrp_pipeline *p, const struct rp_key *key, char *err,
+                                         size_t err_size);
 static int rp_stage_key(const struct mfrp_pipeline *p, const struct rp_stage *st,
                         const struct mfrp_stage_bindings *b, uint8_t *tex_key, uint32_t *swz_key,
                         struct sampler_key *smp_key, const char *what, char *err, size_t err_size);
@@ -514,6 +517,64 @@ static nir_shader *rp_null_fs(struct mf_air_info *info) {
     info->stage = MESA_SHADER_FRAGMENT;
     nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, mf_nir_options(&g_dev), "-");
     return b.shader;
+}
+
+struct rp_config {
+    unsigned slot;
+    uint32_t size;
+    const uint8_t *bytes;
+};
+
+static bool rp_config_instr(nir_builder *b, nir_intrinsic_instr *in, void *arg) {
+    const struct rp_config *cfg = arg;
+    if (in->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(in->src[0]) ||
+        nir_src_as_uint(in->src[0]) != cfg->slot || !nir_src_is_const(in->src[1]))
+        return false;
+    const uint64_t off = nir_src_as_uint(in->src[1]);
+    const unsigned bytes = in->def.bit_size / 8, n = in->def.num_components;
+    if (bytes < 1 || off + (uint64_t)bytes * n > cfg->size) return false;
+    nir_const_value v[NIR_MAX_VEC_COMPONENTS];
+    memset(v, 0, sizeof(v));
+    for (unsigned i = 0; i < n; i++) {
+        uint64_t x = 0;
+        memcpy(&x, cfg->bytes + off + i * bytes, bytes);
+        v[i] = nir_const_value_for_raw_uint(x, in->def.bit_size);
+    }
+    b->cursor = nir_before_instr(&in->instr);
+    nir_def_replace(&in->def, nir_build_imm(b, n, in->def.bit_size, v));
+    return true;
+}
+
+/* Folds constants and drops what they do not select. With cfg, the loads of the configuration are
+ * constants too: done to a pipeline's template once without it (the translated offsets are sums until
+ * they are folded), then to each variant's copy with it, before the passes that would otherwise walk
+ * everything the shader can do. */
+static void rp_fold(nir_shader *s, const struct rp_config *cfg) {
+    bool progress = true;
+    while (progress) {
+        progress = false;
+        if (cfg)
+            NIR_PASS(progress, s, nir_shader_intrinsics_pass, rp_config_instr, nir_metadata_control_flow,
+                     (void *)cfg);
+        NIR_PASS(progress, s, nir_opt_constant_folding);
+        NIR_PASS(progress, s, nir_opt_dead_cf);
+        NIR_PASS(progress, s, nir_lower_vars_to_ssa);
+        NIR_PASS(progress, s, nir_opt_copy_prop);
+        NIR_PASS(progress, s, nir_opt_remove_phis);
+        NIR_PASS(progress, s, nir_opt_dce);
+    }
+    NIR_PASS(_, s, nir_remove_dead_variables, nir_var_function_temp, NULL);
+    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+}
+
+static unsigned rp_count_instrs(nir_shader *s) {
+    unsigned n = 0;
+    nir_foreach_function_impl(impl, s) {
+        nir_foreach_block(b, impl) {
+            nir_foreach_instr(i, b) n++;
+        }
+    }
+    return n;
 }
 
 static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_desc *d, char *err,
@@ -643,6 +704,7 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
     rp_scan_buffer_bounds(p->fs.tmpl, &p->fs.ptr_ok_mask, p->fs.ptr);
     rp_scan_tmu(p->fs.tmpl, &p->fs.tmu_tex_mask, &p->fs.tmu_smp_mask, p->fs.tmu_tex_smp);
     char own_why[1024];
+    p->fs_instrs = rp_count_instrs(p->fs.tmpl);
     p->fs.own_pixel_mask = rp_scan_own_pixel(p->fs.tmpl, own_why, sizeof(own_why));
     logf_("mfrp: pipeline %s: VS %u / FS %u LLVM instructions, %u varyings, RTs %u, buffers vs 0x%x fs 0x%x, "
           "textures vs 0x%x fs 0x%x (read at the pixel 0x%x%s%s), fb fetch 0x%x, attributes %u (AIR "
@@ -663,6 +725,7 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
         p->vs.tmpl = p->fs.tmpl = NULL;
         return true;
     }
+    if (p->fs.info.config_buffer) rp_fold(p->fs.tmpl, NULL);
     if (!rp_pack_template(&p->vs) || !rp_pack_template(&p->fs)) {
         snprintf(err, err_size, "out of memory storing translated shader");
         return false;
@@ -759,7 +822,18 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
     if (!rp_translate(p, d, err, err_size)) goto fail;
     /* Applications can create entire libraries of unused PSOs at login.
     * Validate AIR now, but build only variants requested by draw_ready
-    * or rp_get_variant. WindowServer retains its deferred worker. */
+    * or rp_get_variant. WindowServer retains its deferred worker.
+    * A fragment shader that takes long to compile is the exception: to the
+    * application a pipeline is compiled when its creation returns, and it may
+    * have given a draw no time for it. */
+    struct rp_key pk;
+    if (p->fs_instrs >= RP_LARGE_FS && mfrp_pipeline_config(p, NULL) < 0 && rp_predict_key(p, &pk)) {
+        char why[256] = "";
+        const uint64_t t0 = rp_now_us();
+        const bool ok = rp_get_variant(p, &pk, why, sizeof(why)) != NULL;
+        logf_("mfrp: %s: %u NIR instructions, compiled at creation in %llu ms%s%s", p->name, p->fs_instrs,
+              (unsigned long long)((rp_now_us() - t0) / 1000), ok ? "" : ": ", why);
+    }
     return p;
 
 fail:
@@ -794,4 +868,12 @@ void mfrp_pipeline_destroy(struct mfrp_pipeline *p) {
     p->destroyed = true; /* queued compiles of it are dropped */
     pthread_mutex_unlock(&p->lock);
     rp_unref(p);
+}
+
+int mfrp_pipeline_config(const struct mfrp_pipeline *p, uint32_t *size) {
+    const unsigned slot = p ? p->fs.info.config_buffer : 0;
+    const uint32_t n = slot ? p->fs.info.buffer_size[slot - 1] : 0;
+    if (!n || n > RP_MAX_CONFIG) return -1;
+    if (size) *size = n;
+    return (int)slot - 1;
 }
