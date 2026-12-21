@@ -64,6 +64,15 @@ IDLE_AGENTS = ("com.apple.rapportd", "com.apple.duetexpertd", "com.apple.parsecd
 COREAUTH_DAEMONS = ("com.apple.CoreAuthentication.daemon",)
 COREAUTH_AGENTS = ("com.apple.CoreAuthentication.agent",)
 
+# A macOS update or a Rapid Security Response (SplatEnabled) replaces the kernel and cryptexes Malum boots with,
+# so neither may download or install itself, and System Settings gets no badge for them. The periodic check stays
+# on: XProtect and Gatekeeper data (ConfigDataInstall) only arrive through it. AutomaticCheckEnabled isn't an
+# option anyway, macOS 27 deletes it as a legacy default. DisableSoftwareUpdateNotifications only counts from a
+# configuration profile, so an "update available" notification can still appear.
+SOFTWARE_UPDATE = {"AutomaticDownload": False, "AutomaticallyInstallMacOSUpdates": False,
+                   "CriticalUpdateInstall": False, "SplatEnabled": False,
+                   "ConfigDataInstall": True, "DisableSoftwareUpdateBadging": True}
+
 
 def run(*cmd: str) -> str:
     print("+", " ".join(cmd), flush=True)
@@ -290,6 +299,7 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
         ssh_dir.chmod(0o700)
         root_file(ssh_dir / "authorized_keys", f"{ssh_key}\n".encode(), 0o600)
     root_file(disabled_path, plistlib.dumps(disabled))
+    root_file(data / "Library/Preferences/com.apple.SoftwareUpdate.plist", plistlib.dumps(SOFTWARE_UPDATE))
     # Creates the en0 network service (DHCP) on first boot, as Setup Assistant would; a no-op once it exists
     script = "/usr/sbin/networksetup -detectnewhardware"
     if hostname:

@@ -235,6 +235,10 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   `IDLE_DAEMONS` and `IDLE_AGENTS` in `build_nvme_image.py`.
 - disables `WallpaperAgent` (uid 501), leaving WindowServer's plain background: its wallpaper extensions
   time out without a user keybag, so any wallpaper choice falls back to the 8 MB Golden Gate still.
+- turns off automatic download and install of macOS updates and Rapid Security Responses, and their badge on
+  System Settings (`SOFTWARE_UPDATE`): they replace the kernel and cryptexes Malum boots with. Security fixes to
+  macOS itself therefore don't arrive on their own; they come with a new Malum image. XProtect and Gatekeeper
+  data updates stay on. macOS can still notify you about an update; don't install it.
 - with `--disable-coreauth`, also disables CoreAuthentication (`coreauthd`, 88% CPU on a Pi 5 desktop in
   Sven Guenther's measurement). The desktop can then no longer ask for an administrator password; `sudo`
   and SSH still work.

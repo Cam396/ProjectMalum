@@ -62,6 +62,16 @@ class TestProvisionDataHost(unittest.TestCase):
             ],
         )
 
+    def test_software_update_only_installs_security_data(self) -> None:
+        with mock.patch("os.chown"):
+            bni.provision_data(self.data, None, None)
+        path = self.data / "Library/Preferences/com.apple.SoftwareUpdate.plist"
+        prefs = plistlib.loads(path.read_bytes())
+        self.assertEqual({k for k, on in prefs.items() if on},
+                         {"ConfigDataInstall", "DisableSoftwareUpdateBadging"})
+        self.assertIs(prefs["SplatEnabled"], False)
+        self.assertNotIn("AutomaticCheckEnabled", prefs)  # turning the check off would stop the data updates
+
     def test_no_ntp_omits_timed_override_and_ntp_commands(self) -> None:
         with mock.patch("os.chown"):
             bni.provision_data(self.data, None, None, ntp_server=None)
