@@ -57,7 +57,8 @@ static void rp_pass_free_locked(struct mfrp_pass *ps) {
 static void rp_mark_store(const struct mfrp_pass *ps, bool ok) {
     const struct mfrp_output *out = &ps->output;
     if (!out->mark) return;
-    const struct mf_rt_target *rt = &ps->job.rt[0];
+    /* the job's own target may be a window of the pass's (airwin) */
+    const struct mf_rt_target *rt = &ps->rts[0];
     const struct mf_surface *s = &rt->surf;
     struct mf_rect r = {0};
     if (ok && !ps->failed && ps->njobs == 1 && ps->nrt == 1 && ps->samples == 1 && ps->layers == 1 &&
@@ -86,16 +87,58 @@ static void rp_retire_locked(void) {
     rp_pass_free_locked(ps);
 }
 
-static void rp_drain_locked(void) {
+/* The oldest n folded passes: their jobs run, then their memory goes back. The compositor's jobs finish
+ * in order, so a pass is only looked at after the ones folded before it. */
+static void rp_finish_held_locked(unsigned n) {
+    for (; n && held_count; n--) {
+        struct mfrp_pass *ps = held[0];
+        if (!g_fold.finish(ps->fold)) {
+            rp_mark_store(ps, false);
+            shadow_cache_invalidate_locked(ps->rts[0].surf.bo->handle, ps->output.sid);
+            __atomic_store_n(&ps->ticket->failed, 1, __ATOMIC_RELEASE);
+        }
+        --held_count;
+        memmove(held, held + 1, held_count * sizeof(held[0]));
+        ps->copy_receipt = 0; /* the job ran after the copies */
+        __atomic_sub_fetch(&ps->ticket->held, 1u, __ATOMIC_RELEASE);
+        rp_pass_free_locked(ps);
+    }
+}
+
+static void rp_drain_queued_locked(void) {
     while (in_flight_count)
         rp_retire_locked();
 }
 
+static void rp_drain_locked(void) {
+    rp_drain_queued_locked();
+    rp_finish_held_locked(held_count);
+}
+
 void mfrp_desktop_barrier(void) {
-    if (!in_flight_count) return;
+    if (!in_flight_count && !held_count) return;
     pthread_mutex_lock(&g_lock);
     rp_drain_locked();
     pthread_mutex_unlock(&g_lock);
+}
+
+void mfrp_draw_barrier(void) {
+    if (!in_flight_count) return;
+    pthread_mutex_lock(&g_lock);
+    rp_drain_queued_locked();
+    pthread_mutex_unlock(&g_lock);
+}
+
+void mfrp_set_fold(const struct mfrp_fold_ops *ops) {
+    pthread_mutex_lock(&g_lock);
+    rp_drain_locked();
+    g_fold = ops ? *ops : (struct mfrp_fold_ops){0};
+    pthread_mutex_unlock(&g_lock);
+}
+
+static bool g_rp_bin_window;
+void mfrp_set_bin_window(int on) {
+    __atomic_store_n(&g_rp_bin_window, on != 0, __ATOMIC_RELAXED);
 }
 
 /* Search newest first, including earlier aliases after a matching read.
@@ -126,7 +169,28 @@ static void rp_wait_handle_locked(uint32_t handle) {
     rp_wait_access_locked(handle, 0, false);
 }
 
+static bool rp_pass_uses(const struct mfrp_pass *ps, uint32_t handle) {
+    for (const struct rp_chunk *c = ps->wraps; c; c = c->next)
+        for (uint32_t b = 0; b < c->used; ++b)
+            if (c->bo[b].handle == handle) return true;
+    return false;
+}
+
 void mfrp_wait_resource(uint32_t handle) {
+    if (!handle || (!in_flight_count && !held_count)) return;
+    pthread_mutex_lock(&g_lock);
+    rp_wait_handle_locked(handle);
+    for (unsigned i = held_count; i; --i)
+        if (rp_pass_uses(held[i - 1], handle)) {
+            /* It and every older one go; the newer ones were looked at. The list is shorter now, so this
+             * index and the ones below it may be past its end: passes that are freed. */
+            rp_finish_held_locked(i);
+            break;
+        }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void mfrp_wait_draw(uint32_t handle) {
     if (!handle || !in_flight_count) return;
     pthread_mutex_lock(&g_lock);
     rp_wait_handle_locked(handle);
@@ -134,13 +198,13 @@ void mfrp_wait_resource(uint32_t handle) {
 }
 
 int mfrp_resource_busy(uint32_t handle) {
-    if (!handle || !in_flight_count) return 0;
+    if (!handle || (!in_flight_count && !held_count)) return 0;
     pthread_mutex_lock(&g_lock);
     int busy = 0;
     for (unsigned i = 0; i < in_flight_count && !busy; ++i)
-        for (const struct rp_chunk *c = in_flight[i]->wraps; c && !busy; c = c->next)
-            for (uint32_t b = 0; b < c->used && !busy; ++b)
-                busy = c->bo[b].handle == handle;
+        busy = rp_pass_uses(in_flight[i], handle);
+    for (unsigned i = 0; i < held_count && !busy; ++i)
+        busy = rp_pass_uses(held[i], handle);
     pthread_mutex_unlock(&g_lock);
     return busy;
 }
@@ -150,10 +214,13 @@ void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
 }
 
 int mfrp_finish(struct mfrp_ticket *ticket) {
-    if (__atomic_load_n(&ticket->outstanding, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&ticket->outstanding, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&ticket->held, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&g_lock);
         while (in_flight_count && __atomic_load_n(&ticket->outstanding, __ATOMIC_RELAXED))
             rp_retire_locked();
+        while (held_count && __atomic_load_n(&ticket->held, __ATOMIC_RELAXED))
+            rp_finish_held_locked(1);
         pthread_mutex_unlock(&g_lock);
     }
     return !__atomic_load_n(&ticket->failed, __ATOMIC_ACQUIRE);
@@ -270,6 +337,8 @@ static bool rp_job_begin(struct mfrp_pass *ps) {
     for (uint32_t i = 0; i < ps->nrt; i++)
         if (rts[i].surf.bo && rts[i].load != MF_LOAD_LOAD) all_load = false;
     ps->job.render_bbox_only = all_load;
+    ps->job.bin_window = all_load && !ps->zs_on && ps->width >= 1280 && ps->height >= 720 &&
+                         __atomic_load_n(&g_rp_bin_window, __ATOMIC_RELAXED);
     if (ps->zs_on)
         mf_job_set_zs_targets(&ps->job, ps->zs, ps->zs_fmt, ps->zs_clear_depth, ps->zs_clear_stencil);
     ps->njobs++;
@@ -324,6 +393,67 @@ void mfrp_track_output(struct mfrp_pass *ps, struct mfrp_output output) {
     ps->output = output;
     if (ps->nrt && ps->rts[0].surf.bo && ps->rts[0].surf.bo->handle == output.handle)
         ps->rts[0].surf.bo->surface_id = output.sid;
+}
+
+/* Can the compositor draw this pass in its own job? One job that loads and stores a single
+ * half-float target, whose draws only read memory, with its completion tracked by a ticket. */
+static bool rp_can_fold(const struct mfrp_pass *ps) {
+    const struct mf_rt_target *rt = &ps->rts[0];
+    const struct mf_bo *bo = rt->surf.bo;
+    return g_fold.fold && ps->ticket && !ps->failed && !ps->writes_memory && ps->njobs == 1 && ps->nrt == 1 &&
+           ps->samples == 1 && ps->layers == 1 && !ps->zs_on && bo && rt->store && !rt->resolve.bo &&
+           rt->load == MF_LOAD_LOAD && rt->surf.format == MF_FORMAT_RGBA16F && ps->width >= 1280 &&
+           ps->height >= 720 && !ps->job.failed && ps->job.draw_count &&
+           (!ps->output.mark ||
+            (ps->output.sid && ps->output.sid == bo->surface_id && ps->output.handle == bo->handle));
+}
+
+#define RP_FOLD_USES 96
+/* The client memory a pass uses, with the target only if a draw binds it too; RP_FOLD_USES + 1: too much. */
+static unsigned rp_uses(const struct mfrp_pass *ps, struct mfws_use uses[RP_FOLD_USES]) {
+    unsigned n = 0;
+    for (const struct rp_chunk *c = ps->wraps; c; c = c->next)
+        for (uint32_t b = 0; b < c->used; ++b) {
+            if (&c->bo[b] == ps->rts[0].surf.bo && !ps->reads_target) continue;
+            if (n == RP_FOLD_USES) return n + 1;
+            uses[n++] = (struct mfws_use){c->bo[b].handle, c->bo[b].surface_id};
+        }
+    return n;
+}
+
+/* Before the pass's texture copies: the compositor's queued draws the pass depends on run. */
+static void rp_before_compositor(const struct mfrp_pass *ps, bool folds) {
+    if (!g_fold.fold) return;
+    struct mfws_use uses[RP_FOLD_USES], target = {0};
+    const unsigned n = rp_uses(ps, uses);
+    const struct mf_bo *bo = ps->rts[0].surf.bo;
+    if (n > RP_FOLD_USES || !bo || ps->nrt != 1 || ps->zs_on || ps->writes_memory || ps->rts[0].resolve.bo) {
+        g_fold.flush();
+        return;
+    }
+    target = (struct mfws_use){bo->handle, bo->surface_id};
+    g_fold.before(&target, uses, n, folds);
+}
+
+/* The pass's draws go into the compositor's open job, which runs later. */
+static bool rp_fold_locked(struct mfrp_pass *ps) {
+    struct mfws_use uses[RP_FOLD_USES];
+    const unsigned n = rp_uses(ps, uses);
+    if (n > RP_FOLD_USES) return false;
+    /* passes that run as their own jobs and write or read the same memory */
+    for (const struct rp_chunk *c = ps->wraps; c && in_flight_count; c = c->next)
+        for (uint32_t b = 0; b < c->used; ++b)
+            rp_wait_storage_locked(c->bo[b].handle, c->bo[b].offset, c->bo[b].shared_read,
+                                   c->bo[b].surface_id);
+    if (held_count == RP_MAX_HELD) rp_finish_held_locked(1);
+    ps->fold = g_fold.fold(&ps->job, uses, n);
+    if (!ps->fold) return false;
+    ps->job.store_bounds = mf_job_touched(&ps->job);
+    rp_mark_store(ps, true);
+    __atomic_add_fetch(&ps->ticket->held, 1u, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&ps->ticket->queued, 1u, __ATOMIC_RELAXED);
+    held[held_count++] = ps;
+    return true;
 }
 
 /* The pass can submit intermediate jobs while recording a draw. Every store
@@ -423,6 +553,7 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
         rp_drain_locked();
         ps->prepare_split(ps->prepare_ctx);
     }
+    if (g_fold.fold) g_fold.flush();
     if (!rp_copy_shadows(ps, err, err_size)) return 0;
     const uint64_t t0 = mf_perf_now_ns();
     if (ps->job.failed || !mf_job_end(&ps->job, &sub)) {
@@ -575,8 +706,11 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
     ps->width = d->width;
     ps->height = d->height;
     ps->pool = rp_pool_get(rp_compact(d, nrt));
-    while (!ps->pool && in_flight_count) {
-        rp_retire_locked();
+    while (!ps->pool && (in_flight_count || held_count)) {
+        if (in_flight_count)
+            rp_retire_locked();
+        else
+            rp_finish_held_locked(1);
         ps->pool = rp_pool_get(rp_compact(d, nrt));
     }
     if (!ps->pool) {

@@ -740,6 +740,7 @@ static void rv_cb_seed_later(MalumV3DCommandBuffer *cb, MalumV3DTexture *r);
 #include "encoder/geometry.h"
 
 struct rv_mirror_set;
+static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mir);
 @interface MalumV3DRenderCommandEncoder : NSObject {
   @public
     MalumV3DCommandBuffer *_cb;

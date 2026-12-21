@@ -773,6 +773,7 @@ static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_j
     /* "Binning mode lists must have a Start Tile Binning item (6) after any
     *  prefix state data before the binning list proper starts." */
     mf_cl_emit(&job->bcl, START_TILE_BINNING, bin);
+    job->draws_at = mf_cl_offset(&job->bcl);
     return !job->failed;
 }
 
@@ -1679,6 +1680,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     const enum V3D71_Primitive prim_mode = hw_prim_mode(draw->prim_type);
     const uint32_t ninst = draw->instance_count > 1 ? draw->instance_count : 1;
     if (draw->base_vertex != 0 || draw->first_instance != 0) {
+        job->base_used = true;
         mf_cl_emit(bcl, BASE_VERTEX_BASE_INSTANCE, bv) {
             bv.base_vertex = (uint32_t)draw->base_vertex;
             bv.base_instance = draw->first_instance;
@@ -1732,6 +1734,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             prim.length = draw->vertex_count;
         }
     }
+    if (p->fs.reads_position) job->reads_position = true;
     job->draw_count++;
     return !job->failed;
 }
@@ -1931,7 +1934,7 @@ static void emit_general_tile_list(struct mf_job *job, uint32_t layer) {
     }
 }
 
-static void emit_generic_tile_list(struct mf_job *job, bool covered) {
+static void emit_generic_tile_list(struct mf_job *job, bool covered, bool store0) {
     if (job->general) {
         emit_general_tile_list(job, 0);
         return;
@@ -1990,16 +1993,16 @@ static void emit_generic_tile_list(struct mf_job *job, bool covered) {
 
     bool has_store = emit_zs_stores(job, cl, 0);
     if (job->has_color) {
-        mf_cl_emit(cl, STORE_TILE_BUFFER_GENERAL, store) {
-            store.buffer_to_store = RENDER_TARGET_0;
-            store.address = mf_addr(s->bo, s->offset);
-            store.clear_buffer_being_stored = false;
-            store.output_image_format = img_fmt;
-            store.r_b_swap = swap;
-            store.memory_format = mem_format(s->tiling);
-            store.height_in_ub_or_stride = stride_or_ub;
-            store.decimate_mode = V3D_DECIMATE_MODE_SAMPLE_0;
-        }
+        if (store0) mf_cl_emit(cl, STORE_TILE_BUFFER_GENERAL, store) {
+                store.buffer_to_store = RENDER_TARGET_0;
+                store.address = mf_addr(s->bo, s->offset);
+                store.clear_buffer_being_stored = false;
+                store.output_image_format = img_fmt;
+                store.r_b_swap = swap;
+                store.memory_format = mem_format(s->tiling);
+                store.height_in_ub_or_stride = stride_or_ub;
+                store.decimate_mode = V3D_DECIMATE_MODE_SAMPLE_0;
+            }
         has_store = true;
         if (job->has_color1 && (!job->color1_out || job->color1_store)) {
             const struct mf_surface *s1 = &job->color1;
@@ -2136,11 +2139,115 @@ uint64_t mf_job_render_px(const struct mf_job *job) {
              _loop_terminate = NULL;                                                                         \
          }))
 
+struct mf_rect mf_job_touched(const struct mf_job *job) {
+    struct mf_rect r = {0};
+    if (job->bb_x1 <= job->bb_x0 || job->bb_y1 <= job->bb_y0) return r;
+    uint32_t st_w, st_h, fw, fh;
+    supertile_grid(job, &st_w, &st_h, &fw, &fh);
+    const uint32_t w = st_w * job->tile_w, h = st_h * job->tile_h;
+    const uint32_t x1 = DIV_ROUND_UP_U(job->bb_x1, w) * w, y1 = DIV_ROUND_UP_U(job->bb_y1, h) * h;
+    r = (struct mf_rect){(int)(job->bb_x0 / w * w), (int)(job->bb_y0 / h * h),
+                         (int)(x1 < job->width ? x1 : job->width),
+                         (int)(y1 < job->height ? y1 : job->height)};
+    return r;
+}
+
+static bool in_job(const struct mf_job *job, const struct mf_bo *bo, struct mf_bo **found) {
+    for (uint32_t i = 0; i < job->bo_count; i++)
+        if (job->bos[i] == bo || (bo->handle && job->bos[i]->handle == bo->handle)) {
+            *found = job->bos[i];
+            return true;
+        }
+    return false;
+}
+
+bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
+    const struct mf_surface *a = &dst->color, *b = &src->rt[0].surf;
+    if (dst->failed || src->failed || dst->general || !src->general || src->nrt != 1 || !dst->has_color ||
+        dst->has_zs || src->has_zs || dst->msaa || src->msaa || dst->layers > 1 || src->layers > 1 ||
+        dst->color1_store || (dst->has_color1 && !dst->color1_out) || src->rt[0].load != MF_LOAD_LOAD ||
+        !src->rt[0].store || src->rt[0].resolve.bo || !b->bo || a->bo->handle != b->bo->handle ||
+        a->bo->offset != b->bo->offset || a->offset != b->offset || a->format != b->format ||
+        a->tiling != b->tiling || a->stride != b->stride || dst->width != src->width ||
+        dst->height != src->height || src->win_x || src->win_y || dst->win_x || dst->win_y ||
+        dst->tile_w != src->tile_w || dst->tile_h != src->tile_h)
+        return false;
+    const uint32_t bytes = mf_cl_offset(&src->bcl) - src->draws_at;
+    if (!src->draw_count) return true;
+    /* the packets hold absolute addresses, so they run from any list; the job's own lists and tile memory
+    * stay behind, except the records the draws point at */
+    struct mf_bo *fresh[MF_MAX_JOB_BOS];
+    uint32_t nfresh = 0;
+    for (uint32_t i = 0; i < src->bo_count; i++) {
+        struct mf_bo *have, *bo = src->bos[i];
+        if (bo == src->bcl_bo || bo == src->rcl_bo || bo == src->tile_alloc || bo == src->tile_state)
+            continue;
+        if (!in_job(dst, bo, &have)) fresh[nfresh++] = bo;
+    }
+    if (dst->bo_count + nfresh > MF_MAX_JOB_BOS || !mf_job_has_room(dst, bytes + 1024, 4096)) return false;
+    for (uint32_t i = 0; i < src->bo_count; i++) {
+        struct mf_bo *have, *bo = src->bos[i];
+        if (bo == src->bcl_bo || bo == src->rcl_bo || bo == src->tile_alloc || bo == src->tile_state)
+            continue;
+        if (!in_job(dst, bo, &have)) continue;
+        if (!bo->no_sync) have->no_sync = false; /* a CPU write either job knows of */
+        if (bo->size != ~0u && (have->size == ~0u || bo->size > have->size)) have->size = bo->size;
+    }
+    for (uint32_t i = 0; i < nfresh; i++)
+        dst->bos[dst->bo_count++] = fresh[i];
+
+    const uint32_t at = mf_cl_offset(&dst->bcl);
+    memcpy(dst->bcl.next, src->bcl.base + src->draws_at, bytes);
+    dst->bcl.next += bytes;
+    for (uint32_t i = 0; i < src->draw_count && i < MF_MAX_WINDOW_DRAWS; i++) {
+        const uint32_t k = dst->draw_count + i;
+        if (k >= MF_MAX_WINDOW_DRAWS) break;
+        dst->clips[k] = src->clips[i];
+        dst->clips[k].clip_at += at - src->draws_at;
+        dst->clips[k].vp_at += at - src->draws_at;
+    }
+    if (src->base_used) mf_cl_emit(&dst->bcl, BASE_VERTEX_BASE_INSTANCE, bv);
+    if (src->bb_x1 > src->bb_x0 && src->bb_y1 > src->bb_y0) {
+        if (dst->bb_x1 <= dst->bb_x0 || dst->bb_y1 <= dst->bb_y0) {
+            dst->bb_x0 = src->bb_x0;
+            dst->bb_y0 = src->bb_y0;
+            dst->bb_x1 = src->bb_x1;
+            dst->bb_y1 = src->bb_y1;
+        } else {
+            if (src->bb_x0 < dst->bb_x0) dst->bb_x0 = src->bb_x0;
+            if (src->bb_y0 < dst->bb_y0) dst->bb_y0 = src->bb_y0;
+            if (src->bb_x1 > dst->bb_x1) dst->bb_x1 = src->bb_x1;
+            if (src->bb_y1 > dst->bb_y1) dst->bb_y1 = src->bb_y1;
+        }
+    }
+    if (dst->tile_cover) {
+        /* same frame, same supertiles */
+        if (src->tile_cover && src->cover_draws == src->draw_count) {
+            for (int i = 0; i < 8; i++)
+                dst->cover_touch[i] |= src->cover_touch[i];
+            dst->cover_draws += src->cover_draws;
+        } else {
+            const struct mf_rect r = {(int)src->bb_x0, (int)src->bb_y0, (int)src->bb_x1, (int)src->bb_y1};
+            mf_job_cover(dst, &r, 1, NULL, 0);
+            dst->cover_draws += src->draw_count - 1;
+        }
+    }
+    dst->reads_position |= src->reads_position;
+    dst->draw_count += src->draw_count;
+    return true;
+}
+
 /* struct mf_job.bin_window. Leaves the job alone unless every part of it can be moved. */
 static void apply_bin_window(struct mf_job *job) {
-    if (!job->bin_window || job->failed || job->general || job->has_zs || job->msaa || job->layers > 1 ||
-        !job->has_color || !job->render_bbox_only || job->load != MF_LOAD_LOAD || !job->draw_count ||
-        job->draw_count > MF_MAX_WINDOW_DRAWS || job->color.tiling != MF_TILING_RASTER ||
+    if (!job->bin_window || job->failed || job->reads_position || job->has_zs || job->msaa ||
+        job->layers > 1 || !job->render_bbox_only || !job->draw_count)
+        return;
+    /* a general pass: one colour target, loaded */
+    struct mf_surface *rt0 = job->general ? &job->rt[0].surf : &job->color;
+    if (job->general ? job->nrt != 1 || !rt0->bo || job->rt[0].load != MF_LOAD_LOAD || job->has_color1
+                     : !job->has_color || job->load != MF_LOAD_LOAD)
+        return;
+    if (job->draw_count > MF_MAX_WINDOW_DRAWS || rt0->tiling != MF_TILING_RASTER ||
         (job->has_color1 && job->color1.tiling != MF_TILING_RASTER) || job->bb_x1 <= job->bb_x0 ||
         job->bb_y1 <= job->bb_y0 || job->width > UINT16_MAX || job->height > UINT16_MAX)
         return;
@@ -2148,7 +2255,8 @@ static void apply_bin_window(struct mf_job *job) {
     supertile_grid(job, &st_w, &st_h, &fw, &fh);
     const uint32_t sw = st_w * job->tile_w, sh = st_h * job->tile_h;
     uint32_t sx0 = fw, sy0 = fh, sx1 = 0, sy1 = 0;
-    const bool cover = cover_usable(job);
+    const bool cover =
+        job->general ? job->tile_cover && job->cover_draws == job->draw_count : cover_usable(job);
     if (cover) {
         for (uint32_t b = 0; b < fw * fh; b++) {
             if (!(job->cover_touch[b / 32] & (1u << (b % 32)))) continue;
@@ -2191,15 +2299,17 @@ static void apply_bin_window(struct mf_job *job) {
         }
     }
     if (cover) {
-        uint32_t touch[8] = {0}, full[8] = {0};
+        uint32_t touch[8] = {0}, full[8] = {0}, drawn[8] = {0};
         for (uint32_t y = sy0; y < sy1; y++)
             for (uint32_t x = sx0; x < sx1; x++) {
                 const uint32_t b = y * fw + x, n = (y - sy0) * (sx1 - sx0) + (x - sx0);
                 if (job->cover_touch[b / 32] & (1u << (b % 32))) touch[n / 32] |= 1u << (n % 32);
                 if (job->cover_full[b / 32] & (1u << (b % 32))) full[n / 32] |= 1u << (n % 32);
+                if (job->cover_drawn[b / 32] & (1u << (b % 32))) drawn[n / 32] |= 1u << (n % 32);
             }
         memcpy(job->cover_touch, touch, sizeof(touch));
         memcpy(job->cover_full, full, sizeof(full));
+        memcpy(job->cover_drawn, drawn, sizeof(drawn));
     }
     job->st_w = st_w;
     job->st_h = st_h;
@@ -2213,7 +2323,7 @@ static void apply_bin_window(struct mf_job *job) {
     job->bb_y0 = job->bb_y0 > oy ? job->bb_y0 - oy : 0;
     job->bb_x1 = (job->bb_x1 < ex ? job->bb_x1 : ex) - ox;
     job->bb_y1 = (job->bb_y1 < ey ? job->bb_y1 : ey) - oy;
-    job->color.offset += oy * job->color.stride + ox * format_cpp(job->color.format);
+    rt0->offset += oy * rt0->stride + ox * format_cpp(rt0->format);
     if (job->has_color1) job->color1.offset += oy * job->color1.stride + ox * format_cpp(job->color1.format);
     mf_cl_rewrite(&job->bcl, job->bin_cfg_at, TILE_BINNING_MODE_CFG, cfg) {
         cfg.width_in_pixels = job->width;
@@ -2385,7 +2495,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     mf_cl_emit(rcl, FLUSH_VCD_CACHE, flush);
 
     const bool cover = cover_usable(job);
-    if (!cover) emit_generic_tile_list(job, false);
+    if (!cover) emit_generic_tile_list(job, false, true);
 
     /* supertile range: everything, or only what the draws can touch */
     uint32_t sx0 = 0, sy0 = 0, sx1 = fw, sy1 = fh;
@@ -2426,18 +2536,25 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     const uint32_t nlayers = job->general && job->layers > 1 ? job->layers : 1;
     uint32_t ncover = 0;
     /* tilecover: the touched supertiles, first the ones that need their old contents, then the
-    * overwritten ones with a tile list that does not load. Each group gets its own tile list base and
+    * overwritten ones with a tile list that does not load, then (copystore) the ones only the copy to
+    * RT1 touches with one that does not store RT0. Each group gets its own tile list base and
     * generic list, the sequence a layered pass already uses. */
-    for (int covered = 0; cover && covered < 2; covered++) {
+    const bool copy_only = job->copy_only && job->color1_store;
+    for (int group = 0; cover && group < 3; group++) {
+        const bool covered = group == 1, copied = group == 2;
+        if (copied && !copy_only) break;
         bool first = true;
         for (uint32_t b = 0; b < fw * fh; b++) {
             const uint32_t bit = 1u << (b % 32);
-            if (!(job->cover_touch[b / 32] & bit) || !!(job->cover_full[b / 32] & bit) != covered) continue;
+            if (!(job->cover_touch[b / 32] & bit)) continue;
+            /* no draw but the copy: 'full' cannot be set, and RT0 keeps what memory holds */
+            const bool only = copy_only && !(job->cover_drawn[b / 32] & bit);
+            if (only != copied || (!only && !!(job->cover_full[b / 32] & bit) != covered)) continue;
             if (first) {
                 if (ncover) mf_cl_emit(rcl, MULTICORE_RENDERING_TILE_LIST_SET_BASE, list) {
                         list.address = mf_addr(job->tile_alloc, 0);
                     }
-                emit_generic_tile_list(job, covered);
+                emit_generic_tile_list(job, covered, !copied);
                 first = false;
             }
             mf_cl_emit(rcl, SUPERTILE_COORDINATES, coords) {
@@ -2448,7 +2565,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         }
     }
     if (cover && !ncover)
-        emit_generic_tile_list(job, false); /* nothing to draw: the single supertile below */
+        emit_generic_tile_list(job, false, true); /* nothing to draw: the single supertile below */
     /* General passes keep their normal load/store list. Only skip coordinates
     * when every draw supplied a conservative mask for the same attachment. */
     const bool sparse = job->general && job->tile_cover && job->render_bbox_only && all_load &&
@@ -2505,10 +2622,10 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         sy0 < sy1) {
         const uint32_t w = st_w * job->tile_w, h = st_h * job->tile_h;
         job->store_bounds = (struct mf_rect){
-            sx0 * w,
-            sy0 * h,
-            sx1 * w < job->width ? sx1 * w : job->width,
-            sy1 * h < job->height ? sy1 * h : job->height,
+            job->win_x + sx0 * w,
+            job->win_y + sy0 * h,
+            job->win_x + (sx1 * w < job->width ? sx1 * w : job->width),
+            job->win_y + (sy1 * h < job->height ? sy1 * h : job->height),
         };
     }
     job->perf_st_emit = ncover ? ncover : emitted ? emitted : (sx1 - sx0) * (sy1 - sy0) * nlayers;

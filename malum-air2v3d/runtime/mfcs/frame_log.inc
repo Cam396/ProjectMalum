@@ -181,6 +181,7 @@ static struct mf_bo *rp_wrap_ex(struct mfrp_pass *ps, uint32_t handle, uint32_t 
                 if (!no_post_sync) c->bo[i].no_post_sync = false;
                 if (size && size != ~0u && (c->bo[i].size == ~0u || size > c->bo[i].size))
                     c->bo[i].size = size;
+                if (&c->bo[i] == ps->rts[0].surf.bo) ps->reads_target = true;
                 return &c->bo[i];
             }
     struct mf_bo *bo = wrap_bo_ex(&ps->wraps->bo[ps->wraps->used++], handle, va, size, no_sync, no_post_sync);

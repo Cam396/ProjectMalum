@@ -17,13 +17,14 @@ TARGETS = ["BGRA8", "RGBA8", "R8", "RG8", "XR10", "RGBA16F", "RGBA16Fr", "RGBA32
            "RGBA16U", "RG16U"]
 OPS = ["color", "img", "mua", "m1a", "shadow", "pnc", "bds", "glass", "bvc", "vcm", "lrp", "add", "spl",
        "s1a", "blur", "vblur", "sdf_out", "sdf_rim", "sdf_dkf", "copy", "glass_tex", "cs_cap", "cs_blur",
-       "hdr_quarter"]
-ENDED = {"T": "target", "C": "full", "L": "clear", "P": "present", "F": "flush", "H": "heldclear", "?": "-"}
+       "hdr_quarter", "24", "25", "26", "27", "28", "29", "air"]  # air: folded passes
+ENDED = {"T": "target", "D": "dependency", "A": "air", "W": "wait", "C": "full", "L": "clear", "P": "present", "F": "flush", "H": "heldclear", "?": "-"}
 
 JOB = re.compile(r"J(\d+)x(\d+)/h(\d+)/d(\d+)/L(\d+)/r(\d+)/o([0-9a-f]+)/t(\d+)/k(\d+)/u(\d+)(B?)/s(\d+)(.)(.*):"
                  r"(\d+)(?:/(\d+))?$")
 WINDOW = re.compile(r"W(.)/f(\d+)(\+[tS])?/b(\d+),(\d+),(\d+),(\d+)/T(\d+)x(\d+)/s(\d+),(\d+),(\d+)/"
-                    r"w(\d+),(\d+),(\d+)x(\d+)$")
+                    r"w(\d+),(\d+),(\d+)x(\d+)(?:/c(\d+)/a(\d+),(\d+))?$")
+FOLDED = re.compile(r"A(\d+)x(\d+)/h(\d+)/d(\d+)$")
 KIND = re.compile(r"K([0-9a-f]+)/n(\d+)/p(\d+)/q(\d+)/t(\d+)$")
 VERTICES = re.compile(r"V\d+/[^/]*/[^/]*/[^/]*/[^/]*/(.*)$")
 PASS = re.compile(r"P(\d+)x(\d+)/h(\d+)/d(\d+):(\d+)$")
@@ -65,6 +66,8 @@ def parse_trace(line):
             j.frame_px = int(m[15]) * int(m[16])
             j.note += (f" box {m[4]},{m[5]}-{m[6]},{m[7]} st {emit}/{m[12]} noload {noload}"
                        f" window {m[15]}x{m[16]} ended:{ENDED.get(m[1], m[1])}")
+            if m[17]:
+                j.note += f" copied {m[17]} folded {m[18]} ({m[19]} draws)"
         elif (m := KIND.match(ev)) and jobs:
             j = jobs[-1]
             j.shaded += int(m[3])
@@ -77,6 +80,8 @@ def parse_trace(line):
             j.draws, j.note = int(m[2]), f"reason {m[1]} st {m[3]}/{m[4]}"
             jobs.append(j)
             shaders = []
+        elif FOLDED.match(ev):
+            shaders = []  # its draws are part of the compositor's next job
         elif m := PASS.match(ev):
             last_render = [m, None]
         elif (m := RENDER.match(ev)) and last_render:

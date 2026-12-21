@@ -363,6 +363,13 @@ static id rv_ws_air_cs_make(RavynV3DMTLDevice *dev, MalumV3DFunction *fn) {
 static void rv_ws_air_decline(MalumV3DRenderPipelineState *pso, const char *why);
 /* The mfrp pipeline of a prepared pass (state 1 -> 2, or -1 with the reason logged). mfrp starts
  * compiling the likely variant in the background, so this runs at pipeline creation. */
+/* airfold: the display's jobs and the AIR passes on the same target become one job (mfws_fold) */
+static void rv_ws_fold_setup(void) {
+    static uint32_t done;
+    if (!gIsWindowServer || __atomic_exchange_n(&done, 1u, __ATOMIC_RELAXED)) return;
+    static const struct mfrp_fold_ops ops = {mfws_flush_air, mfws_fold, mfws_fold_finish, mfws_flush};
+    mfrp_set_fold(&ops);
+}
 static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
     RvWsAir *w = (RvWsAir *)pso->_rvAir;
     char err[360];
@@ -373,6 +380,7 @@ static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
         /* the AIR is translated on the compile thread, not here on WindowServer's thread:
          * fixed_frag_lph_cpf takes seconds per specialisation on the Pi. Pipelines with the same description are one mfrp pipeline. */
         w->d.defer_translation = 1;
+        rv_ws_fold_setup();
         struct mfrp_pipeline *mp = mfrp_pipeline_create(&w->d, err, sizeof(err));
         if (mp) {
             pso->_mfrp = mp;
@@ -1071,11 +1079,13 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
     char err[360];
     uint64_t us = 0;
     if (e->_airMir) {
-        /* A mirror upload is a CPU write, even for read-only shader inputs. */
+        /* A mirror upload is a CPU write, even for read-only shader inputs. A pass folded into the
+         * compositor's open job (airfold) is not waited for: the bytes its draws read stay the same
+         * until their command buffer completes, so the upload writes what is there already. */
         for (NSUInteger i = e->_airMir->uploaded; i < e->_airMir->n; ++i) {
             MalumV3DBuffer *b = e->_airMir->b[i];
             if (b->_iosurface) mfrp_desktop_barrier();
-            mfrp_wait_resource(b->_mirHandle);
+            mfrp_wait_draw(b->_mirHandle);
         }
         rv_ws_air_upload(e->_airMir, gIsWindowServer && !rv_off_word("mirrange"));
     }
@@ -1304,8 +1314,27 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
         rv_ws_air_compiling(pso);
         return NO;
     }
-    /* Pending GPU work (this target, the textures it samples) lands first. */
-    mfws_flush();
+    /* Pending GPU work (this target, the textures it samples) lands first. With airfold the display's open
+     * job may stay open: the pass joins it, or mfrp ends it before the pass runs. */
+    if (texMirrors || !gIsWindowServer) {
+        mfrp_desktop_barrier();
+        mfws_flush();
+    } else {
+        struct mfws_use uses[2 * (MFCS_MAX_BUFFERS + MFCS_MAX_TEXTURES) + 1];
+        unsigned n = 0;
+        for (int sg = 0; sg < 2; ++sg) {
+            const struct mfrp_stage_bindings *sb = sg ? &st.fs : &st.vs;
+            for (unsigned i = 0; i < MFCS_MAX_BUFFERS; ++i)
+                if (sb->buffers[i].handle)
+                    uses[n++] = (struct mfws_use){sb->buffers[i].handle, sb->buffers[i].surface_id};
+            for (unsigned i = 0; i < MFCS_MAX_TEXTURES; ++i)
+                if (sb->textures[i].handle)
+                    uses[n++] = (struct mfws_use){sb->textures[i].handle, sb->textures[i].surface_id};
+        }
+        if (dr.indexed) uses[n++] = (struct mfws_use){dr.index.handle, dr.index.surface_id};
+        const struct mfws_use target = {mt.handle, mt.surface_id};
+        mfws_flush_air(&target, uses, n, 1);
+    }
     /* The AIR render pass samples these textures without writing to them. Upload after
      * flushing so the mirror sees the results of any earlier compositor work. */
     if (texMirrors) {
@@ -1340,6 +1369,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
         ca->store = 1;
         pd.width = mt.width;
         pd.height = mt.height;
+        mfrp_set_bin_window(gIsWindowServer && !rv_off_word("airwin"));
         e->_airPass = mfrp_pass_begin(&pd, err, sizeof(err));
         if (!e->_airPass) {
             rv_mirror_free(&mir);

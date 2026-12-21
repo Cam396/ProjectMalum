@@ -65,7 +65,7 @@ static int rv_gpu_surface(struct mfws_surface *s, MalumV3DTexture *t, int isDst,
     memset(s, 0, sizeof(*s));
     if (!t || !t->_contents) { if (why) *why = 1u; return 0; }
     if (!t->_width || !t->_height || !t->_pitch || !t->_bytesLen) { if (why) *why = 3u; return 0; }
-    mfrp_wait_resource(t->_boHandle);
+    mfrp_wait_draw(t->_boHandle); /* passes folded into mfws' own jobs are in order with its draws */
     int fmt = rv_gpu_fmt(t->_pixelFormat, isDst);
     if (fmt < 0) { if (why) *why = 4u; return 0; }
     if (mfws_fmt_ycc_planes(fmt)) {
@@ -98,6 +98,12 @@ static int rv_gpu_surface(struct mfws_surface *s, MalumV3DTexture *t, int isDst,
     s->pitch = (uint32_t)t->_pitch;
     s->bpp = bpp;
     s->fmt = fmt;
+    {
+        MalumV3DTexture *root = rv_tex_root(t);
+        void *surf = root->_iosurface ? root->_iosurface : t->_iosurface;
+        if (!surf && t->_parentBuf) surf = t->_parentBuf->_iosurface;
+        if (surf) s->surface_id = IOSurfaceGetID(surf);
+    }
     if (t->_parentBuf) {
         if (isDst) { if (why) *why = 6u; return 0; }
         MalumV3DBuffer *pb = t->_parentBuf;

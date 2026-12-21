@@ -596,6 +596,14 @@ static void rv_render_barrier(MalumV3DCommandBuffer *cb) {
         snprintf(cb->_rvErr, sizeof(cb->_rvErr), "V3D render submission failed");
     rv_cb_seeds_done(cb);
 }
+/* While the command buffer is still being encoded: passes folded into the compositor's open job stay there
+ * until -commit has queued the job (rv_render_barrier after it). */
+static void rv_encode_barrier(MalumV3DCommandBuffer *cb) {
+    if (gIsWindowServer && __atomic_load_n(&cb->_renderTicket.held, __ATOMIC_ACQUIRE))
+        mfrp_draw_barrier();
+    else
+        rv_render_barrier(cb);
+}
 /* r (an IOSurface texture's root) was the target of a pass that is still queued */
 static void rv_cb_seed_later(MalumV3DCommandBuffer *cb, MalumV3DTexture *r) {
     for (int i = 0; i < cb->_rvSeedCount; ++i)

@@ -270,31 +270,36 @@ MALUM_COMMAND_ERRORS("compute command encoder")
  * provably cannot touch its target, so every bound resource must be private GPU memory known by its handle. An
  * IOSurface can be imported under a second handle, and memory without a handle is read on the CPU. */
 - (void)rvFlushForDispatch {
-    if (gIsWindowServer) mfrp_desktop_barrier();
-    uint32_t h[47];
+    struct mfws_use h[47];
     unsigned n = 0;
     BOOL known = !_usesIndirect;
+    /* offreorder: both sides know the IOSurface behind a handle */
+    const BOOL surfaces = gIsWindowServer && !rv_off_word("offreorder");
     for (int i = 0; i < 16 && known; ++i) {
         MalumV3DTexture *t = _boundTexs[i];
         if (!t) continue;
         MalumV3DTexture *r = rv_tex_root(t);
-        if (r->_iosurface || r->_parentBuf || !r->_boHandle)
+        if (surfaces) (void)malum_tex_ensure_gpu_va(t);
+        if ((r->_iosurface && !surfaces) || r->_parentBuf || !r->_boHandle)
             known = NO;
         else
-            h[n++] = r->_boHandle;
+            h[n++] = (struct mfws_use){r->_boHandle, rv_ws_surface_id(t)};
     }
     for (int i = 0; i < 31 && known; ++i) {
         MalumV3DBuffer *b = _csBytesLen[i] ? nil : _boundBufs[i];
         if (!b) continue;
-        if (b->_isNoCopy)
+        if (b->_isNoCopy || b->_iosurface)
             known = NO;
         else if (b->_boHandle)
-            h[n++] = b->_boHandle;
+            h[n++] = (struct mfws_use){b->_boHandle, 0};
     }
-    if (known)
+    if (known) {
+        if (gIsWindowServer) mfrp_draw_barrier();
         mfws_flush_for(h, n);
-    else
+    } else {
+        if (gIsWindowServer) mfrp_desktop_barrier();
         mfws_flush();
+    }
 }
 /* Run an AIR kernel (mfcs): resolve the bound resources to GPU memory and dispatch on the
  * CSD; the job has finished and the caches are synchronised when this returns. */

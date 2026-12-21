@@ -49,6 +49,12 @@ for name in mip_cache depth_stencil async_pass; do
     "./$name"
 done
 
+# The passes held for the compositor's job, from several threads.
+xcrun clang $CFLAGS -Wl,-dead_strip -fsanitize=thread "$root/tests/graphics/test_async_pass.c" -o async_pass_threads \
+    "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" libdiagnostics.a "$out/lib/libmalum_mesa.a" "${libs[@]}" \
+    -framework IOKit
+./async_pass_threads threads
+
 # Test the translator's private comparison builder against the V3D optimizer.
 llvm_config="${LLVM_CONFIG:-/opt/homebrew/opt/llvm/bin/llvm-config}"
 llvm_inc="$("$llvm_config" --includedir)"
@@ -83,7 +89,7 @@ xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_
     "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
 ./self_read
 
-for name in register_intervals byte_dot v3d71_cl mfws; do
+for name in register_intervals byte_dot v3d71_cl merge mfws; do
     xcrun clang $CFLAGS -fsanitize=address,undefined -fno-sanitize-recover=all "$root/tests/graphics/test_$name.c" -o "$name" \
         "$out/lib/libmfv3d.a" libdiagnostics.a "$out/lib/libmalum_mesa.a" "${libs[@]}" -framework IOKit
     if [[ "$name" == mfws ]]; then

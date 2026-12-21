@@ -294,6 +294,18 @@ static bool upload(struct mf_device *dev, struct mf_shader *sh, const uint64_t *
     if (!dev->ops->bo_sync || dev->ops->bo_sync(dev->backend, sh->bo)) sh->bo->no_sync = true;
     sh->code_offset = 0;
     sh->qpu_count = size / 8;
+    sh->reads_position = false;
+    for (uint32_t i = 0; i < size / 8 && !sh->reads_position; i++) {
+        struct v3d_qpu_instr in;
+        if (!v3d_qpu_instr_unpack(dev->devinfo, code[i], &in)) {
+            sh->reads_position = true; /* unknown: assume it does */
+            break;
+        }
+        if (in.type != V3D_QPU_INSTR_TYPE_ALU) continue;
+        const enum v3d_qpu_add_op op = in.alu.add.op;
+        sh->reads_position =
+            op == V3D_QPU_A_FXCD || op == V3D_QPU_A_XCD || op == V3D_QPU_A_FYCD || op == V3D_QPU_A_YCD;
+    }
     return true;
 }
 

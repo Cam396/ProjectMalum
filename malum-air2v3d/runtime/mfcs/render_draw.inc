@@ -736,6 +736,7 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
         snprintf(err, err_size, "%s: draw encoding failed", p->name);
         goto out_free;
     }
+    if (!p->vs.read_only || !p->fs.read_only) ps->writes_memory = true;
     if (p->qc_fixed_position && ps->job.draw_count <= ARRAY_SIZE(ps->qc) && ps->njobs == 1 &&
         (dr->primitive == 3 || dr->primitive == 4) && !dr->vertex_start && !dr->base_vertex &&
         !dr->base_instance && dr->instance_count == 1 && dr->vertex_count >= 3 && dr->vertex_count <= 192 &&
@@ -929,10 +930,19 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
     pthread_mutex_lock(&g_lock);
     int ok = 1;
     struct mf_submit_cl sub;
+    const bool folds = rp_can_fold(ps);
+    rp_before_compositor(ps, folds);
     if (!rp_copy_shadows(ps, err, err_size)) ok = 0;
     if (ok) {
         const uint64_t t0 = mf_perf_now_ns();
-        if (!mf_job_end(&ps->job, &sub)) {
+        if (folds && rp_fold_locked(ps)) {
+            const struct mf_rt_target *rt = &ps->rts[0];
+            if (gpu_us) *gpu_us = ps->gpu_us;
+            if (root)
+                shadow_cache_store_mip_locked(&rt->surf, root, next_gen);
+            else
+                shadow_cache_invalidate_locked(rt->surf.bo->handle, ps->output.sid);
+        } else if (!mf_job_end(&ps->job, &sub)) {
             snprintf(err, err_size, "render job encoding failed (%u BOs)", ps->job.bo_count);
             ok = 0;
         } else if (!rp_submit_render(ps, &sub)) {
@@ -955,8 +965,12 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
             }
         }
         const uint64_t ns = mf_perf_now_ns() - t0;
-        mf_perf_record_mfrp(ns, ok ? &ps->job : NULL, MF_RP_FINAL, ps->receipt ? in_flight_count : 0);
-        if (mf_perf_tracing() && ps->rts[0].surf.bo) {
+        if (ps->fold)
+            mf_perf_trace("A%ux%u/h%u/d%u", ps->width, ps->height, ps->rts[0].surf.bo->handle,
+                          ps->job.draw_count);
+        else
+            mf_perf_record_mfrp(ns, ok ? &ps->job : NULL, MF_RP_FINAL, ps->receipt ? in_flight_count : 0);
+        if (!ps->fold && mf_perf_tracing() && ps->rts[0].surf.bo) {
             mf_perf_trace("P%ux%u/h%u/d%u:%llu", ps->width, ps->height, ps->rts[0].surf.bo->handle,
                           ps->draws_done + ps->job.draw_count, (unsigned long long)(ns / 1000));
             /* The final job of this pass: RT0 load action, clip union, emitted/grid supertiles. */
@@ -973,7 +987,7 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
     logf_("mfrp: pass %ux%u, %u draws in %u job(s), %u BOs in the last: %s (%llu us)", ps->width, ps->height,
           ps->draws_done + ps->job.draw_count, ps->njobs, ps->job.bo_count, ok ? "done" : err,
           (unsigned long long)ps->gpu_us);
-    if (!ps->receipt) rp_pass_free_locked(ps);
+    if (!ps->receipt && !ps->fold) rp_pass_free_locked(ps);
     pthread_mutex_unlock(&g_lock);
     return ok;
 }

@@ -17,6 +17,9 @@ struct mfrp_pass {
      * pass's own jobs, which would complete after it */
     uint64_t copy_receipt;
     bool post_sync;
+    uint64_t fold;      /* the compositor's job it was folded into */
+    bool writes_memory; /* a draw's shader stores */
+    bool reads_target;  /* a draw binds the target's memory */
     struct mf_job job;
     struct mf_job_pool *pool;
     struct mf_bo *arena[64]; /* upload BOs: parameter blocks, setBytes data */
@@ -82,6 +85,13 @@ struct mfrp_pass {
 static struct mfrp_pass *in_flight[RP_MAX_POOLS - 1];
 static _Atomic unsigned in_flight_count;
 static void rp_retire_locked(void);
+/* Passes folded into a job of the compositor (mfrp_set_fold), oldest first. They leave enough
+ * pools for the passes in flight and the ones being encoded. */
+#define RP_MAX_HELD 10
+static struct mfrp_pass *held[RP_MAX_HELD];
+static _Atomic unsigned held_count;
+static struct mfrp_fold_ops g_fold;
+static void rp_finish_held_locked(unsigned n);
 static struct mf_job_pool *g_rp_pools[RP_POOL_SLOTS];
 static bool g_rp_pool_busy[RP_POOL_SLOTS];
 

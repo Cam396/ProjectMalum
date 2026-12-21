@@ -152,6 +152,7 @@ struct mf_shader {
     struct mf_bo *bo; /* QPU code (+ prefetch padding) */
     uint32_t code_offset;
     uint32_t qpu_count;
+    bool reads_position; /* the program reads the pixel position registers */
     struct v3d_prog_data *prog_data;
 };
 
@@ -452,7 +453,7 @@ struct mf_zs_target {
     bool load, store;
 };
 
-#define MF_MAX_WINDOW_DRAWS 192
+#define MF_MAX_WINDOW_DRAWS 384
 struct mf_job {
     /* Half-open pixel extent of contiguous loaded tiles stored by the RCL.
     * Empty when callers cannot assume preservation outside a rectangle. */
@@ -498,6 +499,10 @@ struct mf_job {
     bool tile_cover;
     uint32_t cover_draws;
     uint32_t cover_touch[8], cover_full[8];
+    /* copystore: with 'copy_only', supertiles in cover_touch but not in cover_drawn are touched only by
+    * the draw that writes RT1 (color1_out), so RT0 is loaded there but not stored again. */
+    bool copy_only;
+    uint32_t cover_drawn[8];
     /* general pass (mf_job_begin_targets): up to MF_MAX_RTS targets of any
     * supported format, each with its own load/store/clear */
     bool general;
@@ -518,6 +523,9 @@ struct mf_job {
     * addresses move to that rectangle's corner, and each draw's clip window and viewport move back
     * by as much. Only for fragment shaders that do not read their pixel position. */
     bool bin_window;
+    bool reads_position;   /* a draw's fragment shader reads its pixel position: no window */
+    bool base_used;        /* a draw set a base vertex or instance */
+    uint32_t draws_at;     /* offset in the BCL of the first draw's state */
     uint32_t bin_cfg_at;   /* TILE_BINNING_MODE_CFG's offset in the BCL */
     uint32_t st_w, st_h;   /* supertile size kept from the full frame (0: chosen by the frame) */
     uint32_t win_x, win_y; /* the corner, once applied */
@@ -546,6 +554,13 @@ bool mf_job_begin(struct mf_device *dev, struct mf_job *job, const struct mf_sur
  * write; each 'full' rectangle is written completely, with every channel, whatever was there before. */
 void mf_job_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntouch,
                   const struct mf_rect *full, uint32_t nfull);
+/* Move the draws of 'src' to the end of 'dst', as if they had been encoded there. 'src' is a pass of one
+ * colour target that loads it and has not been ended; 'dst' is an open job on the same target. The
+ * draws keep pointing at the records and buffers of 'src', which must stay as they are until 'dst' has
+ * run; 'src' itself is never submitted. False, with 'dst' unchanged, when they do not fit or match. */
+bool mf_job_append(struct mf_job *dst, const struct mf_job *src);
+/* The part of the target whose pixels the draws can change, as whole supertiles. Empty: none. */
+struct mf_rect mf_job_touched(const struct mf_job *job);
 /* pixels of the target the job will load or store, as encoded so far */
 uint64_t mf_job_render_px(const struct mf_job *job);
 /* Attach depth and stencil after mf_job_begin* and before mf_job_end.

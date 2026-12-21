@@ -134,18 +134,224 @@ static void submits(void)
    CHECK(!mfrp_resource_busy(50));
 }
 
-int main(void)
-{
-   mf_offline_init(&gpu);
-   CHECK(mf_device_init(&g_dev, &mf_offline_ops, &gpu));
-   g_ok = true;
-   g_kio_used = &g_kio;
-   g_kio.queued_compute = true;
-   copies();
-   submits();
-   g_kio.queued_compute = false;
-   g_kio_used = NULL;
-   CHECK(!rp_ordered());
-   puts("async_pass: ok");
-   return 0;
+/* airfold: passes the compositor took into its own job stay whole until that job has run. */
+static uint64_t job_open, job_done;
+static unsigned finishes, flushes, befores;
+static bool job_ok = true;
+static void fold_before(const struct mfws_use *target, const struct mfws_use *uses, unsigned n, int folds) {
+    CHECK(target->handle && (n == 0 || uses));
+    (void)folds;
+    befores++;
+}
+static uint64_t fold_into(const struct mf_job *job, const struct mfws_use *uses, unsigned n) {
+    CHECK(job && uses);
+    (void)n;
+    return job_open;
+}
+static int fold_finish(uint64_t id) {
+    CHECK(id == job_open || id == job_done);
+    job_done = id;
+    finishes++;
+    return job_ok;
+}
+static void fold_flush(void) {
+    flushes++;
+}
+static unsigned marks, whole;
+static void marked(uint32_t sid, uint32_t w, uint32_t h, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+    CHECK(sid == 9 && w == 1920 && h == 1080);
+    marks++;
+    whole += !x1;
+}
+static struct mfrp_pass *display_pass(struct mfrp_ticket *ticket, uint32_t handle, uint32_t input) {
+    struct mfrp_pass *p = target(ticket, handle);
+    p->width = 1920;
+    p->height = 1080;
+    mf_surface_init_raster(&p->rts[0].surf, p->rts[0].surf.bo, 0, 1920, 1080, 1920 * 8, MF_FORMAT_RGBA16F);
+    p->job.rt[0] = p->rts[0];
+    p->job.nrt = 1;
+    p->job.general = true;
+    p->job.draw_count = 1;
+    p->job.bb_x1 = p->job.bb_y1 = 64;
+    p->job.width = 1920;
+    p->job.height = 1080;
+    p->job.tile_w = 64;
+    p->job.tile_h = 32;
+    p->rts[0].surf.bo->surface_id = 9;
+    p->output = (struct mfrp_output){9, handle, 1920, 1080, 1920 * 8, marked};
+    CHECK(rp_wrap_ex(p, input, input * 16384, 4096, true, true, true));
+    return p;
+}
+static void folds(void) {
+    static const struct mfrp_fold_ops ops = {fold_before, fold_into, fold_finish, fold_flush};
+    struct mfrp_ticket ticket = {0}, other = {0};
+    mfrp_set_async(1);
+    struct mfrp_pass *p = display_pass(&ticket, 60, 61);
+    CHECK(!rp_can_fold(p)); /* no compositor */
+    mfrp_set_fold(&ops);
+    CHECK(rp_can_fold(p));
+    p->writes_memory = true;
+    CHECK(!rp_can_fold(p));
+    p->writes_memory = false;
+    struct mfws_use uses[RP_FOLD_USES];
+    CHECK(rp_uses(p, uses) == 1 && uses[0].handle == 61);
+    CHECK(rp_wrap_ex(p, 60, 60 * 16384, 8192, true, true, false) == p->rts[0].surf.bo && p->reads_target);
+    CHECK(rp_uses(p, uses) == 2);
+
+    job_open = 0;
+    CHECK(!rp_fold_locked(p) && !ticket.held); /* declined: it runs as its own job */
+    job_open = 1;
+    CHECK(rp_fold_locked(p) && ticket.held == 1 && marks == 1 && !whole && !finishes);
+    CHECK(rp_fold_locked(display_pass(&other, 60, 62)) && held_count == 2);
+    CHECK(mfrp_resource_busy(61) && mfrp_resource_busy(62) && !mfrp_resource_busy(63));
+    /* what the compositor itself waits for */
+    mfrp_draw_barrier();
+    mfrp_wait_draw(61);
+    CHECK(held_count == 2 && !finishes);
+    /* memory pressure must not run the compositor's job from inside the compositor */
+    mfrp_reclaim();
+    CHECK(held_count == 2 && !finishes);
+    /* the CPU needs the first pass's input: the second stays */
+    mfrp_wait_resource(61);
+    CHECK(held_count == 1 && finishes == 1 && !ticket.held && other.held == 1 && mfrp_finish(&ticket));
+    CHECK(mfrp_finish(&other) && !held_count && finishes == 2 && marks == 2);
+
+    /* a job that failed: the damage is the whole picture, the command buffer hears of it */
+    CHECK(rp_fold_locked(display_pass(&ticket, 60, 61)));
+    job_ok = false;
+    mfrp_desktop_barrier();
+    CHECK(!held_count && whole == 1 && !mfrp_finish(&ticket));
+    job_ok = true;
+
+    /* the oldest gives way when there is no room */
+    memset(&ticket, 0, sizeof(ticket));
+    finishes = 0;
+    for (unsigned i = 0; i < RP_MAX_HELD + 2; i++)
+        CHECK(rp_fold_locked(display_pass(&ticket, 60, 61)));
+    CHECK(held_count == RP_MAX_HELD && finishes == 2 && ticket.held == RP_MAX_HELD);
+    /* a pass in flight that writes what a folded one reads is done first */
+    const unsigned before = retired;
+    writer(&other, 64, 64 * 16384);
+    CHECK(rp_fold_locked(display_pass(&ticket, 60, 64)) && retired == before + 1);
+    mfrp_set_fold(NULL);
+    CHECK(!held_count && !ticket.held && mfrp_finish(&ticket));
+    mfrp_set_async(0);
+}
+
+/* Waiting for what a pass uses finishes it and every older one, and frees them. The newer ones stay. */
+static void held_order(void) {
+    static const struct mfrp_fold_ops ops = {fold_before, fold_into, fold_finish, fold_flush};
+    struct mfrp_ticket ticket = {0};
+    mfrp_set_fold(&ops);
+    /* only the newest of six uses 105, only the second newest 104 */
+    for (unsigned last = 104; last <= 105; last++) {
+        finishes = 0;
+        for (uint32_t i = 0; i < 6; i++)
+            CHECK(rp_fold_locked(display_pass(&ticket, 60, 100 + i)));
+        mfrp_wait_resource(last);
+        CHECK(held_count == 105 - last && finishes == last - 99 && ticket.held == held_count);
+        CHECK(!mfrp_resource_busy(last) && mfrp_resource_busy(105) == (last == 104));
+        mfrp_desktop_barrier();
+        CHECK(!held_count && !ticket.held);
+    }
+    /* random frames against a list of the inputs */
+    uint32_t input[RP_MAX_HELD], n = 0, seed = 1;
+    for (unsigned step = 0; step < 20000; step++) {
+        seed = seed * 1664525u + 1013904223u;
+        const uint32_t r = (seed >> 8) % 16, h = 100 + (seed >> 16) % 8;
+        uint32_t gone = 0;
+        if (r < 11) {
+            CHECK(rp_fold_locked(display_pass(&ticket, 60, h)));
+            if (n == RP_MAX_HELD) memmove(input, input + 1, --n * sizeof(input[0]));
+            input[n++] = h;
+        } else if (r < 14) {
+            mfrp_wait_resource(h);
+            for (uint32_t i = 0; i < n; i++)
+                if (input[i] == h) gone = i + 1;
+        } else if (r == 14) {
+            mfrp_wait_resource(60); /* the target of all of them */
+            gone = n;
+        } else {
+            mfrp_wait_draw(h);
+        }
+        n -= gone;
+        memmove(input, input + gone, n * sizeof(input[0]));
+        CHECK(held_count == n && ticket.held == n);
+        for (uint32_t i = 0; i < n; i++)
+            CHECK(rp_pass_uses(held[i], input[i]));
+    }
+    mfrp_set_fold(NULL);
+    CHECK(!held_count && mfrp_finish(&ticket));
+}
+
+/* The compositor's thread folds and waits while others release resources and run out of memory. */
+static _Atomic bool threads_done;
+static void *other_thread(void *arg) {
+    uint32_t seed = (uint32_t)(uintptr_t)arg;
+    while (!threads_done) {
+        seed = seed * 1664525u + 1013904223u;
+        const uint32_t h = 100 + (seed >> 16) % 8;
+        switch ((seed >> 8) % 5) {
+        case 0:
+            mfrp_wait_resource(h);
+            break;
+        case 1:
+            (void)mfrp_resource_busy(h);
+            break;
+        case 2:
+            mfrp_desktop_barrier();
+            break;
+        case 3:
+            (void)mfrp_reclaim();
+            break;
+        default:
+            mfrp_wait_draw(h);
+        }
+    }
+    return NULL;
+}
+static void threads(void) {
+    static const struct mfrp_fold_ops ops = {fold_before, fold_into, fold_finish, fold_flush};
+    struct mfrp_ticket ticket = {0};
+    pthread_t t[3];
+    job_open = 1;
+    mfrp_set_fold(&ops);
+    for (uintptr_t i = 0; i < 3; i++)
+        CHECK(!pthread_create(&t[i], NULL, other_thread, (void *)(i + 1)));
+    for (uint32_t step = 0; step < 20000; step++) {
+        struct mfrp_pass *p = display_pass(&ticket, 60, 100 + step * 5 % 8);
+        pthread_mutex_lock(&g_lock);
+        CHECK(rp_fold_locked(p));
+        pthread_mutex_unlock(&g_lock);
+        if (step % 7 == 0) mfrp_wait_resource(100 + step % 8);
+        if (step % 61 == 0) CHECK(mfrp_finish(&ticket) && !__atomic_load_n(&ticket.held, __ATOMIC_ACQUIRE));
+    }
+    threads_done = true;
+    for (int i = 0; i < 3; i++)
+        CHECK(!pthread_join(t[i], NULL));
+    mfrp_set_fold(NULL);
+    CHECK(!held_count && mfrp_finish(&ticket));
+}
+
+int main(int argc, char **argv) {
+    mf_offline_init(&gpu);
+    CHECK(mf_device_init(&g_dev, &mf_offline_ops, &gpu));
+    g_ok = true;
+    g_kio_used = &g_kio;
+    g_kio.queued_compute = true;
+    if (argc > 1 && !strcmp(argv[1], "threads")) {
+        threads();
+        puts("async_pass threads: ok");
+        return 0;
+    }
+    copies();
+    submits();
+    folds();
+    held_order();
+    threads();
+    g_kio.queued_compute = false;
+    g_kio_used = NULL;
+    CHECK(!rp_ordered());
+    puts("async_pass: ok");
+    return 0;
 }

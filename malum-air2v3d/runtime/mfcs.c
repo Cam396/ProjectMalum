@@ -23,6 +23,7 @@
 #include "air2nir.h"
 #include "mfv3d.h"
 #include "mfv3d_iokit.h"
+#include "mfws.h"
 
 #include "compiler/nir/nir.h"
 #include "texel_fetch.h"

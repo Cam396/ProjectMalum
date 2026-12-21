@@ -215,7 +215,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
                      rv_ws_air_allows(self, pso, dynamicShader);
     if (!air) {
         rv_ws_air_pass_end(self);
-        mfrp_desktop_barrier(); /* hand-drawn and CPU paths have no AIR resource list */
+        mfrp_draw_barrier(); /* hand-drawn and CPU paths have no AIR resource list */
     }
     if (!pso || (pso->_rvVs == RV_VS_UNKNOWN && !air) || gRvForceLegacy == 1) {
         ++gRvStatLegacy;
@@ -250,7 +250,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         }
         /* declined (logged) or still compiling: the hand path draws it, after the pass's draws */
         rv_ws_air_pass_end(self);
-        mfrp_desktop_barrier();
+        mfrp_draw_barrier();
         if (pso->_rvVs == RV_VS_UNKNOWN) {
             ++gRvStatLegacy;
             rv_tex_damage_all(_colorTex);

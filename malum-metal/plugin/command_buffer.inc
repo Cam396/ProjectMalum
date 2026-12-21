@@ -276,7 +276,7 @@ static int gMalumCommitLog = 0;
                     }
                 }
                 if (!e->_hwPassActive && loadAct == 2 /* MTLLoadActionClear */) {
-                    mfrp_desktop_barrier();
+                    mfrp_draw_barrier();
                     MALUM_TRACE("renderEnc clear bpp=%lu bgra=0x%x", (unsigned long)bpp, bgra);
                     MALUM_SHELL_LOG("renderEnc clear %lux%lu(p%lu,io=%p) bgra=0x%08x",
                                     (unsigned long)tex->_width, (unsigned long)tex->_height,
@@ -367,7 +367,11 @@ static int gMalumCommitLog = 0;
     _commitHandlers[_commitCount++] = [(id)block copy];
 }
 - (void)encodeSignalEvent:(id)ev value:(uint64_t)val {
-    rv_render_barrier(self);
+    /* the compositor's events are signalled at -commit, unless there are too many to keep */
+    if (_status < 2 && _sigCount < 16)
+        rv_encode_barrier(self);
+    else
+        rv_render_barrier(self);
     MALUM_TRACE("cb sigEv ev=%p val=%llu", ev, (unsigned long long)val);
     if (ev && strcmp(object_getClassName(ev), "MalumV3DEvent") == 0 && _status < 2 && rv_cb_defers(self)) {
         /* in order with the recorded work (it may be waited for later in this command buffer) */
@@ -396,7 +400,7 @@ static int gMalumCommitLog = 0;
  * value has not been reached by then, the work after the wait runs anyway. 0 waits without a
  * limit, like -encodeWaitForEvent:value:. */
 - (void)encodeWaitForEvent:(id)ev value:(uint64_t)val timeout:(uint32_t)timeoutMs {
-    rv_render_barrier(self);
+    rv_encode_barrier(self);
     MALUM_TRACE("cb waitEv ev=%p val=%llu timeout=%u", ev, (unsigned long long)val, timeoutMs);
     if (!ev || strcmp(object_getClassName(ev), "MalumV3DEvent") != 0) return;
     const uint64_t cur = rv_event_value((MalumV3DEvent *)ev);
@@ -651,6 +655,7 @@ static void rv_overlap_finish(void *ctx) {
     @autoreleasepool {
         MalumV3DCommandBuffer *cb = o->cb;
         static int sBad = 0;
+        rv_render_barrier(cb); /* the passes folded into its jobs, which have run */
         if (!ok) {
             if (!cb->_rvErr[0])
                 snprintf(cb->_rvErr, sizeof(cb->_rvErr), "Display job %llu did not complete successfully",
@@ -985,9 +990,15 @@ static int malum_present_timing_fd(void) {
 }
 
 - (void)commit {
-    /* The scanout converter may read another import of the same IOSurface. */
-    if (gIsWindowServer) mfrp_desktop_barrier();
-    rv_render_barrier(self);
+    /* The scanout converter may read another import of the same IOSurface. It joins the compositor's open
+     * job, so the passes folded into that job are finished after it is queued. */
+    const BOOL folded = gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE);
+    if (folded) {
+        mfrp_draw_barrier();
+    } else {
+        if (gIsWindowServer) mfrp_desktop_barrier();
+        rv_render_barrier(self);
+    }
     if (!gIsWindowServer && rv_cb_defers(self)) {
         [self rvCommitDeferred];
         return;
@@ -1105,7 +1116,10 @@ static int malum_present_timing_fd(void) {
         malum_stage_dual_scanout(_device, _presentTex,
                                  gIsWindowServer && !_sigCount && !_rvDrawableCount && timingFd < 0,
                                  &overlapJob);
-    if (!overlapJob) mfws_flush();
+    if (!overlapJob) {
+        mfws_flush();
+        if (folded) rv_render_barrier(self);
+    }
     if (gDev.displayDirectedSwaps) {
         /* The IOMFB route bypasses doPresent. Count one CA framebuffer
          * per staging commit, excluding captures and offscreen work. */
@@ -1441,6 +1455,7 @@ static int malum_present_timing_fd(void) {
             return;
         }
         mfws_flush();
+        if (folded) rv_render_barrier(self);
     }
     if (sDefer) {
         /* experiment: completion handlers of this command buffer run after the NEXT commit */

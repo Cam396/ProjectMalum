@@ -478,6 +478,7 @@ uint32_t mfrp_debug_pass_barriers(const struct mfrp_pass *pass);
 struct mfrp_ticket {
     uint32_t outstanding, failed;
     uint32_t queued; /* passes queued with it so far: the last pass ended queued if this moved */
+    uint32_t held;   /* passes folded into a job of the desktop compositor (mfrp_set_fold), not yet run */
 };
 void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket);
 int mfrp_finish(struct mfrp_ticket *ticket);
@@ -492,6 +493,28 @@ int mfrp_resource_busy(uint32_t handle);
 void mfrp_set_async(int on);
 /* Cross from tracked desktop passes to an engine without resource bindings. */
 void mfrp_desktop_barrier(void);
+/* airfold: the desktop compositor (mfws.h) takes a pass on its target into its own open job. The pass
+ * then keeps its memory until that job has run, and stays in order with the compositor's draws:
+ *   before  ahead of a pass's texture copies: what the pass uses is written (mfws_flush_air)
+ *   fold    the pass's draws go into the open job (mfws_fold); 0: it runs as its own job
+ *   finish  runs that job if it has not run yet; 0 if it failed (mfws_fold_finish)
+ *   flush   runs everything the compositor has queued
+ * They are called with the back end locked and must not call it. */
+struct mfws_use;
+struct mf_job;
+struct mfrp_fold_ops {
+    void (*before)(const struct mfws_use *target, const struct mfws_use *uses, unsigned n, int folds);
+    uint64_t (*fold)(const struct mf_job *job, const struct mfws_use *uses, unsigned n);
+    int (*finish)(uint64_t id);
+    void (*flush)(void);
+};
+void mfrp_set_fold(const struct mfrp_fold_ops *ops);
+/* mfrp_desktop_barrier and mfrp_wait_resource for the compositor itself, whose draws are in order with
+ * the folded passes: only for the passes that run as their own jobs */
+void mfrp_draw_barrier(void);
+void mfrp_wait_draw(uint32_t handle);
+/* A pass's job is binned for the part of a large target it draws to (airwin; off by default). */
+void mfrp_set_bin_window(int on);
 /* Out of GPU memory: retire finished passes and free this process's cached GPU memory (shadow
  * copies, pooled upload / scratch buffers, idle job pools) so a refused allocation can be retried.
  * Skips (0) when the lock is held; 1 if anything was given back. */

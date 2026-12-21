@@ -218,6 +218,7 @@ struct mfws_surface {
     uint64_t gen;         /* textures: content generation (changes on every CPU or GPU write; 0 = unknown).
                                * 2z22b: once a submit has cache-synced the BO at this generation, later jobs
                                * treat it as GPU-clean until the generation changes */
+    uint32_t surface_id;  /* IOSurface behind it, which can have several handles; 0: none */
 };
 
 /* Blend factors/operations use Metal's MTLBlendFactor / MTLBlendOperation values */
@@ -312,7 +313,24 @@ int mfws_submit_async(void);
 void mfws_flush(void);
 /* clearkeep: submit and wait for everything, like mfws_flush, except a held clear (clearfold) whose
  * target is none of 'handles': the caller runs GPU work that uses exactly these BOs. */
-void mfws_flush_for(const uint32_t *handles, unsigned n);
+struct mfws_use {
+    uint32_t handle, surface_id; /* surface_id: the IOSurface behind it, 0: none */
+};
+void mfws_flush_for(const struct mfws_use *uses, unsigned n);
+
+/* airfold: render passes of another engine (mfrp) between the draws queued here.
+ * mfws_flush_air: before such a pass draws to 'dst' and uses reads[0..n): like mfws_flush, except that a
+ * large target's open job stays open when the pass does not need its result. folds: the pass may be on
+ * that target itself, because mfws_fold follows.
+ * mfws_fold: put the finished pass 'src' (not ended, not submitted) into the open job on its target, after
+ * the draws queued so far. reads: the memory its draws use, the target only if they read it. The pass
+ * must keep its memory until mfws_fold_finish. Returns the job's number; 0: not possible, and
+ * everything queued has run, so the pass can run on its own.
+ * mfws_fold_finish: submit that job if it is still open and wait for it; 0 if it did not run. */
+struct mf_job;
+void mfws_flush_air(const struct mfws_use *dst, const struct mfws_use *reads, unsigned n, int folds);
+uint64_t mfws_fold(const struct mf_job *src, const struct mfws_use *reads, unsigned n);
+int mfws_fold_finish(uint64_t id);
 
 /* One-line statistics (static buffer). */
 const char *mfws_stats(void);
