@@ -63,6 +63,29 @@ threshold register for tuning.
    device tree's burst flag. It also separates a stalled DMA from a moving DMA whose position cannot be
    trusted, measures the transfer rate over a 750 us window, and adds a one-shot start diagnostic that
    logs the raw DMA and MAI registers. The implementer chose new thresholds and made the changes (round 8).
+6. **Review before the next hardware test (round 9).** A different implementer reviewed the driver inside
+   the repository. Read for it: the specification, the implementer's own files and notes, the round log and
+   Malum's own sources. Not read: the removed driver, any Linux source, the specification writer's working
+   files. The changes, none tried on a Pi yet:
+   - The stream survives losing the link. Up to round 8 an unplug, a mode change or a transport fault stopped
+     the engine and the playing app got an error. The loop tracking now carries on from a software clock and
+     the DMA joins again at the current frame. This goes beyond the specification (13.4 and 13.6 stop the
+     engine), so the specification needs a matching revision.
+   - A failed start undoes everything it did, and an MAI that was left enabled because its link had gone is
+     reset by the next start. Before, that start and all later ones were refused.
+   - Every DMA CS write carries PROT, port registers are left alone while the display driver has the link
+     down, loop timestamps are taken next to the position read, and the DMA stops before halt and restart.
+   - Both HDMI ports, monitors swapped at run time and a first monitor connected after boot are handled.
+   - ACR N is searched within the HDMI limits for clocks where the recommended N is more than 0.2 ppm off.
+   - Volume and mute ramp over 256 frames, and counters are published in the IORegistry.
+
+## Living with the null output device
+
+With `malum_hdmi_audio=1` and a monitor that takes audio, the kext publishes `MalumHdmiAudioDevice`. The
+[null output plug-in](../malum-audio/README.md#null-output-device) watches for it and withdraws its own device,
+so HDMI is the only output and macOS makes it the default. The HDMI device stays when the monitor is unplugged
+and runs on its software clock until one is back. Without an audio-capable monitor since boot, the null device
+is the output.
 
 The full record is kept by the maintainer: specification, isolation configuration, prompts, transcripts,
 workspace history, copy-check outputs and hash manifests. It is available on request for licensing review.
