@@ -87,6 +87,12 @@ class TestTrapCensus(unittest.TestCase):
             r"uint64_t magic;\s*RecordFn record;[^\n]*\n\s*uint64_t flags;",
         )
         self.assertIn("abi[0] == TRAP_ABI_MAGIC ? abi[2] : 0ULL", shim)
+        # malum_rosetta_cpu: same field in both, and the kext's default is the shim's.
+        shift = int(re.search(r"kRosettaCpuShift = (\d+)u;", header).group(1))
+        self.assertEqual(_define(shim, "TRAP_ABI_ROSETTA_CPU_SHIFT"), shift)
+        self.assertEqual(_define(shim, "TRAP_ABI_ROSETTA_CPU_MASK"), 0xFF << shift)
+        default = int(re.search(r"kRosettaCpuDefault = (\d+)u;", header).group(1))
+        self.assertEqual(_define(shim, "TRANSLATED_CPU"), default)
 
         # Outcome numbers: the shim's CENSUS_* values are the Disp enumerators, in order.
         census = re.findall(r"^#define (CENSUS_\w+) (\d+)u", shim, re.M)

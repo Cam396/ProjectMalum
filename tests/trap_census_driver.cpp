@@ -37,6 +37,9 @@ bool g_has_fips = false;
 uint32_t g_fips = 0;
 bool g_has_flagm = false;
 uint32_t g_flagm = 0;
+bool g_has_rcpu = false;
+uint32_t g_rcpu = 0;
+int g_ncpu = 4;
 int g_malloc_calls = 0;
 int g_malloc_fail_at = 0; /* 1-based call number that returns nullptr; 0 = never */
 int g_free_calls = 0;
@@ -56,6 +59,9 @@ void reset_stubs() {
     g_fips = 0;
     g_has_flagm = false;
     g_flagm = 0;
+    g_has_rcpu = false;
+    g_rcpu = 0;
+    g_ncpu = 4;
     g_malloc_calls = 0;
     g_malloc_fail_at = 0;
     g_free_calls = 0;
@@ -728,6 +734,34 @@ void test_flagm_policy() {
     assert(configure_shim() == 0u);
 }
 
+void test_rosetta_cpu() {
+    using namespace ravyn::trap_census;
+    /* Absent, or no CPU count: the shim keeps its default. */
+    assert(rosetta_cpu_flags(false, 2u, 4) == 0u && rosetta_cpu(0u) == kRosettaCpuDefault);
+    assert(rosetta_cpu_flags(true, 2u, 0) == 0u);
+    /* In range: the CPU itself. */
+    assert(rosetta_cpu(rosetta_cpu_flags(true, 2u, 4)) == 2u &&
+           rosetta_cpu(rosetta_cpu_flags(true, 0u, 4)) == 0u);
+    /* Past the last CPU: the last CPU, never an index cpu_to_processor() would read junk at (a Pi with 63). */
+    assert(rosetta_cpu(rosetta_cpu_flags(true, 63u, 4)) == 3u);
+    assert(rosetta_cpu(rosetta_cpu_flags(true, 63u, 64)) == 63u);
+    assert(rosetta_cpu(rosetta_cpu_flags(true, 200u, 128)) == kRosettaCpuMax);
+    assert((rosetta_cpu_flags(true, 200u, 128) & ~kRosettaCpuMask) == 0u);
+    static_assert((kRosettaCpuMask & (kFlagCorecryptoRw | kFlagFlagmFast | kFlagFlagmNop)) == 0u);
+    /* Through configure_shim(): the flags carry it and one more line is logged. */
+    reset_stubs();
+    g_has_flagm = true;
+    g_flagm = 0u;
+    g_has_rcpu = true;
+    g_rcpu = 63u;
+    assert(configure_shim() == (uint64_t{4} << kRosettaCpuShift));
+    assert(g_logs.size() == 3);
+    reset_stubs();
+    g_has_flagm = true;
+    g_flagm = 0u;
+    assert(configure_shim() == 0u && g_logs.size() == 2);
+}
+
 } // namespace
 
 namespace ravyn::status {
@@ -757,7 +791,8 @@ int kpi_PE_parse_boot_argn(const char *name, void *out, int max_len) {
     } args[] = {{"malum_trapstat", g_has_arg, g_arg},
                 {"malum_pacrw", g_has_pacrw, g_pacrw},
                 {"fips_mode", g_has_fips, g_fips},
-                {"malum_flagm_patch", g_has_flagm, g_flagm}};
+                {"malum_flagm_patch", g_has_flagm, g_flagm},
+                {"malum_rosetta_cpu", g_has_rcpu, g_rcpu}};
     for (const auto &a : args) {
         if (std::strcmp(name, a.name) != 0) continue;
         if (!a.has) return 0;
@@ -765,6 +800,10 @@ int kpi_PE_parse_boot_argn(const char *name, void *out, int max_len) {
         return 1;
     }
     return 0;
+}
+
+int kpi_ml_get_cpu_count(void) {
+    return g_ncpu;
 }
 
 void *kpi_IOMallocData(size_t size) {
@@ -830,6 +869,7 @@ int main() {
     test_start_and_abi();
     test_pac_rewrite_policy();
     test_flagm_policy();
+    test_rosetta_cpu();
     std::printf("trap_census_driver: all assertions passed\n");
     return 0;
 }

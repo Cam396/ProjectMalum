@@ -174,7 +174,7 @@ instructions were added to the vector, `3` took gzip to 4.1 s, bzip2 to 63 s and
   `sqrtsd`/`cvtss2sd` into a different register are correct. Code that keeps a value in the upper half across such
   an instruction gets a wrong result without any error. The SIMD test above only looks at the low half, which is
   why it passes. See "Scalar SSE: patching the translator" above for the fix and what it leaves.
-- **One CPU.** All x86 threads of all x86 processes share CPU 3. Multithreaded Intel apps don't scale, and a
+- **One CPU.** All x86 threads of all x86 processes share CPU 3 (the boot-arg `malum_rosetta_cpu=N` picks another). Multithreaded Intel apps don't scale, and a
   thread that spins waiting for another translated thread holds the CPU until it is preempted.
 - **Threads are bound lazily**, at their first trap into the shim. Rosetta code traps within microseconds of
   starting, but a thread that never executes a trapping instruction stays unbound and could, in principle, observe

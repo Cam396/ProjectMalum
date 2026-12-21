@@ -33,6 +33,24 @@ inline constexpr uint64_t kFlagCorecryptoRw = 1ULL;
 inline constexpr uint64_t kFlagFlagmFast = 2ULL;
 /* flags: replace FlagM instructions whose flags are dead by NOPs (flagm_policy()); needs flagm_kept. */
 inline constexpr uint64_t kFlagFlagmNop = 4ULL;
+/* flags bits 15:8: malum_rosetta_cpu + 1, the CPU the EL1 shim binds every x86_64 (Rosetta 2) thread to (it
+ * takes the highest CPU present at or below it); 0 keeps the shim's default, kRosettaCpuDefault. Capped at the
+ * last CPU (ncpu - 1, from ml_get_cpu_count()) and at kRosettaCpuMax: cpu_to_processor() does not check its
+ * index, and the entries past the real CPUs are not all null. With no CPU count the default stays. */
+inline constexpr uint64_t kRosettaCpuShift = 8u;
+inline constexpr uint64_t kRosettaCpuMask = 0xffULL << kRosettaCpuShift;
+inline constexpr uint32_t kRosettaCpuDefault = 3u;
+inline constexpr uint32_t kRosettaCpuMax = 63u;
+constexpr uint64_t rosetta_cpu_flags(bool has_arg, uint32_t arg, int ncpu) noexcept {
+    if (!has_arg || ncpu <= 0) return 0u;
+    uint32_t last = static_cast<uint32_t>(ncpu - 1);
+    if (last > kRosettaCpuMax) last = kRosettaCpuMax;
+    return static_cast<uint64_t>((arg > last ? last : arg) + 1u) << kRosettaCpuShift;
+}
+constexpr uint32_t rosetta_cpu(uint64_t flags) noexcept {
+    const uint64_t v = (flags & kRosettaCpuMask) >> kRosettaCpuShift;
+    return v != 0u ? static_cast<uint32_t>(v - 1u) : kRosettaCpuDefault;
+}
 /* Slots of the flagm_kept table: physical addresses (| 1) of FlagM sites the shim has seen and kept. */
 inline constexpr uint32_t kFlagmKeptSlots = 16384u;
 using RecordFn = void (*)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);

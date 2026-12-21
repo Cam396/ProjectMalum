@@ -173,13 +173,17 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
  * it those 36 pages stay pristine and every PAC instruction in them is emulated.
  * TRAP_ABI_FLAG_FLAGM_FAST and TRAP_ABI_FLAG_FLAGM_NOP: malum_flagm_patch bits 1 and 2. FAST is read only by
  * flagm_fast.S in the EL0 vector; NOP makes flagm_site_rewrite() below replace dead FlagM instructions. The
- * fourth word is then the kept-site table, TRAP_ABI_FLAGM_KEPT_SLOTS words that both of them read. */
+ * fourth word is then the kept-site table, TRAP_ABI_FLAGM_KEPT_SLOTS words that both of them read.
+ * Bits 15:8 (TRAP_ABI_ROSETTA_CPU_MASK): malum_rosetta_cpu + 1, the CPU bind_translated_thread() uses; 0 leaves
+ * TRANSLATED_CPU. */
 #define TRAP_ABI_VA 0xfffffe000ad1e000ULL
 #define TRAP_ABI_MAGIC 0x32534e4350415254ULL /* "TRAPCNS2" */
 #define TRAP_ABI_FLAG_CORECRYPTO_RW 1ULL
 #define TRAP_ABI_FLAG_FLAGM_FAST 2ULL
 #define TRAP_ABI_FLAG_FLAGM_NOP 4ULL
 #define TRAP_ABI_FLAGM_KEPT_SLOTS 16384u
+#define TRAP_ABI_ROSETTA_CPU_SHIFT 8u
+#define TRAP_ABI_ROSETTA_CPU_MASK 0xff00ULL
 #define TRAP_KEXT_RX_VA 0xfffffe0008d88000ULL
 #define TRAP_KEXT_RX_MAX 0x6f000ULL
 
@@ -505,6 +509,11 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
  * instruction. (AST_PREEMPT alone goes through csw_check, which would keep it here.)
  * Offsets and addresses are vma2 26B131: thread_bind, thread->bound_processor, the translated flag tested by
  * the EL0 vectors, machine.CpuDatap, cpu_data.cpu_pending_ast and the packed CPU number.
+ *
+ * The CPU is TRANSLATED_CPU unless the boot-arg malum_rosetta_cpu names another (the kext passes it in the
+ * ABI flags). Machines that route a device's interrupt to CPU 3 can move x86 work off it. The kext caps it
+ * at the last CPU that exists: cpu_to_processor() does not check its index, and past the real CPUs
+ * CpuDataEntries can hold junk, so walking down from 63 on the Pi bound threads to a bad processor.
  */
 #define VMA2_THREAD_BIND_VA 0xfffffe0009f5fa5cULL
 #define VMA2_CPU_TO_PROCESSOR_VA 0xfffffe000a09b8d8ULL
@@ -513,7 +522,7 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
 #define VMA2_THREAD_CPUDATAP_OFF 0x198u
 #define VMA2_CPU_PENDING_AST_OFF 0x4cu
 #define VMA2_AST_PREEMPT_URGENT 0x5u
-#define TRANSLATED_CPU 3 /* highest CPU present at or below this one; CPU 0 takes most interrupts */
+#define TRANSLATED_CPU 3 /* default; highest CPU present at or below this one; CPU 0 takes most interrupts */
 
 typedef uint64_t (*thread_bind_fn_t)(uint64_t processor);
 typedef uint64_t (*cpu_to_processor_fn_t)(int cpu);
@@ -525,7 +534,8 @@ static void bind_translated_thread(void) {
     if (*(const volatile uint64_t *)(th + VMA2_THREAD_BOUND_PROCESSOR_OFF) != 0ULL) return;
 
     uint64_t proc = 0;
-    int cpu = TRANSLATED_CPU;
+    const uint64_t pick = (abi_flags() & TRAP_ABI_ROSETTA_CPU_MASK) >> TRAP_ABI_ROSETTA_CPU_SHIFT;
+    int cpu = pick != 0ULL ? (int)pick - 1 : TRANSLATED_CPU;
     for (; cpu >= 0; cpu--) {
         proc = ((cpu_to_processor_fn_t)VMA2_CPU_TO_PROCESSOR_VA)(cpu);
         if (proc != 0ULL) break;
