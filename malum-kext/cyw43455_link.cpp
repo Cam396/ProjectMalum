@@ -400,6 +400,22 @@ bool ControlLink::read_channel_info(uint16_t chanspec, uint32_t &info) noexcept 
     return true;
 }
 
+// Receive window and power save. Both values are read back into the log, along with the Bluetooth coexistence
+// mode, so a boot log shows what the firmware really uses. Transmit power, country and the calibration data are
+// left as the NVRAM and CLM files set them.
+[[gnu::cold, clang::minsize]] void ControlLink::tune_radio() noexcept {
+    constexpr uint32_t get_power_save = 85, set_power_save = 86;
+    uint8_t value[4]{};
+    if (fast_ & kFastBlockAck) (void)station_iovar("ampdu_rx_ba_wsize", 64);
+    if (fast_ & kFastNoSleep) (void)exchange(set_power_save, true, nullptr, value, sizeof(value), false);
+    const auto show = [&value](bool ok) { return ok ? static_cast<int>(load_le32(value)) : -1; };
+    const int window = show(iovar(kGetIovar, "ampdu_rx_ba_wsize", value, sizeof(value)));
+    const int coexistence = show(iovar(kGetIovar, "btc_mode", value, sizeof(value)));
+    const int save = show(exchange(get_power_save, false, nullptr, value, sizeof(value), false));
+    klog("[RAVYN-WIFI-NATIVE] radio settings: rx window=%d power save=%d btc_mode=%d\n", window, save,
+         coexistence);
+}
+
 bool ControlLink::prepare_station(ReceiveData receive_data, ExternalAuth auth, RoamStarted roam,
                                   void *context) noexcept {
     constexpr uint32_t up = 2;
@@ -419,6 +435,7 @@ bool ControlLink::prepare_station(ReceiveData receive_data, ExternalAuth auth, R
         !station_iovar("roam_off", 1))
         return false;
     (void)station_iovar("allmulti", 1);
+    tune_radio();
     input_ = receive_data;
     external_auth_ = auth;
     roam_started_ = roam;
@@ -870,6 +887,7 @@ bool ControlLink::service() noexcept {
         SdpcmHeader header{};
         if (!receive(header)) return false;
         drain_ = header.size != 0;
+        frames_received_ += drain_;
     }
     return true;
 }

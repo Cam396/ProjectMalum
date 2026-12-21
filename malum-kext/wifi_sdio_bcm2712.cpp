@@ -2,6 +2,7 @@
 #include "wifi_sdio_bcm2712.hpp"
 
 #include "radio_pins.hpp"
+#include "wifi_sdio_perf.hpp"
 
 namespace ravyn::wifi_native::sdio {
 namespace {
@@ -32,6 +33,15 @@ constexpr uint32_t kIoEnable = 0x02;
 constexpr uint32_t kIoReady = 0x03;
 constexpr uint32_t kBusInterface = 0x07;
 constexpr uint32_t kBusSpeed = 0x13;
+constexpr uint32_t kUhsSupport = 0x14;
+constexpr unsigned kCardSdr25 = 1, kCardDdr50 = 4;                     // CCCR 0x13 bits 3:1
+constexpr uint8_t kCardHasDdr50 = 1u << 2;                             // CCCR 0x14
+constexpr uint32_t kHostHasDdr50 = 1u << 2;                            // Capabilities bits 63:32
+constexpr uint16_t kHostSdr25 = 1, kHostDdr50 = 4, kHost1v8 = 1u << 3; // Host Control 2
+constexpr uint32_t kDataErrors = (7u << 20) | (1u << 25);              // data timeout, CRC and end bit; ADMA
+constexpr uint32_t kHostControl = 0x28, kAdma64 = 0x18;
+constexpr uint32_t kAdmaTable = 0x58;
+constexpr uint32_t kDmaMinimum = 512;
 
 struct PinSetting {
     uint32_t offset, mask, value;
@@ -67,6 +77,7 @@ void Bcm2712Host::shutdown() noexcept {
         host_.wr32(kCfgCqCapability, original_cq_capability_);
         host_configured_ = false;
     }
+    ddr50_ = link_test_ = dma_on_ = false;
     if (pins_configured_) {
         // WLAN can be running after a failed firmware transaction. Drop its enable
         // before restoring the boot pin state. Bluetooth has its own enable and keeps running.
@@ -119,6 +130,11 @@ bool Bcm2712Host::reset(unsigned mask) noexcept {
 
 // SDHCI error recovery: reset the CMD and DAT circuits so the next command does not find them inhibited.
 void Bcm2712Host::reset_lines() noexcept {
+    if ((last_irq_ & kDataErrors) && firmware_probe_ && !link_test_) {
+        klog("[RAVYN-WIFI-NATIVE] SDIO data error (INT=%08x ddr50=%u dma=%u)\n", last_irq_, ddr50_,
+             fast_.on(kFastDma));
+        fast_.data_error(); // Takes effect when the radio restarts, or at once for DMA.
+    }
     if (!reset(2u | 4u)) klog("[RAVYN-WIFI-NATIVE] SDHCI CMD/DAT reset timed out\n");
 }
 
@@ -139,8 +155,99 @@ bool Bcm2712Host::clock(uint32_t hz) noexcept {
     return false;
 }
 
+// Card first, then the host with its clock stopped, as the host controller specification asks.
+bool Bcm2712Host::bus_speed(unsigned card_mode, uint16_t host_mode) noexcept {
+    uint8_t speed = 0;
+    if (!read(0, kBusSpeed, speed) ||
+        !write(0, kBusSpeed, static_cast<uint8_t>((speed & ~0x0eu) | (card_mode << 1))))
+        return false;
+    host_.wr32(kClock, 0);
+    host_.wr16(0x3e, host_mode);
+    if (!clock(50000000u) || !read(0, kBusSpeed, speed)) return false;
+    return ((speed >> 1) & 7u) == card_mode;
+}
+
+bool Bcm2712Host::ddr50_offered() const noexcept {
+    return (card_uhs_ & kCardHasDdr50) && (caps1_ & kHostHasDdr50);
+}
+
+// The I/O rail is fixed on this board (the device tree has no vqmmc supply for it), so there is no CMD11 voltage
+// switch. `low_voltage_timing` is Host Control 2 bit 3, which the specification ties to the UHS modes.
+bool Bcm2712Host::enter_ddr50(bool low_voltage_timing) noexcept {
+    link_test_ = true;
+    ddr50_ = bus_speed(kCardDdr50, static_cast<uint16_t>(kHostDdr50 | (low_voltage_timing ? kHost1v8 : 0u)));
+    return ddr50_;
+}
+
+bool Bcm2712Host::leave_ddr50() noexcept {
+    ddr50_ = false;
+    reset_lines();
+    return bus_speed(kCardSdr25, kHostSdr25);
+}
+
+void Bcm2712Host::enable_dma() noexcept {
+    if (!fast_.on(kFastDma)) return;
+    if (!dma_data_) {
+        auto *data = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kDmaBytes, kHostPageSize);
+        auto *table =
+            kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
+        auto *data_md = reinterpret_cast<IOMemoryDescriptor *>(data);
+        auto *table_md = reinterpret_cast<IOMemoryDescriptor *>(table);
+        if (data && table &&
+            kpi_IOGeneralMemoryDescriptor_prepare(data_md, kIODirectionInOut) == kIOReturnSuccess &&
+            kpi_IOGeneralMemoryDescriptor_prepare(table_md, kIODirectionInOut) == kIOReturnSuccess) {
+            IOByteCount length = 0, offset = 0;
+            dma_table_ = static_cast<AdmaDescriptor *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(table));
+            dma_table_pa_ = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(table_md, 0, &length, 0);
+            dma_segment_count_ = 0;
+            while (offset < kDmaBytes && dma_segment_count_ < kDmaSegments) {
+                const uint64_t pa =
+                    kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(data_md, offset, &length, 0);
+                if (!pa || !length) break;
+                if (length > kDmaBytes - offset) length = kDmaBytes - offset;
+                dma_segments_[dma_segment_count_++] = {pa, static_cast<uint32_t>(length)};
+                offset += length;
+            }
+            if (offset == kDmaBytes && dma_table_ && dma_table_pa_)
+                dma_data_ = static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(data));
+        }
+    }
+    if (!dma_data_) {
+        fast_.ban(kFastDma);
+        klog("[RAVYN-WIFI-NATIVE] no DMA buffer; SDIO stays with the CPU\n");
+        return;
+    }
+    host_.wr16(kHostControl, static_cast<uint16_t>(host_.rd16(kHostControl) | kAdma64));
+    dma_on_ = true;
+}
+
+bool Bcm2712Host::dma_transfer(bool reading, uint32_t argument, uint16_t mode, uint8_t *data,
+                               uint32_t size) noexcept {
+    const unsigned count = build_adma(dma_table_, kDmaSegments, dma_segments_, dma_segment_count_, size);
+    if (!count) return false;
+    if (!reading) wifi_perf::fast_copy(dma_data_, data, size);
+    cpu_cache_clean_inv(dma_table_, count * sizeof(AdmaDescriptor));
+    cpu_cache_clean_inv(dma_data_, size);
+    host_.wr32(kAdmaTable, static_cast<uint32_t>(dma_table_pa_));
+    host_.wr32(kAdmaTable + 4u, static_cast<uint32_t>(dma_table_pa_ >> 32));
+    uint32_t r5 = 0;
+    if (!command(53, argument, kRespShort | 0x20u, r5, mode | 1u)) return false;
+    if (!wait_irq(kTransferDone, kCommandTimeoutUs)) {
+        klog("[RAVYN-WIFI-NATIVE] CMD53 DMA timeout/error (INT=%08x ADMA=%08x bytes=%u)\n", last_irq_,
+             host_.rd32(0x54), size);
+        reset_lines();
+        return false;
+    }
+    if (reading) {
+        cpu_cache_clean_inv(dma_data_, size);
+        wifi_perf::fast_copy(data, dma_data_, size);
+    }
+    return true;
+}
+
 bool Bcm2712Host::wait_irq(uint32_t completion, uint64_t timeout_us) noexcept {
     const auto start = now_usec();
+    unsigned spins = fast_.on(kFastBusy) ? 256u : 0u; // Most commands finish within a few microseconds.
     while (now_usec() - start < timeout_us && now_usec() < deadline_us_) {
         last_irq_ = host_.rd32(kIntStatus);
         if (last_irq_ & kErrors) return false;
@@ -148,7 +255,10 @@ bool Bcm2712Host::wait_irq(uint32_t completion, uint64_t timeout_us) noexcept {
             host_.wr32(kIntStatus, completion);
             return true;
         }
-        udelay(2);
+        if (spins)
+            --spins;
+        else
+            udelay(2);
     }
     return false;
 }
@@ -199,7 +309,7 @@ bool Bcm2712Host::write(unsigned function, uint32_t address, uint8_t value) noex
 bool Bcm2712Host::transfer(Direction direction, unsigned function, uint32_t address, AddressMode address_mode,
                            TransferMode transfer_mode, unsigned block_size, uint8_t *data,
                            size_t size) noexcept {
-    if (!data || size == 0) return false;
+    if (!data || size == 0 || (ddr50_ && (size & 1u))) return false;
     if (transfer_mode == TransferMode::Bytes) {
         if (size > 512) return false;
         block_size = static_cast<unsigned>(size);
@@ -214,12 +324,23 @@ bool Bcm2712Host::transfer(Direction direction, unsigned function, uint32_t addr
     host_.wr32(0x04, (blocks << 16) | block_size);
     const bool reading = direction == Direction::Read;
     const uint16_t mode = (reading ? 0x10u : 0u) | (blocks > 1 ? 0x22u : 0u);
+    if (dma_on_ && fast_.on(kFastDma) && size >= kDmaMinimum && size <= kDmaBytes && !(size & 3u))
+        return dma_transfer(reading, arg, mode, data, static_cast<uint32_t>(size));
     if (!command(53, arg, kRespShort | 0x20u, r5, mode)) return false;
     for (unsigned block = 0; block < blocks; ++block) {
         if (!wait_irq(reading ? kBufferReadReady : kBufferWriteReady, kCommandTimeoutUs)) {
             klog("[RAVYN-WIFI-NATIVE] CMD53 buffer timeout/error (block=%u INT=%08x)\n", block, last_irq_);
             reset_lines();
             return false;
+        }
+        if (fast_.on(kFastBusy)) {
+            auto *port = reinterpret_cast<volatile uint32_t *>(host_.raw() + 0x20);
+            if (reading)
+                wifi_perf::pio_read_block(port, data, block_size);
+            else
+                wifi_perf::pio_write_block(port, data, block_size);
+            data += block_size;
+            continue;
         }
         for (unsigned offset = 0; offset < block_size; offset += 4) {
             const unsigned tail = block_size - offset;
@@ -360,9 +481,15 @@ bool Bcm2712Host::initialize(bool is_d0) noexcept {
              speed, cap);
         return false;
     }
+    // What the card and the host say they can do. An SDIO 2.0 card has no register 0x14 and returns 0.
+    card_uhs_ = 0;
+    (void)read(0, kUhsSupport, card_uhs_);
+    caps1_ = host_.rd32(0x44);
+    klog("[RAVYN-WIFI-NATIVE] SDIO modes: card UHS=%02x S18A=%u SPEED=%02x, host CAP0=%08x CAP1=%08x\n",
+         card_uhs_, (ocr >> 24) & 1u, speed, cap, caps1_);
     if (!write(0, kBusInterface, (width & ~3u) | 2u) || !write(0, kBusSpeed, (speed & ~0x0eu) | 2u))
         return false;
-    host_.wr16(0x28, 0x0f06u);
+    host_.wr16(kHostControl, 0x0f06u);
     host_.wr16(0x3e, 1u); // High Speed/SDR25 PHY timing, no 1.8 V switch
     if (!clock(50000000u)) {
         klog("[RAVYN-WIFI-NATIVE] SDIO2 high-speed clock unstable\n");

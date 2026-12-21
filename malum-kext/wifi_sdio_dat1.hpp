@@ -16,6 +16,8 @@ class Dat1Interrupt {
     bool start() noexcept;
     bool rearm_after_drain() noexcept;
     bool wait(uint64_t deadline_abs) noexcept;
+    // Ends a wait() from another thread, for a packet to send.
+    void kick() noexcept;
     unsigned count() const noexcept { return __atomic_load_n(&count_, __ATOMIC_RELAXED); }
 
   private:

@@ -171,15 +171,17 @@ class TestStageRadio(unittest.TestCase):
 
 
 class TestPolicy(unittest.TestCase):
-    def test_boot_policy(self) -> None:
+    def test_boot_policy_and_speed_options(self) -> None:
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             self.skipTest("no host C++ compiler")
         with tempfile.TemporaryDirectory() as td:
-            exe = Path(td) / "radio_policy"
-            subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "malum-kext",
-                            ROOT / "tests/radio_policy_driver.cpp", "-o", exe], check=True)
-            subprocess.run([exe], check=True)
+            for name in ("radio_policy", "wifi_fast"):
+                with self.subTest(name):
+                    exe = Path(td) / name
+                    subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "malum-kext",
+                                    ROOT / f"tests/{name}_driver.cpp", "-o", exe], check=True)
+                    subprocess.run([exe], check=True)
 
     def test_logs_carry_no_full_addresses(self) -> None:
         for path in (ROOT / "malum-kext").glob("*4*.cpp"):

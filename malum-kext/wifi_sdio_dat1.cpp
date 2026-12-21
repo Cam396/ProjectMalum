@@ -96,6 +96,17 @@ bool Dat1Interrupt::rearm_after_drain() noexcept {
     return true;
 }
 
+void Dat1Interrupt::kick() noexcept {
+    const bool interrupts = kpi_ml_set_interrupts_enabled(false);
+    kpi_IOSimpleLockLock(lock_);
+    if (!pending_) {
+        pending_ = true;
+        (void)kpi_thread_wakeup_prim(&pending_, true, 0);
+    }
+    kpi_IOSimpleLockUnlock(lock_);
+    kpi_ml_set_interrupts_enabled(interrupts);
+}
+
 bool Dat1Interrupt::take() noexcept {
     const bool ready = pending_;
     pending_ = false;

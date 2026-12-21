@@ -75,6 +75,7 @@ struct StationEndpoint {
     ::IOSkywalkPacket *tx_ring[kTxRingSize];
     unsigned tx_head;
     unsigned tx_tail;
+    sdio::Dat1Interrupt *dat1; // Set while the worker may be asleep in its wait(). Guarded by lock.
 };
 
 bool start_mac80211_service(StationEndpoint &station) noexcept;

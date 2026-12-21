@@ -175,6 +175,41 @@ constexpr uint32_t kChunk = 4096;
     return ok;
 }
 
+// Move test data through chip RAM both ways. The CPU inside the chip is halted and its firmware is not loaded
+// yet, so the RAM is free.
+[[gnu::cold, clang::minsize]] bool link_is_clean(Backplane &bus, uint8_t *out, uint8_t *in,
+                                                 uint32_t bytes) noexcept {
+    for (uint32_t round = 0; round < 32u; ++round) {
+        for (uint32_t i = 0; i < bytes; i += 4)
+            store_le32(out + i, link_pattern(round, i / 4));
+        const uint32_t address = kTcmBase + (round % 8u) * bytes;
+        if (!bus.transfer(Direction::Write, address, out, bytes) ||
+            !bus.transfer(Direction::Read, address, in, bytes) || !same_bytes(out, in, bytes))
+            return false;
+    }
+    return true;
+}
+
+// Returns false only if the link could not be put back to 50 MHz high speed after a failed check.
+[[gnu::cold, clang::minsize]] bool try_ddr50(sdio::Bcm2712Host &host, Backplane &bus) noexcept {
+    constexpr uint32_t bytes = 2048;
+    auto *memory = host.ddr50_offered() ? static_cast<uint8_t *>(kpi_IOMallocData(2 * bytes)) : nullptr;
+    bool usable = true;
+    for (unsigned timing = 0; memory && usable && !host.ddr50() && timing < 2; ++timing) {
+        const bool clean = host.enter_ddr50(timing != 0) && link_is_clean(bus, memory, memory + bytes, bytes);
+        klog("[RAVYN-WIFI-NATIVE] DDR50 link check %s (1.8 V timing=%u)\n", clean ? "passed" : "failed",
+             timing);
+        if (!clean) usable = host.leave_ddr50();
+    }
+    host.link_tested();
+    if (memory) kpi_IOFreeData(memory, 2 * bytes);
+    if (!host.ddr50()) {
+        host.fast().ban(kFastDdr50);
+        klog("[RAVYN-WIFI-NATIVE] DDR50 not used (offered=%u)\n", host.ddr50_offered());
+    }
+    return usable;
+}
+
 [[gnu::cold, clang::minsize]] bool force_ht(sdio::Bcm2712Host &host) noexcept {
     constexpr uint8_t request = 0x10, force = 0x02, ready = 0xc0;
     if (!host.write(1, kClockCsr, request)) return false;
@@ -336,7 +371,13 @@ constexpr uint32_t kChunk = 4096;
     const uint32_t ram = tcm_size(bus, cores.arm_cr4.registers);
     klog("[RAVYN-WIFI-NATIVE] CR4 halted, D11 cores=%u, TCM base=%08x bytes=%u\n", cores.d11_count, kTcmBase,
          ram);
-    if (!ram || !upload(bus, firmware, descriptor, ram, mac)) return false;
+    if (!ram || (host.fast().on(kFastDdr50) && !try_ddr50(host, bus))) return false;
+    if (!upload(bus, firmware, descriptor, ram, mac)) {
+        if (!host.ddr50()) return false;
+        klog("[RAVYN-WIFI-NATIVE] firmware upload failed in DDR50; retrying at high speed\n");
+        host.fast().ban(kFastDdr50);
+        if (!host.leave_ddr50() || !upload(bus, firmware, descriptor, ram, mac)) return false;
+    }
 
     const uint32_t vector = firmware.rd32(0);
     uint32_t readback = 0;

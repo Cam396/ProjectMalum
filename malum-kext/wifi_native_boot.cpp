@@ -24,6 +24,8 @@ struct NativeStation {
     Identify identify{};
     bool is_d0{};
     ravyn::radio::RestartBudget restarts;
+    uint32_t fast{};
+    alignas(sdio::Dat1Interrupt) uint8_t dat1_memory[sizeof(sdio::Dat1Interrupt)];
 
     sdio::Bcm2712Host host;
     Backplane bus{host};
@@ -658,17 +660,63 @@ bool service_tx_ring(NativeStation &station) noexcept {
     return more;
 }
 
+[[gnu::cold]] void stop_dat1(NativeStation &station) noexcept {
+    kpi_IOLockLock(station.endpoint.lock);
+    auto *dat1 = station.endpoint.dat1;
+    station.endpoint.dat1 = nullptr;
+    kpi_IOLockUnlock(station.endpoint.lock);
+    if (dat1) dat1->~Dat1Interrupt();
+}
+
+// Without the interrupt the worker polls, so a failure here only costs speed.
+[[gnu::cold]] void start_dat1(NativeStation &station) noexcept {
+    if (!(station.fast & kFastIrq)) return;
+    auto *dat1 = new (station.dat1_memory) sdio::Dat1Interrupt(station.host);
+    if (!dat1->start()) {
+        klog("[RAVYN-WIFI-NATIVE] no DAT1 interrupt; polling instead\n");
+        dat1->~Dat1Interrupt();
+        return;
+    }
+    kpi_IOLockLock(station.endpoint.lock);
+    station.endpoint.dat1 = dat1;
+    kpi_IOLockUnlock(station.endpoint.lock);
+}
+
+// How long the worker rests between passes. `moved` means this pass read or sent at least one frame.
+bool rest(NativeStation &station, bool active, bool moved) noexcept {
+    if (moved && (station.fast & kFastBusy)) return true;
+    const unsigned idle_ms = active ? 1u : (station.endpoint.radio_up ? 10u : 20u);
+    auto *dat1 = station.endpoint.dat1; // Only this thread changes it.
+    if (!dat1) {
+        kpi_IOSleep(idle_ms);
+        return true;
+    }
+    if (!dat1->rearm_after_drain()) return false;
+    uint64_t now = 0, delta = 0;
+    kpi_clock_get_uptime(&now);
+    // Requests from macOS (join, scan, power) do not wake the worker, so this is also their latency.
+    kpi_nanoseconds_to_absolutetime((active ? 5u : idle_ms) * 1000000ull, &delta);
+    (void)dat1->wait(now + delta);
+    return true;
+}
+
 // Power the chip up, load its firmware and make it ready to join. Every wait inside is bounded.
 [[gnu::cold, clang::minsize]] bool bring_up(NativeStation &station) noexcept {
     WlanCores cores{};
     if (!station.host.initialize(station.is_d0) || !station.identify(station.host, station.bus, cores, true))
         return false;
+    station.host.fast().allow(station.fast);
+    station.radio.set_fast(station.fast);
     station.host.begin_firmware_probe();
     if (!start_radio(station.host, station.bus, cores, station.firmware, station.descriptor, station.radio,
                      station.endpoint.address) ||
         !station.radio.prepare_station(receive_frame, nullptr, on_roam_started, &station))
         return false;
+    station.host.enable_dma();
     station.restarts.came_up(now_usec());
+    klog("[RAVYN-WIFI-NATIVE] link: %s, %s (malum_wifi_fast=%u)\n",
+         station.host.ddr50() ? "DDR50" : "50 MHz high speed",
+         station.host.fast().on(kFastDma) ? "DMA" : "PIO", station.fast);
     return true;
 }
 
@@ -695,6 +743,7 @@ bool service_tx_ring(NativeStation &station) noexcept {
     endpoint.active_rsn_len = 0;
     kpi_IOLockUnlock(endpoint.lock);
     stop_mac80211_requests(endpoint);
+    stop_dat1(station);
     station.wpa2.reset();
     erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
     station.roam_pending = false;
@@ -716,6 +765,7 @@ bool service_tx_ring(NativeStation &station) noexcept {
         up = bring_up(station);
     }
     if (!up) return false;
+    start_dat1(station);
 
     kpi_IOLockLock(endpoint.lock);
     // The firmware starts powered on, with the board address and its default country.
@@ -743,6 +793,8 @@ void worker(void *context) noexcept {
         kpi_IOExitThread();
         return;
     }
+    station->host.begin_firmware_probe();
+    start_dat1(*station);
     auto prev_state = ControlLink::Station::Idle;
     uint64_t last_telemetry_us = 0;
     for (;;) {
@@ -752,6 +804,8 @@ void worker(void *context) noexcept {
         service_mac_address(*station);
         service_cipher_keys(*station);
         service_join(*station, prev_state);
+        const unsigned received = station->radio.frames_received();
+        const uint64_t sent = station->tx_ok;
         if (!station->radio.service()) {
             if (restart_transport(*station, prev_state)) continue;
             station->host.shutdown();
@@ -791,7 +845,9 @@ void worker(void *context) noexcept {
         }
         const bool active = tx_busy || st == ControlLink::Station::Joining ||
                             st == ControlLink::Station::Associated || st == ControlLink::Station::Connected;
-        kpi_IOSleep(active ? 1 : (station->endpoint.radio_up ? 10 : 20));
+        const bool moved = station->radio.frames_received() != received || station->tx_ok != sent;
+        // A failed rearm is an SDIO error; service() meets it again on the next pass and restarts the radio.
+        if (!rest(*station, active, moved)) kpi_IOSleep(1);
     }
     kpi_IOExitThread();
 }
@@ -895,6 +951,9 @@ bool start_native_station(bool is_d0, const MmioRegion &firmware, const Firmware
     station->descriptor = descriptor;
     station->identify = identify;
     station->is_d0 = is_d0;
+    uint32_t fast = 0;
+    const bool given = kpi_PE_parse_boot_argn("malum_wifi_fast", &fast, sizeof(fast)) != 0;
+    station->fast = fast_options(given, fast);
     if (station->endpoint.lock && bring_up(*station)) {
         mem_copy(station->endpoint.radio_address, station->endpoint.address,
                  sizeof(station->endpoint.radio_address));

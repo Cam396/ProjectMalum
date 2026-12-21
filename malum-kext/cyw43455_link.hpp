@@ -63,6 +63,10 @@ class ControlLink {
     void log_current_peer() noexcept;
     bool disconnect() noexcept;
     bool service() noexcept;
+    // Frames taken from the chip so far. Unchanged across service() means there was nothing to read.
+    unsigned frames_received() const noexcept { return frames_received_; }
+    // Before prepare_station(): the malum_wifi_fast bits that are firmware settings.
+    void set_fast(uint32_t options) noexcept { fast_ = options; }
     Tx send_data(ByteView packet) noexcept;
     Station station() const noexcept { return station_; }
     bool iovar(uint32_t command, const char *name, uint8_t *data, uint32_t bytes,
@@ -91,6 +95,9 @@ class ControlLink {
     bool station_iovar(const char *name, uint32_t value) noexcept;
     bool read_bssid(uint8_t *current) noexcept;
     void station_event(const FirmwareEvent &event) noexcept;
+    void tune_radio() noexcept;
+    uint32_t fast_ = 0;
+    unsigned frames_received_ = 0;
     uint32_t core_ = 0;
     ReceiveData input_ = nullptr;
     ExternalAuth external_auth_ = nullptr;

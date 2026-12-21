@@ -138,6 +138,7 @@ unsigned submit_tx_packets(OSObject *, ravyn::IOSkywalkPacketQueue *, ravyn::IOS
             station.tx_ring[station.tx_tail] = reinterpret_cast<::IOSkywalkPacket *>(packets[accepted++]);
             station.tx_tail = next;
         }
+        if (accepted && station.dat1) station.dat1->kick();
     }
     kpi_IOLockUnlock(station.lock);
     return accepted;
