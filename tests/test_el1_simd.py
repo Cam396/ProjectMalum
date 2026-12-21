@@ -29,9 +29,8 @@ static volatile uint32_t *ctx_fpsr(arm_saved_state64_t *ss) { return (volatile u
 /* shim_translate's dispatch for these words (malum_el1_shim.c); -1 when it is none of them */
 static int fp_emulate(arm_saved_state64_t *ss, uint32_t w) {
     *(uint32_t *)((uint8_t *)ss + CTX_NEON_FLAVOR_OFF) = ARM_NEON_SAVED_STATE64;
-    if ((w & 0xfffffc00u) == 0x1e7e0000u) return fjcvtzs_emulate(ss, w);
+    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED; /* FJCVTZS, FRINT32/64 */
     if ((w & 0xff000000u) == 0xce000000u && sha3_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
-    if (frint_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
     return -1;
 }
 int main(void) {
