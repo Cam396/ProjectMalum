@@ -129,6 +129,7 @@ class TestBootCommand(unittest.TestCase):
         args = bni.build_parser().parse_args([])
         self.assertEqual((args.size, args.out, args.boot_dir, args.account), ("48g", Path("build/work/malum-nvme.img"),
                                                                               None, None))
+        self.assertEqual(args.hostname, "malum")
         self.assertFalse(args.no_xart_role)
         self.assertFalse(args.require_group)
 

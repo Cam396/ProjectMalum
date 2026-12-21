@@ -344,7 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out", type=Path, default=Path("build/work/malum-nvme.img"))
     ap.add_argument("--size", default="48g", help="image size (mkfile syntax); the SSD can be larger")
     ap.add_argument("--root-ssh-key", type=Path, help="OpenSSH public key for root login (enables sshd)")
-    ap.add_argument("--hostname", help="computer, local (Bonjour) and host name, e.g. malum")
+    ap.add_argument("--hostname", default="malum", help="computer, local (Bonjour) and host name (default: malum)")
     ap.add_argument("--timezone", help="time zone, e.g. America/Chicago (default: Pacific)")
     ap.add_argument("--ntp-server", default=DEFAULT_NTP_SERVER,
                     help=f"NTP server for timed (default: {DEFAULT_NTP_SERVER})")
