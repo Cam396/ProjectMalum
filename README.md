@@ -65,8 +65,9 @@ Below, About This Mac on the Pi next to Settings › About on the simulated iPho
   until it's been tested on more TVs. Without an output device, videos with sound in Safari (YouTube
   included) won't play; the [null output device](malum-audio/README.md#null-output-device) gives them one
   that discards the audio.
-- On the macOS desktop, glass and blur materials (menu bar, Dock, popovers) can draw in the wrong place or not
-  at all on the GPU path. In the iOS Simulator they draw correctly.
+- In Safari, some icons and button backgrounds are missing (YouTube's player controls, for example). macOS
+  doesn't let Safari's graphics process load our Metal plug-in from where it's installed, so pages draw without
+  the GPU.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.
