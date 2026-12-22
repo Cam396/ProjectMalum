@@ -8,6 +8,7 @@
 
 #include "nvme_bcm2712.hpp"
 #include "boot_device.hpp"
+#include "device_memory.hpp"
 #include "nvme_host_memory.hpp"
 #include "nvme_io_slots.hpp"
 #include "nvme_smart_uc.hpp"
@@ -245,9 +246,13 @@ void release_queue_pair(QueuePair &q) noexcept {
     q.depth = 0u;
 }
 
-/* Frees everything. Once the controller has been enabled, call stop_controller_dma() first. */
-void cleanup_driver(NvmeDriver *drv) noexcept {
+/* Frees everything, or nothing if the controller may still write to it. */
+void cleanup_driver(NvmeDriver *drv, DeviceDone done) noexcept {
     if (!drv) return;
+    if (!done) {
+        klog("[PI5-NVME] the controller cannot be stopped, keeping its memory\n");
+        return;
+    }
     release_queue_pair(drv->io_q);
     release_queue_pair(drv->admin_q);
     drv->slot_pages.release();
@@ -320,12 +325,12 @@ bool wait_csts_ready(NvmeDriver &d, bool expect_ready) noexcept {
  * confirm a reset or a command: it may still be working on what it was given. A hung controller can ignore
  * CC.EN, so the endpoint loses Bus Master as well. The read back completes only after the writes the drive
  * had already sent. With the link down the drive cannot reach memory, and there is nothing to access. */
-void stop_controller_dma(NvmeDriver &d) noexcept {
+DeviceDone stop_controller_dma(NvmeDriver &d) noexcept {
     constexpr uint32_t kUp = kPcieStatusPhylinkup | kPcieStatusDlActive;
-    if ((d.rc.rd32(platform::kPcieMiscPcieStatus) & kUp) != kUp) return;
+    if ((d.rc.rd32(platform::kPcieMiscPcieStatus) & kUp) != kUp) return DeviceDone::when(true);
     d.bar0.wr32(kRegCc, 0u);
     pcie::ep_wr32(d.rc, 0x04u, pcie::ep_rd32(d.rc, 0x04u) & 0xFFFFu & ~kPciBusMaster);
-    (void)pcie::ep_rd32(d.rc, 0x04u);
+    return DeviceDone::when((pcie::ep_rd32(d.rc, 0x04u) & kPciBusMaster) == 0u);
 }
 
 bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
@@ -455,7 +460,7 @@ bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
     const bool ok = enable_controller_and_create_ioq(d) && (!d.hmb.count || enable_host_memory(d, true));
     /* The owners of the failed commands free their buffers. After a reset nothing in flight can complete, but
      * a controller that did not confirm the reset could still write to them. */
-    if (!ok) stop_controller_dma(d);
+    if (!ok && !stop_controller_dma(d)) klog("[PI5-NVME] the controller cannot be stopped\n");
     d.io.fail_issued();
     wake_done_locked(d);
     if (!ok) {
@@ -1249,8 +1254,7 @@ bool start_controller(NvmeDriver *drv) noexcept {
     if (enable_controller_and_create_ioq(*drv) && nvme_identify_and_smart(*drv) && setup_host_memory(*drv))
         return true;
     klog("[PI5-NVME] NVMe controller init/Identify failed\n");
-    stop_controller_dma(*drv);
-    cleanup_driver(drv);
+    cleanup_driver(drv, stop_controller_dma(*drv));
     return false;
 }
 
@@ -1324,7 +1328,7 @@ bool register_nvme() noexcept {
         !drv->slot_pages.alloc(kIoSlots * kPrpPageSize, 4096u) ||
         !init_queue_pair(drv->admin_q, 0u, kAdminQDepth) || !init_queue_pair(drv->io_q, 1u, kIoQDepth)) {
         klog("[PI5-NVME] Failed to map BAR0 @ 0x%llx or allocate DMA rings\n", bar0_pa);
-        cleanup_driver(drv);
+        cleanup_driver(drv, DeviceDone::never_given());
         return false;
     }
 

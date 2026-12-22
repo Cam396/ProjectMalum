@@ -28,6 +28,7 @@ class TestXhciCommands(unittest.TestCase):
             "bool wait_event_type(",
             "bool submit_cmd(",
             "void reset_halted_ep_locked(",
+            "DeviceDone stop_bulk_locked(",
         ])
         code += "uint32_t g_last_ctrl_cc = 0u;\n"
         code += cut(source, "bool usb_control_xfer(") + cut(source, "void teardown_slot_locked(")

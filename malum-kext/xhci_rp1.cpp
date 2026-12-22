@@ -14,6 +14,7 @@
  */
 
 #include "xhci_rp1.hpp"
+#include "device_memory.hpp"
 #include "eth_rp1_macb.hpp"
 #include "dwc3_quirks.hpp"
 #include "malum_platform.hpp"
@@ -336,9 +337,9 @@ bool alloc_dma_buffer(DmaBuffer &buf, uint32_t want_bytes) noexcept {
 
 /* Every exit of a bulk transport ends any readiness probe still pending on it (Pectin release_bulk_memory).
  * Memory the controller may still use (idle = false) is given up, not reused. */
-void release_bulk_memory(BulkTransportCtx &b, bool idle = true) noexcept {
+void release_bulk_memory(BulkTransportCtx &b, DeviceDone done) noexcept {
     b.probe.cancel();
-    if (!idle) {
+    if (!done) {
         b.in_ring = {};
         b.out_ring = {};
         b.xfer_buf = {};
@@ -948,6 +949,22 @@ bool resync_bulk_ep_locked(XhciController &hc, BulkTransportCtx &b, bool dir_in)
     return was_halted;
 }
 
+/* Stops both endpoints of a transport whose device stays. Any completion will do: an error means the endpoint was
+ * not running. */
+DeviceDone stop_bulk_locked(XhciController &hc, const BulkTransportCtx &b) noexcept {
+    bool stopped = true;
+    const uint8_t endpoints[] = {b.in_dci, b.out_dci};
+    for (const uint8_t dci : endpoints) {
+        Trb comp{};
+        (void)submit_cmd(hc, 0u, 0u, 0u,
+                         (usb::kTrbStopEp << 10) | (static_cast<uint32_t>(dci) << 16) |
+                             (static_cast<uint32_t>(b.slot_id) << 24),
+                         comp);
+        stopped = stopped && comp.ctrl != 0u;
+    }
+    return DeviceDone::when(stopped);
+}
+
 /* The address of a bulk context survives removal and can move to another controller.
  * Consult the owning Attachment under hc.lock before touching the transport context. */
 BulkTransportCtx *connected_transport(const usb_stor::BulkDeviceConfig &port) noexcept {
@@ -1197,12 +1214,12 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
                      comp);
     /* Any completion will do: an error means the slot was not enabled. Without one the controller may still
      * use this memory, so leave it alone for good. */
-    const bool idle = comp.ctrl != 0u;
-    auto retire_page = [idle](DmaPage &pg) noexcept {
-        if (idle) free_dma_page(pg);
+    const auto done = DeviceDone::when(comp.ctrl != 0u);
+    auto retire_page = [done](DmaPage &pg) noexcept {
+        if (done) free_dma_page(pg);
         pg = {};
     };
-    if (idle) {
+    if (done) {
         auto *dcbaa = reinterpret_cast<volatile uint64_t *>(hc.dcbaa.nc_va);
         dcbaa[slot_id] = 0ULL;
         __asm__ volatile("dsb st" ::: "memory");
@@ -1231,7 +1248,7 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
         BulkTransportCtx &b = g_usb->bulk[i];
         if (b.active && b.hc_idx == hc.idx && b.slot_id == slot_id) {
             b.active = false;
-            release_bulk_memory(b, idle);
+            release_bulk_memory(b, done);
         }
     }
     retire_page(hc.dev_ctx[slot_id]);
@@ -1712,13 +1729,13 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                 kpi_IOLockLock(hc.lock);
                 if (!attached) {
                     b->active = false;
-                    release_bulk_memory(*b);
+                    release_bulk_memory(*b, stop_bulk_locked(hc, *b));
                 }
             } else {
-                release_bulk_memory(*b);
+                release_bulk_memory(*b, DeviceDone::when(comp.ctrl != 0u));
             }
         } else if (b) {
-            release_bulk_memory(*b);
+            release_bulk_memory(*b, DeviceDone::never_given());
         }
     }
 }
@@ -1788,9 +1805,10 @@ void xhci_worker_thread(void *) {
         const uint64_t now = now_usec();
         for (auto &b : g_usb->bulk) {
             if (!b.active || !b.probe.readiness.due(now) || b.probe.resume()) continue;
-            platform::ScopedIoLock guard(g_usb->hc[b.hc_idx].lock);
+            XhciController &hc = g_usb->hc[b.hc_idx];
+            platform::ScopedIoLock guard(hc.lock);
             b.active = false;
-            release_bulk_memory(b);
+            release_bulk_memory(b, stop_bulk_locked(hc, b));
         }
         tick++;
         kpi_IOSleep(any_event ? 1u : 4u);

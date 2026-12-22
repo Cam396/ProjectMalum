@@ -25,7 +25,7 @@ class TestNvmeStop(unittest.TestCase):
         functions = [
             "void release_queue_pair(",
             "void cleanup_driver(",
-            "void stop_controller_dma(",
+            "DeviceDone stop_controller_dma(",
             "bool setup_host_memory(",
             "bool nvme_recover_controller_locked(",
             "bool start_controller(",

@@ -9,9 +9,11 @@
 #include <deque>
 #include <vector>
 
+#include "device_memory.hpp"
 #include "usb_protocol.hpp"
 
 namespace usb = ravyn::usb;
+using ravyn::DeviceDone;
 
 namespace {
 
@@ -59,6 +61,7 @@ struct BulkTransportCtx {
     } probe;
     bool active;
     uint8_t hc_idx, slot_id;
+    uint8_t in_dci, out_dci;
     DmaPage in_ring, out_ring;
     DmaBuffer xfer_buf;
 };
@@ -211,6 +214,22 @@ void unplug(const char *name, uint64_t delay, bool freed) {
     CHECK(!g_state.hid[0].active && !g_state.hid[0].ep_ring.md);
 }
 
+/* A disk that never got ready is given up while it stays plugged in. */
+void give_up_bulk(const char *name, uint64_t delay, bool freed) {
+    reset(name, delay);
+    static int page;
+    auto &b = g_state.bulk[0];
+    b.slot_id = 3u, b.in_dci = 3u, b.out_dci = 4u;
+    b.in_ring.md = b.out_ring.md = b.xfer_buf.md = &page;
+    release_bulk_memory(b, stop_bulk_locked(g_hc, b));
+    CHECK(g_commands.size() == 2u);
+    for (const Trb &t : g_commands)
+        CHECK(type_of(t) == usb::kTrbStopEp && t.ctrl >> 24 == 3u);
+    CHECK(((g_commands[0].ctrl >> 16) & 0x1Fu) == 3u && ((g_commands[1].ctrl >> 16) & 0x1Fu) == 4u);
+    CHECK(g_pages_freed == (freed ? 2 : 0) && g_buffers_freed == (freed ? 1 : 0));
+    CHECK(!b.in_ring.md && !b.xfer_buf.md);
+}
+
 /* A request that times out is taken back: stop, clear a halt, move past it. */
 void control_timeout() {
     reset("control timeout", 100u);
@@ -237,6 +256,8 @@ int main() {
     no_completion();
     unplug("unplug", 100u, true);
     unplug("unplug, no answer", kNever, false);
+    give_up_bulk("give up a disk", 100u, true);
+    give_up_bulk("give up a disk, no answer", kNever, false);
     control_timeout();
     if (g_failures) return 1;
     std::puts("xhci commands: OK");

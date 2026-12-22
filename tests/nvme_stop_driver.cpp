@@ -8,7 +8,10 @@
 #include <cstdio>
 #include <initializer_list>
 
+#include "device_memory.hpp"
 #include "nvme_host_memory.hpp"
+
+using ravyn::DeviceDone;
 
 namespace {
 
@@ -26,6 +29,7 @@ const char *g_case = "";
 /* The controller. pending: it has a command that it has not answered, and may write to host memory. */
 struct Model {
     bool link = true, bus_master = true, hung = false, pending = false;
+    bool keeps_bus_master = false; /* ignores the write that takes it away */
     bool identify_ok = true, hmb_times_out = false, hmb_rejected = false;
     int enables_ok = 100; /* how many times enabling works */
     int freed = 0, failed_io = 0;
@@ -79,7 +83,7 @@ uint32_t ep_rd32(MmioRegion &, uint16_t) {
 }
 void ep_wr32(MmioRegion &, uint16_t off, uint32_t v) {
     CHECK(g_hw.link && off == 4u && (v & 2u));
-    g_hw.bus_master = (v & 4u) != 0u;
+    g_hw.bus_master = (v & 4u) != 0u || g_hw.keeps_bus_master;
 }
 } // namespace pcie
 
@@ -178,6 +182,13 @@ void start(const char *name, Model hw, bool works, bool buffer) {
         CHECK(g_hw.freed >= 6 && !d->hmb.list.allocated && !d->hmb.chunks[0].allocated);
 }
 
+void start_unstoppable() {
+    NvmeDriver *d =
+        fresh("cannot be stopped", {.hung = true, .keeps_bus_master = true, .identify_ok = false});
+    CHECK(!start_controller(d));
+    CHECK(g_hw.freed == 0 && g_driver_frees == 0);
+}
+
 void recover(const char *name, Model hw, bool works) {
     NvmeDriver *d = fresh(name, hw);
     d->online = true;
@@ -198,6 +209,7 @@ int main() {
     start("host memory times out", {.hmb_times_out = true}, true, false);
     start("host memory times out, hung", {.hung = true, .hmb_times_out = true, .enables_ok = 1}, false,
           false);
+    start_unstoppable();
     recover("recovery works", {.pending = true}, true);
     recover("recovery fails", {.hung = true, .pending = true, .enables_ok = 0}, false);
     recover("recovery fails, link lost", {.link = false, .pending = true, .enables_ok = 0}, false);
