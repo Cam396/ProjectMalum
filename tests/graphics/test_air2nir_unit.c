@@ -1,8 +1,8 @@
 /* test_air2nir_unit.c - air2nir cases contributed from darwin-pi5 (tests/graphics/air-unit/int64.ll and
- * dp5_*.ll), and pointers chosen among thread arrays (alloca_select.ll).
+ * dp5_*.ll), pointers chosen among thread arrays (alloca_select.ll) and long shuffles (shuffle.ll).
  *
  * Usage: test_air2nir_unit AIRDIR
- *   AIRDIR holds the .bc files tests/air.sh assembles: int64.bc, alloca_select.bc and dp5_*.bc from
+ *   AIRDIR holds the .bc files tests/air.sh assembles: int64.bc, alloca_select.bc, shuffle.bc and dp5_*.bc from
  *   the .ll of the same name, and the pairs a draw needs, each linked into one module (llvm-link),
  *   as darwin-pi5 packs them into one library: dp5_as_pair.bc (dp5_as_vertex + dp5_as_fragment),
  *   dp5_caploop3x3_pair.bc and dp5_caploopbuf_pair.bc (dp5_caploop_vs + the fragment function).
@@ -68,6 +68,10 @@ static const struct unit_case cases[] = {
      "phi of pointers into different" },
    { "alloca_select", "alloca_ptrs_late", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
      "stored in grouped thread arrays after a load" },
+   /* shuffles longer than Metal's vectors */
+   { "shuffle", "shuffle_8", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL },
+   { "shuffle", "shuffle_6", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL, "shufflevector to 6 components" },
+   { "shuffle", "shuffle_32", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL, "shufflevector to 32 components" },
 };
 
 static nir_shader *

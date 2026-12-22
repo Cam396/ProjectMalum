@@ -48,6 +48,7 @@ for frag in caploop3x3 caploopbuf; do
 done
 # Pointers chosen among thread arrays by a select or phi.
 "$("$llvm" --bindir)/llvm-as" "$unit/alloca_select.ll" -o alloca_select.bc
+"$("$llvm" --bindir)/llvm-as" "$unit/shuffle.ll" -o shuffle.bc
 ./air2nir_unit .
 xcrun clang -fobjc-arc -framework Foundation -framework Metal -framework CoreImage \
     "$fixtures/air_stitch/stitch_oracle.m" -o stitch_oracle

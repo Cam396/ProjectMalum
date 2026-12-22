@@ -4568,8 +4568,12 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         nir_def *x = OPD(0), *y = OPD(1);
         if (c->failed) break;
         const unsigned n = LLVMGetNumMaskElements(inst);
-        nir_def *comps[16];
-        for (unsigned i = 0; i < n && i < 16; i++) {
+        if (!nir_num_components_valid(n)) {
+            fail(c, "shufflevector to %u components", n);
+            break;
+        }
+        nir_def *comps[NIR_MAX_VEC_COMPONENTS];
+        for (unsigned i = 0; i < n; i++) {
             int m = LLVMGetMaskValue(inst, i);
             if (m == LLVMGetUndefMaskElem())
                 comps[i] = nir_undef(b, 1, x->bit_size);
