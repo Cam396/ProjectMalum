@@ -1,6 +1,7 @@
 /* Runs the real cyw43455_link.cpp against a small simulated firmware: scans, joins, queries and sending. */
 #include "cyw43455_link.hpp"
 #include "wifi_io80211_26b131.hpp"
+#include "wifi_native_sae_join.hpp"
 #include "wifi_native_wcl_join.hpp"
 #include "wifi_native_wcl_scan.hpp"
 
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -26,6 +28,12 @@ namespace {
 using Bytes = std::vector<uint8_t>;
 constexpr uint8_t kAp[6]{2, 0x7a, 0xa4, 0x93, 0xcd, 0xe0};
 constexpr uint8_t kRsn[]{48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0};
+
+constexpr uint8_t kRsnMixed[]{48, 24, 1, 0, 0,    0x0f, 0xac, 4, 1,    0,    0, 0x0f, 0xac,
+                              4,  2,  0, 0, 0x0f, 0xac, 2,    0, 0x0f, 0xac, 8, 0x80, 0};
+constexpr uint8_t kRsnSae[]{48,   20,   1, 0, 0, 0x0f, 0xac, 4,    1, 0,    0,
+                            0x0f, 0xac, 4, 1, 0, 0,    0x0f, 0xac, 8, 0xc0, 0};
+constexpr uint8_t kRsnxe[]{244, 1, 0x20};
 
 uint64_t clock_ns = 1000000000;
 
@@ -53,6 +61,13 @@ struct Firmware {
     uint16_t channel = 0xd024;
     bool hidden = false;
     Bytes counters; // The answer to "counters". Empty: refused.
+    Bytes ies{kRsn, kRsn + sizeof(kRsn)};
+    std::map<std::string, uint32_t> values;
+    // WPA3: the other end of the exchange, and what goes wrong.
+    SaeExchange sae;
+    bool asks = true, bare_frames = false;
+    unsigned lose = 0, commits = 0;
+    Bytes sta_method, verdict;
 
     bool ready() const { return taken < current.size() || (!queue.empty() && queue.front().at <= clock_ns); }
 
@@ -88,7 +103,7 @@ struct Firmware {
     }
 
     void beacon(uint16_t token, bool named, uint64_t delay) {
-        const unsigned bss_size = 128 + sizeof(kRsn);
+        const auto bss_size = static_cast<unsigned>(128 + ies.size());
         Bytes e(12 + bss_size);
         store_le32(e.data(), static_cast<uint32_t>(e.size()));
         store_le16(e.data() + 8, token);
@@ -105,9 +120,47 @@ struct Firmware {
         store_le16(b + 78, static_cast<uint16_t>(-50));
         b[88] = static_cast<uint8_t>(channel);
         store_le16(b + 116, 128);
-        store_le32(b + 120, sizeof(kRsn));
-        std::memcpy(b + 128, kRsn, sizeof(kRsn));
+        store_le32(b + 120, static_cast<uint32_t>(ies.size()));
+        std::memcpy(b + 128, ies.data(), ies.size());
         event(kEscanEvent, kEventPartial, e, delay);
+    }
+
+    void authentication(ByteView body) {
+        Bytes payload(16);
+        if (!bare_frames) {
+            payload.resize(16 + 24);
+            payload[16] = 0xb0;
+        }
+        payload.insert(payload.end(), body.bytes, body.bytes + body.count);
+        event(kExtAuthFrame, kEventSuccess, payload, 3000000);
+    }
+
+    void station_frame(const uint8_t *p) {
+        const Bytes body(p + 32, p + 32 + load_le16(p + 8));
+        CHECK(!std::memcmp(p + 14, kAp, 6) && !std::memcmp(p + 20, kAp, 6) && load_le16(p + 12) == 36);
+        if (lose) {
+            --lose;
+            return;
+        }
+        if (body[2] == 1) {
+            ++commits;
+            sta_method = {body[4]};
+            const Bytes own(sae.frame().bytes, sae.frame().bytes + sae.frame().count);
+            if (sae.input({body.data(), body.size()}) == SaeExchange::Step::Send)
+                authentication({own.data(), own.size()});
+        } else {
+            const Bytes own(sae.frame().bytes, sae.frame().bytes + sae.frame().count);
+            if (sae.input({body.data(), body.size()}) == SaeExchange::Step::Accepted)
+                authentication({own.data(), own.size()});
+        }
+    }
+
+    void ask_for_sae() {
+        Bytes request(60);
+        std::memcpy(request.data() + 2, kAp, 6);
+        store_le32(request.data() + 8, 3);
+        std::memcpy(request.data() + 12, "Pi5", 3);
+        event(kExtAuthRequest, kEventSuccess, request, 1000000);
     }
 
     void escan(const uint8_t *r) {
@@ -151,7 +204,19 @@ struct Firmware {
         const char *name = reinterpret_cast<const char *>(c + 16);
         if (command == kSetIovar) {
             set.emplace_back(name);
-            if (set.back() == "escan") escan(c + 16 + 6);
+            const uint8_t *value = c + 16 + set.back().size() + 1;
+            values[set.back()] = load_le32(value);
+            if (set.back() == "escan") escan(value);
+            if (set.back() == "join" && values["auth"] == 3 && asks) ask_for_sae();
+            if (set.back() == "mgmt_frame") station_frame(value);
+            if (set.back() == "auth_status") verdict.assign(value, value + 60);
+        } else if (command == kGetIovar && !std::strcmp(name, "extsae_pwe")) {
+            store_le32(reply.data() + 16, values["extsae_pwe"]);
+        } else if (command == kGetIovar && !std::strcmp(name, "assoc_info")) {
+            store_le32(reply.data() + 16, sizeof(kRsnSae) + sizeof(kRsnxe));
+        } else if (command == kGetIovar && !std::strcmp(name, "assoc_req_ies")) {
+            std::memcpy(reply.data() + 16, kRsnSae, sizeof(kRsnSae));
+            std::memcpy(reply.data() + 16 + sizeof(kRsnSae), kRsnxe, sizeof(kRsnxe));
         } else if (command == kGetIovar && !std::strcmp(name, "scan_ver")) {
             store_le32(reply.data() + 8, (flags & 0xffff0000u) | 1u);
             store_le32(reply.data() + 12, static_cast<uint32_t>(-23));
@@ -465,6 +530,103 @@ void test_link_reports(ControlLink &radio) {
           native::read_leave_request(leave).change_reason == 2);
 }
 
+void some_random(void *out, uint32_t bytes) {
+    static uint32_t state = 1;
+    for (uint32_t i = 0; i < bytes; ++i) {
+        state = state * 1664525u + 1013904223u;
+        static_cast<uint8_t *>(out)[i] = static_cast<uint8_t>(state >> 24);
+    }
+}
+
+constexpr uint8_t kOwn[6]{2, 1, 2, 3, 4, 5}, kSsid[]{'P', 'i', '5'};
+
+ByteView text(const char *s) {
+    return {reinterpret_cast<const uint8_t *>(s), std::strlen(s)};
+}
+
+uint64_t exchange_ns = 0; // How long the last exchange took, without the search before it.
+
+// One WPA3 join the way the worker does it. The network's password is "swordfish".
+SaeJoin::Result wpa3_join(ControlLink &radio, SaeJoin &sae, const char *password, bool hash) {
+    CHECK(chip.sae.start(text("swordfish"), {kSsid, 3}, kAp, kOwn, hash, some_random));
+    chip.commits = 0;
+    chip.verdict.clear();
+    StationBss bss{};
+    sae.reset();
+    CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, true, false, text(password).bytes, 9, false));
+    CHECK(radio.sae() && chip.values["auth"] == 3 && chip.values["mfp"] == 2 &&
+          chip.values["wpa_auth"] == 0x40000);
+    CHECK(sae.arm(text(password), {kSsid, 3}, kOwn, clock_ns / 1000));
+    const uint64_t start = clock_ns;
+    for (;;) {
+        CHECK(radio.service());
+        const auto result = sae.service(radio, bss, some_random, clock_ns / 1000);
+        exchange_ns = clock_ns - start;
+        if (result != SaeJoin::Result::Idle) return result;
+        clock_ns += 1000000;
+    }
+}
+
+void test_wpa3(ControlLink &radio, SaeJoin &sae) {
+    using Result = SaeJoin::Result;
+    chip.ies.assign(kRsnSae, kRsnSae + sizeof(kRsnSae));
+    chip.ies.insert(chip.ies.end(), kRsnxe, kRsnxe + sizeof(kRsnxe));
+    const auto accepted = [&] {
+        CHECK(chip.verdict.at(0) == 4 && !std::memcmp(&chip.verdict[2], kAp, 6));
+        CHECK(!std::memcmp(&chip.verdict[44], chip.sae.pmkid(), 16) &&
+              !std::memcmp(sae.pmk(), chip.sae.pmk(), 32));
+    };
+
+    // The firmware does not announce hash-to-element, so the older method is used although the network knows both.
+    CHECK(wpa3_join(radio, sae, "swordfish", false) == Result::Accepted && chip.sta_method[0] == 0);
+    accepted();
+    chip.event(kSetSsidEvent, kEventSuccess, {}, 0);
+    CHECK(radio.service() && radio.station() == ControlLink::Station::Associated);
+    uint8_t rsn[kRsnIeMax], rsnxe[kRsnxeMax];
+    unsigned rsnxe_bytes = 0;
+    CHECK(radio.association_rsn(rsn, rsnxe, rsnxe_bytes) == sizeof(kRsnSae) && rsnxe_bytes == sizeof(kRsnxe));
+    // Not connected before every key is in, the one for management frames included.
+    const uint8_t key[16]{1}, counter[6]{};
+    CHECK(radio.set_ccmp_key(true, 0, key, nullptr) && radio.set_ccmp_key(false, 1, key, counter));
+    CHECK(!radio.authorize() && radio.set_ccmp_key(false, 4, key, counter) && radio.authorize());
+
+    chip.values["extsae_pwe"] = 1;
+    chip.bare_frames = true;
+    CHECK(wpa3_join(radio, sae, "swordfish", true) == Result::Accepted && chip.sta_method[0] == 126);
+    accepted();
+    // The password was accepted but the association was not: the other method next, and back after that.
+    sae.association_refused();
+    CHECK(wpa3_join(radio, sae, "swordfish", false) == Result::Accepted && chip.sta_method[0] == 0);
+    sae.association_refused();
+    CHECK(wpa3_join(radio, sae, "swordfish", true) == Result::Accepted);
+
+    // Lost frames are sent again.
+    chip.lose = 2;
+    CHECK(wpa3_join(radio, sae, "swordfish", true) == Result::Accepted && chip.commits == 1);
+
+    // A wrong password: the access point goes silent. That says nothing about the method.
+    CHECK(wpa3_join(radio, sae, "swordfash", true) == Result::Failed && exchange_ns < 6000000000);
+    CHECK(radio.last_disconnect_reason() == 15 && radio.station() == ControlLink::Station::Failed);
+    CHECK(chip.verdict.at(0) == 3 && !sae.waiting());
+    CHECK(wpa3_join(radio, sae, "swordfish", true) == Result::Accepted);
+
+    // Firmware that never asks.
+    chip.asks = false;
+    CHECK(wpa3_join(radio, sae, "swordfish", true) == Result::Failed && exchange_ns < 6000000000);
+    CHECK(radio.last_disconnect_reason() == 1 && chip.verdict.empty());
+    chip.asks = true;
+    CHECK(wpa3_join(radio, sae, "swordfish", true) == Result::Accepted && chip.sta_method[0] == 126);
+
+    // A network for both WPA2 and WPA3, management frame protection optional: joined with either, as asked.
+    chip.ies.assign(kRsnMixed, kRsnMixed + sizeof(kRsnMixed));
+    CHECK(join(radio, 0xe02a) && !radio.sae() && chip.values["wpa_auth"] == 0x80 && chip.values["mfp"] == 0);
+    CHECK(wpa3_join(radio, sae, "swordfish", false) == Result::Accepted && chip.sta_method[0] == 0);
+    // WPA2 never picks a network that only takes WPA3.
+    chip.ies.assign(kRsnSae, kRsnSae + sizeof(kRsnSae));
+    CHECK(!join(radio, 0xe02a));
+    chip.ies.assign(kRsn, kRsn + sizeof(kRsn));
+}
+
 } // namespace
 
 int main() {
@@ -474,13 +636,19 @@ int main() {
     LinkCounters counters{};
     radio.set_counters(counters);
     CHECK(radio.ready(0x18002000));
-    CHECK(radio.prepare_station([](void *, ByteView) {}, nullptr, nullptr, nullptr));
+    static SaeJoin sae;
+    CHECK(radio.prepare_station([](void *, ByteView) {},
+                                [](void *context, unsigned what, ByteView frame) {
+                                    static_cast<SaeJoin *>(context)->event(what, frame);
+                                },
+                                nullptr, &sae));
     test_joins(radio);
     connect_open(radio);
     test_scan_keeps_sending(radio, counters);
     test_late_reply(radio, counters);
     test_send_size(radio);
     test_link_reports(radio);
+    test_wpa3(radio, sae);
     std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late "
-              "replies, link reports");
+              "replies, link reports, WPA3");
 }

@@ -243,7 +243,9 @@ IOReturn hardware_version(void *, void *, uint8_t *version) noexcept {
 }
 
 IOReturn card_capabilities(void *, void *, uint8_t *data) noexcept {
-    return write_card_capabilities(data, kCardCapabilityBytes) ? kIOReturnSuccess : kIOReturnBadArgument;
+    return write_card_capabilities(data, kCardCapabilityBytes, registry.endpoint->wpa3)
+               ? kIOReturnSuccess
+               : kIOReturnBadArgument;
 }
 
 IOReturn supported_channels(void *, uint8_t *data) noexcept {
@@ -633,22 +635,23 @@ IOReturn queue_associate(void *, const void *data) noexcept {
          load_le16(bytes + 0xd4), emb_len, emb_cipher);
     if (parsed == JoinRequestResult::Invalid) return kIOReturnBadArgument;
     if (parsed == JoinRequestResult::UnsupportedAuthentication) return kIOReturnUnsupported;
-    // WPA3-only networks need the SAE exchange on the host, which is not written yet. Say so at once instead of
-    // letting the join time out. Networks that also accept WPA2 are joined with WPA2.
-    if (request.authentication == PersonalAuthentication::Wpa3Sae) {
-        klog("[RAVYN-WIFI-NATIVE] WPA3-only network: not supported yet\n");
+    auto &station = *registry.endpoint;
+    // Networks that also accept WPA2 are joined with WPA2 when macOS leaves the choice open.
+    if (request.authentication == PersonalAuthentication::Wpa3Sae && !station.wpa3) {
+        klog("[RAVYN-WIFI-NATIVE] WPA3 is off (malum_wifi_wpa3=1 turns it on)\n");
         return kIOReturnUnsupported;
     }
-    auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
     IOReturn result = kIOReturnNotReady;
     if (station.accepting && station.radio_up) {
         mem_copy(station.join_request, bytes, kWclAssociateBytes);
-        if ((emb_cipher == 6u || emb_cipher == 9u) && emb_len > 0u && emb_len <= sizeof(station.cached_pmk)) {
+        if ((emb_cipher == 6u || emb_cipher == 9u || emb_cipher == kCipherSaePassword) && emb_len > 0u &&
+            emb_len <= sizeof(station.cached_pmk)) {
             erase_secret(station.cached_pmk, sizeof(station.cached_pmk));
             mem_copy(station.cached_pmk, bytes + 0x50, emb_len);
             station.cached_pmk_len = emb_len;
             station.cached_pmk_passphrase = (emb_cipher == 9u);
+            station.cached_sae_password = (emb_cipher == kCipherSaePassword);
         }
         station.join_pending = true;
         wake_worker(station);

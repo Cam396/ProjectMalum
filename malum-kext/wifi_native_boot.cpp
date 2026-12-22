@@ -3,6 +3,7 @@
 
 #include "radio_policy.hpp"
 #include "wifi_io80211_26b131.hpp"
+#include "wifi_native_sae_join.hpp"
 #include "wifi_native_scan_worker.hpp"
 #include "wifi_native_skywalk.hpp"
 #include "wifi_native_wcl_join.hpp"
@@ -38,6 +39,11 @@ struct NativeStation {
     ControlLink radio{bus};
     Wpa2Supplicant wpa2;
     PendingEapolReply pending_eapol{};
+    SaeJoin sae;
+    bool sae_link{};     // The current join uses SAE.
+    bool sae_accepted{}; // It ended well and sae.pmk() is valid.
+    uint16_t early_bytes{};
+    uint8_t early_eapol[256]{}; // Message 1, when it overtakes the preparations for it.
     bool roam_pending{};
     uint64_t tx_ok{};
     uint64_t rx_ok{};
@@ -62,6 +68,14 @@ struct ScanDelivery {
     unsigned seen;
     unsigned reported;
 };
+
+void forget_handshake(NativeStation &station) noexcept {
+    station.wpa2.reset();
+    erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
+    station.sae.reset();
+    station.sae_link = station.sae_accepted = false;
+    station.early_bytes = 0;
+}
 
 void post_assoc_failure(StationEndpoint &endpoint, uint16_t status, uint16_t reason,
                         const uint8_t *bssid) noexcept {
@@ -206,14 +220,17 @@ void flush_pending_eapol(NativeStation &station) noexcept {
         bool auth_ok = false;
         if (tx == ControlLink::Tx::Sent) {
             const bool ptk_ok = station.radio.set_ccmp_key(true, 0, p.tk, nullptr);
-            const bool gtk_ok = !p.have_gtk || station.radio.set_ccmp_key(false, p.gtk_index, p.gtk, p.rsc);
+            const bool gtk_ok =
+                (!p.have_gtk || station.radio.set_ccmp_key(false, p.gtk_index, p.gtk, p.rsc)) &&
+                (!p.have_igtk || station.radio.set_ccmp_key(false, p.igtk_index, p.igtk, p.ipn));
             auth_ok = ptk_ok && gtk_ok && station.radio.authorize();
             klog("[RAVYN-WIFI-NATIVE] native WPA2 M3->M4 tx=%u ptk=%u gtk=%u(idx=%u) auth=%u\n",
                  static_cast<unsigned>(tx), ptk_ok, gtk_ok, p.gtk_index, auth_ok);
         }
     } else if (p.action == Wpa2Supplicant::Action::InstallGtkAndSendG2) {
-        const bool gtk_ok =
-            (tx == ControlLink::Tx::Sent) && station.radio.set_ccmp_key(false, p.gtk_index, p.gtk, p.rsc);
+        const bool gtk_ok = (tx == ControlLink::Tx::Sent) &&
+                            station.radio.set_ccmp_key(false, p.gtk_index, p.gtk, p.rsc) &&
+                            (!p.have_igtk || station.radio.set_ccmp_key(false, p.igtk_index, p.igtk, p.ipn));
         klog("[RAVYN-WIFI-NATIVE] native WPA2 G1->G2 tx=%u gtk=%u(idx=%u)\n", static_cast<unsigned>(tx),
              gtk_ok, p.gtk_index);
     }
@@ -255,6 +272,13 @@ void receive_frame(void *context, ByteView frame) noexcept {
         erase_secret(&res, sizeof(res));
         return;
     }
+    if (is_eapol && station.sae_link) {
+        if (frame.count <= sizeof(station.early_eapol)) {
+            mem_copy(station.early_eapol, frame.bytes, frame.count);
+            station.early_bytes = static_cast<uint16_t>(frame.count);
+        }
+        return;
+    }
     if ((st == ControlLink::Station::Connected || (st == ControlLink::Station::Associated && is_eapol)) &&
         endpoint.pool && endpoint.rx) {
         auto *packet = fill_skywalk_packet(*endpoint.pool, frame);
@@ -270,8 +294,7 @@ void receive_frame(void *context, ByteView frame) noexcept {
 }
 
 [[gnu::cold, clang::minsize]] void dispose(NativeStation *station) noexcept {
-    station->wpa2.reset();
-    erase_secret(&station->pending_eapol, sizeof(station->pending_eapol));
+    forget_handshake(*station);
     erase_secret(station->endpoint.cached_pmk, sizeof(station->endpoint.cached_pmk));
     erase_secret(station->endpoint.key_ring, sizeof(station->endpoint.key_ring));
     if (station->endpoint.lock) kpi_IOLockFree(station->endpoint.lock);
@@ -299,7 +322,7 @@ void service_cipher_keys(NativeStation &station) noexcept {
         kpi_IOLockUnlock(endpoint.lock);
         if (!have) break;
 
-        if (item.cipher_type == 6u || item.cipher_type == 9u) {
+        if (item.cipher_type == 6u || item.cipher_type == 9u || item.cipher_type == kCipherSaePassword) {
             kpi_IOLockLock(endpoint.lock);
             erase_secret(endpoint.cached_pmk, sizeof(endpoint.cached_pmk));
             if (item.key_len && item.key_len <= sizeof(endpoint.cached_pmk)) {
@@ -310,6 +333,7 @@ void service_cipher_keys(NativeStation &station) noexcept {
                 endpoint.cached_pmk_len = 0;
                 endpoint.cached_pmk_passphrase = false;
             }
+            endpoint.cached_sae_password = (item.cipher_type == kCipherSaePassword);
             kpi_IOLockUnlock(endpoint.lock);
             klog("[RAVYN-WIFI-NATIVE] native PMK cached len=%u pass=%u\n", item.key_len,
                  item.cipher_type == 9u);
@@ -333,6 +357,10 @@ void service_cipher_keys(NativeStation &station) noexcept {
         }
         erase_secret(&item, sizeof(item));
     }
+}
+
+void on_external_auth(void *context, unsigned what, ByteView frame) noexcept {
+    static_cast<NativeStation *>(context)->sae.event(what, frame);
 }
 
 void on_roam_started(void *context) noexcept {
@@ -375,8 +403,7 @@ void service_roam(NativeStation &station, ControlLink::Station &prev_state) noex
         }
     }
     erase_secret(pmk, sizeof(pmk));
-    station.wpa2.reset();
-    erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
+    forget_handshake(station);
     (void)station.radio.disconnect();
     kpi_IOLockLock(endpoint.lock);
     endpoint.associated = false;
@@ -406,8 +433,7 @@ void service_leave_and_abort(NativeStation &station, ControlLink::Station &prev_
     const bool was_up =
         (prev_state == ControlLink::Station::Associated || prev_state == ControlLink::Station::Connected);
     if (lost && was_up) ++station.counters.links_lost;
-    station.wpa2.reset();
-    erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
+    forget_handshake(station);
     (void)station.radio.disconnect();
     kpi_IOLockLock(endpoint.lock);
     endpoint.associated = false;
@@ -493,7 +519,7 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
     uint8_t request[kWclAssociateBytes];
     uint8_t pmk[64];
     unsigned pmk_len = 0;
-    bool pmk_pass = false;
+    bool pmk_pass = false, sae_password = false;
     uint8_t old_bssid[6];
     bool was_up = false;
     kpi_IOLockLock(endpoint.lock);
@@ -502,6 +528,7 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
         mem_copy(request, endpoint.join_request, sizeof(request));
         pmk_len = endpoint.cached_pmk_len;
         pmk_pass = endpoint.cached_pmk_passphrase;
+        sae_password = endpoint.cached_sae_password;
         if (pmk_len) mem_copy(pmk, endpoint.cached_pmk, pmk_len);
         was_up = endpoint.associated || endpoint.connected;
         mem_copy(old_bssid, endpoint.active_bss.bssid, sizeof(old_bssid));
@@ -511,8 +538,7 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
     if (!pending) return;
 
     station.roam_pending = false;
-    station.wpa2.reset();
-    erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
+    forget_handshake(station);
     if (was_up) {
         kpi_IOLockLock(endpoint.lock);
         endpoint.associated = false;
@@ -526,15 +552,26 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
     StationBss selected{};
     uint8_t beacon[kWclBeaconBytesMax];
     size_t beacon_len = 0;
-    const bool submitted =
+    bool submitted =
         begin_wcl_native_join(station.radio, {request, sizeof(request)}, pmk_len ? pmk : nullptr, pmk_len,
                               pmk_pass, selected, beacon, &beacon_len, &endpoint.channels);
-    if (submitted && station.radio.fw_supplicant() && pmk_len == 32u) {
+    if (submitted) {
         uint8_t active_mac[6];
         kpi_IOLockLock(endpoint.lock);
         mem_copy(active_mac, endpoint.radio_address, sizeof(active_mac));
         kpi_IOLockUnlock(endpoint.lock);
-        (void)station.wpa2.arm(pmk, selected.bssid, active_mac, station.radio.last_assoc_rsn(), now_usec());
+        if (station.radio.sae()) {
+            const ByteView ssid{request + 0x20, load_le32(request + 0x1c)};
+            station.sae_link = sae_password && station.sae.arm({pmk, pmk_len}, ssid, active_mac, now_usec());
+            submitted = station.sae_link;
+            if (!submitted) {
+                klog("[RAVYN-WIFI-NATIVE] WPA3 join without a password\n");
+                (void)station.radio.disconnect();
+            }
+        } else if (station.radio.fw_supplicant() && pmk_len == 32u && !sae_password) {
+            (void)station.wpa2.arm(pmk, selected.bssid, active_mac, station.radio.last_assoc_rsn(),
+                                   now_usec());
+        }
     }
     erase_secret(pmk, sizeof(pmk));
     if (!submitted) {
@@ -589,6 +626,36 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
     station.telemetry_refused = 0;
     kpi_IOLockUnlock(endpoint.lock);
     prev_state = ControlLink::Station::Joining;
+}
+
+void service_sae(NativeStation &station) noexcept {
+    if (!station.sae_link) return;
+    auto &endpoint = station.endpoint; // Only this thread changes active_bss and radio_address.
+    const auto result = station.sae.service(station.radio, endpoint.active_bss, kpi_read_random, now_usec());
+    if (result == SaeJoin::Result::Accepted) station.sae_accepted = true;
+    if (!station.sae_accepted || station.wpa2.armed() ||
+        station.radio.station() != ControlLink::Station::Associated)
+        return;
+    // Message 2 repeats what the firmware put into its association request.
+    uint8_t ies[kRsnIeMax + kRsnxeMax], rsnxe[kRsnxeMax];
+    unsigned rsnxe_bytes = 0;
+    unsigned bytes = station.radio.association_rsn(ies, rsnxe, rsnxe_bytes);
+    if (bytes) {
+        mem_copy(ies + bytes, rsnxe, rsnxe_bytes);
+        bytes += rsnxe_bytes;
+    } else {
+        const auto asked = station.radio.last_assoc_rsn();
+        mem_copy(ies, asked.bytes, asked.count);
+        bytes = static_cast<unsigned>(asked.count);
+    }
+    uint64_t seed = 0;
+    kpi_read_random(&seed, sizeof(seed));
+    const bool armed = station.wpa2.arm_sae(station.sae.pmk(), endpoint.active_bss, endpoint.radio_address,
+                                            {ies, bytes}, seed);
+    klog("[RAVYN-WIFI-NATIVE] WPA3 handshake ready=%u (ies=%u rsnxe=%u early=%u)\n", armed, bytes,
+         rsnxe_bytes, station.early_bytes);
+    if (armed && station.early_bytes) receive_frame(&station, {station.early_eapol, station.early_bytes});
+    station.early_bytes = 0;
 }
 
 void service_station_state(NativeStation &station, ControlLink::Station &prev_state) noexcept {
@@ -665,7 +732,9 @@ void service_station_state(NativeStation &station, ControlLink::Station &prev_st
             ++station.counters.links_lost;
             post_deauth(endpoint, reason, bssid, is_deauth);
         }
-        station.wpa2.reset();
+        // The password was right, so what the access point disliked is how it was used.
+        if (during_join && station.sae_accepted) station.sae.association_refused();
+        forget_handshake(station);
         (void)station.radio.disconnect();
         prev_state = ControlLink::Station::Idle;
         return;
@@ -869,7 +938,7 @@ void publish_counters(NativeStation &station) noexcept {
     station.host.begin_firmware_probe();
     if (!start_radio(station.host, station.bus, cores, station.firmware, station.descriptor, station.radio,
                      station.endpoint.address) ||
-        !station.radio.prepare_station(receive_frame, nullptr, on_roam_started, &station))
+        !station.radio.prepare_station(receive_frame, on_external_auth, on_roam_started, &station))
         return false;
     station.host.enable_dma();
     station.restarts.came_up(now_usec());
@@ -906,8 +975,7 @@ void publish_counters(NativeStation &station) noexcept {
     deliver_received(station);
     stop_mac80211_requests(endpoint);
     stop_dat1(station);
-    station.wpa2.reset();
-    erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
+    forget_handshake(station);
     station.roam_pending = false;
     if (was_up)
         post_deauth(endpoint, 1, bssid, true);
@@ -975,6 +1043,7 @@ void worker(void *context) noexcept {
             break;
         }
         deliver_received(*station);
+        service_sae(*station);
         flush_pending_eapol(*station);
         service_roam(*station, prev_state);
         service_station_state(*station, prev_state);
@@ -1159,6 +1228,9 @@ bool start_native_station(bool is_d0, const MmioRegion &firmware, const Firmware
     const bool given = kpi_PE_parse_boot_argn("malum_wifi_fast", &fast, sizeof(fast)) != 0;
     station->fast = fast_options(given, fast);
     station->endpoint.large_pool = (station->fast & kFastPool) != 0;
+    uint32_t wpa3 = 0;
+    (void)kpi_PE_parse_boot_argn("malum_wifi_wpa3", &wpa3, sizeof(wpa3));
+    station->endpoint.wpa3 = wpa3 != 0;
     read_board_power(firmware, descriptor, station->endpoint.board_quarter_dbm);
     if (station->endpoint.lock && bring_up(*station)) {
         mem_copy(station->endpoint.radio_address, station->endpoint.address,

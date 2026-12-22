@@ -198,8 +198,12 @@ constexpr void pack_station_join(uint8_t (&join)[70], ByteView ssid, const Stati
     store_le16(join + 68, station_join_chanspec(bss));
 }
 
+// The authentication frame's body, with or without its management header in front.
 constexpr ByteView sae_event_body(ByteView payload) noexcept {
     constexpr unsigned metadata = 16, management = 24, authentication = 6;
+    if (payload.count >= metadata + authentication && payload.count <= metadata + kSaeFrameMax &&
+        load_le16(payload.bytes + metadata) == 3)
+        return {payload.bytes + metadata, payload.count - metadata};
     if (payload.count < metadata + management + authentication ||
         payload.count > metadata + management + kSaeFrameMax)
         return {};

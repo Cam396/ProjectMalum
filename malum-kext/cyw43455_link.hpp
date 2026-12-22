@@ -64,6 +64,11 @@ class ControlLink {
     bool set_pmk(const uint8_t *pmk, unsigned len, bool passphrase) noexcept;
     bool send_sae(ByteView frame, const StationBss &bss) noexcept;
     bool finish_sae(const uint8_t *pmkid) noexcept;
+    // Gives up on the join in progress and reports it as failed.
+    void abandon(uint16_t reason) noexcept;
+    bool sae() const noexcept { return sae_; }
+    // The firmware tells access points that this station can do SAE hash-to-element.
+    bool firmware_sae_pwe() const noexcept { return sae_pwe_; }
     unsigned association_rsn(uint8_t *out, uint8_t *rsnxe, unsigned &rsnxe_bytes) noexcept;
     bool set_ccmp_key(bool pairwise, unsigned index, const uint8_t *key, const uint8_t *rsc) noexcept;
     bool clear_keys() noexcept;
@@ -145,7 +150,7 @@ class ControlLink {
     uint8_t bssid_[6]{};
     uint8_t roam_peer_[6]{};
     unsigned association_generation_ = 0;
-    bool sae_ = false, sae_started_ = false;
+    bool sae_ = false, sae_started_ = false, sae_pwe_ = false;
     bool open_ = false, fw_supplicant_ = false;
     uint8_t assoc_rsn_[kRsnIeMax]{};
     size_t assoc_rsn_len_ = 0;

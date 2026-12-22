@@ -14,6 +14,8 @@ namespace ravyn::wifi_native::native {
 
 inline constexpr uint32_t kWclAssociate = 442;
 inline constexpr size_t kWclAssociateBytes = 0x6fc;
+// apple80211_key's cipher type for the text of a WPA3 password. 26B131's own driver takes up to 64 bytes.
+inline constexpr uint32_t kCipherSaePassword = 10;
 
 enum class PersonalAuthentication { Open, Wpa2Psk, Wpa3Sae };
 enum class JoinRequestResult { Valid, Invalid, UnsupportedAuthentication };

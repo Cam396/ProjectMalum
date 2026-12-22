@@ -50,6 +50,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_PE_boot_args", "_PE_boot_args"),
     ("kpi_PE_parse_boot_argn", "_PE_parse_boot_argn"),
     ("kpi_clock_get_uptime", "_clock_get_uptime"),
+    ("kpi_read_random", "_read_random"),
     ("kpi_absolutetime_to_nanoseconds", "_absolutetime_to_nanoseconds"),
     ("kpi_mach_absolute_time", "_mach_absolute_time"),
     ("kpi_IOCreateThread", "_IOCreateThread"),

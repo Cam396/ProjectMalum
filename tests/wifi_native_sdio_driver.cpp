@@ -56,6 +56,8 @@ void native_availability_and_card_capabilities() {
     };
     CHECK(std::memcmp(caps, expected, sizeof(expected)) == 0);
     CHECK(caps[native::kCardCapabilityBytes] == 0x5a);
+    CHECK(native::write_card_capabilities(caps, native::kCardCapabilityBytes, true));
+    CHECK(caps[13] == (expected[13] | 8) && caps[16] == (expected[16] | 8) && caps[12] == expected[12]);
 }
 
 void native_rssi_response() {

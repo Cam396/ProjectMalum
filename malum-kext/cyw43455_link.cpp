@@ -505,36 +505,18 @@ bool ControlLink::enable_sae_events() noexcept {
 }
 
 void ControlLink::log_sae_configuration() noexcept {
-    uint8_t cap[769];
-    mem_zero(cap, sizeof(cap));
-    const bool read = iovar(kGetIovar, "cap", cap, sizeof(cap) - 1, true);
-    bool external_sae = false;
-    for (unsigned i = 0; read && cap[i];) {
-        if (cap[i] == ' ') {
-            ++i;
-            continue;
-        }
-        const unsigned start = i;
-        while (cap[i] && cap[i] != ' ')
-            ++i;
-        if ((i - start == 6 && same_bytes(cap + start, reinterpret_cast<const uint8_t *>("extsae"), 6)) ||
-            (i - start == 7 && same_bytes(cap + start, reinterpret_cast<const uint8_t *>("sae_ext"), 7))) {
-            external_sae = true;
-            break;
-        }
-    }
-    const char *const fields[]{"auth", "wpa_auth", "mfp"};
-    uint32_t values[3]{};
+    const char *const fields[]{"auth", "wpa_auth", "mfp", "extsae_pwe"};
+    uint32_t values[4]{};
     unsigned read_fields = 0;
-    for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned i = 0; i < 4; ++i) {
         uint8_t value[4]{};
         if (!iovar(kGetIovar, fields[i], value, sizeof(value))) continue;
         values[i] = load_le32(value);
         read_fields |= 1u << i;
     }
-    klog("[RAVYN-WIFI-NATIVE] SAE configuration (cap_read=%u external=%u read_mask=%u auth=%u wpa_auth=%x "
-         "mfp=%u)\n",
-         read, external_sae, read_fields, values[0], values[1], values[2]);
+    sae_pwe_ = values[3] != 0;
+    klog("[RAVYN-WIFI-NATIVE] SAE configuration (read_mask=%x auth=%u wpa_auth=%x mfp=%u pwe=%u)\n",
+         read_fields, values[0], values[1], values[2], values[3]);
 }
 
 bool ControlLink::set_cur_etheraddr(const uint8_t mac[6]) noexcept {
@@ -577,7 +559,10 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
     }
     constexpr uint8_t kDefaultWpa2Rsn[]{48,   20,   1, 0, 0x00, 0x0f, 0xac, 4,    1, 0, 0x00,
                                         0x0f, 0xac, 4, 1, 0,    0x00, 0x0f, 0xac, 2, 0, 0};
-    if (!open && !sae && !rsn.count) rsn = {kDefaultWpa2Rsn, sizeof(kDefaultWpa2Rsn)};
+    // The same with SAE, and with management frame protection required.
+    constexpr uint8_t kDefaultWpa3Rsn[]{48,   20,   1, 0, 0x00, 0x0f, 0xac, 4,    1, 0,    0x00,
+                                        0x0f, 0xac, 4, 1, 0,    0x00, 0x0f, 0xac, 8, 0xc0, 0};
+    if (!open && !rsn.count) rsn = {sae ? kDefaultWpa3Rsn : kDefaultWpa2Rsn, sizeof(kDefaultWpa2Rsn)};
     if (!open && (!rsn_personal(rsn, sae) || rsn.count > kRsnIeMax)) {
         last_join_fail_step_ = 2;
         return false;
@@ -585,7 +570,7 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
     if (station_ != Station::Idle) (void)disconnect();
     sae_ = !open && sae;
     open_ = open;
-    fw_supplicant_ = !open && !sae && pmk && pmk_len > 0;
+    fw_supplicant_ = !open && pmk && pmk_len > 0;
     sae_started_ = false;
     sae_event_logs_ = 0;
     last_disconnect_reason_ = 0;
@@ -887,6 +872,12 @@ bool ControlLink::finish_sae(const uint8_t *pmkid) noexcept {
     return accepted;
 }
 
+void ControlLink::abandon(uint16_t reason) noexcept {
+    (void)finish_sae(nullptr);
+    last_disconnect_reason_ = reason;
+    station_ = Station::Failed;
+}
+
 void ControlLink::station_event(const FirmwareEvent &event) noexcept {
     if (station_ == Station::Idle || station_ == Station::Failed) return;
     if (event.type == kRoamEvent) {
@@ -928,7 +919,7 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
     if (event.type == kPskSupEvent) {
         klog("[RAVYN-WIFI-NATIVE] firmware PSK_SUP status=%u reason=%u peer=%04x fw_sup=%u\n", event.status,
              event.reason, mac_tag(event.peer), fw_supplicant_);
-        if (fw_supplicant_) {
+        if (fw_supplicant_ && !sae_) {
             if (event.status == kSupKeyedStatus &&
                 (station_ == Station::Associated || station_ == Station::Joining ||
                  station_ == Station::Connected)) {
@@ -956,9 +947,7 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
         station_ = open_ ? Station::Connected : Station::Associated;
         klog("[RAVYN-WIFI-NATIVE] station associated (%s)\n",
              open_ ? "open -> connected"
-                   : (fw_supplicant_
-                          ? "awaiting firmware PSK_SUP"
-                          : (sae_ ? "awaiting host WPA3 handshake" : "awaiting host WPA2 handshake")));
+                   : (sae_ ? "awaiting host WPA3 handshake" : "awaiting host WPA2 handshake"));
     }
 }
 

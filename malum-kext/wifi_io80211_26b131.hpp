@@ -25,7 +25,7 @@ inline constexpr size_t kChannelDataBytes = 16;
 inline constexpr size_t kRateDataBytes = 24;
 inline constexpr size_t kCipherKeyBytes = 148;
 
-constexpr bool write_card_capabilities(uint8_t *destination, size_t capacity) noexcept {
+constexpr bool write_card_capabilities(uint8_t *destination, size_t capacity, bool wpa3 = false) noexcept {
     if (!destination || capacity < kCardCapabilityBytes) return false;
     for (size_t i = 0; i < kCardCapabilityBytes; ++i)
         destination[i] = 0;
@@ -42,6 +42,10 @@ constexpr bool write_card_capabilities(uint8_t *destination, size_t capacity) no
     destination[9] = 0x40u;
     destination[12] = 0x01u;
     destination[13] = 0x02u;
+    if (wpa3) { // As getCARD_CAPABILITIES does for the features "WPA3 SAE" and "Sae H2E".
+        destination[13] |= 0x08u;
+        destination[16] |= 0x08u;
+    }
     return true;
 }
 

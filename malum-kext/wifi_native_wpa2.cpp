@@ -1,5 +1,6 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_wpa2.hpp"
+#include "wifi_native_sae.hpp"
 
 namespace ravyn::wifi_native::native {
 namespace {
@@ -130,49 +131,18 @@ struct Sha1State {
     }
 };
 
-bool parse_gtk_kde(const uint8_t *data, size_t len, uint8_t gtk[16], uint8_t &gtk_index) noexcept {
-    size_t off = 0;
-    while (off + 2 <= len) {
-        const uint8_t tag = data[off];
-        const uint8_t elen = data[off + 1];
-        if (tag == 0xddu && elen == 0u) break; // RFC 3394 padding sentinel.
-        if (off + 2u + elen > len) break;
-        if (tag == 0xddu && elen >= 22u && data[off + 2] == 0x00u && data[off + 3] == 0x0fu &&
-            data[off + 4] == 0xacu && data[off + 5] == 0x01u) {
-            gtk_index = static_cast<uint8_t>(data[off + 6] & 0x03u);
-            copy_b(gtk, data + off + 8, 16);
-            return true;
-        }
-        off += 2u + elen;
+// Finds a key data element with the RSN OUI. `bytes` is what must follow the type.
+const uint8_t *find_kde(ByteView data, uint8_t type, size_t bytes) noexcept {
+    while (data.count >= 2) {
+        const size_t length = 2u + data.bytes[1];
+        if ((data.bytes[0] == 0xddu && length == 2u) || length > data.count)
+            break; // RFC 3394 padding, or cut off.
+        if (data.bytes[0] == 0xddu && length >= 6 + bytes && rsn_suite(data.bytes + 2, type))
+            return data.bytes + 6;
+        data.bytes += length;
+        data.count -= length;
     }
-    return false;
-}
-
-size_t build_eapol_reply(uint8_t *out, const uint8_t aa[6], const uint8_t spa[6], uint8_t eapol_ver,
-                         uint16_t key_info, const uint8_t replay[8], const uint8_t *nonce,
-                         const uint8_t *key_data, size_t key_data_len, const uint8_t kck[16]) noexcept {
-    const size_t body_len = 95u + key_data_len;
-    const size_t total_len = 14u + 4u + body_len;
-    zero_b(out, total_len);
-    copy_b(out + 0, aa, 6);
-    copy_b(out + 6, spa, 6);
-    out[12] = 0x88u;
-    out[13] = 0x8eu;
-    out[14] = eapol_ver ? eapol_ver : 1u;
-    out[15] = 3u; // EAPOL-Key
-    store_be16(out + 16, static_cast<uint16_t>(body_len));
-    out[18] = 2u; // RSN Key Descriptor
-    store_be16(out + 19, key_info);
-    store_be16(out + 21, 0u); // key_length = 0 in M2/M4/G2
-    copy_b(out + 23, replay, 8);
-    if (nonce) copy_b(out + 31, nonce, 32);
-    store_be16(out + 111, static_cast<uint16_t>(key_data_len));
-    if (key_data && key_data_len) copy_b(out + 113, key_data, key_data_len);
-    uint8_t mac[20];
-    Wpa2Supplicant::hmac_sha1(kck, 16, out + 14, 4u + body_len, mac);
-    copy_b(out + 95, mac, 16);
-    erase_secret(mac, sizeof(mac));
-    return total_len;
+    return nullptr;
 }
 
 } // namespace
@@ -282,7 +252,98 @@ bool Wpa2Supplicant::aes_key_unwrap(const uint8_t kek[16], const uint8_t *cipher
     return true;
 }
 
+void Wpa2Supplicant::aes_cmac(const uint8_t key[16], const uint8_t *data, size_t bytes,
+                              uint8_t out[16]) noexcept {
+    // RFC 4493.
+    uint8_t sub[16], x[16];
+    zero_b(x, sizeof(x));
+    aes128_encrypt_block(key, x, sub);
+    const size_t tail = bytes && !(bytes & 15u) ? 16 : bytes & 15u;
+    for (unsigned times = tail == 16 ? 1 : 2; times; --times) {
+        const bool carry = sub[0] & 0x80u;
+        for (unsigned i = 0; i < 15; ++i)
+            sub[i] = static_cast<uint8_t>(sub[i] << 1 | sub[i + 1] >> 7);
+        sub[15] = static_cast<uint8_t>(sub[15] << 1 ^ (carry ? 0x87 : 0));
+    }
+    for (size_t left = bytes; left > tail; left -= 16, data += 16) {
+        for (unsigned i = 0; i < 16; ++i)
+            x[i] ^= data[i];
+        aes128_encrypt_block(key, x, x);
+    }
+    for (unsigned i = 0; i < 16; ++i)
+        x[i] ^= static_cast<uint8_t>(sub[i] ^ (i < tail ? data[i] : i == tail ? 0x80 : 0));
+    aes128_encrypt_block(key, x, out);
+    erase_secret(sub, sizeof(sub));
+}
+
+void Wpa2Supplicant::compute_mic(const uint8_t *data, size_t bytes, uint8_t out[16]) const noexcept {
+    if (sae_) {
+        aes_cmac(kck_, data, bytes, out);
+        return;
+    }
+    uint8_t mac[20];
+    hmac_sha1(kck_, sizeof(kck_), data, bytes, mac);
+    copy_b(out, mac, 16);
+    erase_secret(mac, sizeof(mac));
+}
+
+size_t Wpa2Supplicant::build_reply(uint8_t *out, uint8_t eapol_ver, uint16_t key_info, const uint8_t *replay,
+                                   const uint8_t *nonce, ByteView key_data) const noexcept {
+    const size_t body_len = 95u + key_data.count;
+    const size_t total_len = 14u + 4u + body_len;
+    zero_b(out, total_len);
+    copy_b(out + 0, aa_, 6);
+    copy_b(out + 6, spa_, 6);
+    out[12] = 0x88u;
+    out[13] = 0x8eu;
+    out[14] = eapol_ver ? eapol_ver : 1u;
+    out[15] = 3u; // EAPOL-Key
+    store_be16(out + 16, static_cast<uint16_t>(body_len));
+    out[18] = 2u; // RSN Key Descriptor. key_length stays 0 in M2/M4/G2.
+    store_be16(out + 19, static_cast<uint16_t>(key_info | (sae_ ? 0u : 2u)));
+    copy_b(out + 23, replay, 8);
+    if (nonce) copy_b(out + 31, nonce, 32);
+    store_be16(out + 111, static_cast<uint16_t>(key_data.count));
+    copy_b(out + 113, key_data.bytes, key_data.count);
+    uint8_t mac[16];
+    compute_mic(out + 14, 4u + body_len, mac);
+    copy_b(out + 95, mac, 16);
+    return total_len;
+}
+
+// The keys inside message 3 and the group handshake. False if they cannot be trusted.
+bool Wpa2Supplicant::read_group_keys(ByteView key_data, Aes128DecryptFn aes_dec, bool message3,
+                                     Result &out) noexcept {
+    uint8_t plain[256];
+    size_t bytes = 0;
+    if (!aes_key_unwrap(kek_, key_data.bytes, key_data.count, plain, bytes, aes_dec)) return false;
+    const ByteView data{plain, bytes};
+    bool ok = true;
+    if (sae_ && message3) {
+        // Somebody may have forged the beacons to talk us into something weaker.
+        const auto rsn = find_ie(data, 48), rsnxe = find_ie(data, 244);
+        ok = rsn.count == peer_rsn_len_ && same_bytes(rsn.bytes, peer_ies_, rsn.count) &&
+             rsnxe.count == peer_rsnxe_len_ &&
+             same_bytes(rsnxe.bytes, peer_ies_ + peer_rsn_len_, rsnxe.count);
+    }
+    if (const auto *gtk = find_kde(data, 1, 2 + 16)) {
+        out.gtk_index = gtk[0] & 3u;
+        copy_b(out.gtk, gtk + 2, 16);
+        out.have_gtk = true;
+    }
+    const auto *igtk = sae_ ? find_kde(data, 9, 2 + 6 + 16) : nullptr;
+    if (igtk && (igtk[0] == 4 || igtk[0] == 5)) {
+        out.igtk_index = igtk[0];
+        copy_b(out.ipn, igtk + 2, 6);
+        copy_b(out.igtk, igtk + 8, 16);
+        out.have_igtk = true;
+    }
+    erase_secret(plain, sizeof(plain));
+    return ok;
+}
+
 void Wpa2Supplicant::reset() noexcept {
+    sae_ = false;
     armed_ = false;
     have_ptk_ = false;
     ptk_installed_ = false;
@@ -300,10 +361,21 @@ void Wpa2Supplicant::reset() noexcept {
     assoc_rsn_len_ = 0;
 }
 
+bool Wpa2Supplicant::arm_sae(const uint8_t pmk[32], const StationBss &peer, const uint8_t spa[6],
+                             ByteView assoc_ies, uint64_t entropy_seed) noexcept {
+    if (!arm(pmk, peer.bssid, spa, assoc_ies, entropy_seed)) return false;
+    sae_ = true;
+    peer_rsn_len_ = peer.rsn_bytes;
+    peer_rsnxe_len_ = peer.rsnxe_bytes;
+    copy_b(peer_ies_, peer.rsn, peer_rsn_len_);
+    copy_b(peer_ies_ + peer_rsn_len_, peer.rsnxe, peer_rsnxe_len_);
+    return true;
+}
+
 bool Wpa2Supplicant::arm(const uint8_t pmk[32], const uint8_t aa[6], const uint8_t spa[6], ByteView assoc_rsn,
                          uint64_t entropy_seed) noexcept {
     reset();
-    if (!pmk || !aa || !spa || !assoc_rsn.bytes || !assoc_rsn.count || assoc_rsn.count > kRsnIeMax)
+    if (!pmk || !aa || !spa || !assoc_rsn.bytes || !assoc_rsn.count || assoc_rsn.count > sizeof(assoc_rsn_))
         return false;
     copy_b(pmk_, pmk, 32);
     copy_b(aa_, aa, 6);
@@ -335,6 +407,7 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
     out.action = Action::None;
     out.reply_len = 0;
     out.have_gtk = false;
+    out.have_igtk = false;
     if (!armed_ || !frame.bytes || frame.count < 113u) return;
     if (net_u16(frame.bytes + 12) != 0x888eu) return;
     if (!same_bytes(frame.bytes + 6, aa_, 6)) return; // Enforce peer BSSID match.
@@ -346,7 +419,8 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
 
     const uint16_t key_info = net_u16(frame.bytes + 19);
     const unsigned desc_ver = key_info & 0x0007u;
-    if (desc_ver != 2u) return; // WPA2-PSK HMAC-SHA1-128 + AES Key Wrap.
+    // 2: HMAC-SHA1-128, 0: what the AKM says, AES-128-CMAC for SAE. Both with AES Key Wrap.
+    if (desc_ver != (sae_ ? 0u : 2u)) return;
 
     const bool pairwise = (key_info & 0x0008u) != 0u;
     const bool install = (key_info & 0x0040u) != 0u;
@@ -365,15 +439,25 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
     if (pairwise && !mic && !install) {
         copy_b(anonce_, frame.bytes + 31, 32);
         uint8_t ptk[48];
-        derive_ptk(pmk_, aa_, spa_, anonce_, snonce_, ptk);
+        if (sae_) {
+            uint8_t context[76];
+            const bool aa_first = cmp_b(aa_, spa_, 6) < 0, an_first = cmp_b(anonce_, snonce_, 32) < 0;
+            copy_b(context, aa_first ? aa_ : spa_, 6);
+            copy_b(context + 6, aa_first ? spa_ : aa_, 6);
+            copy_b(context + 12, an_first ? anonce_ : snonce_, 32);
+            copy_b(context + 44, an_first ? snonce_ : anonce_, 32);
+            kdf_sha256(pmk_, "Pairwise key expansion", context, sizeof(context), ptk, 384);
+        } else {
+            derive_ptk(pmk_, aa_, spa_, anonce_, snonce_, ptk);
+        }
         copy_b(kck_, ptk + 0, 16);
         copy_b(kek_, ptk + 16, 16);
         copy_b(tk_, ptk + 32, 16);
         erase_secret(ptk, sizeof(ptk));
         have_ptk_ = true;
 
-        out.reply_len = build_eapol_reply(out.reply, aa_, spa_, eapol_ver, 0x010au, replay, snonce_,
-                                          assoc_rsn_, assoc_rsn_len_, kck_);
+        out.reply_len =
+            build_reply(out.reply, eapol_ver, 0x0108u, replay, snonce_, {assoc_rsn_, assoc_rsn_len_});
         out.action = Action::SendM2;
         return;
     }
@@ -382,14 +466,14 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
     if (!mic || !have_ptk_) return;
     if (have_replay_ && cmp_b(replay, last_replay_, 8) <= 0) return;
 
-    // Verify HMAC-SHA1-128 MIC over EAPOL frame with MIC bytes [95..110] zeroed.
+    // Verify the MIC over EAPOL frame with MIC bytes [95..110] zeroed.
     const size_t eapol_bytes = 4u + body_len;
     if (eapol_bytes > 512u) return;
     uint8_t verify_buf[512];
     copy_b(verify_buf, frame.bytes + 14, eapol_bytes);
     zero_b(verify_buf + 81, 16); // offset 95 - 14 = 81
-    uint8_t expected_mic[20];
-    hmac_sha1(kck_, 16, verify_buf, eapol_bytes, expected_mic);
+    uint8_t expected_mic[16];
+    compute_mic(verify_buf, eapol_bytes, expected_mic);
     const bool mic_ok = ct_equal(expected_mic, frame.bytes + 95, 16);
     erase_secret(expected_mic, sizeof(expected_mic));
     erase_secret(verify_buf, eapol_bytes);
@@ -402,14 +486,10 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
     if (pairwise && install) {
         if (!same_bytes(frame.bytes + 31, anonce_, 32)) return;
         if (encrypted && kd_len >= 24u) {
-            uint8_t unwrapped[256];
-            size_t unwrapped_len = 0;
-            if (!aes_key_unwrap(kek_, kd, kd_len, unwrapped, unwrapped_len, aes_dec)) {
+            if (!read_group_keys({kd, kd_len}, aes_dec, true, out)) {
                 out.action = Action::MicMismatch;
                 return;
             }
-            out.have_gtk = parse_gtk_kde(unwrapped, unwrapped_len, out.gtk, out.gtk_index);
-            erase_secret(unwrapped, sizeof(unwrapped));
         }
         copy_b(out.tk, tk_, 16);
         copy_b(out.rsc, frame.bytes + 79, 8);
@@ -417,29 +497,21 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
         have_replay_ = true;
         ptk_installed_ = true;
 
-        const uint16_t m4_info = static_cast<uint16_t>(0x010au | (secure ? 0x0200u : 0u));
-        out.reply_len =
-            build_eapol_reply(out.reply, aa_, spa_, eapol_ver, m4_info, replay, nullptr, nullptr, 0, kck_);
+        const uint16_t m4_info = static_cast<uint16_t>(0x0108u | (secure ? 0x0200u : 0u));
+        out.reply_len = build_reply(out.reply, eapol_ver, m4_info, replay, nullptr, {});
         out.action = Action::InstallPtkGtkAndSendM4;
         return;
     }
 
     // Group Key Message 1: Pairwise=0, Ack=1, MIC=1, Secure=1, Encrypted=1
     if (!pairwise && secure && encrypted && ptk_installed_ && kd_len >= 24u) {
-        uint8_t unwrapped[256];
-        size_t unwrapped_len = 0;
-        if (!aes_key_unwrap(kek_, kd, kd_len, unwrapped, unwrapped_len, aes_dec)) return;
-        const bool got_gtk = parse_gtk_kde(unwrapped, unwrapped_len, out.gtk, out.gtk_index);
-        erase_secret(unwrapped, sizeof(unwrapped));
-        if (!got_gtk) return;
+        if (!read_group_keys({kd, kd_len}, aes_dec, false, out) || !out.have_gtk) return;
 
-        out.have_gtk = true;
         copy_b(out.rsc, frame.bytes + 79, 8);
         copy_b(last_replay_, replay, 8);
         have_replay_ = true;
 
-        out.reply_len =
-            build_eapol_reply(out.reply, aa_, spa_, eapol_ver, 0x0302u, replay, nullptr, nullptr, 0, kck_);
+        out.reply_len = build_reply(out.reply, eapol_ver, 0x0300u, replay, nullptr, {});
         out.action = Action::InstallGtkAndSendG2;
     }
 }
@@ -486,11 +558,8 @@ inline uint8_t aes_gmul(uint8_t a, uint8_t b) noexcept {
     }
     return r;
 }
-} // namespace
 
-bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept {
-    if (!key || !in || !out) return false;
-    uint8_t rk[176];
+[[gnu::noinline]] void aes_expand(const uint8_t *key, uint8_t (&rk)[176]) noexcept {
     for (unsigned i = 0; i < 16u; ++i)
         rk[i] = key[i];
     uint8_t rcon = 0x01u;
@@ -507,6 +576,34 @@ bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t o
         for (unsigned j = 0; j < 4u; ++j)
             rk[4 * i + j] = static_cast<uint8_t>(rk[4 * (i - 4) + j] ^ t[j]);
     }
+}
+} // namespace
+
+void aes128_encrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept {
+    uint8_t rk[176], s[16], t[16];
+    aes_expand(key, rk);
+    for (unsigned i = 0; i < 16u; ++i)
+        s[i] = static_cast<uint8_t>(in[i] ^ rk[i]);
+    for (unsigned r = 1; r <= 10u; ++r) {
+        for (unsigned i = 0; i < 16u; ++i)
+            t[i] = kAesSbox[s[(i + 4u * (i & 3u)) & 15u]];
+        for (unsigned i = 0; i < 16u; ++i) {
+            const unsigned c = i & ~3u;
+            const uint8_t next = t[c + ((i + 1u) & 3u)];
+            // 2a + 3b + c + d = a + (a + b + c + d) + 2 (a + b)
+            const uint8_t mixed = static_cast<uint8_t>(t[i] ^ t[c] ^ t[c + 1] ^ t[c + 2] ^ t[c + 3] ^
+                                                       aes_xtime(static_cast<uint8_t>(t[i] ^ next)));
+            s[i] = static_cast<uint8_t>((r == 10u ? t[i] : mixed) ^ rk[16u * r + i]);
+        }
+    }
+    copy_b(out, s, 16);
+    erase_secret(rk, sizeof(rk));
+}
+
+bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept {
+    if (!key || !in || !out) return false;
+    uint8_t rk[176];
+    aes_expand(key, rk);
 
     uint8_t s[16];
     for (unsigned i = 0; i < 16u; ++i)

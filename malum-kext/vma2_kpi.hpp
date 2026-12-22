@@ -243,6 +243,7 @@ ravyn::IOReturn kpi_IOService_unregisterInterrupt(ravyn::IOService *self, int so
 char *kpi_PE_boot_args(void);
 int kpi_PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
 void kpi_clock_get_uptime(uint64_t *result);
+void kpi_read_random(void *buffer, uint32_t bytes);
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 uint64_t kpi_mach_absolute_time(void);
 void *kpi_IOCreateThread(ravyn::IOThreadFunc fn, void *arg);
