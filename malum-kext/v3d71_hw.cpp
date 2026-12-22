@@ -2270,6 +2270,24 @@ struct QueuedJob {
     uint32_t bo_handles[kV2MaxJobBos];
 };
 
+/* mem_copy and mem_zero work byte by byte; these run for every job, also with the queue locked */
+using JobWord = uint64_t __attribute__((may_alias));
+constexpr uint32_t kJobWords = sizeof(QueuedJob) / sizeof(JobWord);
+static_assert(alignof(QueuedJob) == alignof(JobWord) && sizeof(QueuedJob) % sizeof(JobWord) == 0);
+
+void copy_job(QueuedJob &to, const QueuedJob &from) noexcept {
+    auto *d = reinterpret_cast<JobWord *>(&to);
+    const auto *s = reinterpret_cast<const JobWord *>(&from);
+    for (uint32_t i = 0; i < kJobWords; ++i)
+        d[i] = s[i];
+}
+
+void clear_job(QueuedJob &job) noexcept {
+    auto *d = reinterpret_cast<JobWord *>(&job);
+    for (uint32_t i = 0; i < kJobWords; ++i)
+        d[i] = 0;
+}
+
 /* QUERY_QUEUE detail words of a recent failure (v3d_jobs.h) */
 struct FailRecord {
     uint64_t seqno;
@@ -2832,7 +2850,7 @@ void worker_thread(void *) noexcept {
             q.running_owner = pref.owner;
             q.prefetched_owner = 0u;
             kpi_IOLockUnlock(q.lock);
-            mem_copy(&job, &pref, sizeof(job));
+            copy_job(job, pref);
             cur_bcl = pref_bcl;
             has_pref = false;
         } else {
@@ -2856,7 +2874,7 @@ void worker_thread(void *) noexcept {
                 kpi_IOLockSleep(q.lock, &q.count, kThreadUnint);
                 q.worker_sleeping = false;
             }
-            mem_copy(&job, &q.storage->ring[q.head], sizeof(job));
+            copy_job(job, q.storage->ring[q.head]);
             q.storage->ring[q.head].type = kJobFree;
             q.head = (q.head + 1u) % kQueueDepth;
             --q.count;
@@ -2982,7 +3000,7 @@ void worker_thread(void *) noexcept {
                                                                      cand.bo_handles, cand.bo_count);
                             if ((bin || compute) && !cand.cancelled && cand.owner == job.owner &&
                                 (cand.flags & kV2FlagCacheSync) == 0u && g.mappings.idle()) {
-                                mem_copy(&pref, &cand, sizeof(pref));
+                                copy_job(pref, cand);
                                 q.storage->ring[q.head].type = kJobFree;
                                 q.head = (q.head + 1u) % kQueueDepth;
                                 --q.count;
@@ -3316,7 +3334,7 @@ V2Result queue_job(QueuedJob &job, uint64_t *seqno) noexcept {
     if (room) {
         job.seqno = ++q.submitted;
         __atomic_store_n(&q.submitted_atomic, job.seqno, __ATOMIC_RELEASE);
-        mem_copy(&q.storage->ring[(q.head + q.count) % kQueueDepth], &job, sizeof(job));
+        copy_job(q.storage->ring[(q.head + q.count) % kQueueDepth], job);
         ++q.count;
         __atomic_store_n(&q.count_atomic, q.count, __ATOMIC_RELEASE);
         if (q.worker_sleeping) {
@@ -3356,7 +3374,7 @@ void failure_detail_locked(QueueStatus &st, uint64_t seq, uintptr_t owner) noexc
 V2Result submit_cl_v2(const ClJobReqV2 &req, uintptr_t owner, uint64_t *seqno) noexcept {
     if (owner == kKernelOwner || !seqno) return V2Result::kBadArgs;
     QueuedJob job;
-    mem_zero(&job, sizeof(job));
+    clear_job(job);
     job.type = kJobCl;
     job.flags = req.flags;
     job.bo_count = req.bo_count;
@@ -3382,7 +3400,7 @@ V2Result submit_csd_v2(const MalumQueuedCsd &req, uintptr_t owner, uint64_t *seq
 V2Result submit_tfu_v2(const TfuJobReqV2 &req, uintptr_t owner, uint64_t *seqno) noexcept {
     if (owner == kKernelOwner || !seqno) return V2Result::kBadArgs;
     QueuedJob job;
-    mem_zero(&job, sizeof(job));
+    clear_job(job);
     job.type = kJobTfu;
     job.flags = req.flags;
     job.bo_count = req.bo_count;
