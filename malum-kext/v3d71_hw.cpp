@@ -228,6 +228,10 @@ struct BoEntry {
     uintptr_t owner; /* opaque user-client id; kKernelOwner for driver-internal BOs */
     IOSurface *scanout_source;
     uint32_t scanout_pitch;
+    /* A destroyed buffer (used = false) keeps its slot and memory until the GPU has forgotten its address. */
+    bool lent;
+    uint32_t next_lent;  /* slot + 1, 0 at the end */
+    uint64_t lent_until; /* the mapping change that removed it */
 };
 
 struct IrqState {
@@ -280,6 +284,9 @@ struct State {
     int16_t *handle_hint;   /* direct-mapped (handle & (kMaxBos-1)) -> slot hint */
     uint32_t bo_active_end; /* exclusive upper bound of used slots in bos[] */
     uint32_t live_bos;      /* written under lock, read atomically by query_perf_stats */
+    uint32_t lent_head;     /* destroyed buffers, oldest first: slot + 1, 0 if none (lock; read atomically) */
+    uint32_t lent_tail;
+    uint64_t lent_bytes;    /* lock; read atomically */
     BoFailure bo_failure;   /* lock */
     uint64_t bo_failures;   /* client CREATE/IMPORT requests that failed */
     IOSurfaceRoot *surface_root;
@@ -817,7 +824,7 @@ BoEntry *find_bo_locked(uint32_t handle) noexcept {
 int alloc_bo_slot_locked() noexcept {
     if (!g.bos) return -1;
     for (uint32_t i = 0; i < kMaxBos; ++i) {
-        if (!g.bos[i].used) return static_cast<int>(i);
+        if (!g.bos[i].used && !g.bos[i].lent) return static_cast<int>(i);
     }
     return -1;
 }
@@ -983,7 +990,51 @@ BoEntry *map_phys_bo_locked(uint64_t phys_addr, size_t size_bytes) noexcept {
     const auto bytes = (size_bytes + PageTable::unit - 1) & ~(PageTable::unit - 1);
     return install_buffer_locked(kBoKindPhys, bytes, [=](uint64_t) { return PhysicalRun{phys_addr, bytes}; });
 }
+/* Returns a destroyed buffer's memory to the system. */
+void release_backing(const BoEntry &bo, DeviceDone done) noexcept {
+    if (!done) return;
+    if (bo.kind == kBoKindAlloc) {
+        if (bo.mem) {
+            auto *md = reinterpret_cast<IOMemoryDescriptor *>(bo.mem);
+            if (bo.prepared) kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
+            kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo.mem));
+        }
+    } else if (bo.kind == kBoKindIOSurface) {
+        if (bo.iomap) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo.iomap));
+        if (bo.prepared && bo.ext_md) kpi_IOGeneralMemoryDescriptor_complete(bo.ext_md, kIODirectionInOut);
+        if (bo.iosurf) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo.iosurf));
+    }
+    if (bo.kind == kBoKindPhys && bo.ext_md)
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo.ext_md));
+    if (bo.scanout_source) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo.scanout_source));
+}
 
+bool any_lent() noexcept {
+    return __atomic_load_n(&g.lent_head, __ATOMIC_ACQUIRE) != 0u;
+}
+
+/* Frees the memory of destroyed buffers whose addresses the GPU has forgotten. Takes g.lock per buffer and
+ * frees outside it: giving back a large one takes a while. */
+void return_lent() noexcept {
+    while (any_lent()) {
+        kpi_IOLockLock(g.lock);
+        BoEntry bo{};
+        const uint32_t head = g.lent_head;
+        if (head && g.mappings.done(g.bos[head - 1u].lent_until)) {
+            bo = g.bos[head - 1u];
+            mem_zero(&g.bos[head - 1u], sizeof(BoEntry));
+            if (!bo.next_lent) g.lent_tail = 0u;
+            __atomic_store_n(&g.lent_head, bo.next_lent, __ATOMIC_RELEASE);
+            __atomic_sub_fetch(&g.lent_bytes, static_cast<uint64_t>(bo.size_bytes), __ATOMIC_RELAXED);
+        }
+        kpi_IOLockUnlock(g.lock);
+        if (!bo.lent) return;
+        release_backing(bo, g.mappings.done(bo.lent_until));
+    }
+}
+
+/* Unmaps the buffer. Its memory follows later (settle_lent): the GPU's address cache may still hold the old
+ * translation until the next flush, which has to wait for the running job. */
 bool destroy_bo_locked(uint32_t handle) noexcept {
     BoEntry *bo = find_bo_locked(handle);
     if (!bo) return false;
@@ -1000,27 +1051,23 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
         const uint64_t sz = static_cast<uint64_t>(bo->size_bytes);
         uint64_t cur = __atomic_load_n(&g.bo_alloc_bytes, __ATOMIC_RELAXED);
         __atomic_store_n(&g.bo_alloc_bytes, (cur > sz) ? (cur - sz) : 0ULL, __ATOMIC_RELAXED);
-        if (bo->mem) {
-            auto *md = reinterpret_cast<IOMemoryDescriptor *>(bo->mem);
-            if (bo->prepared) kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
-            kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->mem));
-        }
-    } else if (bo->kind == kBoKindIOSurface) {
-        if (bo->iomap) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->iomap));
-        if (bo->prepared && bo->ext_md) {
-            kpi_IOGeneralMemoryDescriptor_complete(bo->ext_md, kIODirectionInOut);
-        }
-        if (bo->iosurf) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->iosurf));
     }
-    if (bo->kind == kBoKindPhys && bo->ext_md)
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->ext_md));
-    if (bo->scanout_source) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->scanout_source));
     const uint32_t slot = static_cast<uint32_t>(bo - g.bos);
     if (g.handle_hint && g.handle_hint[handle & (kMaxBos - 1u)] == static_cast<int16_t>(slot)) {
         g.handle_hint[handle & (kMaxBos - 1u)] = -1;
     }
     __atomic_sub_fetch(&g.live_bos, 1u, __ATOMIC_RELAXED);
-    mem_zero(bo, sizeof(BoEntry));
+    bo->used = false;
+    bo->handle = 0u;
+    bo->lent = true;
+    bo->next_lent = 0u;
+    bo->lent_until = g.mappings.latest();
+    __atomic_add_fetch(&g.lent_bytes, static_cast<uint64_t>(bo->size_bytes), __ATOMIC_RELAXED);
+    if (g.lent_tail)
+        g.bos[g.lent_tail - 1u].next_lent = slot + 1u;
+    else
+        __atomic_store_n(&g.lent_head, slot + 1u, __ATOMIC_RELEASE);
+    g.lent_tail = slot + 1u;
     while (g.bo_active_end > 0u && !g.bos[g.bo_active_end - 1u].used) {
         --g.bo_active_end;
     }
@@ -1272,6 +1319,8 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
     if (elapsed_us) *elapsed_us = dt;
     return true;
 }
+
+void settle_lent() noexcept;
 
 // Keep the same allocation and retirement order for both startup probes.
 template <class Exercise> void with_test_buffers(size_t first, size_t second, Exercise run) noexcept {
@@ -1606,6 +1655,7 @@ bool get_or_map_scanout_gpu_va(uint32_t index, uint64_t base, size_t bytes, BoCr
         },
         in_use);
     kpi_IOLockUnlock(g.lock);
+    settle_lent();
     if (md) kpi_OSObject_release(reinterpret_cast<const OSObject *>(md));
     return ok;
 }
@@ -1778,6 +1828,7 @@ display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t tas
     }
     kpi_IOLockUnlock(g.lock);
     kpi_IOLockUnlock(g.hw_lock);
+    settle_lent();
     return ok ? CopyResult::Done : CopyResult::Fault;
 }
 
@@ -1802,6 +1853,7 @@ bool destroy_bo(uint32_t handle, uintptr_t owner) noexcept {
         bo && bo->owner == owner && bo->pins == 0u && !g.recovery.blocked() && destroy_bo_locked(handle);
     kpi_IOLockUnlock(g.lock);
     if (hw_held) kpi_IOLockUnlock(g.hw_lock);
+    settle_lent();
     return ok;
 }
 
@@ -1822,6 +1874,7 @@ uint32_t release_owner(uintptr_t owner) noexcept {
     }
     kpi_IOLockUnlock(g.lock);
     if (hw_held) kpi_IOLockUnlock(g.hw_lock);
+    settle_lent();
     return freed;
 }
 
@@ -1989,6 +2042,7 @@ bool submit_cl(const ClJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexc
     const bool ok = valid && submit_cl_locked(req, elapsed_us);
     if (valid) direct_end();
     kpi_IOLockUnlock(g.hw_lock);
+    settle_lent(); /* tile memory added while binning */
     /* One line per failed job (first 64), with the job's addresses, so a user-space
      * CLIF dump can be matched to the fault/timeout line printed above it. */
     if (!ok && g_cl_fail_logs < 64u) {
@@ -2055,6 +2109,7 @@ bool submit_cl_batch(const ClBatchReq &req, uintptr_t owner, uint64_t *elapsed_u
         kpi_IOLockUnlock(g.lock);
     }
     kpi_IOLockUnlock(g.hw_lock);
+    settle_lent();
     return ok;
 }
 
@@ -2147,6 +2202,7 @@ struct JobQueue {
     uintptr_t running_owner;    /* owner of the job currently executing on CT1/TFU, 0 if none */
     uintptr_t prefetched_owner; /* owner of the next CL job pipelined on CT0, 0 if none */
     bool worker_sleeping;
+    bool reclaim; /* destroyed buffers wait for a flush: do it when no job comes (lock) */
     uint32_t seqno_waiters;
     bool worker_started;
 };
@@ -2176,6 +2232,30 @@ bool ensure_queue() noexcept {
     }
     kpi_IOLockUnlock(g.lock);
     return ok;
+}
+
+/* Have the GPU forget removed mappings now, then free that memory. Waits for the running job. No job runs while
+ * hw_lock is free: the worker waits for a binning that ran ahead before it lets go. */
+void reclaim_lent() noexcept {
+    kpi_IOLockLock(g.hw_lock);
+    if (!g.recovery.blocked()) (void)g.mappings.synchronize(mmu_flush_all);
+    kpi_IOLockUnlock(g.hw_lock);
+    return_lent();
+}
+
+/* After buffers were destroyed, with no lock held. The next job's flush covers them, and the worker frees them
+ * after it. If no job comes the worker does both by itself. The caller waits only when much memory is held. */
+constexpr uint64_t kMaxLentBytes = 128ULL << 20;
+void settle_lent() noexcept {
+    if (!any_lent()) return;
+    if (!q.worker_started || __atomic_load_n(&g.lent_bytes, __ATOMIC_RELAXED) > kMaxLentBytes) {
+        reclaim_lent();
+        return;
+    }
+    kpi_IOLockLock(q.lock);
+    q.reclaim = true;
+    if (q.worker_sleeping) kpi_IOLockWakeup(q.lock, &q.count, /*oneThread=*/true);
+    kpi_IOLockUnlock(q.lock);
 }
 
 void unpin_locked(const QueuedJob &j) noexcept {
@@ -2662,6 +2742,13 @@ void worker_thread(void *) noexcept {
             }
             kpi_IOLockLock(q.lock);
             while (q.count == 0u) {
+                if (q.reclaim) {
+                    q.reclaim = false;
+                    kpi_IOLockUnlock(q.lock);
+                    reclaim_lent();
+                    kpi_IOLockLock(q.lock);
+                    continue;
+                }
                 q.worker_sleeping = true;
                 kpi_IOLockSleep(q.lock, &q.count, kThreadUnint);
                 q.worker_sleeping = false;
@@ -3065,6 +3152,8 @@ void worker_thread(void *) noexcept {
                  : job.type == kJobCsd ? "CSD"
                                        : "TFU");
         }
+        return_lent();
+        settle_lent(); /* what this job's flush did not cover, such as its own tile memory */
     }
 }
 

@@ -1,6 +1,8 @@
 #pragma once
 #include <stdint.h>
 
+#include "device_memory.hpp"
+
 namespace ravyn::v3d {
 
 // The system management block remains accessible during reset. Do not query
@@ -23,14 +25,29 @@ bool transition(Registers &sms, Transition action, Delay delay) noexcept {
 // Mapping writers publish under the buffer lock. Only the hardware queue
 // consumes the notification, immediately before submitting a job. Claim
 // before flushing so new mappings published during the wait remain pending.
+//
+// Changes are counted: memory whose mapping was removed by change n may be freed
+// once a flush that began after it has completed (done(n)).
 struct MappingChanges {
     bool pending;
+    uint64_t published, flushed;
 
-    void publish() noexcept { __atomic_store_n(&pending, true, __ATOMIC_RELEASE); }
+    void publish() noexcept {
+        __atomic_add_fetch(&published, 1ULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&pending, true, __ATOMIC_RELEASE);
+    }
+    uint64_t latest() const noexcept { return __atomic_load_n(&published, __ATOMIC_ACQUIRE); }
+    DeviceDone done(uint64_t change) const noexcept {
+        return DeviceDone::when(__atomic_load_n(&flushed, __ATOMIC_ACQUIRE) >= change);
+    }
     bool idle() const noexcept { return !__atomic_load_n(&pending, __ATOMIC_ACQUIRE); }
     template <class Flush> bool synchronize(Flush flush, bool force = false) noexcept {
         if (!__atomic_exchange_n(&pending, false, __ATOMIC_ACQ_REL) && !force) return true;
-        if (flush()) return true;
+        const uint64_t covered = latest();
+        if (flush()) {
+            __atomic_store_n(&flushed, covered, __ATOMIC_RELEASE);
+            return true;
+        }
         publish();
         return false;
     }
