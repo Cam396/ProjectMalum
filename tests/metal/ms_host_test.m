@@ -1,6 +1,6 @@
 // Host test of 2q (4x multisampling): 4x textures are made (type 2DMultisample, sample count 4,
 // the samples as V3D's tile buffer stores them: rows of 2 x width pixels, 2 x height rows), other
-// sample counts, multisample arrays, mipmapped and 32-bit float 4x textures are refused; the default
+// sample counts, multisample arrays and mipmapped 4x textures are refused; the default
 // sample positions are this Mac's GPU's; CPU access and copies Metal has no such thing for are
 // refused; 4x-to-4x copies are kept; render passes with resolve textures are checked as Metal checks
 // them (the reasons end the command buffer); setColorStoreAction:atIndex: is answered, also when
@@ -55,7 +55,8 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   CHECK(msd32 && msd32.sampleCount == 4, "4x Depth32Float made");
   CHECK(![dev newTextureWithDescriptor:msd(MTLPixelFormatBGRA8Unorm, 8, 8, 2)], "2 samples refused");
   CHECK(![dev newTextureWithDescriptor:msd(MTLPixelFormatBGRA8Unorm, 8, 8, 8)], "8 samples refused");
-  CHECK(![dev newTextureWithDescriptor:msd(MTLPixelFormatRGBA32Float, 8, 8, 4)], "4x RGBA32Float refused (supports32BitMSAA NO)");
+  CHECK([dev newTextureWithDescriptor:msd(MTLPixelFormatRGBA32Float, 8, 8, 4)],
+        "4x RGBA32Float for clients that average the samples themselves (WebGL)");
   MTLTextureDescriptor *d = msd(MTLPixelFormatBGRA8Unorm, 8, 8, 4);
   d.textureType = MTLTextureType2DMultisampleArray; d.arrayLength = 2;
   CHECK(![dev newTextureWithDescriptor:d], "a multisample array refused");

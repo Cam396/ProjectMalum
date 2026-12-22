@@ -221,6 +221,40 @@ static void float_blend(void) {
     puts("PASS 32-bit float targets are blended by the shader, with the blend colour");
 }
 
+/* four samples of 128 bits each: the tiles get small enough for the tile buffer */
+static void float_samples(void) {
+    struct mfrp_pipeline_desc d = describe("float_fragment", 125);
+    d.sample_count = 4;
+    struct mfrp_pipeline *p = mfrp_pipeline_create(&d, err, sizeof(err));
+    CHECK(p);
+    struct mfrp_pass_desc pd = {.width = 64, .height = 64, .samples = 4};
+    pd.color[0] = (struct mfrp_attachment){.pixel_format = 125,
+                                           .handle = rt->handle,
+                                           .va = rt->offset,
+                                           .width = 64,
+                                           .height = 64,
+                                           .pitch = 128 * 16,
+                                           .load = 2,
+                                           .store = 1};
+    struct mfrp_draw_state st = {.pipeline = p};
+    st.vs.buffers[0] = (struct mfcs_buffer){.handle = vb->handle, .va = vb->offset, .size = 48};
+    st.viewport[2] = st.viewport[3] = 64;
+    st.viewport[5] = 1;
+    const struct mfrp_draw dr = {.primitive = 3, .vertex_count = 3, .instance_count = 1};
+    struct mfrp_pass *ps = mfrp_pass_begin(&pd, err, sizeof(err));
+    CHECK(ps && ps->job.tile_w * ps->job.tile_h * 4 * 16 <= 64 * 64 * 4 * 4);
+    CHECK(mfrp_draw(ps, &st, &dr, err, sizeof(err)) && mfrp_pass_end(ps, NULL, err, sizeof(err)));
+    CHECK(!mf_validate_submit(&g_dev, &gpu.cl[gpu.cl_count - 1], gpu.bos, gpu.bo_count, NULL, stderr));
+    pd.color[0].resolve_handle = rt->handle; /* the tile buffer cannot average them */
+    pd.color[0].resolve_va = rt->offset;
+    pd.color[0].resolve_pitch = 64 * 16;
+    pd.color[0].resolve = 1;
+    CHECK(!mfrp_pass_begin(&pd, err, sizeof(err)) && strstr(err, "cannot be resolved"));
+    err[0] = 0;
+    mfrp_pipeline_destroy(p);
+    puts("PASS 4x 32-bit float targets are drawn and stored, not resolved by the tile buffer");
+}
+
 static void faces(void) {
     struct mfrp_pipeline_desc d = describe("float_fragment", 81);
     struct mfrp_pipeline *p = mfrp_pipeline_create(&d, err, sizeof(err));
@@ -401,11 +435,12 @@ int main(void) {
     mf_offline_init(&gpu);
     CHECK(size && size < sizeof(bytes) && mfcs_init_backend(&mf_offline_ops, &gpu));
     spec = v3d_spec_load(g_dev.devinfo);
-    rt = mf_bo_create(&g_dev, 64 * 1024, "colour");
+    rt = mf_bo_create(&g_dev, 256 * 1024, "colour");
     vb = mf_bo_create(&g_dev, 4096, "vertices");
     CHECK(spec && rt && vb);
     targets();
     float_blend();
+    float_samples();
     faces();
     stores_only();
     stencil_layout();

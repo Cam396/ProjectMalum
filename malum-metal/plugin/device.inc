@@ -554,12 +554,6 @@ static const char *rv_tex_desc_refusal(id desc, BOOL iosurface, char *buf, size_
         snprintf(buf, n, "sample count %lu for a type %lu texture", (unsigned long)sc, (unsigned long)tt);
     else if (tt == 4u && lv > 1u)
         snprintf(buf, n, "a 4x texture with %lu mipmap levels", (unsigned long)lv);
-    else if (tt == 4u && (pf == 55u || pf == 105u || pf == 125u))
-        snprintf(
-            buf, n,
-            "4x pixel format %lu: 32-bit float formats are not multisampled here (supports32BitMSAA, V3D's "
-            "tile buffer cannot resolve them)",
-            (unsigned long)pf);
     else if (malum_block_side(pf) > 1 && kind != RV_TEX_2D)
         snprintf(buf, n, "ASTC sampling requires a 2D texture");
     else if (kind < 0)
