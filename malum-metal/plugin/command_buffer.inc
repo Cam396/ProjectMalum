@@ -85,6 +85,8 @@ MALUM_COMMAND_ERRORS("command buffer")
 - (void)dealloc {
     mfrp_finish(&_renderTicket);
     rv_cb_seeds_done(self);
+    rv_cb_unuse(self);
+    free(_rvInUse);
     for (int i = 0; i < _schedCount; ++i) if (_schedHandlers[i]) [_schedHandlers[i] release];
     for (int i = 0; i < _doneCount; ++i) if (_doneHandlers[i]) [_doneHandlers[i] release];
     for (int i = 0; i < _commitCount; ++i)
@@ -660,6 +662,7 @@ static void rv_overlap_finish(void *ctx) {
         MalumV3DCommandBuffer *cb = o->cb;
         static int sBad = 0;
         rv_render_barrier(cb); /* the passes folded into its jobs, which have run */
+        rv_cb_unuse(cb);
         if (!ok) {
             if (!cb->_rvErr[0])
                 snprintf(cb->_rvErr, sizeof(cb->_rvErr), "Display job %llu did not complete successfully",
@@ -1499,6 +1502,7 @@ static int malum_present_timing_fd(void) {
         mfws_flush();
         if (folded) rv_render_barrier(self);
     }
+    rv_cb_unuse(self);
     if (sDefer) {
         /* experiment: completion handlers of this command buffer run after the NEXT commit */
         malum_flush_deferred_done();

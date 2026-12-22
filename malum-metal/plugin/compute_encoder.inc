@@ -152,6 +152,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
 }
 - (void)setBuffer:(MalumV3DBuffer *)buf offset:(NSUInteger)offset atIndex:(NSUInteger)idx {
     if (idx < 31) {
+        rv_cb_use(_cb, buf);
         malum_assign_retained((id *)&_boundBufs[idx], buf, "MalumV3DBuffer");
         _boundOffs[idx] = offset;
     }
@@ -213,7 +214,10 @@ MALUM_COMMAND_ERRORS("compute command encoder")
     }
 }
 - (void)setTexture:(MalumV3DTexture *)tex atIndex:(NSUInteger)idx {
-    if (idx < 16) malum_assign_retained((id *)&_boundTexs[idx], tex, "MalumV3DTexture");
+    if (idx < 16) {
+        rv_cb_use(_cb, tex);
+        malum_assign_retained((id *)&_boundTexs[idx], tex, "MalumV3DTexture");
+    }
 }
 - (void)setTextures:(const id *)t withRange:(NSRange)r {
     for (NSUInteger i = 0; i < r.length; ++i)

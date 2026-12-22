@@ -18,6 +18,42 @@ static inline BOOL malum_is_cls(id obj, const char *clsName) {
     const char *cn = object_getClassName(obj);
     return cn && strcmp(cn, clsName) == 0;
 }
+static int rv_off_word(const char *word);
+/* surfuse: WindowServer's commit can return while the GPU still has to read a window's or video's surface.
+ * Such a surface counts as in use until the command buffer has completed, or its pool could give it back to the
+ * producer, and the picture would show a later frame. "surfuse" in malum_off: not held. */
+static void rv_cb_use(MalumV3DCommandBuffer *cb, id o) {
+    if (!gIsWindowServer || !cb || !o) return;
+    void *surface = NULL;
+    if (malum_is_cls(o, "MalumV3DTexture")) {
+        MalumV3DTexture *root = rv_tex_root((MalumV3DTexture *)o);
+        surface = root->_parentBuf ? root->_parentBuf->_iosurface : root->_iosurface;
+    } else if (malum_is_cls(o, "MalumV3DBuffer")) {
+        surface = ((MalumV3DBuffer *)o)->_iosurface;
+    }
+    if (!surface) return;
+    for (unsigned i = cb->_rvInUseCount; i-- > 0;)
+        if (cb->_rvInUse[i] == surface) return;
+    if (rv_off_word("surfuse")) return;
+    if (cb->_rvInUseCount == cb->_rvInUseCap) {
+        const unsigned cap = cb->_rvInUseCap ? 2 * cb->_rvInUseCap : 16;
+        void **list = realloc(cb->_rvInUse, cap * sizeof(*list));
+        if (!list) return;
+        cb->_rvInUse = list;
+        cb->_rvInUseCap = cap;
+    }
+    CFRetain(surface);
+    IOSurfaceIncrementUseCount(surface);
+    cb->_rvInUse[cb->_rvInUseCount++] = surface;
+}
+/* Its GPU work is done: before the completed handlers, as on other GPUs. */
+static void rv_cb_unuse(MalumV3DCommandBuffer *cb) {
+    for (unsigned i = 0; i < cb->_rvInUseCount; ++i) {
+        IOSurfaceDecrementUseCount(cb->_rvInUse[i]);
+        CFRelease(cb->_rvInUse[i]);
+    }
+    cb->_rvInUseCount = 0;
+}
 
 /* Typed messages to Metal descriptor objects (duck-typed: the selector may be missing) */
 extern void objc_msgSend(void);

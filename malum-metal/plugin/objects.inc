@@ -656,6 +656,8 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
     BOOL _rvReady;
     void *_rvScheduledGroup, *_rvCompletedGroup;
     int _rvOverlap; /* 1: committed, its last GPU job still runs (rv_overlap_finish) */
+    void **_rvInUse; /* IOSurfaces its work uses (rv_cb_use) */
+    unsigned _rvInUseCount, _rvInUseCap;
     struct rv_cb_op *_rvOps;
     int _rvNops, _rvCapOps, _rvPc;
     MalumV3DCommandBuffer *_rvNext;

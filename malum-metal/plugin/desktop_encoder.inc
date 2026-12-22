@@ -1819,15 +1819,21 @@ RV_TILE_SETTERS
     }
 }
 - (void)setFragmentTexture:(id)texture atIndex:(NSUInteger)slot {
+    rv_cb_use(_cb, texture);
     malum_set_textures(&_textures, MALUM_BIND_FRAGMENT, slot, 1, &texture);
 }
 - (void)setFragmentTextures:(const id *)textures withRange:(NSRange)range {
+    for (NSUInteger i = 0; textures && i < range.length; ++i)
+        rv_cb_use(_cb, textures[i]);
     malum_set_textures(&_textures, MALUM_BIND_FRAGMENT, range.location, range.length, textures);
 }
 - (void)setVertexTexture:(id)texture atIndex:(NSUInteger)slot {
+    rv_cb_use(_cb, texture);
     malum_set_textures(&_textures, MALUM_BIND_VERTEX, slot, 1, &texture);
 }
 - (void)setVertexTextures:(const id *)textures withRange:(NSRange)range {
+    for (NSUInteger i = 0; textures && i < range.length; ++i)
+        rv_cb_use(_cb, textures[i]);
     malum_set_textures(&_textures, MALUM_BIND_VERTEX, range.location, range.length, textures);
 }
 - (void)useResource:(id)resource usage:(NSUInteger)usage {

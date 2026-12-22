@@ -159,6 +159,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         }
     }
     if (!_cb) return;
+    rv_cb_use(_cb, src);
     char why[300];
     why[0] = 0;
     if (!malum_is_cls(src, "MalumV3DTexture") || !malum_is_cls(dst, "MalumV3DTexture")) {

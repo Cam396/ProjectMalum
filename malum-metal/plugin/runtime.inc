@@ -75,6 +75,8 @@ extern kern_return_t IOConnectUnmapMemory64(mach_port_t conn, uint32_t memType, 
                                             mach_vm_address_t atAddress);
 extern uint32_t IOSurfaceGetID(void *surface);
 extern uint32_t IOSurfaceGetSeed(void *surface);
+extern void IOSurfaceIncrementUseCount(void *surface);
+extern void IOSurfaceDecrementUseCount(void *surface);
 extern kern_return_t IOSurfaceLock(void *surface, uint32_t options, uint32_t *seed);
 extern kern_return_t IOSurfaceUnlock(void *surface, uint32_t options, uint32_t *seed);
 extern void *IOSurfaceGetBaseAddress(void *surface);

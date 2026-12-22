@@ -639,6 +639,7 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
     _bufObj[s ? 1 : 0][idx] = nil;
     if (!buf || !malum_is_cls(buf, "MalumV3DBuffer")) return;
     MalumV3DBuffer *b = (MalumV3DBuffer *)buf;
+    rv_cb_use(_cb, buf);
     [self rvKeep:buf];
     uint32_t bh = 0, bva = 0;
     if (!rv_buf_gpu(b, &bh, &bva)) {
@@ -696,6 +697,7 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
 }
 - (void)rvSetTexture:(id)t index:(NSUInteger)idx stage:(int)s {
     if (idx >= MFCS_MAX_TEXTURES) return;
+    rv_cb_use(_cb, t);
     if (t) [self rvKeep:t];
     rv_app_shader_tex(&rv_stage(self, s)->textures[idx], t, &_mir);
 }
