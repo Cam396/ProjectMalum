@@ -876,6 +876,19 @@ bool prepare_boot_frame(const DisplayState &d, scanout::Canvas target) noexcept 
 
 enum class ModeChange { Runtime, Boot, AdoptStage1 };
 
+// A reused framebuffer is blanked once the new mode is accepted, right before the old output stops: a
+// refused request leaves the picture alone.
+struct BlankFrame {
+    void *pixels;
+    size_t bytes;
+};
+void blank_frame(void *arg) noexcept {
+    const auto &frame = *static_cast<const BlankFrame *>(arg);
+    if (!frame.pixels) return;
+    mem_zero(frame.pixels, frame.bytes);
+    cpu_cache_clean_inv(frame.pixels, frame.bytes);
+}
+
 /* Native BCM2712 HDMI0/HDMI1 KMS mode switch: allocates/reuses a contiguous XNU DRAM
  * framebuffer (supporting up to 4K 3840x2160 / 4096x2160 without VideoCore's 16 MiB FB cap),
  * reprograms PHY/PLL/SCDC/PV/HVS6 directly, re-arms the hardware cursor & two-buffer scanout,
@@ -900,18 +913,16 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
     uintptr_t target_va = 0u;
     size_t target_size = 0u;
     IOBufferMemoryDescriptor *target_desc = nullptr;
+    BlankFrame blank{};
 
     if (kms_fb.valid() && kms_fb.size_bytes >= frame_bytes) {
         target_pa = kms_fb.phys;
         target_va = kms_fb.uncached_va;
         target_size = kms_fb.size_bytes;
         target_desc = kms_fb.desc;
-        if (!is_boot && (timing.width != d.fb.width || timing.height != d.fb.height)) {
-            if (void *cached_va = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(kms_fb.desc)) {
-                mem_zero(cached_va, frame_bytes);
-                cpu_cache_clean_inv(cached_va, frame_bytes);
-            }
-        }
+        // The old picture has another row length and would show as noise at the new size.
+        if (!is_boot && (timing.width != d.fb.width || timing.height != d.fb.height))
+            blank = {kpi_IOBufferMemoryDescriptor_getBytesNoCopy(kms_fb.desc), frame_bytes};
     } else {
         if (!next_fb.alloc_scanout(frame_bytes, 65536u)) {
             klog("[malum:kms] DRAM fb%u alloc (%u bytes for %ux%u) failed\n", d.secondary ? 1u : 0u,
@@ -937,7 +948,16 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
 
     if (!is_boot) malum::hdmi_audio::invalidate_link(d.port);
 
-    if (d.present_lock) kpi_IOLockLock(d.present_lock);
+    if (d.present_lock) {
+        kpi_IOLockLock(d.present_lock);
+        // A GPU job may still draw the old size into this buffer. Its completion takes the lock.
+        if (const uint64_t drawing = !is_boot && d.direct_state ? d.direct_seq : 0ULL) {
+            kpi_IOLockUnlock(d.present_lock);
+            v3d::QueueStatus st;
+            (void)v3d::wait_seqno(drawing, 1000000ULL, st);
+            kpi_IOLockLock(d.present_lock);
+        }
+    }
     bool cursor_was_ready = false;
     if (d.fb_lock) {
         kpi_IOLockLock(d.fb_lock);
@@ -954,7 +974,8 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
     const bool is_hdmi = !d.has_edid || d.edid_mode.is_hdmi;
     const bool scdc_ok = d.has_edid && d.edid_mode.scdc_supported;
     hdmi_kms::ModeSetResult res{};
-    if (!hdmi_kms::set_mode(d.port, timing, target_pa, stride, dlist_slot, is_hdmi, scdc_ok, res)) {
+    if (!hdmi_kms::set_mode(d.port, timing, target_pa, stride, dlist_slot, is_hdmi, scdc_ok, res, blank_frame,
+                            &blank)) {
         if (allocated_new) next_fb.release();
         if (d.fb_lock) {
             kpi_IOLockLock(d.fb_lock);

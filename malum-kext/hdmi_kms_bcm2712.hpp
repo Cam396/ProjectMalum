@@ -28,7 +28,9 @@ void disable_port(uint32_t port) noexcept;
 /* Program HDMI port (0 or 1), PixelValve (0 or 1), and HVS6 channel (0 or 1)
  * to drive `timing` directly from linear BGRA8888 framebuffer at `fb_pa`/`fb_stride`.
  * Writes the HVS6 primary plane descriptor into `out.hvs_primary` and arms `dlist_slot`. */
+/* accepted(arg) runs once the arguments have passed, before the old output stops */
 bool set_mode(uint32_t port, const mbox::EdidTiming &timing, uint64_t fb_pa, uint32_t fb_stride,
-              uint32_t dlist_slot, bool is_hdmi, bool scdc_supported, ModeSetResult &out) noexcept;
+              uint32_t dlist_slot, bool is_hdmi, bool scdc_supported, ModeSetResult &out,
+              void (*accepted)(void *) noexcept = nullptr, void *arg = nullptr) noexcept;
 
 } // namespace malum::hdmi_kms

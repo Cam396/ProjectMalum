@@ -681,7 +681,8 @@ static bool set_mode_sequence(uint32_t port, const calc::Timing &t, uint64_t fb_
 }
 
 bool set_mode(uint32_t port, const mbox::EdidTiming &timing, uint64_t fb_pa, uint32_t fb_stride,
-              uint32_t dlist_slot, bool is_hdmi, bool scdc_supported, ModeSetResult &out) noexcept {
+              uint32_t dlist_slot, bool is_hdmi, bool scdc_supported, ModeSetResult &out,
+              void (*accepted)(void *) noexcept, void *arg) noexcept {
     /* Step 1 of spec 10.1: zero every byte of out. Every failure path returns
      * false with out all zero and no hardware written. */
     mem_zero(&out, sizeof(out));
@@ -692,8 +693,10 @@ bool set_mode(uint32_t port, const mbox::EdidTiming &timing, uint64_t fb_pa, uin
         const calc::Timing t = to_calc_timing(timing);
         /* Step 3: timing/argument checks (spec 6.1). Nothing has been written to
          * hardware up to this point. */
-        if (calc::timing_accepts(t, fb_pa, fb_stride))
+        if (calc::timing_accepts(t, fb_pa, fb_stride)) {
+            if (accepted) accepted(arg);
             ok = set_mode_sequence(port, t, fb_pa, fb_stride, dlist_slot, is_hdmi, scdc_supported, out);
+        }
     }
     unlock_engine();
     return ok;
