@@ -85,6 +85,13 @@ class TestVerified(unittest.TestCase):
         self.path.write_bytes(b"PAYLOAD")
         self.assertFalse(media.verified(self.path, self.digest, "file"))
 
+    def test_a_damaged_stamp_means_not_cached(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in media.DTBS:
+                Path(tmp, name).write_bytes(b"dtb")
+                Path(tmp, name + ".verified").write_text("{")
+            self.assertFalse(media.dtbs_cached(Path(tmp)))
+
     def test_wrong_digest_and_symlink(self) -> None:
         self.assertFalse(media.verified(self.path, "sha256:" + "0" * 64, "file"))
         link = Path(self.tmp.name) / "link"

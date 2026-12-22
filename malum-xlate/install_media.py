@@ -395,8 +395,7 @@ def extract_images(ipsw: Path, images: Path) -> dict:
             if pinned and verified(out, want, name):
                 result[name] = want
                 continue
-            if not pinned and out.is_file() and _stamp(out).is_file() and \
-                    json.loads(_stamp(out).read_text()) == _identity(out, want):
+            if not pinned and stamped(out, want):
                 result[name] = want
                 continue
             free = shutil.disk_usage(images).free
@@ -459,9 +458,7 @@ def fetch_radio(directory: Path) -> Path:
 
 
 def dtbs_cached(directory: Path) -> bool:
-    return all(_stamp(directory / name).is_file() and (directory / name).is_file() and
-               json.loads(_stamp(directory / name).read_text()) ==
-               _identity(directory / name, "sha256:" + sha) for name, sha in DTBS.items())
+    return all(stamped(directory / name, "sha256:" + sha) for name, sha in DTBS.items())
 
 
 def stamped(path: Path, digest: str) -> bool:
