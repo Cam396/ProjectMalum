@@ -13,6 +13,11 @@
  *   malum-audio-probe setvolume <v> <m> [UID] set both
  *   malum-audio-probe tone [dBFS] [UID]       left 440 Hz, right 660 Hz, both 550 Hz, 2 s each at dBFS
  *                                             (default -30, at most -12)
+ *   malum-audio-probe formats [UID]           the formats the output offers, as Audio MIDI Setup lists them
+ *   malum-audio-probe setrate <Hz> [UID]      change the sample rate and wait until it has changed
+ *   malum-audio-probe exact [UID]             HDMI only: play 2 s of random samples of at most 3 steps of
+ *                                             16 bit (-81 dBFS, not audible) at full volume and compare the
+ *                                             driver's checksum of what it sent; puts the volume back
  *   malum-audio-probe modes                   the main display's modes; [current] marks the active one
  *   malum-audio-probe mode <WxH@Hz>           switch to a mode from that list, until logout
  *
@@ -24,6 +29,7 @@
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <IOKit/IOKitLib.h>
 #include <mach/mach_time.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -336,6 +342,177 @@ static int controls_check(AudioObjectID dev) {
     return bad ? 1 : 0;
 }
 
+static int show_formats(AudioObjectID dev) {
+    AudioStreamID streams[4];
+    UInt32 size = sizeof streams;
+    AudioObjectPropertyAddress a = control(kAudioDevicePropertyStreams);
+    if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, streams) != noErr || size == 0) return 1;
+    AudioStreamBasicDescription now = {0};
+    get(streams[0], global(kAudioStreamPropertyPhysicalFormat), &now, sizeof now);
+    AudioStreamRangedDescription list[64];
+    size = sizeof list;
+    a = global(kAudioStreamPropertyAvailablePhysicalFormats);
+    if (AudioObjectGetPropertyData(streams[0], &a, 0, NULL, &size, list) != noErr) return 1;
+    for (UInt32 i = 0; i < size / sizeof list[0]; i++) {
+        const AudioStreamBasicDescription *f = &list[i].mFormat;
+        const bool cur = f->mSampleRate == now.mSampleRate && f->mBitsPerChannel == now.mBitsPerChannel &&
+                         f->mChannelsPerFrame == now.mChannelsPerFrame && f->mFormatID == now.mFormatID;
+        printf("format %.0f %u %u%s\n", f->mSampleRate, (unsigned)f->mChannelsPerFrame,
+               (unsigned)f->mBitsPerChannel, cur ? " [current]" : "");
+    }
+    return 0;
+}
+
+static int set_rate(AudioObjectID dev, Float64 hz) {
+    const AudioObjectPropertyAddress a = global(kAudioDevicePropertyNominalSampleRate);
+    Float64 now = 0;
+    const OSStatus st = AudioObjectSetPropertyData(dev, &a, 0, NULL, sizeof hz, &hz);
+    for (int i = 0; i < 40 && now != hz; i++) {
+        usleep(50000);
+        get(dev, a, &now, sizeof now);
+    }
+    UInt32 safety = 0;
+    get(dev, control(kAudioDevicePropertySafetyOffset), &safety, sizeof safety);
+    printf("sample rate %.0f, safety offset %u\n", now, (unsigned)safety);
+    return st != noErr || now != hz;
+}
+
+/* ---- Is what arrives in the driver's DMA buffer what a program played? ------------------------- */
+
+typedef struct {
+    UInt64 rng, lead, length, at; /* frames: silence first, then `length` frames of the pattern */
+    float offset;                 /* in steps of 16 bit */
+    UInt64 hash;
+    _Atomic(UInt64) sent;
+    _Atomic(bool) done;
+} Pattern;
+
+/* Same numbers as calc::sent_hash() in malum-kext/hdmi_audio_calc.hpp. */
+static const UInt64 kHashStart = 0xCBF29CE484222325ull, kHashPrime = 0x100000001B3ull;
+
+static OSStatus play_pattern(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
+                             const AudioTimeStamp *in_time, AudioBufferList *out,
+                             const AudioTimeStamp *out_time, void *ctx) {
+    (void)dev, (void)now, (void)in, (void)in_time, (void)out_time;
+    Pattern *p = ctx;
+    if (!out || out->mNumberBuffers == 0 || out->mBuffers[0].mNumberChannels != 2) return noErr;
+    Float32 *dst = out->mBuffers[0].mData;
+    const UInt32 n = out->mBuffers[0].mDataByteSize / (2 * (UInt32)sizeof(Float32));
+    for (UInt32 i = 0; i < n; i++, p->at++) {
+        int v[2] = {0, 0};
+        if (p->at >= p->lead && p->at < p->lead + p->length) {
+            p->rng ^= p->rng << 13, p->rng ^= p->rng >> 7, p->rng ^= p->rng << 17;
+            for (int c = 0; c < 2; c++) {
+                const int k = (int)((p->rng >> (20 + 16 * c)) % 6u); /* never 0, so that no frame is silent */
+                v[c] = k < 3 ? k - 3 : k - 2;
+            }
+            const UInt64 w =
+                (UInt64)((UInt32)(v[1] * 256) & 0xFFFFFFu) << 24 | ((UInt32)(v[0] * 256) & 0xFFFFFFu);
+            p->hash = (p->hash ^ w) * kHashPrime;
+            atomic_fetch_add(&p->sent, 1);
+        }
+        const float add = v[0] != 0 ? p->offset : 0.0f;
+        dst[2 * i] = ((float)v[0] + add) / 32768.0f;
+        dst[2 * i + 1] = ((float)v[1] + add) / 32768.0f;
+    }
+    if (p->at > p->lead + p->length + 24000) atomic_store(&p->done, true);
+    return noErr;
+}
+
+static io_registry_entry_t hdmi_engine(void) {
+    io_iterator_t it = IO_OBJECT_NULL;
+    io_registry_entry_t e, found = IO_OBJECT_NULL;
+    if (IORegistryCreateIterator(kIOMainPortDefault, kIOServicePlane, kIORegistryIterateRecursively, &it) !=
+        KERN_SUCCESS)
+        return IO_OBJECT_NULL;
+    while (!found && (e = IOIteratorNext(it))) {
+        io_name_t cls;
+        if (IOObjectGetClass(e, cls) == KERN_SUCCESS && !strcmp(cls, "MalumHdmiAudioEngine"))
+            found = e;
+        else
+            IOObjectRelease(e);
+    }
+    IOObjectRelease(it);
+    return found;
+}
+
+static UInt64 counter(io_registry_entry_t engine, CFStringRef key) {
+    SInt64 v = -1;
+    CFTypeRef n = IORegistryEntryCreateCFProperty(engine, key, kCFAllocatorDefault, 0);
+    if (n) {
+        if (CFGetTypeID(n) == CFNumberGetTypeID()) CFNumberGetValue(n, kCFNumberSInt64Type, &v);
+        CFRelease(n);
+    }
+    return (UInt64)v;
+}
+
+static int run_pattern(AudioObjectID dev, io_registry_entry_t engine, float offset) {
+    Pattern p = {.rng = 0x9E3779B97F4A7C15ull, .offset = offset, .hash = kHashStart};
+    Float64 rate = 0;
+    get(dev, global(kAudioDevicePropertyNominalSampleRate), &rate, sizeof rate);
+    p.lead = (UInt64)(rate / 2), p.length = (UInt64)(rate * 2);
+    AudioDeviceIOProcID proc = NULL;
+    if (AudioDeviceCreateIOProcID(dev, play_pattern, &p, &proc) != noErr ||
+        AudioDeviceStart(dev, proc) != noErr) {
+        printf("FAIL exact: could not start the device\n");
+        return 1;
+    }
+    for (int i = 0; i < 200 && !atomic_load(&p.done); i++)
+        usleep(50000);
+    usleep(1200000); /* the driver publishes once a second */
+    const UInt64 hash = counter(engine, CFSTR("MalumAudioSentHash")),
+                 frames = counter(engine, CFSTR("MalumAudioSentFrames")),
+                 dithered = counter(engine, CFSTR("MalumAudioDitherWrites")),
+                 exact = counter(engine, CFSTR("MalumAudioExactWrites")),
+                 mismatch = counter(engine, CFSTR("MalumAudioRingMismatch")),
+                 bits = counter(engine, CFSTR("MalumAudioBits"));
+    AudioDeviceStop(dev, proc);
+    AudioDeviceDestroyIOProcID(dev, proc);
+    const UInt64 sent = atomic_load(&p.sent);
+    printf("  %.0f Hz, %llu bit: played %llu frames, driver sent %llu; checksums %016llx %016llx;\n"
+           "  %llu writes unchanged, %llu dithered, %llu read back wrong\n",
+           rate, bits, sent, frames, p.hash, hash, exact, dithered, mismatch);
+    if (offset != 0.0f) {
+        const bool ok = dithered > 0 && dithered != ~0ull && mismatch == 0;
+        printf("%s dither: samples between two steps are %sdithered\n", ok ? "PASS" : "FAIL",
+               ok ? "" : "not ");
+        return !ok;
+    }
+    const bool ok = sent == p.length && frames == sent && hash == p.hash && dithered == 0 && mismatch == 0;
+    printf("%s exact: every sample in the DMA buffer is %sthe one played\n", ok ? "PASS" : "FAIL",
+           ok ? "" : "NOT ");
+    return !ok;
+}
+
+static int exact_check(AudioObjectID dev) {
+    char uid[256];
+    UInt32 busy = 0, m0 = 0;
+    Float32 v0 = 0;
+    if (strncmp(text(dev, kAudioDevicePropertyDeviceUID, uid, sizeof uid), "MalumHdmiAudioEngine", 20)) {
+        fprintf(stderr, "exact needs the Malum HDMI device\n");
+        return 2;
+    }
+    get(dev, global(kAudioDevicePropertyDeviceIsRunningSomewhere), &busy, sizeof busy);
+    if (busy) {
+        printf(
+            "SKIP exact: another program is playing, which would be mixed in and be loud at full volume\n");
+        return 3;
+    }
+    const io_registry_entry_t engine = hdmi_engine();
+    if (!engine || get(dev, control(kAudioDevicePropertyVolumeScalar), &v0, sizeof v0) != noErr ||
+        get(dev, control(kAudioDevicePropertyMute), &m0, sizeof m0) != noErr) {
+        printf("FAIL exact: no driver counters or no volume to put back\n");
+        return 1;
+    }
+    printf("  at full volume: ");
+    int bad = set_volume(dev, 1.0f, 0);
+    if (!bad) bad = run_pattern(dev, engine, 0.0f) | run_pattern(dev, engine, 0.3f);
+    printf("  volume back: ");
+    bad |= set_volume(dev, v0, m0);
+    IOObjectRelease(engine);
+    return bad;
+}
+
 static int tones(AudioObjectID dev, double dbfs) {
     static const struct {
         const char *what;
@@ -409,25 +586,37 @@ static int display_modes(const char *wanted) {
 }
 
 int main(int argc, char **argv) {
+    static const struct {
+        const char *name;
+        int args; /* before the UID */
+        bool optional;
+    } cmds[] = {{"clock", 1, true},    {"tone", 1, true},   {"setvolume", 2, false}, {"setrate", 1, false},
+                {"controls", 0, true}, {"volume", 0, true}, {"formats", 0, true},    {"exact", 0, true}};
     const char *cmd = argc > 1 ? argv[1] : "";
     if (!strcmp(cmd, "list") && argc == 2) return list_devices();
     if (!strcmp(cmd, "modes") && argc == 2) return display_modes(NULL);
     if (!strcmp(cmd, "mode") && argc == 3) return display_modes(argv[2]);
-    const bool number = !strcmp(cmd, "clock") || !strcmp(cmd, "tone"), set = !strcmp(cmd, "setvolume");
-    if ((!number && !set && strcmp(cmd, "controls") && strcmp(cmd, "volume")) || (set && argc < 4)) {
+    int at = -1;
+    for (size_t i = 0; i < sizeof cmds / sizeof cmds[0]; i++)
+        if (!strcmp(cmd, cmds[i].name) && (cmds[i].optional || argc >= 2 + cmds[i].args))
+            at = 2 + cmds[i].args;
+    if (at < 0) {
         fprintf(stderr,
                 "usage: %s list | clock [secs] [UID] [frames] | controls [UID] | volume [UID] |\n"
-                "       setvolume <0..1> <0|1> [UID] | tone [dBFS] [UID] | modes | mode <WxH@Hz>\n",
+                "       setvolume <0..1> <0|1> [UID] | formats [UID] | setrate <Hz> [UID] | exact [UID] |\n"
+                "       tone [dBFS] [UID] | modes | mode <WxH@Hz>\n",
                 argv[0]);
         return 2;
     }
-    const int uid_at = set ? 4 : number ? 3 : 2;
-    const AudioObjectID dev = find_device(argc > uid_at ? argv[uid_at] : NULL);
+    const AudioObjectID dev = find_device(argc > at ? argv[at] : NULL);
     if (dev == kAudioObjectUnknown) return 1;
     if (!strcmp(cmd, "clock"))
         return clock_check(dev, argc > 2 ? atof(argv[2]) : 20.0, argc > 4 ? (UInt32)atoi(argv[4]) : 0);
     if (!strcmp(cmd, "volume")) return show_volume(dev);
-    if (set) return set_volume(dev, (Float32)atof(argv[2]), (UInt32)atoi(argv[3]));
+    if (!strcmp(cmd, "setvolume")) return set_volume(dev, (Float32)atof(argv[2]), (UInt32)atoi(argv[3]));
+    if (!strcmp(cmd, "setrate")) return set_rate(dev, atof(argv[2]));
+    if (!strcmp(cmd, "formats")) return show_formats(dev);
+    if (!strcmp(cmd, "exact")) return exact_check(dev);
     if (!strcmp(cmd, "tone")) return tones(dev, argc > 2 ? atof(argv[2]) : -30.0);
     return controls_check(dev);
 }

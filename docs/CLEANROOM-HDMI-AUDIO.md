@@ -93,6 +93,18 @@ threshold register for tuning.
    - anchored loop 0 at the moment the DMA starts. It had been taken after a log line, about 11 ms late.
    - added counters for when writes are late and by how much, and a histogram of their lead.
    - added `malum_hdmi_audio_offset` to try other distances between CoreAudio and the DMA.
+9. **Sound quality and formats (round 12).** The owner heard round 11 play on a TV. From revision 8 and the macOS SDK
+   headers the implementer:
+   - applies the volume to the full-precision mix and rounds once. Samples that are whole 16-bit steps pass
+     unchanged at full volume; anything else gets triangular dither. Before, the mix was cut to 16 bit first.
+   - offers every rate the monitor's EDID lists for stereo 16 bit. The table is ready for more formats, but 20 and
+     24 bit and more than two channels stay off until the specification covers them.
+   - starts a device that macOS does not know yet at -9 dB instead of full volume.
+   - publishes a checksum of the samples sent and the port's registers, and added
+     `malum_hdmi_audio_test_sad` to test formats that the monitor does not take.
+
+   Four of these differ from revision 8 on purpose: the starting volume, volume before the clamp, rounding to the
+   nearest step, and the dither.
 
 ## Living with the null output device
 

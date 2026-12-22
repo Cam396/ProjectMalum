@@ -215,5 +215,17 @@ class TestHdmiAudioHardwareRules(unittest.TestCase):
         self.assertNotIn("infoframe_restore", self._body("quiesce"))
 
 
+class TestProbeChecksum(unittest.TestCase):
+    def test_probe_and_driver_use_the_same_checksum(self) -> None:
+        """`malum-audio-probe exact` compares its own checksum with the driver's."""
+        root = ENGINE.parent.parent
+        driver = (root / "malum-kext" / "hdmi_audio_calc.hpp").read_text(encoding="utf-8").upper()
+        probe = (root / "malum-audio" / "probe" / "audio_probe.c").read_text(encoding="utf-8").upper()
+        self.assertIn("KSENTHASHSTART = 0XCBF29CE484222325ULL;", driver)
+        self.assertIn("KHASHSTART = 0XCBF29CE484222325ULL", probe)
+        self.assertIn("(H ^ W) * 0X100000001B3ULL", driver)
+        self.assertIn("KHASHPRIME = 0X100000001B3ULL", probe)
+
+
 if __name__ == "__main__":
     unittest.main()
