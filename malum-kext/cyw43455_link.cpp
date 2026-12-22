@@ -462,6 +462,11 @@ bool ControlLink::read_channel_info(uint16_t chanspec, uint32_t &info) noexcept 
         (void)station_iovar("ampdu_retry_limit", 15);
     }
     if (diagnostics_ & kDiagNoCoex) (void)station_iovar("btc_mode", 0);
+    if (diagnostics_ & kDiagSlowRate) {
+        constexpr uint32_t half_mbps = 48;
+        const bool low = station_iovar("2g_rate", half_mbps), high = station_iovar("5g_rate", half_mbps);
+        klog("[RAVYN-WIFI-NATIVE] fixed rate 24 Mbit/s (2.4 GHz ok=%u, 5 GHz ok=%u)\n", low, high);
+    }
     const auto show = [&value](bool ok) { return ok ? static_cast<int>(load_le32(value)) : -1; };
     const int window = show(iovar(kGetIovar, "ampdu_rx_ba_wsize", value, sizeof(value)));
     const int coexistence = show(iovar(kGetIovar, "btc_mode", value, sizeof(value)));
@@ -501,6 +506,9 @@ bool ControlLink::prepare_station(ReceiveData receive_data, ExternalAuth auth, R
                                  kDisassocIndEvent, kLinkEvent, kRoamEvent,   kPskSupEvent};
     for (const auto event : selected)
         events[event / 8] |= 1u << (event % 8);
+    if (diagnostics_ & kDiagCounters)
+        for (const auto event : kJoinDetailEvents)
+            events[event / 8] |= 1u << (event % 8);
     store_le32(value, 1);
     if (!iovar(kSetIovar, "event_msgs", events, sizeof(events)) ||
         !exchange(infra, true, nullptr, value, sizeof(value), false) || !station_iovar("mpc", 0) ||
@@ -929,6 +937,10 @@ void ControlLink::abandon(uint16_t reason) noexcept {
 
 void ControlLink::station_event(const FirmwareEvent &event) noexcept {
     if (station_ == Station::Idle || station_ == Station::Failed) return;
+    if ((diagnostics_ & kDiagCounters) && station_ == Station::Joining && event.type != kEscanEvent)
+        klog("[RAVYN-WIFI-NATIVE] join event %u (status=%u reason=%u flags=%x ms=%u)\n", event.type,
+             event.status, event.reason, event.flags,
+             static_cast<unsigned>((probe_usec() - join_began_us_) / 1000));
     if (event.type == kRoamEvent) {
         klog("[RAVYN-WIFI-NATIVE] firmware roam (status=%u reason=%u peer=%04x expected=%04x)\n",
              event.status, event.reason, mac_tag(event.peer), mac_tag(bssid_));

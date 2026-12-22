@@ -272,6 +272,10 @@ constexpr void pack_ccmp_key(uint8_t (&out)[kWsecKeyBytes], const uint8_t *bssid
             out[156 + i] = bssid[i];
 }
 
+// Only for diagnosis: join, start, frame given up, candidate refused (with its reason), automatic authentication, and
+// beacons lost.
+inline constexpr uint8_t kJoinDetailEvents[]{1, 2, 20, 23, 24, 31};
+
 constexpr void pack_station_data(uint8_t *frame, uint16_t size, uint8_t sequence) noexcept {
     pack_sdpcm_control(frame, size, sequence);
     frame[5] = 2;     // SDPCM data.

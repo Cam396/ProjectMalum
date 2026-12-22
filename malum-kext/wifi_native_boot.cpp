@@ -1166,6 +1166,13 @@ void service_mac80211_scan(StationEndpoint &station) noexcept {
     const unsigned part_count = ask ? 2 : 1;
     bool any = false;
     uint32_t status = 0;
+    if (station.quiet_when_connected && station.radio->station() == ControlLink::Station::Connected) {
+        events.complete(0);
+        kpi_IOLockLock(station.lock);
+        station.scan_running = station.scan_abort_pending = false;
+        kpi_IOLockUnlock(station.lock);
+        return;
+    }
     for (unsigned part = 0; readable && part < part_count && !status; ++part) {
         if (!build_scan_target(request, station.channels, parts[part], target, channels, ssids)) continue;
         any = true;
@@ -1225,6 +1232,7 @@ bool start_native_station(bool is_d0, const MmioRegion &firmware, const Firmware
     station->fast = fast_options(given, fast);
     station->endpoint.large_pool = (station->fast & kFastPool) != 0;
     (void)kpi_PE_parse_boot_argn("malum_wifi_diag", &station->diagnostics, sizeof(station->diagnostics));
+    station->endpoint.quiet_when_connected = (station->diagnostics & kDiagNoScans) != 0;
     uint32_t wpa3 = 0;
     (void)kpi_PE_parse_boot_argn("malum_wifi_wpa3", &wpa3, sizeof(wpa3));
     station->endpoint.wpa3 = wpa3 != 0;

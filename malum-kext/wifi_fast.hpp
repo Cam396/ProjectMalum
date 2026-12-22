@@ -29,6 +29,8 @@ enum : uint32_t {
     kDiagNoNoise = 1u << 1,  // do not ask for the noise level once a second
     kDiagRetries = 1u << 2,  // 15 tries for each frame instead of the firmware's default
     kDiagNoCoex = 1u << 3,   // no Bluetooth coexistence in the Wi-Fi firmware
+    kDiagSlowRate = 1u << 4, // send everything at 24 Mbit/s, which needs far less signal than the fast rates
+    kDiagNoScans = 1u << 5,  // answer scans with nothing while connected, so the radio stays on its channel
 };
 
 constexpr uint32_t fast_options(bool present, uint32_t value) noexcept {

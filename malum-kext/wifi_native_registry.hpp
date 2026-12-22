@@ -58,6 +58,7 @@ struct StationEndpoint {
     size_t active_rsn_len;
     int16_t cached_rssi;
     int16_t cached_noise;
+    bool quiet_when_connected; // malum_wifi_diag
     uint32_t cached_rate_mbps;
     uint32_t rate_word;           // 0 until the firmware has reported one for this connection.
     uint8_t tx_quarter_dbm;       // The firmware's setting, 0 until read.
