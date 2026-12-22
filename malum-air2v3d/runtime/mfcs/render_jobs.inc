@@ -663,7 +663,7 @@ static bool cs_pass_queued_locked(struct mfrp_pass *ps, const struct mfcs_pipeli
     }
     for (unsigned i = 0; i < MFCS_MAX_TEXTURES && ok; ++i) {
         const struct mfcs_texture *u = &b->textures[i];
-        if (!(used_tex & (1u << i))) continue;
+        if (!(used_tex & (1u << i)) || !u->handle) continue; /* used by the job, and bound */
         const bool writes = p->tex_write_mask & (1u << i);
         struct mf_bo *bo = rp_wrap_ex(ps, u->handle, u->va, tex_byte_span(u), u->gpu_clean != 0, true,
                                       u->owned_bo && !writes);
