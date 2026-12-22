@@ -1580,9 +1580,9 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
         if (early && (updates & cursor::mask)) move_pointer();
         // The structure starts with the time the client asked for (IOMobileFramebufferSwapSetTimestamp).
         const bool tell = __atomic_load_n(&g_notify.info.uc, __ATOMIC_RELAXED) == uc_of(st);
-        const frameinfo::Swap told{in[0] | uint64_t(in[1]) << 32, 0ULL, 0ULL, ticket};
         const bool desktop =
             routed && (updates & 1u) != 0u && (disabled & 1u) == 0u && sids[0] != 0u && st->powered;
+        const frameinfo::Swap told{in[0] | uint64_t(in[1]) << 32, 0ULL, 0ULL, ticket, desktop ? sids[0] : 0u};
         if (tell) frame_info_swap(d, &told, !desktop);
         if (desktop) {
             if (early) kpi_IOLockUnlock(st->lock);

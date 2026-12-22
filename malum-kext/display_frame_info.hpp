@@ -96,13 +96,16 @@ struct Swap {
     uint64_t noted; /* when the driver heard of it */
     uint64_t frame; /* shown from this frame on (0: not flipped to yet) */
     uint32_t id;
+    uint32_t surface; /* the desktop picture it shows (0: it only moves the pointer) */
 };
 
 /* Accepted swaps the client has not been told about yet, oldest first. A swap is flipped to at once, or (direct
  * path) when its GPU job is done: at most kWaiting are left waiting. A flip that a newer one replaced before
- * its frame started is reported with the newer one: its client may hold resources until it hears of it. */
+ * its frame started is reported with the newer one: its client may hold resources until it hears of it.
+ * Every pointer move is a swap too: a 1000 Hz mouse sends 42 in a frame of 24 Hz. If there are ever more
+ * than fit, pointer moves are forgotten before a desktop picture is. */
 struct SwapQueue {
-    static constexpr uint32_t kSize = 6u, kWaiting = 2u;
+    static constexpr uint32_t kSize = 48u, kWaiting = 2u;
     static constexpr uint32_t kPatience = 16u; /* frames: the output is off, or the GPU job failed */
 
     Swap swaps[kSize];
@@ -126,7 +129,12 @@ struct SwapQueue {
         for (uint32_t i = 0u; i < used; ++i)
             waiting += swaps[i].frame == 0u;
         if (waiting >= kWaiting) flipped(next);
-        if (used == kSize) remove(0u);
+        if (used == kSize) {
+            uint32_t drop = 0u;
+            while (drop < used && swaps[drop].surface)
+                ++drop;
+            remove(drop < used ? drop : 0u);
+        }
         swaps[used++] = swap;
     }
 

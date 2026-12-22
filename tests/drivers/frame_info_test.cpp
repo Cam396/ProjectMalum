@@ -99,8 +99,13 @@ void clock_with_a_wrong_rate() {
     assert(c.start(c.frame) <= t + 105u);
 }
 
+// A desktop picture on surface 100 + id, and a swap that only moves the pointer.
 Swap swap(uint32_t id, uint64_t noted, uint64_t frame = 0u) {
-    return {noted / 2u, noted, frame, id};
+    return {noted / 2u, noted, frame, id, 100u + id};
+}
+
+Swap pointer(uint32_t id, uint64_t noted) {
+    return {noted / 2u, noted, 0u, id, 0u};
 }
 
 FrameClock at_frame(uint64_t frame, uint64_t started) {
@@ -183,6 +188,28 @@ void nothing_waits_for_ever() {
     assert(q.used == SwapQueue::kSize && q.swaps[q.used - 1u].id == 100u);
 }
 
+void pointer_moves_do_not_push_a_picture_out() {
+    const uint64_t t0 = 100u * kPeriod;
+    const uint32_t rates[] = {6u, 17u, 42u, 500u};
+    for (uint32_t moves : rates) {
+        SwapQueue q{};
+        q.add(swap(1u, t0), 51u);
+        for (uint32_t i = 0u; i < moves; ++i) {
+            q.add(pointer(2u + i, t0), 51u);
+            q.all_flipped(51u);
+        }
+        const FrameClock c = at_frame(51u, t0 + kPeriod);
+        Swap s{};
+        uint64_t time = 0u;
+        assert(q.take(c, t0 + kPeriod, s, time) && s.id == 1u && time == t0 + kPeriod);
+        uint32_t told = 0u;
+        while (q.take(c, t0 + kPeriod, s, time))
+            ++told;
+        assert(s.id == 1u + moves);
+        assert(told == (moves < SwapQueue::kSize ? moves : SwapQueue::kSize - 1u));
+    }
+}
+
 void messages() {
     uint64_t a[kMaxArgs];
     assert(message(a, 7u, 9u, 1000u, 900u, 950u) == 5u);
@@ -241,6 +268,7 @@ int main() {
     swaps_are_told_once_shown();
     direct_swaps_wait_for_their_flip();
     nothing_waits_for_ever();
+    pointer_moves_do_not_push_a_picture_out();
     messages();
     registrations();
     puts("frame info: ok");
