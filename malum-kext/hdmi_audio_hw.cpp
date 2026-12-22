@@ -70,6 +70,8 @@ struct hw_state {
     calc::dma_route route[2] = {};
     uint64_t ring_phys = 0;
     uint64_t cb_phys = 0; /* cyclic block; the one-shot resume block follows it */
+    uint32_t max_channels = 0;
+    calc::pcm_format format = {};
     /* Stream-start snapshots (spec 11.3, 12.3): live values are compared against these on
      * every start checkpoint and watchdog tick. */
     uint32_t snap_state = 0;
@@ -164,6 +166,10 @@ void restore_dvp_gate() noexcept {
     g_hw->snap_dvp_ungated = false;
     const uint32_t bit = (g_hw->port == 1u) ? kDvpGateHdmi1Bit : kDvpGateHdmi0Bit;
     g_hw->mmio.dvp.wr32(kDvpMiscConfigOffset, g_hw->mmio.dvp.rd32(kDvpMiscConfigOffset) | (1u << bit));
+}
+
+uint32_t mai_ctl_run() noexcept {
+    return kMaiCtlRun | static_cast<uint32_t>(g_hw->format.channels) << kMaiCtlChnumShift;
 }
 
 /* Spec 6.5 step 2: MAI back to reset with ENABLE clear, FIFO flushed, sticky flags cleared. */
@@ -278,7 +284,7 @@ bool adopt_sink(uint32_t p, const uint8_t *edid, size_t length, uint32_t hvs_ver
             calc::add_test_descriptor(sink.caps, extra);
             klog("[MALUM-AUDIO] TEST: descriptor %06x added to what the monitor lists\n", extra);
         }
-        sink.rate_mask = calc::usable_rates(sink.caps);
+        sink.rate_mask = calc::usable_rates(sink.caps, hw_unproven());
         sink.edid_len = static_cast<uint32_t>(length);
         sink.edid_hash = hash;
         if (monitor && monitor[0] != '\0') {
@@ -305,7 +311,7 @@ bool adopt_sink(uint32_t p, const uint8_t *edid, size_t length, uint32_t hvs_ver
              sink.monitor[0] ? sink.monitor : "HDMI", hvs_version, mask, next >> kSinkGenerationShift,
              same ? "same" : "new");
     else
-        klog("[MALUM-AUDIO] sink on port %u takes no 16-bit stereo LPCM (EDID %u bytes): no audio there\n", p,
+        klog("[MALUM-AUDIO] sink on port %u takes no LPCM we can send (EDID %u bytes): no audio there\n", p,
              static_cast<uint32_t>(length));
     return mask != 0u;
 }
@@ -388,7 +394,7 @@ calc::cb_geometry port_geometry(uint32_t p) noexcept {
     const calc::dma_route &route = g_hw->route[p];
     calc::cb_geometry geom = {};
     geom.ring_phys = g_hw->ring_phys;
-    geom.ring_bytes = kRingBytes;
+    geom.ring_bytes = hw_ring_bytes();
     geom.cb_phys = g_hw->cb_phys;
     geom.fifo_phys = calc::mai_reg_addr(p, kMaiData);
     geom.dreq = route.dreq;
@@ -400,7 +406,8 @@ calc::cb_geometry port_geometry(uint32_t p) noexcept {
 }
 
 void write_cb(uint32_t index, const calc::cb_words &w) noexcept {
-    auto *cb = reinterpret_cast<volatile uint32_t *>(g_hw->ring.uncached_va + kRingBytes + index * kCbSize);
+    auto *cb = reinterpret_cast<volatile uint32_t *>(g_hw->ring.uncached_va +
+                                                     (g_hw->cb_phys - g_hw->ring_phys) + index * kCbSize);
     cb[0] = w.ti;
     cb[1] = w.src;
     cb[2] = w.srci;
@@ -513,15 +520,17 @@ bool hw_prepare() noexcept {
         return false;
     }
 
-    /* --- Spec 10.1: allocate the pinned DMA region: 98,304-byte sample ring followed by the cyclic and
-     * the one-shot 32-byte control blocks, 16 KiB host page aligned. --- */
-    if (!g_hw->ring.alloc(kRingBytes + 2u * kCbSize, kHostPageSize)) {
-        klog("[MALUM-AUDIO] prepare failed: DMA ring allocation failed (%u bytes)\n",
-             kRingBytes + 2u * kCbSize);
-        return false;
+    /* --- Spec 10.1: allocate the pinned DMA region: sample ring for the most channels we send, or at least
+     * for stereo, followed by the cyclic and the one-shot 32-byte control blocks, 16 KiB host page aligned. */
+    g_hw->max_channels = calc::kMaxChannels;
+    while (!g_hw->ring.alloc(ring_bytes_for(g_hw->max_channels) + 2u * kCbSize, kHostPageSize)) {
+        klog("[MALUM-AUDIO] no memory for a DMA ring of %u channels\n", g_hw->max_channels);
+        if (g_hw->max_channels == 2u) return false;
+        g_hw->max_channels = 2u;
     }
     g_hw->ring_phys = g_hw->ring.phys;
-    g_hw->cb_phys = g_hw->ring.phys + kRingBytes;
+    g_hw->cb_phys = g_hw->ring.phys + ring_bytes_for(g_hw->max_channels);
+    g_hw->format.channels = static_cast<uint8_t>(g_hw->max_channels); /* for the check of the geometry */
     for (uint32_t p = 0; p < 2u; ++p) {
         calc::cb_words words = {};
         if (g_hw->route_ok[p] && !calc::build_cb(port_geometry(p), words)) {
@@ -585,7 +594,8 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     g_hw->snap_infoframe_taken = false;
     g_hw->snap_dvp_ungated = false;
     g_hw->mai_touched = false;
-    const uint32_t rate_mask = g_sinks[chosen].rate_mask;
+    const uint32_t channels = g_hw->format.channels;
+    const uint32_t rate_mask = calc::format_rates(g_sinks[chosen].caps, g_hw->format, hw_unproven());
 
     /* Everything the decisions below rest on, read in one go and logged (spec 14.6). */
     const uint32_t hotplug = regs().hdmi.rd32(kHdmiHotplug);
@@ -611,9 +621,10 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     }
     calc::phy_rm_readback rb = {refclk, post_kdiv, vcoclk, rm_offset};
     const uint64_t tmds_hz = calc::recover_tmds_hz(rb);
-    klog("[MALUM-AUDIO] port %u at %llu Hz TMDS, %u Hz wanted, monitor rates %02x | sched %x, hpd %x, "
-         "packets %x/%x\n",
-         chosen, tmds_hz, rate_hz, rate_mask, sched, hotplug, ram_cfg, ram_status);
+    klog("[MALUM-AUDIO] port %u at %llu Hz TMDS, %u ch %u bit %u Hz wanted, monitor rates for that %02x | "
+         "sched %x, hpd %x, packets %x/%x\n",
+         chosen, tmds_hz, channels, g_hw->format.bits, rate_hz, rate_mask, sched, hotplug, ram_cfg,
+         ram_status);
     klog("[MALUM-AUDIO] port %u clock tree: rm %x %x %x | phy ref %x, vco %x, kdiv %x, cfg %x, word %x\n",
          chosen, rm_offset, rm_control, rm_format, refclk, vcoclk, post_kdiv, pll_cfg, word_sel);
 
@@ -636,6 +647,12 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     if (tmds_hz == 0u) {
         klog("[MALUM-AUDIO] cannot start: no TMDS clock from ref %x, kdiv %x, vco %x, rm %x\n", refclk,
              post_kdiv, vcoclk, rm_offset);
+        return kOfflineReturn;
+    }
+
+    if (channels > 2u && rate_hz > calc::multichannel_limit_hz(tmds_hz)) {
+        klog("[MALUM-AUDIO] cannot start: this display mode may have no room for %u channels at %u Hz\n",
+             channels, rate_hz);
         return kOfflineReturn;
     }
 
@@ -712,11 +729,13 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     uint32_t thr = hw_thr_override();
     if (thr == 0u) thr = hw_thr_default_word(g_hvs_version == 0x54u);
     mai_wr(kMaiThr, thr);
-    mai_wr(kMaiCtl, kMaiCtlRun);
-    regs().hdmi.wr32(kHdmiMaiConfig, kHdmiMaiConfigBitReverse | kHdmiMaiConfigFormatReverse | 0x3u);
-    regs().hdmi.wr32(kHdmiMaiChannelMap, 0x10u);
+    mai_wr(kMaiCtl, mai_ctl_run());
+    /* Spec 19.F: one bit and one nibble per channel, the channels in the order of the ring. */
+    const uint32_t mask = (1u << channels) - 1u;
+    regs().hdmi.wr32(kHdmiMaiConfig, kHdmiMaiConfigBitReverse | kHdmiMaiConfigFormatReverse | mask);
+    regs().hdmi.wr32(kHdmiMaiChannelMap, 0x76543210u & (0xFFFFFFFFu >> (32u - 4u * channels)));
     regs().hdmi.wr32(kHdmiAudioPacketConfig,
-                     kHdmiZeroFlat | kHdmiZeroInactive | (8u << kHdmiBFrameIdentifierShift) | 0x3u);
+                     kHdmiZeroFlat | kHdmiZeroInactive | (8u << kHdmiBFrameIdentifierShift) | mask);
     /* Spec 11.4: ACR N and CTS. Both CTS slots hold the same integer CTS so whichever
      * alternating slot the hardware selects produces the exact value (spec 6.2 item 10). */
     const uint32_t acr_n = calc::pick_acr_n(tmds_hz, rate_hz, ri->hdmi_n);
@@ -725,9 +744,9 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     regs().hdmi.wr32(kHdmiCts1, static_cast<uint32_t>(cts & 0xFFFFFULL));
     regs().hdmi.wr32(kHdmiCrpCfg, (acr_n & 0xFFFFFULL) | kHdmiCrpExternalCts);
 
-    /* Spec 8.3: write the 2-channel LPCM Audio InfoFrame and arm slot 4. */
+    /* Spec 8.3 / 19.D: write the LPCM Audio InfoFrame and arm slot 4. */
     uint32_t words[kPacketSlotWords];
-    calc::infoframe_packet_words(words);
+    calc::infoframe_packet_words(words, channels);
     for (uint32_t w = 0; w < kPacketSlotWords; ++w)
         slot[w] = words[w];
     for (uint32_t w = 0; w < kPacketSlotWords; ++w)
@@ -759,7 +778,7 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
      * with the one-shot block that links to it. */
     const uint32_t first = resume ? calc::align_resume_frame(resume(ctx), kRingFrames) : 0u;
     uint64_t kick_cb = g_hw->cb_phys;
-    if (first != 0u && calc::build_resume_cb(geom, first, words_cb)) {
+    if (first != 0u && calc::build_resume_cb(geom, first, words_cb, channels * 4u)) {
         write_cb(1u, words_cb);
         kick_cb += kCbSize;
     }
@@ -856,11 +875,10 @@ bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr, uint32_t &len_re
     const uint64_t addr = static_cast<uint64_t>(src_lo) | ((static_cast<uint64_t>(srci & 0xFFu)) << 32);
     source_addr = addr; /* raw 40-bit source address A, retained for diagnostics (spec 10.4 step 2) */
     len_rem = dma_rd(kDmaLen) & 0x3FFFFFFFu; /* live remaining byte count (spec 10.4 step 2) */
-    const uint64_t end = g_hw->ring_phys + kRingBytes;
+    const uint64_t end = g_hw->ring_phys + hw_ring_bytes();
     if (addr < g_hw->ring_phys || addr > end) return false; /* out of ring: position unavailable */
-    uint64_t k = (addr - g_hw->ring_phys) / 8u;             /* 8 bytes per stereo frame */
-    if (k == kRingFrames) k = kRingFrames - 1u;             /* end-of-descriptor clamp (spec 10.4 step 5) */
-    frame = static_cast<uint32_t>(k);
+    const uint32_t k = static_cast<uint32_t>(addr - g_hw->ring_phys) / (4u * g_hw->format.channels);
+    frame = k == kRingFrames ? kRingFrames - 1u : k; /* end-of-descriptor clamp (spec 10.4 step 5) */
     return true;
 }
 
@@ -873,14 +891,37 @@ void hw_ring_write_silence(uint32_t first, uint32_t count, uint8_t fs_code) noex
     volatile uint64_t *ring = hw_ring_base();
     uint32_t last = first + count;
     if (last > kRingFrames) last = kRingFrames;
-    for (uint32_t f = first; f < last; ++f)
-        ring[f] = static_cast<uint64_t>(calc::subframe_word(0, f, 0u, fs_code)) |
-                  (static_cast<uint64_t>(calc::subframe_word(0, f, 1u, fs_code)) << 32);
+    const uint32_t pairs = g_hw->format.channels / 2u;
+    for (uint32_t f = first; f < last; ++f) {
+        const uint32_t w0 = calc::subframe_word(0, f, 0u, fs_code, g_hw->format.bits);
+        const uint64_t w1 =
+            calc::subframe_word(0, f, 1u, fs_code, g_hw->format.bits); /* the same for all others */
+        for (uint32_t p = 0u; p < pairs; ++p)
+            ring[f * pairs + p] = (w1 << 32) | (p == 0u ? w0 : w1);
+    }
 }
 
 /* ------------------------------------------------------------------ */
 /* Accessors used by the engine (internal header).                      */
 /* ------------------------------------------------------------------ */
+
+uint32_t hw_max_channels() noexcept {
+    return g_hw->max_channels;
+}
+
+void hw_set_format(const calc::pcm_format &f) noexcept {
+    g_hw->format = f;
+}
+
+uint32_t hw_ring_bytes() noexcept {
+    return ring_bytes_for(g_hw->format.channels);
+}
+
+uint32_t hw_unproven() noexcept {
+    uint32_t v = 0u;
+    kpi_PE_parse_boot_argn("malum_hdmi_audio_unproven", &v, static_cast<int>(sizeof(v)));
+    return v;
+}
 
 bool hw_link_ready() noexcept {
     return calc::sink_word_ready(sink_word(0u)) || calc::sink_word_ready(sink_word(1u));
@@ -902,9 +943,9 @@ uint32_t hw_take_mai_errors() noexcept {
     if (!link_and_clock_unchanged()) return 0u;
     const uint32_t flags = mai_rd(kMaiCtl) & (kMaiCtlErrorf | kMaiCtlErrore | kMaiCtlDlate);
     if (flags != 0u) {
-        mai_wr(kMaiCtl, kMaiCtlRun | flags); /* write-one-to-clear */
+        mai_wr(kMaiCtl, mai_ctl_run() | flags); /* write-one-to-clear */
         /* whether that is harmless on a running MAI is only known for a stopped one: keep count */
-        if ((mai_rd(kMaiCtl) & kMaiCtlSetup) != kMaiCtlRun) ++g_hw->info.ctl_changed;
+        if ((mai_rd(kMaiCtl) & kMaiCtlSetup) != mai_ctl_run()) ++g_hw->info.ctl_changed;
     }
     return flags;
 }
@@ -1013,8 +1054,8 @@ uint64_t hw_ring_phys() noexcept {
  * theoretical pre-prepare call with the smallest floor (1 beat, SIZE_32). */
 uint32_t hw_probe_floor_bytes() noexcept {
     if (!g_hw->ring.valid()) return 2u * 1u * 4u;
-    const volatile uint32_t *cb_mem =
-        reinterpret_cast<const volatile uint32_t *>(g_hw->ring.uncached_va + kRingBytes);
+    const volatile uint32_t *cb_mem = reinterpret_cast<const volatile uint32_t *>(
+        g_hw->ring.uncached_va + (g_hw->cb_phys - g_hw->ring_phys));
     const uint32_t srci = cb_mem[2];                                    /* CB word 2 = SRCI */
     const uint32_t burst_length = (srci >> 8) & 0xFu;                   /* SRCI[11:8] */
     const uint32_t beat_bytes = ((srci >> 13) & 0x3u) == 2u ? 16u : 4u; /* SRCI[14:13] */

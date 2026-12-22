@@ -71,13 +71,14 @@ constexpr bool formats_match(const audio_stream_format &a, const audio_stream_fo
            a.is_mixable == b.is_mixable && a.driver_tag == b.driver_tag;
 }
 
-/* The stereo ring is the only one there is, and the PCM buffer has room for 32-bit samples. */
+/* What eng_clip() relies on. */
 static_assert([] {
     for (const calc::pcm_format &f : calc::kPcmFormats)
-        if (f.channels != 2u || f.bits > 24u || (f.container != 16u && f.container != 32u)) return false;
+        if ((f.channels & 1u) || f.channels > calc::kMaxChannels || f.bits > 24u ||
+            f.container != (f.bits > 16u ? 32u : 16u))
+            return false;
     return true;
 }());
-inline constexpr uint32_t kPcmBytes = kRingFrames * 2u * 4u;
 
 /* ------------------------------------------------------------------ */
 /* Engine control block. IOAudioEngine instances are fixed-size (0x118  */
@@ -104,6 +105,8 @@ struct engine_state {
     void *engine_obj = nullptr;                   /* the IOAudioEngine instance */
     IOBufferMemoryDescriptor *pcm_desc = nullptr; /* CoreAudio PCM buffer descriptor */
     void *pcm_va = nullptr;                       /* PCM buffer virtual address */
+    uint32_t pcm_bytes = 0u;                      /* its size, enough for every format offered */
+    uint32_t channels = 0u;                       /* the most any format offered has */
     IOAudioStream *stream = nullptr;              /* the single output IOAudioStream */
     uint32_t sample_rate_hz = 48000u;             /* configured sample rate */
     uint32_t format = 0u;                         /* index into calc::kPcmFormats */
@@ -546,10 +549,12 @@ bool probe_runaway(engine_state *es, uint64_t *out_db, uint64_t *out_dt_ns, uint
         t_spin = kpi_mach_absolute_time();
     const uint64_t t2 = kpi_mach_absolute_time();
     if (!hw_dma_frame_index(k2, a2, len2)) return false;
-    *out_db = calc::probe_delta_bytes(a1, a2, kRingBytes);
+    const uint32_t frame_bytes = hw_ring_bytes() / kRingFrames;
+    *out_db = calc::probe_delta_bytes(a1, a2, hw_ring_bytes());
     kpi_absolutetime_to_nanoseconds(t2 - t1, out_dt_ns); /* the measured, not ideal, interval */
-    *out_rate = calc::raw_rate_frames_per_s(*out_db, *out_dt_ns);
-    return calc::probe_runaway(*out_db, *out_dt_ns, fs, hw_probe_floor_bytes(), kProbeRateFactor);
+    *out_rate = calc::raw_rate_frames_per_s(*out_db, *out_dt_ns, frame_bytes);
+    return calc::probe_runaway(*out_db, *out_dt_ns, fs, hw_probe_floor_bytes(), kProbeRateFactor,
+                               frame_bytes);
 }
 
 /* Capture one diagnostic sample into `out`: t_ns since stream start plus the full
@@ -607,13 +612,13 @@ void flush_diag(engine_state *es) noexcept {
     /* Summary item 1: per-poll-sample movement in bytes and frames. */
     uint64_t poll_addrs[kDiagPollSamples];
     const uint32_t poll_n = diag_collect_addresses(es->diag_poll, es->diag_poll_count, poll_addrs);
-    const calc::diag_move_stats move = calc::diag_movement_summary(poll_addrs, poll_n, kRingBytes);
+    const calc::diag_move_stats move = calc::diag_movement_summary(poll_addrs, poll_n, hw_ring_bytes());
     /* Summary item 2: burst-implied consumption rate over the full burst span t_7 - t_0. */
     uint64_t burst_addrs[kDiagBurstSamples];
     const uint32_t burst_n = diag_collect_addresses(es->diag_burst, es->diag_burst_count, burst_addrs);
     uint64_t burst_db = 0u;
     for (uint32_t i = 1u; i < burst_n; ++i)
-        burst_db += calc::probe_delta_bytes(burst_addrs[i - 1u], burst_addrs[i], kRingBytes);
+        burst_db += calc::probe_delta_bytes(burst_addrs[i - 1u], burst_addrs[i], hw_ring_bytes());
     uint64_t burst_dt = 0u;
     if (burst_n >= 2u) burst_dt = es->diag_burst[burst_n - 1u].t_ns - es->diag_burst[0].t_ns;
     uint64_t bytes_per_s = 0u, frames_per_s = 0u;
@@ -735,8 +740,8 @@ void track_position(engine_state *es) noexcept {
          * tick of a stream only records the snapshot; it advances t_move when the
          * channel is not parked at the ring head with the full remaining count. */
         const bool first = !es->raw_snap_valid;
-        const bool moved =
-            !hw || calc::raw_moved(a, len_rem, first, es->a_prev, es->len_prev, hw_ring_phys(), kRingBytes);
+        const bool moved = !hw || calc::raw_moved(a, len_rem, first, es->a_prev, es->len_prev, hw_ring_phys(),
+                                                  hw_ring_bytes());
         if (first) {
             es->a_prev = a;
             es->len_prev = len_rem;
@@ -1085,6 +1090,20 @@ int32_t mute_change_handler(OSObject *target, IOAudioControl *control, int32_t o
     return kIOReturnSuccess;
 }
 
+/* Tell macOS which speaker each channel is for (IOAudioDefines.h, labels of IOAudioTypes.h). */
+void publish_layout(void *self, uint32_t channels) noexcept {
+    static constexpr uint8_t kLabels[calc::kMaxChannels] = {1u, 2u, 3u, 4u, 5u, 6u, 33u, 34u};
+    OSObject *list = kpi_OSArray_withCapacity(channels);
+    for (uint32_t c = 0u; list && c < channels; ++c)
+        if (OSObject *label = kpi_OSNumber_withNumber(kLabels[c], 32u)) {
+            (void)kpi_OSArray_setObject(list, label);
+            kpi_OSObject_release(label);
+        }
+    if (!list) return;
+    (void)kpi_IORegistryEntry_setPropObj(self, "IOAudioEngineOutputChannelLayout", list);
+    kpi_OSObject_release(list);
+}
+
 bool eng_init_hardware(void *self, IOService *provider) noexcept {
     engine_state *es = state_for(self);
     if (!es) return false;
@@ -1097,10 +1116,12 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
     kpi_IOAudioEngine_setSampleRate(self, reinterpret_cast<const _IOAudioSampleRate *>(&rate));
     kpi_IOAudioEngine_setNumSampleFramesPerBuffer(self, kRingFrames);
     kpi_IOAudioEngine_setSampleOffset(self, sample_offset(es->sample_rate_hz));
+    if (es->channels > 2u) publish_layout(self, es->channels);
 
-    /* Page-aligned PCM buffer (6 x 16 KiB host pages), large enough for every format */
+    /* Page-aligned PCM buffer, large enough for every format offered */
+    es->pcm_bytes = kRingFrames * es->channels * 4u;
     IOBufferMemoryDescriptor *buf =
-        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kPcmBytes, kHostPageSize);
+        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, es->pcm_bytes, kHostPageSize);
     if (!buf) {
         klog("[MALUM-AUDIO] engine initHardware: PCM buffer allocation failed\n");
         return false;
@@ -1111,7 +1132,7 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
         klog("[MALUM-AUDIO] engine initHardware: PCM buffer virtual address unavailable\n");
         return false;
     }
-    mem_zero(es->pcm_va, kPcmBytes);
+    mem_zero(es->pcm_va, es->pcm_bytes);
 
     /* Output stream: direction 0, starting channel ID 1, name = sink name (spec 13.1). */
     IOAudioStream *stream = kpi_IOAudioStream_alloc(&kpi_gMetaClass_IOAudioStream);
@@ -1125,7 +1146,7 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
         klog("[MALUM-AUDIO] engine initHardware: IOAudioStream init failed\n");
         return false;
     }
-    kpi_IOAudioStream_setSampleBuffer(stream, es->pcm_va, kPcmBytes);
+    kpi_IOAudioStream_setSampleBuffer(stream, es->pcm_va, es->pcm_bytes);
 
     /* One entry per format and rate the sink lists (spec 13.1): what Audio MIDI Setup shows. */
     uint32_t advertised = 0u;
@@ -1287,7 +1308,9 @@ int32_t eng_start_engine(void *self) noexcept {
     es->ring_mismatch = 0u;
     es->retry_count = 0u;
     es->last_fault = nullptr;
-    if (es->pcm_va) mem_zero(es->pcm_va, kPcmBytes);
+    if (es->pcm_va) mem_zero(es->pcm_va, es->pcm_bytes);
+
+    hw_set_format(calc::kPcmFormats[es->format]);
 
     /* Spec 10.3: silence with valid preambles, channel status and parity for this rate. From here on clip
      * and erase keep the ring valid, also while the transport is down. */
@@ -1444,29 +1467,39 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
     }
 
     /* Volume, dither and rounding (calc::convert_mix). The PCM buffer and the DMA ring get the same samples;
-     * the ring gets them as subframes, valid also for silence (spec 10.2). */
-    auto *pcm16 = static_cast<int16_t *>(sample_buf);
-    auto *pcm32 = static_cast<int32_t *>(sample_buf); /* sample at the top of the container */
-    const bool wide = pf.container == 32u;
+     * the ring gets them as subframes, valid also for silence (spec 10.2), in the order of HDMI. */
+    const uint32_t channels = pf.channels, pairs = channels / 2u;
+    auto *pcm16 = static_cast<int16_t *>(sample_buf) + channels * first_sample_frame;
+    auto *pcm32 = static_cast<int32_t *>(sample_buf) + channels * first_sample_frame;
+    const bool wide = pf.container == 32u; /* sample at the top of the container */
     const int32_t to_slot = 1 << (24u - pf.bits);
+    volatile uint64_t *at = ring + pairs * first_sample_frame;
     uint64_t hash = es->sent_hash, sent = es->sent_frames, last_word = 0u;
     const calc::mix_kind kind = calc::convert_mix(
-        static_cast<const calc::mix_word *>(mix_buf) + 2u * first_sample_frame, num_sample_frames, pf.bits,
-        g_from, g_target, ramp, es->dither_state, [&](uint32_t i, int32_t left, int32_t right) noexcept {
+        static_cast<const calc::mix_word *>(mix_buf) + channels * first_sample_frame, num_sample_frames,
+        channels, pf.bits, g_from, g_target, ramp, es->dither_state,
+        [&](uint32_t i, const int32_t *out) noexcept {
             const uint32_t fidx = first_sample_frame + i;
-            const int32_t left_slot = left * to_slot, right_slot = right * to_slot;
-            if (wide) {
-                pcm32[2u * fidx] = left_slot * 256;
-                pcm32[2u * fidx + 1u] = right_slot * 256;
-            } else {
-                pcm16[2u * fidx] = static_cast<int16_t>(left);
-                pcm16[2u * fidx + 1u] = static_cast<int16_t>(right);
+            int32_t any = 0;
+            for (uint32_t c = 0u; c < channels; c += 2u) {
+                const int32_t a = out[c] * to_slot, b = out[c + 1u] * to_slot;
+                if (wide) {
+                    *pcm32++ = a * 256;
+                    *pcm32++ = b * 256;
+                } else {
+                    *pcm16++ = static_cast<int16_t>(out[c]);
+                    *pcm16++ = static_cast<int16_t>(out[c + 1u]);
+                }
+                hash = calc::sent_hash(hash, a, b);
+                any |= a | b;
+                const int32_t s0 = out[calc::channel_in_slot(c, channels)] * to_slot;
+                const int32_t s1 = out[calc::channel_in_slot(c + 1u, channels)] * to_slot;
+                last_word = calc::subframe_word(s0, fidx, c, fs_code, pf.bits) |
+                            static_cast<uint64_t>(calc::subframe_word(s1, fidx, c + 1u, fs_code, pf.bits))
+                                << 32;
+                *at++ = last_word;
             }
-            last_word = static_cast<uint64_t>(calc::subframe_word(left_slot, fidx, 0u, fs_code)) |
-                        (static_cast<uint64_t>(calc::subframe_word(right_slot, fidx, 1u, fs_code)) << 32);
-            ring[fidx] = last_word;
-            hash = calc::sent_hash(hash, left_slot, right_slot);
-            if ((left | right) != 0) ++sent;
+            if (any != 0) ++sent;
         });
     __atomic_store_n(&es->sent_hash, hash, __ATOMIC_RELAXED);
     __atomic_store_n(&es->sent_frames, sent, __ATOMIC_RELAXED);
@@ -1477,9 +1510,8 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
     if (kind == calc::mix_kind::rounded) count(es->dither_writes);
     if (num_sample_frames != 0u) es->applied_gain = g_target;
     platform::dsb_sy(); /* one barrier after the loop (spec 13.5) */
-    /* one frame per call is read back from the memory the DMA reads */
-    if (num_sample_frames != 0u && ring[first_sample_frame + num_sample_frames - 1u] != last_word)
-        count(es->ring_mismatch);
+    /* one pair per call is read back from the memory the DMA reads */
+    if (num_sample_frames != 0u && at[-1] != last_word) count(es->ring_mismatch);
     return kIOReturnSuccess;
 }
 
@@ -1580,7 +1612,10 @@ bool engine_register_device(const char *compatible) noexcept {
     es->diag = diag != 0;
     es->diag_done = !es->diag;
     for (uint32_t n = 0; n < calc::kPcmFormatCount; ++n) {
-        es->rates[n] = calc::format_rates(hw_sink_caps(), calc::kPcmFormats[n]);
+        const calc::pcm_format &f = calc::kPcmFormats[n];
+        if (f.channels <= hw_max_channels())
+            es->rates[n] = calc::format_rates(hw_sink_caps(), f, hw_unproven());
+        if (es->rates[n] != 0u) es->channels = f.channels; /* the table goes up */
         if (es->sample_rate_hz != 0u || es->rates[n] == 0u) continue;
         es->format = n;
         es->sample_rate_hz = calc::preferred_rate(es->rates[n]);

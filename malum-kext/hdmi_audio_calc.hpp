@@ -237,15 +237,15 @@ inline constexpr uint64_t recover_tmds_hz(const phy_rm_readback &rb) noexcept {
 /* ------------------------------------------------------------------ */
 
 /* Channel-status byte for frame `frame` of the 24-byte consumer channel-status block (spec 10.3).
- * fs_code is the IEC 60958-3 sampling-frequency code (spec 6.4). */
-inline constexpr uint8_t channel_status_byte(uint32_t frame, uint8_t fs_code) noexcept {
+ * fs_code is the IEC 60958-3 sampling-frequency code (spec 6.4), `bits` the sample size (spec 19.A item 1). */
+inline constexpr uint8_t channel_status_byte(uint32_t frame, uint8_t fs_code, uint32_t bits = 16u) noexcept {
     switch ((frame / 8u) & 0x1Fu) {
     case 0u:
         return 0x04u; /* consumer, LPCM, copy permitted, no pre-emphasis, mode 0 */
     case 3u:
         return fs_code & 0xFu; /* sampling frequency, clock accuracy Level II */
     case 4u:
-        return 0x02u; /* 20-bit max word length, 16-bit sample word */
+        return bits == 24u ? 0x0Bu : bits == 20u ? 0x0Au : 0x02u; /* 24 of 24, 20 of 20, 16 of 20 bit */
     default:
         return 0x00u; /* bytes 1, 2 and 5..23 are zero */
     }
@@ -253,25 +253,25 @@ inline constexpr uint8_t channel_status_byte(uint32_t frame, uint8_t fs_code) no
 
 /* C bit of the subframe for frame `frame`: bit (frame % 8) of the channel-status byte
  * (spec 10.2 bit [30]). */
-inline constexpr uint32_t subframe_c_bit(uint32_t frame, uint8_t fs_code) noexcept {
-    return (channel_status_byte(frame, fs_code) >> (frame % 8u)) & 1u;
+inline constexpr uint32_t subframe_c_bit(uint32_t frame, uint8_t fs_code, uint32_t bits = 16u) noexcept {
+    return (channel_status_byte(frame, fs_code, bits) >> (frame % 8u)) & 1u;
 }
 
 /* 4-bit preamble code (spec 10.2 bits [3:0]): B (block start) on channel 0 frame 0 of each
- * 192-frame block, M on other channel-0 frames, W on every channel-1 frame. */
+ * 192-frame block, M on other channel-0 frames, W on every other channel (spec 19.E item 2, set P). */
 inline constexpr uint32_t subframe_preamble(uint32_t frame, uint32_t channel) noexcept {
-    if (channel != 0u) return 0x4u;              /* W: right subframe */
+    if (channel != 0u) return 0x4u;              /* W */
     return ((frame % 192u) == 0u) ? 0x8u : 0x2u; /* B: block start, else M: left */
 }
 
 /* Full 32-bit IEC 60958 subframe word (spec 10.2): preamble in [3:0], the 24-bit sample slot in [27:4], V=0,
  * U=0, channel-status C in [30], even parity over bits [31:4] in [31] (the preamble is excluded from
  * parity). `slot` is the sample aligned to the top of the slot, so a 16-bit sample leaves [11:4] zero. */
-inline constexpr uint32_t subframe_word(int32_t slot, uint32_t frame, uint32_t channel,
-                                        uint8_t fs_code) noexcept {
+inline constexpr uint32_t subframe_word(int32_t slot, uint32_t frame, uint32_t channel, uint8_t fs_code,
+                                        uint32_t bits = 16u) noexcept {
     uint32_t word = subframe_preamble(frame, channel);
     word |= (static_cast<uint32_t>(slot) & 0xFFFFFFu) << 4;
-    word |= subframe_c_bit(frame, fs_code) << 30;
+    word |= subframe_c_bit(frame, fs_code, bits) << 30;
     /* Even parity across bits [31:4]: set bit 31 so the popcount of bits [31:4] is even. */
     const uint32_t ones = __builtin_popcount(word >> 4);
     word |= (ones & 1u) << 31;
@@ -283,16 +283,19 @@ inline constexpr uint32_t subframe_word(int32_t slot, uint32_t frame, uint32_t c
 /* word packing.                                                        */
 /* ------------------------------------------------------------------ */
 
-/* Fill the 14-byte 2-channel LPCM Audio InfoFrame: HB0=0x84, HB1=0x01, HB2=0x0A, PB0 checksum,
- * PB1=0x01 (CT=0, CC=1), PB2..PB10 = 0 (spec 8.1). */
-inline constexpr void audio_infoframe_bytes(uint8_t out[14]) noexcept {
+inline constexpr uint32_t kMaxChannels = 8u;
+
+/* Fill the 14-byte LPCM Audio InfoFrame: HB0=0x84, HB1=0x01, HB2=0x0A, PB0 checksum, PB1 channel count - 1
+ * (CT=0), PB4 speaker allocation (0 for stereo, spec 19.D: 0x0B for 5.1, 0x13 for 7.1), the rest 0. */
+inline constexpr void audio_infoframe_bytes(uint8_t out[14], uint32_t channels = 2u) noexcept {
     out[0] = 0x84u; /* InfoFrame type: Audio (0x80 + 0x04) */
     out[1] = 0x01u; /* version 1 */
     out[2] = 0x0Au; /* 10 payload bytes */
     out[3] = 0u;    /* checksum, computed below */
-    out[4] = 0x01u; /* CT = 0 (refer to stream header), CC = 1 (2 channels) */
+    out[4] = static_cast<uint8_t>(channels - 1u);
     for (size_t i = 5; i < 14; ++i)
         out[i] = 0u;
+    if (channels > 2u) out[7] = channels == 6u ? 0x0Bu : 0x13u;
     uint32_t sum = out[0] + out[1] + out[2] + out[4];
     for (size_t i = 5; i < 14; ++i)
         sum += out[i];
@@ -302,9 +305,9 @@ inline constexpr void audio_infoframe_bytes(uint8_t out[14]) noexcept {
 /* Pack the InfoFrame into the nine 32-bit Packet RAM words of slot 4, alternating 3/4 bytes
  * (spec 8.2). Words 4-8 must be zero: the hardware transmits the whole slot and non-zero
  * trailing words corrupt the wire checksum. */
-inline constexpr void infoframe_packet_words(uint32_t out[9]) noexcept {
+inline constexpr void infoframe_packet_words(uint32_t out[9], uint32_t channels = 2u) noexcept {
     uint8_t bytes[14];
-    audio_infoframe_bytes(bytes);
+    audio_infoframe_bytes(bytes, channels);
     out[0] = static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8) |
              (static_cast<uint32_t>(bytes[2]) << 16);
     out[1] = static_cast<uint32_t>(bytes[3]) | (static_cast<uint32_t>(bytes[4]) << 8) |
@@ -325,12 +328,19 @@ inline constexpr void infoframe_packet_words(uint32_t out[9]) noexcept {
 struct lpcm_descriptor {
     uint8_t channels; /* at most this many */
     uint8_t rates;    /* CTA-861 rate bits, kRates[].cta_bit */
-    uint8_t sizes;    /* sample size bits; bit 0 = 16 bit */
+    uint8_t sizes;    /* sample size bits: 1 = 16 bit, 2 = 20 bit, 4 = 24 bit (spec 19.A item 2) */
 };
+
+/* Speakers of the sink (spec 19.C item 2): the bits of the first payload byte. Bit 3, a second pair behind or
+ * beside the listener, is also set by the LS/RS bit of the second byte: the pair moved there between two
+ * revisions of CTA-861, and either way it is the surround pair of 5.1. */
+inline constexpr uint8_t kSpeakers51 = 0x0Fu; /* FL/FR, LFE, FC, surround pair */
+inline constexpr uint8_t kSpeakers71 = 0x4Fu; /* and RLC/RRC */
 
 struct lpcm_caps {
     static constexpr uint32_t kMax = 6u;
     lpcm_descriptor list[kMax];
+    uint8_t speakers;
     uint32_t count;
 };
 
@@ -340,25 +350,58 @@ inline constexpr void add_lpcm(lpcm_caps &caps, uint8_t b0, uint8_t b1, uint8_t 
                                static_cast<uint8_t>(b2 & 0x07u)};
 }
 
-/* The sample formats this driver can put on the wire. Adding one here is all it takes to offer it to macOS, at
- * the rates the sink lists it for. 20 and 24 bit and more than two channels wait for the specification: the
- * channel status, the descriptor's size bits, the speaker allocation and the ring layout of those. */
+/* The sample formats this driver can put on the wire, the preferred one first. */
 struct pcm_format {
     uint8_t channels;
     uint8_t bits;      /* of the sample */
     uint8_t container; /* bits of one sample in the PCM buffer */
     uint8_t size_bit;  /* in lpcm_descriptor::sizes */
 };
-inline constexpr pcm_format kPcmFormats[] = {{2u, 16u, 16u, 0x01u}};
+inline constexpr pcm_format kPcmFormats[] = {
+    {2u, 16u, 16u, 1u}, {2u, 20u, 32u, 2u}, {2u, 24u, 32u, 4u}, /* stereo */
+    {6u, 16u, 16u, 1u}, {6u, 20u, 32u, 2u}, {6u, 24u, 32u, 4u}, /* 5.1 */
+    {8u, 16u, 16u, 1u}, {8u, 20u, 32u, 2u}, {8u, 24u, 32u, 4u}, /* 7.1 */
+};
 inline constexpr uint32_t kPcmFormatCount = sizeof(kPcmFormats) / sizeof(kPcmFormats[0]);
 
-/* Rates at which the sink takes a format, as CTA-861 bits. */
-inline constexpr uint32_t format_rates(const lpcm_caps &caps, const pcm_format &f) noexcept {
+/* What nobody has seen work on this hardware (spec 19.A item 3, 19.G item 1) stays off until the boot argument
+ * malum_hdmi_audio_unproven names it. */
+inline constexpr uint32_t kUnprovenWide = 1u; /* 20 and 24 bit: do the low 8 bits reach the sink? */
+inline constexpr uint32_t kUnprovenFast = 2u; /* 8 channels at 176.4 and 192 kHz: does the FIFO keep up? */
+
+/* Rates at which the sink takes a format, as CTA-861 bits. A descriptor counts for its own number of channels
+ * only: the standard does not say that fewer are fine at the same rates (spec 19.C item 1). */
+inline constexpr uint32_t format_rates(const lpcm_caps &caps, const pcm_format &f,
+                                       uint32_t unproven) noexcept {
+    const uint8_t speakers = f.channels == 8u ? kSpeakers71 : f.channels == 6u ? kSpeakers51 : 0u;
+    if ((caps.speakers & speakers) != speakers) return 0u;
+    if (f.bits > 16u && !(unproven & kUnprovenWide)) return 0u;
     uint32_t mask = 0u;
     for (uint32_t i = 0u; i < caps.count; ++i)
-        if (caps.list[i].channels >= f.channels && (caps.list[i].sizes & f.size_bit) != 0u)
+        if (caps.list[i].channels == f.channels && (caps.list[i].sizes & f.size_bit) != 0u)
             mask |= caps.list[i].rates;
-    return mask;
+    return f.channels == 8u && !(unproven & kUnprovenFast) ? mask & 0x1Fu : mask;
+}
+
+/* macOS orders 5.1 and 7.1 as L R C LFE Ls Rs (Rls Rrs), HDMI has the LFE before the centre (spec 19.D item 2).
+ * The word at position `slot` of a frame carries this channel of macOS. */
+inline constexpr uint32_t channel_in_slot(uint32_t slot, uint32_t channels) noexcept {
+    return channels > 2u && (slot == 2u || slot == 3u) ? slot ^ 1u : slot;
+}
+
+/* The highest rate for more than 2 channels: every frame then takes a packet of its own, and the blanking has
+ * to have room for them (spec 19.H). The timing is known by its clock: those of the CTA-861 modes from 720p up
+ * have room for 192 kHz, the two of the 480-line modes for 48 kHz. Any other clock belongs to a computer timing
+ * whose blanking may be too short for even one packet, so it gets none. */
+inline constexpr uint32_t multichannel_limit_hz(uint64_t tmds_hz) noexcept {
+    constexpr struct {
+        uint32_t clock_hz, limit_hz;
+    } kClocks[] = {{25200000u, 48000u},   {27000000u, 48000u},   {74250000u, 192000u},
+                   {148500000u, 192000u}, {297000000u, 192000u}, {594000000u, 192000u}};
+    for (const auto &c : kClocks) /* up to 1000/1001 slower, with 100 ppm to spare on both sides */
+        if (tmds_hz >= c.clock_hz - c.clock_hz / 900u && tmds_hz <= c.clock_hz + c.clock_hz / 10000u)
+            return c.limit_hz;
+    return 0u;
 }
 
 /* Collect the LPCM descriptors of a raw EDID. Nothing is found on any structural failure (spec 12.1): null
@@ -404,6 +447,8 @@ inline constexpr lpcm_caps parse_edid_lpcm(const uint8_t *edid, size_t length) n
                 for (size_t k = 0; k < len; k += 3u)
                     add_lpcm(caps, ext[p + k], ext[p + k + 1u], ext[p + k + 2u]);
             }
+            if (type == 4u && len >= 3u) /* Speaker Allocation Data Block */
+                caps.speakers = static_cast<uint8_t>(caps.speakers | ext[p] | (ext[p + 1u] & 0x08u));
             p += len;
         }
     }
@@ -411,19 +456,20 @@ inline constexpr lpcm_caps parse_edid_lpcm(const uint8_t *edid, size_t length) n
 }
 
 /* Any format at any rate at all? */
-inline constexpr uint32_t usable_rates(const lpcm_caps &caps) noexcept {
+inline constexpr uint32_t usable_rates(const lpcm_caps &caps, uint32_t unproven) noexcept {
     uint32_t mask = 0u;
     for (const pcm_format &f : kPcmFormats)
-        mask |= format_rates(caps, f);
+        mask |= format_rates(caps, f, unproven);
     return mask;
 }
 
-/* malum_hdmi_audio_test_sad=0xB0B1B2: one more descriptor, byte for byte as in an EDID, for silent tests of
- * formats the connected sink does not take. */
+/* malum_hdmi_audio_test_sad=0xSSB0B1B2: one more descriptor, byte for byte as in an EDID, and the speakers SS
+ * (first payload byte of the speaker block), for silent tests of formats the connected sink does not take. */
 inline constexpr void add_test_descriptor(lpcm_caps &caps, uint32_t arg) noexcept {
-    if (arg != 0u && arg <= 0xFFFFFFu)
-        add_lpcm(caps, static_cast<uint8_t>(arg >> 16), static_cast<uint8_t>(arg >> 8),
-                 static_cast<uint8_t>(arg));
+    if (arg == 0u) return;
+    add_lpcm(caps, static_cast<uint8_t>(arg >> 16), static_cast<uint8_t>(arg >> 8),
+             static_cast<uint8_t>(arg));
+    caps.speakers = static_cast<uint8_t>(caps.speakers | (arg >> 24));
 }
 
 /* ------------------------------------------------------------------ */
@@ -489,36 +535,32 @@ inline constexpr uint32_t ramp_gain(uint32_t from, uint32_t to, uint32_t i, uint
     return from < to ? from + (to - from) * i / len : from - (from - to) * i / len;
 }
 
-/* Convert `frames` stereo frames at `bits` (16 to 24), moving the gain from `from` to `to` over `ramp`
- * frames, and hand each to emit(i, left, right). */
+/* Convert `frames` frames of `channels` samples at `bits` (16 to 24), moving the gain from `from` to `to` over
+ * `ramp` frames, and hand each to emit(i, samples). */
 template <typename Emit>
-inline mix_kind convert_mix(const mix_word *mix, uint32_t frames, uint32_t bits, uint32_t from, uint32_t to,
-                            uint32_t ramp, uint64_t &rng, Emit emit) noexcept {
+inline mix_kind convert_mix(const mix_word *mix, uint32_t frames, uint32_t channels, uint32_t bits,
+                            uint32_t from, uint32_t to, uint32_t ramp, uint64_t &rng, Emit emit) noexcept {
     bool silent = true;
     bool exact = from == 65536u && to == 65536u;
     if (from != 0u || to != 0u)
-        for (uint32_t i = 0u; i < 2u * frames; ++i) {
+        for (uint32_t i = 0u; i < channels * frames; ++i) {
             const int64_t v = mix_fixed(mix[i]);
             silent = silent && v == 0;
             exact = exact && !needs_rounding(v, bits);
         }
     const mix_kind kind = silent ? mix_kind::silent : exact ? mix_kind::exact : mix_kind::rounded;
     const bool dither = kind == mix_kind::rounded && bits < 24u; /* a 24-bit step is below any DAC's noise */
+    int32_t out[kMaxChannels] = {};
     for (uint32_t i = 0u; i < frames; ++i) {
-        if (silent) {
-            emit(i, 0, 0);
-            continue;
-        }
         const uint32_t g = ramp_gain(from, to, i, ramp);
-        const int64_t dl = dither ? dither_next(rng) : 0;
-        const int64_t dr = dither ? dither_next(rng) : 0;
-        emit(i, output_sample(mix_fixed(mix[2u * i]), g, bits, dl),
-             output_sample(mix_fixed(mix[2u * i + 1u]), g, bits, dr));
+        for (uint32_t c = 0u; c < channels && !silent; ++c)
+            out[c] = output_sample(mix_fixed(*mix++), g, bits, dither ? dither_next(rng) : 0);
+        emit(i, out);
     }
     return kind;
 }
 
-/* Running checksum of the frames sent, without the silent ones: a test program that knows what it played can
+/* Running checksum of the samples sent, two channels at a time and without the silent pairs: a test program that knows what it played can
  * tell whether every sample arrived unchanged, once and in order. */
 inline constexpr uint64_t kSentHashStart = 0xCBF29CE484222325ULL;
 
@@ -603,15 +645,17 @@ inline constexpr bool build_cb(const cb_geometry &g, cb_words &out) noexcept {
 
 /* Joining a running timeline (round 9): the cyclic block always starts at frame 0, so a stream that has to
  * continue at another frame starts with a one-shot block covering [frame, ring end) that links to the
- * cyclic block. The start is rounded up to whole 64-byte bursts, which keeps the 128-bit reads aligned. */
+ * cyclic block. The start is rounded up to 8 frames, whole 64-byte bursts for any even number of channels, which
+ * keeps the 128-bit reads aligned. */
 inline constexpr uint32_t kResumeAlignFrames = 8u;
 
 inline constexpr uint32_t align_resume_frame(uint32_t frame, uint32_t ring_frames) noexcept {
     return ((frame + kResumeAlignFrames - 1u) / kResumeAlignFrames * kResumeAlignFrames) % ring_frames;
 }
 
-inline constexpr bool build_resume_cb(const cb_geometry &g, uint32_t frame, cb_words &out) noexcept {
-    const uint64_t skip = static_cast<uint64_t>(frame) * 8u;
+inline constexpr bool build_resume_cb(const cb_geometry &g, uint32_t frame, cb_words &out,
+                                      uint32_t frame_bytes = 8u) noexcept {
+    const uint64_t skip = static_cast<uint64_t>(frame) * frame_bytes;
     if ((frame % kResumeAlignFrames) != 0u || skip >= g.ring_bytes || !build_cb(g, out)) return false;
     /* the ring never crosses a 4 GiB boundary (cb_geometry_valid), so only the low word moves */
     out.src = static_cast<uint32_t>((g.ring_phys + skip) & 0xFFFFFFFFULL);
@@ -1130,8 +1174,9 @@ inline constexpr uint64_t probe_delta_bytes(uint64_t a_prev, uint64_t a_now, uin
 /* Non-aliasing raw-rate probe rate (spec 10.4): R_raw = 0 when dt_ns = 0, else
  * floor((floor(dB / 8) * 10^9 + floor(dt_ns / 2)) / dt_ns) — the same rounded-to-nearest
  * 64/128-bit division shape as consumption_rate, with the frame count floor(dB / 8). */
-inline constexpr uint64_t raw_rate_frames_per_s(uint64_t delta_b, uint64_t dt_ns) noexcept {
-    return consumption_rate(delta_b / 8u, dt_ns);
+inline constexpr uint64_t raw_rate_frames_per_s(uint64_t delta_b, uint64_t dt_ns,
+                                                uint32_t frame_bytes = 8u) noexcept {
+    return consumption_rate(delta_b / frame_bytes, dt_ns);
 }
 
 /* Burst-derived probe byte floor (spec 10.4): B_burst = (1 + BURST_LENGTH) x B_beat is
@@ -1152,9 +1197,9 @@ inline constexpr uint64_t probe_floor_bytes(uint32_t burst_length, uint32_t beat
  * R_raw > factor * fs (default factor 4: normal consumption tracks fs within a few
  * hundred ppm, unpaced DMA40 runs at 20x-1000x fs). */
 inline constexpr bool probe_runaway(uint64_t delta_b, uint64_t dt_ns, uint32_t fs_hz, uint64_t min_bytes,
-                                    uint32_t rate_factor) noexcept {
+                                    uint32_t rate_factor, uint32_t frame_bytes = 8u) noexcept {
     if (delta_b <= min_bytes || dt_ns == 0u) return false;
-    return raw_rate_frames_per_s(delta_b, dt_ns) > static_cast<uint64_t>(rate_factor) * fs_hz;
+    return raw_rate_frames_per_s(delta_b, dt_ns, frame_bytes) > static_cast<uint64_t>(rate_factor) * fs_hz;
 }
 
 /* ------------------------------------------------------------------ */

@@ -56,9 +56,8 @@ inline constexpr uint32_t kMaiCtlWholeSmp = 1u << 12; /* spec 5.2: WHOLSMP */
 inline constexpr uint32_t kMaiCtlChalign = 1u << 13;  /* spec 5.2: CHALIGN */
 inline constexpr uint32_t kMaiCtlBusy = 1u << 14;     /* spec 5.2: BUSY (RO) */
 inline constexpr uint32_t kMaiCtlDlate = 1u << 15;    /* spec 5.2: DLATE (W1C) */
-/* Running stream: 2 channels, whole samples, channel-aligned, enabled. */
-inline constexpr uint32_t kMaiCtlRun =
-    (2u << kMaiCtlChnumShift) | kMaiCtlWholeSmp | kMaiCtlChalign | kMaiCtlEnable;
+/* Running stream: whole samples, channel-aligned, enabled; the channel count goes with it. */
+inline constexpr uint32_t kMaiCtlRun = kMaiCtlWholeSmp | kMaiCtlChalign | kMaiCtlEnable;
 /* The bits software sets, without the status and write-one-to-clear ones. */
 inline constexpr uint32_t kMaiCtlSetup = kMaiCtlReset | kMaiCtlEnable | (0xFu << kMaiCtlChnumShift) |
                                          kMaiCtlParen | kMaiCtlWholeSmp | kMaiCtlChalign;
@@ -166,9 +165,12 @@ inline constexpr uint32_t kDmaNextCb = 0x028u;            /* spec 5.7: NEXT_CB (
 inline constexpr uint32_t kIecBlockSize = 192u; /* spec 10.2: IEC 60958 block = 192 frames */
 inline constexpr uint32_t kRingBlocks = 64u;    /* spec 10.1: 64 IEC blocks */
 inline constexpr uint32_t kRingFrames = kRingBlocks * kIecBlockSize; /* spec 10.1: 12,288 frames */
-inline constexpr uint32_t kRingBytes = kRingFrames * 2u * 4u;        /* spec 10.1: 98,304 bytes */
-inline constexpr uint32_t kCbSize = 32u;                             /* spec 5.8: 32-byte control block */
-inline constexpr uint32_t kDmaChannel = 10u;                         /* spec 9.1: DMA40 channel 10 */
+/* spec 10.1: one 4-byte word per channel, 98,304 bytes for stereo */
+inline constexpr uint32_t ring_bytes_for(uint32_t channels) noexcept {
+    return kRingFrames * channels * 4u;
+}
+inline constexpr uint32_t kCbSize = 32u;     /* spec 5.8: 32-byte control block */
+inline constexpr uint32_t kDmaChannel = 10u; /* spec 9.1: DMA40 channel 10 */
 
 /* ------------------------------------------------------------------ */
 /* Section 12.3: atomic sink state word layout.                         */
@@ -262,6 +264,16 @@ bool hw_prepare() noexcept;
 /* Frame the ring position will be at right now; called immediately before the DMA is kicked. */
 using resume_frame_fn = uint32_t (*)(void *ctx);
 
+/* The most channels there is room for. */
+uint32_t hw_max_channels() noexcept;
+
+/* Lay the ring out for a format. Only while nothing plays; the caller fills the ring afterwards. */
+void hw_set_format(const calc::pcm_format &f) noexcept;
+uint32_t hw_ring_bytes() noexcept;
+
+/* The malum_hdmi_audio_unproven boot argument (calc::kUnproven*). */
+uint32_t hw_unproven() noexcept;
+
 /* Start the audio hardware path at `rate_hz` (spec 6.2 + 8.4 + 9.3 + 10.3) on the port pick_port()
  * chooses. The DMA starts at frame 0, or at the frame `resume` returns when it is not null. The caller has
  * filled the ring. Returns kIOReturnSuccess on success; on failure everything it touched is undone. */
@@ -344,8 +356,8 @@ uint32_t hw_probe_floor_bytes() noexcept;
  * and the link is still ready. */
 void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept;
 
-/* The IEC 60958 subframe ring as one 64-bit word per frame (left subframe in the low half), or nullptr.
- * Device memory: volatile, and one store per frame so the DMA never reads half of one. */
+/* The IEC 60958 subframe ring as one 64-bit word per pair of channels (the first in the low half), or nullptr.
+ * Device memory: volatile, and one store per pair so the DMA never reads half of one. */
 volatile uint64_t *hw_ring_base() noexcept;
 
 /* True when a port has a live sink that takes audio (spec 12.2 condition 1). */

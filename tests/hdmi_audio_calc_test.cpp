@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <vector>
 
 #include "hdmi_audio_calc.hpp"
 
@@ -391,7 +392,7 @@ void fill_cta_block(uint8_t *b, uint8_t flags, uint8_t dtd_off, const uint8_t *d
 }
 
 uint32_t stereo16_rates(const uint8_t *edid, size_t length) {
-    return calc::format_rates(calc::parse_edid_lpcm(edid, length), calc::kPcmFormats[0]);
+    return calc::format_rates(calc::parse_edid_lpcm(edid, length), calc::kPcmFormats[0], 0u);
 }
 
 void make_edid(uint8_t *out, const uint8_t *cta_block) {
@@ -1914,10 +1915,10 @@ calc::mix_kind convert(const float *mix, uint32_t frames, uint32_t bits, uint32_
                        uint64_t &rng, int32_t *left, int32_t *right) {
     static uint32_t raw[2u * 65536u];
     std::memcpy(raw, mix, 2u * frames * sizeof(float));
-    return calc::convert_mix(raw, frames, bits, from, to, frames < 256u ? frames : 256u, rng,
-                             [&](uint32_t i, int32_t l, int32_t r) {
-                                 left[i] = l;
-                                 right[i] = r;
+    return calc::convert_mix(raw, frames, 2u, bits, from, to, frames < 256u ? frames : 256u, rng,
+                             [&](uint32_t i, const int32_t *out) {
+                                 left[i] = out[0];
+                                 right[i] = out[1];
                              });
 }
 
@@ -2050,14 +2051,16 @@ void test_tv_edid() {
     make_edid(edid, cta);
     report("test TV rates", 0x07u, stereo16_rates(edid, 256u));
 
-    /* The formats offered are exactly the listed ones: 2 channels at 16 bit get no rate from a descriptor
-     * without the 16-bit flag, but do from one with more channels. */
+    /* 16-bit stereo gets no rate from a descriptor without the 16-bit flag, nor from one with more channels. */
     calc::lpcm_caps caps = calc::parse_edid_lpcm(edid, 256u);
     report("test TV descriptors", 2u, caps.count); /* basic audio flag and the descriptor */
+    report("test TV speakers", 0x01u, caps.speakers);
+    for (uint32_t n = 1; n < calc::kPcmFormatCount; ++n)
+        report("test TV takes 16-bit stereo only", 0u, calc::format_rates(caps, calc::kPcmFormats[n], 3u));
     calc::add_test_descriptor(caps, 0x097F06u);
-    report("no 16-bit flag, no rates", 0x07u, calc::usable_rates(caps));
+    report("no 16-bit flag, no rates", 0x07u, calc::usable_rates(caps, 0u));
     calc::add_test_descriptor(caps, 0x0F1401u);
-    report("8-channel descriptor counts for stereo", 0x17u, calc::usable_rates(caps));
+    report("8-channel descriptor does not count for stereo", 0x07u, calc::usable_rates(caps, 0u));
     calc::add_test_descriptor(caps, 0x157F01u);
     calc::add_test_descriptor(caps, 0u);
     report("other codings and 0 are ignored", 4u, caps.count);
@@ -2066,9 +2069,165 @@ void test_tv_edid() {
     report("descriptor list is bounded", calc::lpcm_caps::kMax, caps.count);
 }
 
+/* ------------------------------------------------------------------ */
+/* Round 13: wider samples and more channels (spec section 19).         */
+/* ------------------------------------------------------------------ */
+
+uint32_t rates_of(const calc::lpcm_caps &caps, uint32_t channels, uint32_t bits, uint32_t unproven) {
+    for (const calc::pcm_format &f : calc::kPcmFormats)
+        if (f.channels == channels && f.bits == bits) return calc::format_rates(caps, f, unproven);
+    return ~0u;
+}
+
+void test_wide_subframes() {
+    /* 19.A item 6, 48 kHz: frames 32 to 35 carry the word length. The right channel differs in the preamble. */
+    const struct {
+        int32_t slot; /* sample at the top of the 24-bit slot */
+        uint32_t bits, left[4];
+    } v[] = {
+        {0x5A3C7E, 24u, {0xC5A3C7E2u, 0xC5A3C7E2u, 0x05A3C7E2u, 0xC5A3C7E2u}},
+        {-0x800000, 24u, {0x48000002u, 0x48000002u, 0x88000002u, 0x48000002u}},
+        {-1, 24u, {0xCFFFFFF2u, 0xCFFFFFF2u, 0x0FFFFFF2u, 0xCFFFFFF2u}},
+        {1, 24u, {0x40000012u, 0x40000012u, 0x80000012u, 0x40000012u}},
+        {0x5A3C70, 20u, {0x85A3C702u, 0x45A3C702u, 0x85A3C702u, 0x45A3C702u}},
+        {-0x800000, 20u, {0x88000002u, 0x48000002u, 0x88000002u, 0x48000002u}},
+        {-16, 20u, {0x0FFFFF02u, 0xCFFFFF02u, 0x0FFFFF02u, 0xCFFFFF02u}},
+        {16, 20u, {0x80000102u, 0x40000102u, 0x80000102u, 0x40000102u}},
+    };
+    for (const auto &x : v)
+        for (uint32_t f = 0; f < 4u; ++f) {
+            report("19.A left", x.left[f], calc::subframe_word(x.slot, 32u + f, 0u, 0x2u, x.bits));
+            report("19.A right", x.left[f] ^ 6u, calc::subframe_word(x.slot, 32u + f, 1u, 0x2u, x.bits));
+        }
+
+    /* 19.E item 6, preamble set P: 8 channels, channel i carries 0x111111 * (i + 1). */
+    const uint32_t frame0[8] = {0x01111118u, 0x02222224u, 0x03333334u, 0x04444444u,
+                                0x05555554u, 0x06666664u, 0x07777774u, 0x08888884u};
+    for (uint32_t c = 0; c < 8u; ++c) {
+        const int32_t slot = static_cast<int32_t>(0x111111u * (c + 1u));
+        report("19.E frame 0", frame0[c], calc::subframe_word(slot, 0u, c, 0x2u, 24u));
+        report("19.E frame 1", c == 0u ? 0x01111112u : frame0[c],
+               calc::subframe_word(slot, 1u, c, 0x2u, 24u));
+    }
+}
+
+void test_multichannel_infoframe() {
+    /* 19.D item 4 */
+    const struct {
+        uint32_t channels, words[3];
+    } v[] = {{6u, {0x000A0184u, 0x00000561u, 0x0000000Bu}}, {8u, {0x000A0184u, 0x00000757u, 0x00000013u}}};
+    for (const auto &x : v) {
+        uint32_t words[9];
+        calc::infoframe_packet_words(words, x.channels);
+        for (uint32_t i = 0; i < 9u; ++i)
+            report("19.D InfoFrame word", i < 3u ? x.words[i] : 0u, words[i]);
+    }
+}
+
+void test_offered_formats() {
+    uint8_t edid[256], cta[128];
+    /* A receiver: stereo to 192 kHz and 8 channels to 192 kHz at every size, 6 channels to 48 kHz at 16 bit;
+     * AC-3; 7.1 speakers with the surround pair where older revisions of CTA-861 have it. */
+    uint8_t dbc[] = {0x2C, 0x09, 0x7F, 0x07, 0x0F, 0x7F, 0x07, 0x0D, 0x07,
+                     0x01, 0x15, 0x07, 0x50, 0x83, 0x4F, 0x00, 0x00};
+    const auto parse = [&] {
+        fill_cta_block(cta, 0x40u, 4u + sizeof(dbc), dbc, sizeof(dbc), false);
+        make_edid(edid, cta);
+        return calc::parse_edid_lpcm(edid, 256u);
+    };
+    calc::lpcm_caps caps = parse();
+    report("receiver speakers", 0x4Fu, caps.speakers);
+    report("stereo 16 bit", 0x7Fu, rates_of(caps, 2u, 16u, 0u));
+    report("5.1 16 bit", 0x07u, rates_of(caps, 6u, 16u, 0u));
+    report("7.1 16 bit, unproven rates off", 0x1Fu, rates_of(caps, 8u, 16u, 0u));
+    report("7.1 16 bit, all rates", 0x7Fu, rates_of(caps, 8u, 16u, calc::kUnprovenFast));
+    report("7.1 24 bit off", 0u, rates_of(caps, 8u, 24u, calc::kUnprovenFast));
+    report("7.1 24 bit", 0x1Fu, rates_of(caps, 8u, 24u, calc::kUnprovenWide));
+    report("5.1 24 bit is not listed", 0u, rates_of(caps, 6u, 24u, 3u));
+    report("stereo 20 bit", 0x7Fu, rates_of(caps, 2u, 20u, calc::kUnprovenWide));
+    report("stereo 24 bit off", 0u, rates_of(caps, 2u, 24u, 0u));
+
+    dbc[14] = 0x47u, dbc[15] = 0x08u; /* the surround pair as revision G names it */
+    caps = parse();
+    report("7.1 with LS/RS", 0x1Fu, rates_of(caps, 8u, 16u, 0u));
+    dbc[14] = 0x07u;
+    caps = parse();
+    report("no rear pair, no 7.1", 0u, rates_of(caps, 8u, 16u, 0u));
+    report("5.1 stays", 0x07u, rates_of(caps, 6u, 16u, 0u));
+    dbc[13] = 0xA3u; /* no speaker block at all */
+    caps = parse();
+    report("no speaker block, no 5.1", 0u, rates_of(caps, 6u, 16u, 0u));
+    report("no speaker block, stereo", 0x7Fu, rates_of(caps, 2u, 16u, 0u));
+
+    calc::lpcm_caps test = {};
+    calc::add_test_descriptor(test, 0x4F0F7F07u);
+    report("test descriptor brings its speakers", 0x7Fu, rates_of(test, 8u, 24u, 3u));
+    report("and is not one for stereo", 0u, rates_of(test, 2u, 16u, 3u));
+}
+
+void test_multichannel_path() {
+    /* The LFE goes before the centre on the wire, everything else keeps its place. */
+    const uint32_t order[8] = {0u, 1u, 3u, 2u, 4u, 5u, 6u, 7u};
+    for (uint32_t s = 0; s < 8u; ++s) {
+        report("7.1 channel order", order[s], calc::channel_in_slot(s, 8u));
+        if (s < 6u) report("5.1 channel order", order[s], calc::channel_in_slot(s, 6u));
+        if (s < 2u) report("stereo channel order", s, calc::channel_in_slot(s, 2u));
+    }
+
+    /* Bit-exact at 24 bit with every channel count. */
+    for (const uint32_t ch : {2u, 6u, 8u}) {
+        static uint32_t mix[8u * 4096u];
+        uint64_t rng = calc::kDitherSeed;
+        std::vector<int32_t> in(ch * 4096u);
+        for (uint32_t i = 0; i < ch * 4096u; ++i) {
+            in[i] = static_cast<int32_t>(static_cast<uint32_t>(calc::dither_next(rng))) >> 8;
+            mix[i] = bits_of(static_cast<float>(in[i]) / 8388608.0f);
+        }
+        uint32_t bad = 0u, frames = 0u;
+        const calc::mix_kind kind = calc::convert_mix(mix, 4096u, ch, 24u, 65536u, 65536u, 256u, rng,
+                                                      [&](uint32_t i, const int32_t *out) {
+                                                          ++frames;
+                                                          for (uint32_t c = 0; c < ch; ++c)
+                                                              bad += out[c] != in[i * ch + c];
+                                                      });
+        report_bool("24-bit material is recognised", true, kind == calc::mix_kind::exact);
+        report("24-bit samples changed by the conversion", 0u, bad);
+        report("frames converted", 4096u, frames);
+    }
+
+    /* 19.H: the CTA-861 clocks and their 1000/1001 neighbours, and the two computer timings of the table. */
+    report("720p", 192000u, calc::multichannel_limit_hz(74250000u));
+    report("1080p59.94", 192000u, calc::multichannel_limit_hz(148351648u));
+    report("2160p60", 192000u, calc::multichannel_limit_hz(594000000u));
+    report("480p59.94", 48000u, calc::multichannel_limit_hz(27000000u));
+    report("640x480p59.94", 48000u, calc::multichannel_limit_hz(25174825u));
+    report("1440p reduced blanking", 0u, calc::multichannel_limit_hz(241500000u));
+    report("2160p reduced blanking", 0u, calc::multichannel_limit_hz(522614000u));
+
+    /* A join in mid ring with 24 and 32 bytes per frame. */
+    calc::cb_geometry g = {};
+    g.ring_phys = 0x10000000u, g.cb_phys = 0x10100000u, g.fifo_phys = 0x107C72001CULL, g.dreq = 10u;
+    for (const uint32_t bytes : {24u, 32u}) {
+        g.ring_bytes = 12288u * bytes;
+        calc::cb_words w = {};
+        report_bool("resume block", true, calc::build_resume_cb(g, 1000u, w, bytes));
+        report("resume source", 0x10000000u + 1000u * bytes, w.src);
+        report("resume length", (12288u - 1000u) * bytes, w.len);
+        report("resume source is aligned", 0u, w.src & 15u);
+    }
+    /* the runaway probe counts frames, not stereo frames: 192 kHz for 750 us is 144 frames */
+    report("rate of an 8-channel ring", 192000u, calc::raw_rate_frames_per_s(144u * 32u, 750000u, 32u));
+    report_bool("8 channels at 192 kHz are no runaway", false,
+                calc::probe_runaway(144u * 32u, 750000u, 32000u + 160000u, 128u, 4u, 32u));
+}
+
 } // namespace
 
 int main() {
+    test_wide_subframes();
+    test_multichannel_infoframe();
+    test_offered_formats();
+    test_multichannel_path();
     test_bit_exact();
     test_dither();
     test_full_scale();
