@@ -7,6 +7,7 @@
  * SMART/Health telemetry, TRIM/DSM, HMB capability reporting, and CSTS.CFS reset recovery.
  */
 
+#include "irq_wait.hpp"
 #include "nvme_smart.hpp"
 #include <stdint.h>
 
@@ -36,6 +37,9 @@ struct ControllerInfo {
 };
 
 bool register_nvme() noexcept;
+/* With malum_nvme_irq=1, I/O waits sleep until the drive's MSI-X interrupt instead of polling. */
+bool enable_interrupt() noexcept;
+WaitStats wait_stats() noexcept;
 void root_device_resolved() noexcept;
 bool is_online() noexcept;
 void query_info(ControllerInfo &out) noexcept;

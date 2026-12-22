@@ -29,6 +29,21 @@ inline bool supportsMsi(firmware::Tree t) noexcept {
     return false;
 }
 
+/* PCIe1 sends its MSIs through the message page to MIP1, whose vectors 8 to 15 are GIC SPI 255 to 262. PCIe1's own
+ * status does not matter: the NVMe driver brings the link up itself. From Pectin b4afe8d by Cosmo. */
+inline bool pcie1Msi(firmware::Tree t) noexcept {
+    using namespace firmware;
+    constexpr auto pcie = "/axi/pcie@1000110000", m = "/axi/msi-controller@1000131000";
+    constexpr uint32_t addrHi = msi::messageAddress >> 32, addrLo = uint32_t(msi::messageAddress);
+    constexpr uint32_t baseHi = msi::mip1Base >> 32, baseLo = uint32_t(msi::mip1Base);
+    const auto gic = t.ph("/soc@107c000000/interrupt-controller@7fff9000");
+    return gic && t.ph(m) && t.enabled(m) && text(t.get(m, "compatible"), "brcm,bcm2712-mip") &&
+           cells(t.get(pcie, "msi-parent"), {t.ph(m)}) &&
+           cells(t.get(m, "reg"), {baseHi, baseLo, 0u, msi::mipSize, addrHi, addrLo, 0u, 0x1000u}) &&
+           cells(t.get(m, "msi-ranges"), {gic, 0u, msi::nvmeIntid - 32u - msi::nvmeVector, 1u, 8u}) &&
+           cells(t.get(m, "brcm,msi-offset"), {msi::nvmeVector});
+}
+
 /* Bit i set: RP1 USB host i is an enabled DWC3 in host mode whose first event ring is the edge-triggered
  * RP1 interrupt the router expects, behind a verified MSI-X path. */
 inline unsigned usbInterrupts(firmware::Tree t) noexcept {

@@ -550,6 +550,15 @@ unsigned usb_interrupts() noexcept {
     return mask;
 }
 
+bool pcie1_msi() noexcept {
+    uint8_t *copy = nullptr;
+    uint32_t size = 0;
+    if (copy_firmware_fdt(copy, size)) return false;
+    const bool wired = rp1::pcie1Msi(firmware::Tree{copy, size});
+    release_firmware_fdt(copy, size);
+    return wired;
+}
+
 void init() noexcept {
     mem_zero(&g, sizeof(g));
     int enabled_arg = 1;

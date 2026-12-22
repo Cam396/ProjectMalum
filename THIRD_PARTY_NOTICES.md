@@ -79,6 +79,13 @@ contributors under the [MIT license](licenses/pectin.txt), used with permission.
 who also suggested keeping NVRAM on the FAT partition. The store itself (`nvram_store.*`, `nvram_vars.hpp`,
 `nvram_persist.*`) is Malum's own.
 
+## NVMe MSI-X interrupt
+
+`malum-kext/nvme_msix.hpp`, the MIP1 wiring in `rp1_msi.hpp` and `rp1_interrupts.hpp`, and the `/arm-io/nvme-msi`
+node in `malum-xlate/malum_pack.py` are ported from
+[Pectin b4afe8d](https://github.com/Cosmo/pectin/commit/b4afe8d39e1a793d5db9cbe1bb34adf363bde7c8) by Cosmo, under
+the [MIT license](licenses/pectin.txt).
+
 ## Pi 5 system counter
 
 The EL3 armstub uses [Trusted Firmware-A v2.16.0](https://github.com/ARM-software/arm-trusted-firmware/tree/87cc230066271910096e025cf07376dba6c361d8)

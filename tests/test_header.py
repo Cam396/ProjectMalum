@@ -59,6 +59,9 @@ class TestHeader(unittest.TestCase):
     def test_rp1_usb_interrupts(self):
         self.run_case("rp1_usb_interrupts")
 
+    def test_pcie1_msi(self):
+        self.run_case("pcie1_msi")
+
 
 if __name__ == "__main__":
     unittest.main()

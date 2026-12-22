@@ -111,6 +111,23 @@ def add_sd_card_node(dt: DeviceTree) -> None:
     dt.children[path] = []
 
 
+def add_nvme_msi_node(dt: DeviceTree) -> None:
+    """MIP1 turns PCIe1's first MSI vector into GIC SPI 255, an edge. From Pectin b4afe8d by Cosmo."""
+    path = "/device-tree/arm-io/nvme-msi"
+    gic_phandle = dt.get("/device-tree/arm-io/gic", "AAPL,phandle")
+    if path in dt.nodes or len(gic_phandle) != 4 or not any(gic_phandle):
+        raise ValueError("unexpected NVMe MSI node or invalid GIC phandle")
+    dt.nodes[path] = {
+        "name": Property("name", b"nvme-msi\x00"),
+        "compatible": Property("compatible", b"brcm,bcm2712-mip\x00"),
+        "reg": Property("reg", struct.pack("<QQ", 0x131000, 0xc0)),
+        "interrupt-parent": Property("interrupt-parent", gic_phandle),
+        "interrupts": Property("interrupts", struct.pack("<II", 255 + 32, 0)),
+    }
+    dt.children.setdefault("/device-tree/arm-io", []).append(path)
+    dt.children[path] = []
+
+
 def add_apple_usb(dt: DeviceTree, layout: Path) -> DeviceTree:
     """The tree with the /arm-io/pcie bridge of an --apple-usb kernelcache (docs/APPLE-USB-STACK.md)."""
     sys.path.insert(0, str(SRC.parent / "malum-kext"))
@@ -611,6 +628,7 @@ def main():
     dt.children[disp_path] = []
     add_v3d_node(dt)
     add_sd_card_node(dt)
+    add_nvme_msi_node(dt)
 
     # BCM2712 MIP0 (RP1 MSI-X) interrupt controller node: 7 edge-triggered GIC-400 SPIs
     # starting at INTID 160 (SPI 128). 0 to 5 are the 40-pin header's, 6 is Ethernet's. Ported from Pectin (github.com/Cosmo/pectin, 60541f9).

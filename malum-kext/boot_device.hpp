@@ -47,6 +47,9 @@ bool is_enabled() noexcept;
  * from PCI matching before init(). From Pectin PR #19 by Cosmo. */
 unsigned usb_interrupts() noexcept;
 
+/* The firmware FDT routes PCIe1's MSIs to MIP1 as rp1_interrupts.hpp expects. From Pectin b4afe8d by Cosmo. */
+bool pcie1_msi() noexcept;
+
 /* True if cmdline.txt on the boot partition named the startup partition (root=PARTUUID=...). */
 bool has_recorded_root() noexcept;
 

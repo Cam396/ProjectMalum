@@ -797,6 +797,47 @@ void test_rp1_usb_interrupts() {
     CHECK(mask(o) == 0u);
 }
 
+/* PCIe1's MSIs as the Pi 5 firmware describes them (rp1_interrupts.hpp, from Pectin b4afe8d). */
+void test_pcie1_msi() {
+    struct Wiring {
+        uint32_t parent = 5u, base = 0x131000u, gic = 4u, spi = 247u, offset = 8u;
+        const char *status = "okay";
+    };
+    const auto wired = [](const Wiring &o) {
+        FdtBuilder b;
+        b.begin_node("");
+        b.begin_node("soc@107c000000");
+        b.begin_node("interrupt-controller@7fff9000");
+        b.prop_u32("phandle", 4u);
+        b.end_node();
+        b.end_node();
+        b.begin_node("axi");
+        b.begin_node("pcie@1000110000");
+        b.prop_str("status", "disabled"); /* the driver brings the link up itself */
+        b.prop_u32("msi-parent", o.parent);
+        b.end_node();
+        b.begin_node("msi-controller@1000131000");
+        b.prop_u32("phandle", 5u);
+        b.prop_str("status", o.status);
+        b.prop_str("compatible", "brcm,bcm2712-mip");
+        b.prop_u32_list("reg", {16u, o.base, 0u, 0xc0u, 255u, 0xfffff000u, 0u, 0x1000u});
+        b.prop_u32_list("msi-ranges", {o.gic, 0u, o.spi, 1u, 8u});
+        b.prop_u32("brcm,msi-offset", o.offset);
+        b.end_node();
+        b.end_node();
+        b.end_node();
+        const auto blob = b.finish();
+        return malum::rp1::pcie1Msi(malum::firmware::Tree(blob.data(), static_cast<uint32_t>(blob.size())));
+    };
+    CHECK(wired({}));
+    CHECK(!wired({.parent = 6u}));
+    CHECK(!wired({.base = 0x130000u}));
+    CHECK(!wired({.gic = 7u}));
+    CHECK(!wired({.spi = 128u}));
+    CHECK(!wired({.offset = 0u}));
+    CHECK(!wired({.status = "disabled"}));
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -808,5 +849,6 @@ int main(int argc, char **argv) {
     if (which == "all" || which == "rp1_endpoint") test_rp1_endpoint();
     if (which == "all" || which == "header_config_and_targets") test_header_config_and_targets();
     if (which == "all" || which == "rp1_usb_interrupts") test_rp1_usb_interrupts();
+    if (which == "all" || which == "pcie1_msi") test_pcie1_msi();
     return g_failures ? 1 : 0;
 }

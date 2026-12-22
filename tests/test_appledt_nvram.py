@@ -110,6 +110,21 @@ class TestDeviceTree(unittest.TestCase):
         with self.assertRaises(ValueError):
             add_sd_card_node(tree)
 
+    def test_nvme_msi_device_tree(self):
+        from malum_pack import add_nvme_msi_node
+
+        gic = node([prop("name", b"gic\0"), prop("AAPL,phandle", struct.pack("<I", 17))])
+        bus = node([prop("name", b"arm-io\0")], [gic])
+        dt = appledt.DeviceTree(node([prop("name", b"device-tree\0")], [bus]))
+        add_nvme_msi_node(dt)
+        tree = appledt.DeviceTree(dt.serialize())
+        mip = "/device-tree/arm-io/nvme-msi"
+        self.assertEqual(tree.get(mip, "reg"), struct.pack("<QQ", 0x131000, 0xc0))
+        self.assertEqual(tree.get(mip, "interrupts"), struct.pack("<II", 287, 0))
+        self.assertEqual(tree.get(mip, "interrupt-parent"), struct.pack("<I", 17))
+        with self.assertRaises(ValueError):
+            add_nvme_msi_node(tree)
+
     def test_drop_product_util(self):
         from malum_pack import drop_product_util
 

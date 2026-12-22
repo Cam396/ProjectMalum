@@ -2,6 +2,7 @@
 #include "status_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
 #include "led_bcm2712.hpp"
+#include "nvme_bcm2712.hpp"
 #include "pmic_rails.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "vma2_kpi.hpp"
@@ -116,6 +117,14 @@ void update(bool temp_ok, uint32_t millic, bool throttle_ok, const board::Thrott
     sd_irq.set(svc, sd.interrupts);
     sd_sleeps.set(svc, sd.sleeps);
     sd_spun.set(svc, sd.spun);
+    if (nvme::is_online()) {
+        static Property nvme_irq{"NvmeInterruptDriven"};
+        static Property64 nvme_sleeps{"NvmeSleeps"}, nvme_spun{"NvmeWaitsPolled"};
+        const WaitStats drive = nvme::wait_stats();
+        nvme_irq.set(svc, drive.interrupts);
+        nvme_sleeps.set(svc, drive.sleeps);
+        nvme_spun.set(svc, drive.spun);
+    }
     if (temp_ok) temp.set(svc, millic);
     temp_valid.set(svc, temp_ok);
     if (fan.ready) {
