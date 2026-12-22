@@ -300,7 +300,7 @@ def decrypt_aea_file(src_path: Path, dst_path: Path) -> None:
                     print(f"  [AEA] {dst_path.name}: {pct:5.1f}% ({written/(1024*1024):.0f} MiB, {rate:.1f} MiB/s)", flush=True)
                     last_report = now
 
-        tmp_dst.rename(dst_path)
+        tmp_dst.replace(dst_path)
         dt = time.monotonic() - t0
         print(
             f"[AEA-DONE] {dst_path.name}: {written/(1024*1024):.1f} MiB in {dt:.1f}s "
@@ -315,6 +315,8 @@ def decrypt_aea_file(src_path: Path, dst_path: Path) -> None:
 def http_range(url: str, start: int, end: int) -> bytes:
     req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}", "User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=120) as resp:
+        if resp.status != 206:
+            raise OSError(f"the server ignored the byte range (HTTP {resp.status})")
         return resp.read()
 
 
@@ -403,6 +405,8 @@ def download_member(
             for attempt in range(5):
                 try:
                     chunk = http_range(url, data_off + done, data_off + end)
+                    if not chunk:
+                        raise OSError("the server sent nothing")
                     break
                 except Exception as exc:
                     if attempt == 4:
@@ -419,7 +423,7 @@ def download_member(
                     f"  [DL] {dst.name}: {pct:5.1f}% ({done/(1024*1024):.0f}/{comp_sz/(1024*1024):.0f} MiB, {rate:.1f} MiB/s)",
                     flush=True,
                 )
-    part.rename(dst)
+    part.replace(dst)
     return dst
 
 
