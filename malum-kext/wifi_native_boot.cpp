@@ -753,9 +753,8 @@ bool service_tx_ring(NativeStation &station) noexcept {
     if (!endpoint.tx) return false;
     bool more = false;
     for (unsigned n = 0; n < kTxPerPass; ++n) {
-        ::IOSkywalkPacket *packet = nullptr;
         kpi_IOLockLock(endpoint.lock);
-        if (endpoint.tx_head != endpoint.tx_tail) packet = endpoint.tx_ring[endpoint.tx_head];
+        auto *packet = endpoint.tx_waiting.front();
         kpi_IOLockUnlock(endpoint.lock);
         if (!packet) break;
         const auto tx = transmit_skywalk_packet(station.radio, *endpoint.tx, *packet);
@@ -770,11 +769,8 @@ bool service_tx_ring(NativeStation &station) noexcept {
             ++station.counters.tx_dropped;
         }
         kpi_IOLockLock(endpoint.lock);
-        if (endpoint.tx_head != endpoint.tx_tail && endpoint.tx_ring[endpoint.tx_head] == packet) {
-            endpoint.tx_ring[endpoint.tx_head] = nullptr;
-            endpoint.tx_head = (endpoint.tx_head + 1u) % StationEndpoint::kTxRingSize;
-        }
-        more = (endpoint.tx_head != endpoint.tx_tail);
+        endpoint.tx_waiting.pop();
+        more = endpoint.tx_waiting.count() != 0;
         kpi_IOLockUnlock(endpoint.lock);
     }
     return more;

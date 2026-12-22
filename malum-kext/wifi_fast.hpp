@@ -17,7 +17,8 @@ enum FastBit : uint32_t {
     kFastBlockAck = 1u << 4, /* ask for the largest 802.11n/ac receive window, 64 frames */
     kFastNoSleep = 1u << 5,  /* 802.11 power save off: the Pi is on mains power */
     kFastPool = 1u << 6,     /* 2048 instead of 512 packet buffers shared with macOS */
-    kFastAll = (1u << 7) - 1u,
+    kFastPriority = 1u << 7, /* voice, video and background packets use their own 802.11e queues */
+    kFastAll = (1u << 8) - 1u,
 };
 
 /* Off until each one has been measured on a Pi. */

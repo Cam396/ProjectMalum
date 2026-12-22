@@ -1,5 +1,6 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "cyw43455_link.hpp"
+#include "wifi_tx_rings.hpp"
 #include "cyw43455_station.hpp"
 
 namespace ravyn::wifi_native {
@@ -1058,14 +1059,17 @@ ControlLink::Tx ControlLink::send_data(ByteView packet) noexcept {
     if ((station_ != Station::Connected && !eapol_ok) || packet.count < 14 || packet.count > kStationFrameMax)
         return Tx::Failed;
     const auto credit = static_cast<uint8_t>(credit_ - sequence_);
-    if (!credit || credit >= 0x80u || global_flow_ || (priority_flow_ & (1u << 2))) {
+    const uint8_t priority = fast_ & kFastPriority ? frame_priority(packet) : 0;
+    if (!credit || credit >= 0x80u || global_flow_ ||
+        (priority_flow_ & (1u << priority_flow_bit(priority)))) {
         ++counters_->tx_blocked;
-        return Tx::Blocked; // Priority zero maps to best-effort precedence two.
+        return Tx::Blocked;
     }
     alignas(8) uint8_t frame[sdpcm_round_block(kStationFrameHead + kStationFrameMax)];
     const unsigned size = static_cast<unsigned>(kStationFrameHead + packet.count);
     const unsigned padded = sdpcm_tx_padded(size, (fast_ & kFastBusy) != 0);
     pack_station_data(frame, static_cast<uint16_t>(size), sequence_);
+    frame[13] = priority;
     mem_copy(frame + kStationFrameHead, packet.bytes, packet.count);
     mem_zero(frame + size, padded - size);
     if (!bus_.fifo(Direction::Write, frame, padded)) return Tx::Failed;

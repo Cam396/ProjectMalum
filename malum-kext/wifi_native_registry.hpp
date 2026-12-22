@@ -1,6 +1,7 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
+#include "wifi_tx_rings.hpp"
 #include "cyw43455_link.hpp"
 #include "wifi_native_channels.hpp"
 #include "wifi_native_wcl_join.hpp"
@@ -25,7 +26,7 @@ struct PendingCipherKey {
 
 struct StationEndpoint {
     static constexpr unsigned kKeyRingSize = 8;
-    static constexpr unsigned kTxRingSize = 128;
+    static constexpr unsigned kTxQueues = 4, kTxRingSize = 128;
 
     ControlLink *radio;
     IOLock *lock;
@@ -81,9 +82,7 @@ struct StationEndpoint {
     ::IOSkywalkPacketBufferPool *pool;
     ::IOSkywalkRxCompletionQueue *rx;
     ::IOSkywalkTxCompletionQueue *tx;
-    ::IOSkywalkPacket *tx_ring[kTxRingSize];
-    unsigned tx_head;
-    unsigned tx_tail;
+    TxRings<::IOSkywalkPacket, kTxQueues, kTxRingSize> tx_waiting;
     sdio::Dat1Interrupt *dat1; // Set while the worker may be asleep in its wait(). Guarded by lock.
 };
 

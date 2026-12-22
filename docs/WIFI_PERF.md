@@ -47,8 +47,9 @@ DDR50 until the next boot.
 | 16 | Block Ack receive window of 64 frames | the firmware's default, which is logged |
 | 32 | 802.11 power save off | the firmware's default, which is logged. On the Pi 5 it is already off, so this changes nothing there |
 | 64 | 2048 packet buffers shared with macOS | 512. Worth trying only if `MalumWifiRxNoBuffer` counts up |
+| 128 | Packets marked as voice, video or background go into the radio's own queues for them (RFC 8325) | everything is best effort |
 
-127 turns on everything. When sending, 32 frames of 1500 bytes per pass and a sleep of at least 1 ms cost the default
+255 turns on everything. When sending, 32 frames of 1500 bytes per pass and a sleep of at least 1 ms cost the default
 a good part of the bus time, so option 8 matters even with a faster link.
 
 Already in the driver: receive aggregation on the SDIO bus (glomming, up to 32 KiB), and no lock held while

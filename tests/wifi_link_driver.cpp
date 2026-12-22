@@ -4,6 +4,7 @@
 #include "wifi_native_sae_join.hpp"
 #include "wifi_native_wcl_join.hpp"
 #include "wifi_native_wpa2.hpp"
+#include "wifi_tx_rings.hpp"
 #include "wifi_native_wcl_scan.hpp"
 
 #include <algorithm>
@@ -76,6 +77,7 @@ struct Firmware {
     // How the next joins end, and how long each takes. Without an entry the firmware says nothing.
     std::deque<std::pair<uint32_t, unsigned>> outcomes;
     unsigned joins = 0;
+    uint8_t last_priority = 0;
     Bytes join_request;
 
     bool ready() const { return taken < current.size() || (!queue.empty() && queue.front().at <= clock_ns); }
@@ -202,6 +204,7 @@ struct Firmware {
     void receive(const uint8_t *f, unsigned size) {
         ++writes;
         last_write = size;
+        last_priority = f[13];
         host_sequence = f[4] + 1;
         if ((f[5] & 15) == kSdpcmDataChannel) {
             if (size > 30 && f[28] == 0x88 && f[29] == 0x8e) set.emplace_back("EAPOL");
@@ -455,7 +458,46 @@ void test_send_size(ControlLink &radio) {
     radio.set_fast(kFastBusy);
     CHECK(radio.send_data({frame, 1514}) == ControlLink::Tx::Sent && chip.last_write == 1536);
     CHECK(radio.send_data({frame, 60}) == ControlLink::Tx::Sent && chip.last_write == 76);
+    // Priorities only with the option, and each waits for its own flow-control bit.
+    frame[12] = 8, frame[15] = 46 << 2;
+    CHECK(radio.send_data({frame, 60}) == ControlLink::Tx::Sent && !chip.last_priority);
+    radio.set_fast(kFastPriority);
+    CHECK(radio.send_data({frame, 60}) == ControlLink::Tx::Sent && chip.last_priority == 6);
     radio.set_fast(0);
+    const auto priority = [&](unsigned dscp, bool v6) {
+        frame[12] = v6 ? 0x86 : 8, frame[13] = v6 ? 0xdd : 0;
+        frame[14] = static_cast<uint8_t>(v6 ? 0x60 | dscp >> 2 : 0x45);
+        frame[15] = static_cast<uint8_t>(v6 ? dscp << 6 : dscp << 2);
+        return frame_priority({frame, 60});
+    };
+    for (const bool v6 : {false, true})
+        CHECK(priority(0, v6) == 0 && priority(8, v6) == 1 && priority(18, v6) == 0 &&
+              priority(34, v6) == 5 && priority(46, v6) == 6 && priority(48, v6) == 6);
+    CHECK(priority_flow_bit(0) == 2 && priority_flow_bit(1) == 1 && priority_flow_bit(6) == 6);
+}
+
+// An upload that fills its ring leaves room for the others, and they do not wait behind it.
+void test_tx_rings() {
+    int packets[300]{};
+    TxRings<int, 4, 128> rings;
+    unsigned taken = 0;
+    while (rings.push(1, &packets[taken]))
+        ++taken;
+    CHECK(taken == 128 && !rings.push(4, packets) && rings.push(3, &packets[200]) &&
+          rings.push(3, &packets[201]));
+    CHECK(rings.count() == 130 && rings.front() == &packets[0] && rings.front() == &packets[0]);
+    rings.pop();
+    CHECK(rings.front() == &packets[200]);
+    rings.pop();
+    CHECK(rings.front() == &packets[1] && rings.push(1, &packets[128]));
+    rings.pop();
+    CHECK(rings.front() == &packets[201]);
+    rings.pop();
+    for (unsigned i = 2; i <= 128; ++i, rings.pop())
+        CHECK(rings.front() == &packets[i]);
+    CHECK(!rings.count() && !rings.front());
+    rings.pop();
+    CHECK(!rings.count());
 }
 
 // How 26B131 judges a joined network: it looks every five seconds, and leaves once neither a beacon nor a
@@ -822,6 +864,7 @@ int main() {
     test_scan_keeps_sending(radio, counters);
     test_late_reply(radio, counters);
     test_send_size(radio);
+    test_tx_rings();
     test_link_reports(radio);
     test_join_retries(radio, counters);
     test_wpa2_key(radio);
@@ -830,5 +873,5 @@ int main() {
     test_wpa3(radio, sae);
     std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late "
               "replies, link reports, join retries, "
-              "key order, roaming, WPA3");
+              "key order, roaming, send queues, WPA3");
 }

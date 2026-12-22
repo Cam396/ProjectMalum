@@ -47,9 +47,9 @@ constexpr size_t kRegistrationSubFamily = 0x0c;
 constexpr size_t kRegistrationMediaCount = 0x14;
 constexpr size_t kRegistrationActiveMedia = 0x24;
 constexpr size_t kRegistrationCurrentMedia = 0x28;
-constexpr unsigned kQueueCapacity = 128;
+constexpr unsigned kQueueCapacity = StationEndpoint::kTxRingSize;
 constexpr uint32_t kAppleUnsupported = 0xe082280f;
-constexpr unsigned kQueueCount = 4;
+constexpr unsigned kQueueCount = StationEndpoint::kTxQueues;
 
 struct Registry {
     CustomMetaClass controller_meta, station_meta;
@@ -129,19 +129,18 @@ uint32_t tx_queue_count(const void *) noexcept {
     return category < kQueueCount ? registry.submission[category] : nullptr;
 }
 
-unsigned submit_tx_packets(OSObject *, ravyn::IOSkywalkPacketQueue *, ravyn::IOSkywalkPacket *const *packets,
-                           unsigned count, void *) noexcept {
+unsigned submit_tx_packets(OSObject *, ravyn::IOSkywalkPacketQueue *queue,
+                           ravyn::IOSkywalkPacket *const *packets, unsigned count, void *) noexcept {
     if (!registry.endpoint || !packets || !count) return 0;
     auto &station = *registry.endpoint;
-    unsigned accepted = 0;
+    unsigned accepted = 0, ring = 0;
+    while (ring + 1 < kQueueCount && reinterpret_cast<void *>(registry.submission[ring]) != queue)
+        ++ring;
     kpi_IOLockLock(station.lock);
     if (station.accepting) {
-        while (accepted < count) {
-            const unsigned next = (station.tx_tail + 1u) % StationEndpoint::kTxRingSize;
-            if (next == station.tx_head) break;
-            station.tx_ring[station.tx_tail] = reinterpret_cast<::IOSkywalkPacket *>(packets[accepted++]);
-            station.tx_tail = next;
-        }
+        while (accepted < count &&
+               station.tx_waiting.push(ring, reinterpret_cast<::IOSkywalkPacket *>(packets[accepted])))
+            ++accepted;
         if (accepted) wake_worker(station);
     }
     kpi_IOLockUnlock(station.lock);
