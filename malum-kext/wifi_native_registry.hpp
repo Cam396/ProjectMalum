@@ -44,6 +44,7 @@ struct StationEndpoint {
     bool scan_abort_pending;
     bool join_pending;
     bool leave_pending;
+    bool leave_involuntary;
     bool join_abort_pending;
     bool link_up_done;
     bool associated;

@@ -756,6 +756,18 @@ bool ControlLink::read_tx_power(uint8_t &quarter_dbm) noexcept {
     return true;
 }
 
+[[gnu::cold, clang::minsize]] bool ControlLink::read_totals(FirmwareTotals &totals) noexcept {
+    uint8_t raw[kFirmwareCounterBytes];
+    uint32_t bytes = 0;
+    if (!exchange(kGetIovar, false, "counters", raw, sizeof(raw), true, {}, &bytes)) return false;
+    const bool ok = parse_firmware_counters({raw, bytes}, totals);
+    if (!totals_logged_ || !ok)
+        klog("[RAVYN-WIFI-NATIVE] firmware counters version=%u length=%u bytes=%u ok=%u\n",
+             bytes < 4 ? 0u : load_le16(raw), bytes < 4 ? 0u : load_le16(raw + 2), bytes, ok);
+    totals_logged_ = true;
+    return ok;
+}
+
 bool ControlLink::set_country(const char country[3]) noexcept {
     if (!country || country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z')
         return false;

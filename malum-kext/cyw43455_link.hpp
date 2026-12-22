@@ -4,6 +4,7 @@
 #include "cyw43455_firmware.hpp"
 #include "cyw43455_scan.hpp"
 #include "cyw43455_station.hpp"
+#include "wifi_link_report.hpp"
 #include "wifi_sdio_dat1.hpp"
 
 namespace ravyn::wifi_native {
@@ -82,6 +83,7 @@ class ControlLink {
     // The rate word of the last data frame and the transmit power setting. Both only read.
     bool read_rate_word(uint32_t &word) noexcept;
     bool read_tx_power(uint8_t &quarter_dbm) noexcept;
+    bool read_totals(FirmwareTotals &totals) noexcept;
     bool set_country(const char country[3]) noexcept;
     bool set_radio_power(bool on) noexcept;
     void log_current_peer() noexcept;
@@ -132,6 +134,7 @@ class ControlLink {
     DuringScan during_scan_ = nullptr;
     void *during_scan_context_ = nullptr;
     bool scan_stopped_ = false;
+    bool totals_logged_ = false;
     unsigned frames_received_ = 0;
     uint32_t core_ = 0;
     ReceiveData input_ = nullptr;

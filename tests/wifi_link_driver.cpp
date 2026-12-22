@@ -1,5 +1,6 @@
 /* Runs the real cyw43455_link.cpp against a small simulated firmware: scans, joins, queries and sending. */
 #include "cyw43455_link.hpp"
+#include "wifi_io80211_26b131.hpp"
 #include "wifi_native_wcl_join.hpp"
 #include "wifi_native_wcl_scan.hpp"
 
@@ -51,6 +52,7 @@ struct Firmware {
     // The one access point in range.
     uint16_t channel = 0xd024;
     bool hidden = false;
+    Bytes counters; // The answer to "counters". Empty: refused.
 
     bool ready() const { return taken < current.size() || (!queue.empty() && queue.front().at <= clock_ns); }
 
@@ -153,6 +155,14 @@ struct Firmware {
         } else if (command == kGetIovar && !std::strcmp(name, "scan_ver")) {
             store_le32(reply.data() + 8, (flags & 0xffff0000u) | 1u);
             store_le32(reply.data() + 12, static_cast<uint32_t>(-23));
+        } else if (command == kGetIovar && !std::strcmp(name, "counters")) {
+            if (counters.empty()) {
+                store_le32(reply.data() + 8, (flags & 0xffff0000u) | 1u);
+                store_le32(reply.data() + 12, static_cast<uint32_t>(-23));
+            } else {
+                reply.resize(16);
+                reply.insert(reply.end(), counters.begin(), counters.end());
+            }
         } else if (command == kGetIovar && !std::strcmp(name, "nrate")) {
             store_le32(reply.data() + 16, 0x02030018u);
         }
@@ -341,6 +351,120 @@ void test_send_size(ControlLink &radio) {
     radio.set_fast(0);
 }
 
+// How 26B131 judges a joined network: it looks every five seconds, and leaves once neither a beacon nor a
+// working frame has been reported for 60 seconds.
+struct MissedBeaconWatch {
+    uint64_t beacon_us, frame_us;
+
+    void report(uint64_t now, const uint8_t (&m)[native::kLinkQualityBytes]) {
+        if (!m[560] || !m[561]) return;
+        if (m[128] && load_le32(m + 120)) beacon_us = now;
+        if (load_le32(m + 108) > load_le32(m + 100) || load_le32(m + 116)) frame_us = now;
+    }
+    bool leaves(uint64_t now) const { return now - beacon_us > 60000000 && now - frame_us > 60000000; }
+};
+
+struct LinkRun {
+    ControlLink &radio;
+    LinkReporter reporter{};
+    uint32_t beacons = 0xffffff00u, tx = 7, tx_fail = 0; // Wraps on the way.
+    uint64_t rx = 0;
+    unsigned beacons_per_step = 49, rx_per_step = 0, tx_per_step = 0, tx_fail_per_step = 0;
+    LinkChange last{};
+
+    // Seconds until macOS leaves, or 0 if it stays for all of `seconds`.
+    unsigned run(unsigned seconds) {
+        uint64_t now = 1000000000;
+        const uint64_t start = now;
+        MissedBeaconWatch watch{now, now};
+        for (; now - start <= seconds * 1000000ull; now += 5000000) {
+            if (!chip.counters.empty()) {
+                store_le32(chip.counters.data() + 4, tx);
+                store_le32(chip.counters.data() + 344, beacons);
+                store_le32(chip.counters.data() + 432, tx_fail);
+            }
+            CHECK(reporter.due(now));
+            FirmwareTotals totals{};
+            const bool got = reporter.asks() && radio.read_totals(totals);
+            if (reporter.update(now, got ? &totals : nullptr, rx, last)) {
+                uint8_t message[native::kLinkQualityBytes];
+                native::write_link_quality(message, last, -50, -90, 433);
+                watch.report(now, message);
+            }
+            CHECK(!reporter.due(now + 4999999));
+            if (watch.leaves(now)) return static_cast<unsigned>((now - start) / 1000000);
+            beacons += beacons_per_step;
+            rx += rx_per_step;
+            tx += tx_per_step;
+            tx_fail += tx_fail_per_step;
+        }
+        return 0;
+    }
+};
+
+void test_link_reports(ControlLink &radio) {
+    chip.counters.assign(976, 0);
+    store_le16(chip.counters.data(), 11);
+    store_le16(chip.counters.data() + 2, 976);
+
+    // An idle link stays up on beacons alone, across a wrap of the counter.
+    LinkRun idle{radio};
+    CHECK(idle.run(600) == 0 && idle.last.firmware_known && idle.last.firmware.beacons == 49);
+    // The access point disappears: nothing arrives and every frame sent fails.
+    LinkRun gone{radio};
+    gone.beacons_per_step = 0;
+    gone.tx_per_step = gone.tx_fail_per_step = 20;
+    CHECK(gone.run(600) == 65 && gone.last.firmware_known && !gone.last.firmware.beacons);
+    // Starting values belong to one connection.
+    idle.reporter.stop();
+    idle.beacons = 5;
+    CHECK(idle.run(5) == 0 && idle.last.firmware.beacons == 49);
+
+    // A block of another version, and a refused query: received frames still count, silence does not.
+    for (const bool refused : {false, true}) {
+        if (refused)
+            chip.counters.clear();
+        else
+            store_le16(chip.counters.data(), 30);
+        LinkRun busy{radio}, silent{radio};
+        busy.rx_per_step = 1;
+        CHECK(busy.run(600) == 0 && !busy.reporter.asks() && !busy.last.firmware_known && busy.last.rx == 1);
+        CHECK(silent.run(600) == 65);
+        silent.reporter.stop();
+        CHECK(silent.reporter.asks());
+    }
+
+    // A field that rises faster than beacons can is something else.
+    chip.counters.assign(976, 0);
+    store_le16(chip.counters.data(), 11);
+    store_le16(chip.counters.data() + 2, 976);
+    LinkRun wrong{radio};
+    wrong.beacons_per_step = 5000;
+    CHECK(wrong.run(600) == 65 && !wrong.reporter.asks());
+    // Too short to hold every field.
+    FirmwareTotals totals{};
+    chip.counters.resize(435);
+    CHECK(!radio.read_totals(totals));
+
+    uint8_t m[native::kLinkQualityBytes];
+    native::write_link_quality(m, {3, {40, 2, 5, 49}, true}, -50, -90, 433);
+    CHECK(m[0] == 1 && load_le32(m + 4) == static_cast<uint32_t>(-50));
+    CHECK(m[11] == 1 && load_le16(m + 12) == 40 && m[14] == 1 && load_le16(m + 16) == 0xffa6);
+    CHECK(load_le32(m + 100) == 2 && load_le32(m + 104) == 5 && load_le32(m + 108) == 40);
+    CHECK(load_le32(m + 116) == 3 && load_le32(m + 120) == 49 && m[128] == 1);
+    CHECK(load_le32(m + 144) == 433000 && m[560] == 1 && m[561] == 1);
+    CHECK(!m[18] && !m[164] && !m[400] && !m[420] && !m[424]); // Not measured here.
+    native::write_link_quality(m, {}, 0, 0, 0);
+    CHECK(!m[0] && !m[11] && !m[14] && !m[128] && !load_le32(m + 116));
+
+    uint8_t leave[28]{};
+    leave[12] = 2;
+    CHECK(!native::read_leave_request(leave).involuntary);
+    leave[17] = 1;
+    CHECK(native::read_leave_request(leave).involuntary &&
+          native::read_leave_request(leave).change_reason == 2);
+}
+
 } // namespace
 
 int main() {
@@ -356,5 +480,7 @@ int main() {
     test_scan_keeps_sending(radio, counters);
     test_late_reply(radio, counters);
     test_send_size(radio);
-    std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late replies");
+    test_link_reports(radio);
+    std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late "
+              "replies, link reports");
 }

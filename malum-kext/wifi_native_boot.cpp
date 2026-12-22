@@ -48,6 +48,8 @@ struct NativeStation {
     uint8_t telemetry_step{};
     uint8_t telemetry_refused{}; // One bit per query the firmware does not know.
     uint64_t telemetry_us{};
+    LinkReporter reporter;
+    uint8_t reports_logged{}; // The first few of each connection are shown.
     uint64_t published_us{};
     StationEndpoint endpoint;
 };
@@ -392,6 +394,7 @@ void service_leave_and_abort(NativeStation &station, ControlLink::Station &prev_
     kpi_IOLockLock(endpoint.lock);
     const bool leave = endpoint.leave_pending;
     const bool abort = endpoint.join_abort_pending;
+    const bool lost = leave && endpoint.leave_involuntary;
     endpoint.leave_pending = false;
     endpoint.join_abort_pending = false;
     uint8_t bssid[6];
@@ -402,6 +405,7 @@ void service_leave_and_abort(NativeStation &station, ControlLink::Station &prev_
     const bool was_joining = (prev_state == ControlLink::Station::Joining);
     const bool was_up =
         (prev_state == ControlLink::Station::Associated || prev_state == ControlLink::Station::Connected);
+    if (lost && was_up) ++station.counters.links_lost;
     station.wpa2.reset();
     erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
     (void)station.radio.disconnect();
@@ -810,6 +814,37 @@ void service_telemetry(NativeStation &station) noexcept {
     kpi_IOLockUnlock(endpoint.lock);
 }
 
+// Tells macOS every few seconds what the link did.
+[[gnu::cold, clang::minsize]] void service_link_report(NativeStation &station) noexcept {
+    const uint64_t now = now_usec();
+    if (!station.reporter.due(now)) return;
+    FirmwareTotals totals{};
+    const bool asked = station.reporter.asks();
+    const bool got = asked && station.radio.read_totals(totals);
+    LinkChange change{};
+    const bool first = !station.reporter.update(now, got ? &totals : nullptr, station.rx_ok, change);
+    if (asked && !station.reporter.asks())
+        klog("[RAVYN-WIFI-NATIVE] firmware counters not usable; reporting received frames only\n");
+    if (first) {
+        station.reports_logged = 0;
+        return;
+    }
+    if (station.reports_logged < 3) {
+        ++station.reports_logged;
+        klog("[RAVYN-WIFI-NATIVE] link report beacons=%u known=%u rx=%u tx=%u fail=%u\n",
+             change.firmware.beacons, change.firmware_known, change.rx, change.firmware.tx,
+             change.firmware.tx_fail);
+    }
+    auto &endpoint = station.endpoint;
+    kpi_IOLockLock(endpoint.lock);
+    const int16_t rssi = endpoint.cached_rssi, noise = endpoint.cached_noise;
+    const uint32_t mbps = endpoint.cached_rate_mbps;
+    kpi_IOLockUnlock(endpoint.lock);
+    uint8_t message[kLinkQualityBytes];
+    write_link_quality(message, change, rssi, noise, mbps);
+    post_stock_scan_event(&endpoint.wcl, kMessageLinkQuality, {message, sizeof(message)});
+}
+
 void publish_counters(NativeStation &station) noexcept {
     const uint64_t now = now_usec();
     if (now - station.published_us < 1000000u) return;
@@ -952,7 +987,12 @@ void worker(void *context) noexcept {
         }
 
         const auto st = station->radio.station();
-        if (st == ControlLink::Station::Connected) service_telemetry(*station);
+        if (st == ControlLink::Station::Connected) {
+            service_telemetry(*station);
+            service_link_report(*station);
+        } else if (st != ControlLink::Station::Roaming) {
+            station->reporter.stop();
+        }
         publish_counters(*station);
         deliver_received(*station); // Frames that arrived while the firmware was answering a query.
         const bool active = tx_busy || st == ControlLink::Station::Joining ||

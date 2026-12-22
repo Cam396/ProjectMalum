@@ -660,11 +660,14 @@ IOReturn queue_associate(void *, const void *data) noexcept {
     return result;
 }
 
-IOReturn queue_leave_network(void *, const void *) noexcept {
-    klog("[RAVYN-WIFI-NATIVE] native WCL_LEAVE_NETWORK requested\n");
+IOReturn queue_leave_network(void *, const void *data) noexcept {
+    const auto request = data ? read_leave_request(static_cast<const uint8_t *>(data)) : LeaveRequest{};
+    klog("[RAVYN-WIFI-NATIVE] native WCL_LEAVE_NETWORK requested reason=%u involuntary=%u\n",
+         request.change_reason, request.involuntary);
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
     station.leave_pending = true;
+    station.leave_involuntary = request.involuntary;
     station.join_pending = false;
     wake_worker(station);
     kpi_IOLockUnlock(station.lock);
