@@ -13,7 +13,7 @@ Memory layout on physical Raspberry Pi 5 (8 GB, clean upper RAM 0x40000000..0x1f
   - 0x48400000 : Optional APFS Restore RAMDisk (if --ramdisk passed via initramfs @ 0x10000000)
   - top - 5 MiB: 1 MiB /pram panic log (in dram-size, not VM-managed), then the 4 MiB fallback framebuffer
 """
-import argparse, hashlib, os, shutil, struct, subprocess, sys, tempfile, zlib
+import argparse, hashlib, os, re, shutil, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 
 if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
@@ -616,6 +616,9 @@ def main():
              "-engineering_sample_hide_status"]
     if args.cpus != 4:
         parts.append(f"cpus={args.cpus}")
+    if args.extra_args and re.search(r"\bravyn_\w+=", args.extra_args):  # pre-rename boot-args
+        args.extra_args = re.sub(r"\bravyn_(?=\w+=)", "malum_", args.extra_args)  # pre-rename boot-args
+        print(f"[PI5-M27] boot-args are called malum_* now, using: {args.extra_args}")
     if args.extra_args:
         parts.append(args.extra_args.strip())
     if args.apple_usb_layout and "malum_usb=" not in (args.extra_args or ""):

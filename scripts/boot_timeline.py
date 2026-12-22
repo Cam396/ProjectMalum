@@ -159,7 +159,7 @@ def _parse_userspace(lines: list[str]) -> dict[str, Any]:
 
 def parse_uart_text(text: str, name: str = "<memory>") -> dict[str, Any]:
     """Parse raw UART log text into a structured per-stage timeline dictionary."""
-    lines = text.splitlines()
+    lines = text.replace("[RAVYN-", "[MALUM-").splitlines()  # tags in pre-rename logs
     pmap_us = next((int(m.group(1)) for line in lines if (m := RE_PMAP_US.search(line))), None)
     return {
         "log": name,

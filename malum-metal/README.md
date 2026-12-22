@@ -72,6 +72,20 @@ from an older install shows up as a white, zoomed or wrong-colour desktop.
 
 The old Gallium experiments in `air/`, `drm-xnu/` and `rwa/` aren't part of the build. Don't start `malum_gpud`.
 
+### Updating from RavynV3DMetal (the pre-rename name)
+
+The plug-in, the kernel classes and the `ravyn_*` boot-args (pre-rename spelling) are all called Malum now. The kernel
+tells Metal which plug-in to load, so the image and the bundle have to change together:
+
+1. Install `MalumV3DMetal.bundle` in the place described above. Leave the old bundle where it is for now.
+2. Install the matching image and restart. Install the command-line tools from the same version too: they look up
+   the drivers by class name.
+3. Check the desktop, then run `sudo scripts/malum-rename-cleanup.sh -f`. It removes the old bundle once
+   WindowServer runs on the new one, and lists tools that are still old.
+
+To go back before step 3, boot the previous image. It loads the old bundle again. The packer accepts the old
+boot-arg names and translates them. The first start after the update is slower, because the shader cache starts empty.
+
 ## Render and display path
 
 - [plugin/](plugin/) has the device, resources, command buffers and encoders. [MalumV3DMetal.m](MalumV3DMetal.m)

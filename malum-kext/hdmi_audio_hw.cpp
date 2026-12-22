@@ -345,8 +345,7 @@ void publish_thread(void *arg) noexcept {
 
 bool enabled() noexcept {
     int platform_gate = 0;
-    /* Kernel ABI: the platform-gate boot arg keeps its historical "malum_pi5"
-     * spelling (spec 15) — the only surviving "malum" in src/ and tests/. */
+    /* The platform gate every driver in this kext checks. */
     kpi_PE_parse_boot_argn("malum_pi5", &platform_gate, static_cast<int>(sizeof(platform_gate)));
     int audio_gate = 0;
     kpi_PE_parse_boot_argn("malum_hdmi_audio", &audio_gate, static_cast<int>(sizeof(audio_gate)));

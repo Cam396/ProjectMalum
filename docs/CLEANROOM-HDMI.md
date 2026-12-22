@@ -20,3 +20,9 @@
 4. **Integration.** The only edits made in this repository to the implementer's files were include-path adjustments.
 
 The full record is kept by the maintainer: specification, isolation configuration, prompts, transcripts, workspace history, copy-check outputs and hash manifests. It is available on request for licensing review.
+
+## Later mechanical rename
+
+The C++ namespace, log tags and boot-args in these files were changed to the project's
+current name (`malum`) by script. No logic changed. The records of the clean room keep the
+names that were in use at the time.
