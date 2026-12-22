@@ -161,7 +161,7 @@ static const struct sampler_key *smp_key(struct lower_ctx *lc, unsigned s);
  * truncation rounds as Apple does: 1/512 of a texel of the level sampled (the base level, or for
  * an explicit LOD its level), 1/512 of a pixel for pixel coordinates. A sampler that filters
  * linearly in one direction only is left alone (the level decides which filter applies). */
-/* The LOD fraction of a linear mip blend as Apple's GPUs take it (2z8): floored to 1/64.
+/* The LOD fraction of a linear mip blend as Apple's GPUs take it: floored to 1/64.
  * Measured on this Mac (probes-2z7/lodfrac.m: explicit LOD i/4096 between a level of 0 and one of
  * 255): the blend steps exactly at every 64th i. V3D's TMU takes a finer fraction: the same
  * probe on the Pi (test_mfcs run with probes-2z7's AIR, hw-2z6pre3) had 3072 of the 4097 LODs
@@ -192,7 +192,7 @@ static void tmu_round_subtexel(nir_builder *b, nir_tex_instr *t, const struct sa
         b->cursor = nir_before_instr(&t->instr);
         const int li = t->op == nir_texop_txl ? nir_tex_instr_src_index(t, nir_tex_src_lod) : -1;
         if (li < 0 && s->mip) {
-            /* an implicit LOD whose level the sampler's clamps decide (2z8): lodMinClamp >=
+            /* an implicit LOD whose level the sampler's clamps decide: lodMinClamp >=
           * lodMaxClamp pins the LOD to lodMaxClamp, and a range inside one level does too. The
           * rounding is then for that level's texels, not the base level's (Pi: tt_fs_imp
           * miplinear_min3_max1, which samples level 1 only, went from 5 values off and 1.36x
@@ -252,7 +252,7 @@ static bool rp_tmu_try(nir_builder *b, struct lower_ctx *lc, nir_tex_instr *t, c
     if (!sampled && t->op != nir_texop_txf) return false;
     if (nir_tex_instr_src_index(t, nir_tex_src_offset) >= 0) return false;
     /* min_lod_clamp: the TMU's minimum LOD is sampler state, this one is per sample - the memory
-    * path applies it (2v) */
+    * path applies it */
     if (nir_tex_instr_src_index(t, nir_tex_src_min_lod) >= 0) return false;
     unsigned skey = 0xff;
     const struct sampler_key *s = NULL;

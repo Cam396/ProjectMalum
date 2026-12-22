@@ -109,7 +109,7 @@ static bool rp_thread_start(pthread_t *t, void *(*fn)(void *), void *arg, bool d
         pthread_attr_set_qos_class_np(&attr, QOS_CLASS_UTILITY, 0);
     else
         /* a compile's helper threads (coordinate / vertex shader) at its own QoS: a background
-       * compile stays background (2z5; they used to start at the default QoS, ahead of
+       * compile stays background (they used to start at the default QoS, ahead of
        * WindowServer's own work) */
         pthread_attr_set_qos_class_np(&attr, qos_class_self(), 0);
     if (detached) pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -269,7 +269,7 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
     ms.clip_distances = vs->info.clip_distance_array_size;
 
     if (key->layer_prim) {
-        /* layered (2r2): the coordinate and vertex shaders are compiled for the layer geometry
+        /* layered: the coordinate and vertex shaders are compiled for the layer geometry
        * shader that is made from the vertex outputs and the FS's inputs, after the FS */
         const uint64_t tf = rp_now_us();
         if (!mf_pipeline_compile_fs_targets_cb(&g_dev, fs, p->nattrs, p->attr_comps, p->rt_fmt, p->nrt,

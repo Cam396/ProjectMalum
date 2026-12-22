@@ -364,7 +364,7 @@ void mfcs_pipeline_set_exact_sampling(struct mfcs_pipeline *p, uint32_t tex_mask
     if (p) p->exact_tex_mask = tex_mask;
 }
 
-/* Formats whose TMU result is not the exact value (2z8): RGB10A2 and the 16-bit floats return
+/* Formats whose TMU result is not the exact value: RGB10A2 and the 16-bit floats return
  * as fp16 and filter in fp16. On the Pi (cand-2z4, hw-2z6pre2) the TMU gave RGB10A2's 2-bit
  * alpha 1/3 and 2/3 as fp16 0.33325 and 0.66650, so the mean of two texels of alpha 1 and 2 came
  * out 0.49988 and a mip level stored alpha 1 where Apple's GPU stores 2 (2.0x the tolerance two

@@ -46,7 +46,7 @@ struct mfrp_pass {
     struct mf_rt_target rts[MFRP_MAX_RTS];
     uint32_t nrt;
     uint32_t samples; /* 1, or 4: 4x tile buffer (mf_job.msaa), attachments in V3D's sample layout */
-    uint32_t layers;  /* layered pass (2r2): 1, or renderTargetArrayLength */
+    uint32_t layers;  /* layered pass: 1, or renderTargetArrayLength */
     struct mf_surface resolve_surf[MFRP_MAX_RTS]; /* resolve textures (bo NULL: none) */
     bool zs_on;
     enum mf_format zs_fmt;
@@ -55,7 +55,7 @@ struct mfrp_pass {
     struct mf_zs_target zs[2]; /* depth and stencil, independently loaded and stored */
     struct mf_bo *zs_scratch[2];
     uint32_t njobs, draws_done;
-    uint32_t barriers; /* jobs ended by mfrp_pass_barrier (2y) */
+    uint32_t barriers; /* jobs ended by mfrp_pass_barrier */
     void (*prepare_split)(void *);
     void *prepare_ctx;
     /* These refer to pass-owned arena uploads or client BO wrappers, never

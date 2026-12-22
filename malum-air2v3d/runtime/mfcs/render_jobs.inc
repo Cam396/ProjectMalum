@@ -439,7 +439,7 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
     ps->gpu_us += rp_last_job_us();
     ps->draws_done += draws;
     /* Invalidate cached shadows of any colour target this job wrote: a split job stores every
-    * target, whatever the pass's own store action (2y: before, only targets the pass stores at
+    * target, whatever the pass's own store action (before, only targets the pass stores at
     * its end, so a texture copy of a DontCare target made before a barrier stayed in use) */
     for (uint32_t i = 0; i < ps->nrt; i++)
         if (ps->rts[i].surf.bo) shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle, ps->output.sid);

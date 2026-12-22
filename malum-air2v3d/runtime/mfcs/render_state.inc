@@ -29,7 +29,7 @@ static bool rp_lower_base_vertex(nir_builder *b, nir_intrinsic_instr *in, void *
     return true;
 }
 
-/* [[point_size]] in a point draw (2t), as Apple's GPUs draw it (tests/mfcs/pt_capture.m): sizes
+/* [[point_size]] in a point draw, as Apple's GPUs draw it (tests/mfcs/pt_capture.m): sizes
  * from 511 up, +inf and NaN make 511-pixel points; sizes below 1/16 (0 and negative ones) make
  * none. V3D takes the size from the VPM as it is, after the compiler's clamp to at least 1
  * (vir.c: nir_lower_point_size(1, 0)), so the clamp at the top is made here and a point too
@@ -465,11 +465,11 @@ struct vertex_bindings {
 };
 
 struct rp_key {
-    /* a vertex function writing [[render_target_array_index]] (2r2): 1 + the MF_GS_PRIM_* class of
+    /* a vertex function writing [[render_target_array_index]]: 1 + the MF_GS_PRIM_* class of
     * the draw's primitives, which the layer geometry shader takes in; 0: no geometry shader */
     uint8_t layer_prim;
     /* a point draw whose vertex function writes [[point_size]] or whose fragment function reads
-    * [[point_coord]] (2t): rp_lower_point_size, FS compiled with is_points */
+    * [[point_coord]]: rp_lower_point_size, FS compiled with is_points */
     uint8_t points;
     uint32_t raster_fragment_mask;
     struct vertex_bindings vertex;

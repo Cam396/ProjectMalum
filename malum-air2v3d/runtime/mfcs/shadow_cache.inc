@@ -10,7 +10,7 @@
  * across passes and frames with 0 TFU copies and 0 dc civac on cache hit.
  * Always called with g_lock held.
  * ------------------------------------------------------------------------ */
-/* 2z5: 64 entries (was 16). A WindowServer frame with its render pipelines from AIR (2m) samples
+/* 64 entries (was 16). A WindowServer frame with its render pipelines from AIR samples
  * about two dozen distinct textures; with 16 entries LRU evicted each shadow before the next
  * frame came back to it, so every frame made a TFU copy of every texture (live 2z4: h=2 m=22 per
  * frame, 130-320 ms of shadow copies). The byte limit below still bounds the memory. */

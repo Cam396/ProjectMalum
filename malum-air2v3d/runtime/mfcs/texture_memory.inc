@@ -27,7 +27,7 @@ struct lower_ctx {
     uint32_t tmu_forbidden_mask; /* bit t = slot t must stay on raw memory (e.g. written in CS) */
     uint32_t max_units;          /* 0 = MF_MAX_DRAW_TEXTURES */
     unsigned tex_mem_base, tex_param_base;
-    /* render stages (2v): levels past 0 of texture slot t come from mip table slot
+    /* render stages: levels past 0 of texture slot t come from mip table slot
     * mip_slot_base + t of the parameter block (RP_MIP_TABLE); *mip_used gets its bit */
     uint32_t *mip_used;
     unsigned mip_slot_base;
@@ -69,7 +69,7 @@ static bool def_is_const_zero(const nir_def *d) {
 
 /* Per-mip-level parameters (width, height, pitch, rel_byte_off) for texture slot 't'.
  * Level 0 (or render-stage UBO path) reads the fixed PARAM_TEX slot with offset 0. */
-/* Render stages' mip table (2v): after the parameter slots, per table slot (rp_mip_slot) 16
+/* Render stages' mip table: after the parameter slots, per table slot (rp_mip_slot) 16
  * entries of 16 bytes - levels 0..14 as kernels have them (width, height, pitch, offset from
  * level 0; levels past the texture's last repeat it) and in entry 15 the last level. Filled by
  * mfrp_draw for the slots a variant uses. */
@@ -331,7 +331,7 @@ static nir_def *tex_compare(nir_builder *b, const struct lower_ctx *lc, nir_def 
 }
 
 /* Images of texture slot 't': at level 0 (params) and at level 'lod' (a 3D texture halves its
- * depth per level, arrays and cubes keep their count). Render stages: from the mip table (2v). */
+ * depth per level, arrays and cubes keep their count). Render stages: from the mip table. */
 static nir_def *tex_layers(nir_builder *b, const struct lower_ctx *lc, unsigned t, bool is_3d, nir_def *lod) {
     nir_def *n = lc->ubo ? nir_channel(b, param(b, PARAM_TEX + 16 * (lc->tex_param_base + t), 4), 3)
                          : param(b, CS_PARAM_TEX_LAYERS + 16 * t, 1);
@@ -521,7 +521,7 @@ static nir_def *cube_tap_x(nir_builder *b, const struct lower_ctx *lc, const str
 
 /* 8-bit unorm formats: Apple GPUs make a tap off a cube corner the mean of the three texels at
  * that corner (the face's corner texel and its neighbours across the two edges); 16-bit float
- * and depth formats read the X face's (2r, measured with tt_capture: RGBA8 samples 0 of 1280
+ * and depth formats read the X face's (measured with tt_capture: RGBA8 samples 0 of 1280
  * pixels off by more than 2.5/255 this way, 30 the other way; RGBA16F 0 the X-face way) */
 static bool cube_corner_mean(const struct fmt_desc *f) {
     return f->id == F_RGBA8 || f->id == F_BGRA8 || f->id == F_R8 || f->id == F_RG8 || f->id == F_A8;
@@ -842,7 +842,7 @@ static nir_def *sample_levels(nir_builder *b, const struct lower_ctx *lc, const 
     return l1 ? nir_flrp(b, c0, sample_any(b, lc, tex, f, t, s, coord, linear, l1, off), frac) : c0;
 }
 
-/* Sampling with Metal's LOD rules (2v; measured on Apple's GPU, r2u/lod.m, lod2.m, lod3.m):
+/* Sampling with Metal's LOD rules (measured on Apple's GPU, r2u/lod.m, lod2.m, lod3.m):
  *  - lod: the level asked for (level()), else the implicit LOD (fragment functions; kernels have
  *    no derivatives: 0) plus bias();
  *  - then max(lod, min_lod_clamp), then the sampler's lodMinClamp and lodMaxClamp, in that order

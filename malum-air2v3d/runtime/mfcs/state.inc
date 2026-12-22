@@ -9,7 +9,7 @@ static pthread_mutex_t g_front_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct mf_iokit g_kio;
 /* the IOKit backend the device submits through: g_kio (mfcs_init), or the caller's
  * (mfcs_init_backend with mf_iokit_ops); NULL for other backends. Its last_kr / last_job_us
- * describe the last submit (2z6: errors used to print g_kio's, which mfcs_init_backend never
+ * describe the last submit (errors used to print g_kio's, which mfcs_init_backend never
  * touches, so a failed submit in test_mfcs --hw read "kr 0x0"). */
 static struct mf_iokit *g_kio_used;
 static void rp_drain_locked(void);

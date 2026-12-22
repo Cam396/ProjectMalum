@@ -222,7 +222,7 @@ static void rp_sampler_state(struct mf_texture_binding *tb, const struct sampler
             ? border[k->border]
             : RP_BORDER_0000;
     tb->mip_filter = k ? (k->mip < 3 ? k->mip : 0) : 1;
-    /* 2v: the LOD clamps and anisotropy (before: 0 .. 15 and none whatever the sampler said) */
+    /* the LOD clamps and anisotropy (before: 0 .. 15 and none whatever the sampler said) */
     tb->min_lod = k ? k->lod_min : 0;
     tb->max_lod = (uint16_t)(k ? SMP_LOD_TOP - k->lod_max_c : SMP_LOD_TOP);
     tb->max_aniso = k ? k->aniso : 0;
@@ -444,7 +444,7 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
     {
         struct mf_bo *tb;
         uint32_t toff;
-        /* the mip table up to the last slot the variant reads (2v) */
+        /* the mip table up to the last slot the variant reads */
         const uint32_t nslots = v->mip_used ? 32u - (uint32_t)__builtin_clz(v->mip_used) : 0;
         const uint32_t pbytes = nslots ? RP_MIP_TABLE + nslots * RP_MIP_SLOT_BYTES : RP_PARAM_BYTES;
         uint8_t *pb = rp_alloc(ps, pbytes, &tb, &toff); /* zeroed */
@@ -653,7 +653,7 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
                     snprintf(err, err_size, "%s: vertex buffer %u is not bound", p->name, bi);
                     goto out_free;
                 }
-                /* a dynamic layout: the binding's attributeStride (2w; before, 0xffffffff from
+                /* a dynamic layout: the binding's attributeStride (before, 0xffffffff from
              * MTLBufferLayoutStrideDynamic went to the attribute record) */
                 vb->stride =
                     p->layout[bi].stride == MFRP_STRIDE_DYNAMIC ? bb->attr_stride : p->layout[bi].stride;

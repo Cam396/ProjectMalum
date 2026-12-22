@@ -55,7 +55,7 @@ struct mfcs_buffer {
     uint32_t size;     /* bytes from offset (0 = rest of the BO) */
     const void *bytes; /* setBytes: data copied into mfcs' own BO (handle ignored) */
     uint32_t bytes_len;
-    /* the attributeStride: of the binding (2w): the vertex stride where the pipeline's layout
+    /* the attributeStride: of the binding: the vertex stride where the pipeline's layout
     * for this buffer is MTLBufferLayoutStrideDynamic. 0 where none was given
     * (MTLAttributeStrideStatic): Apple's GPU then reads every vertex at the same place */
     uint32_t attr_stride;
@@ -103,7 +103,7 @@ enum {
     MFCS_TEX_3D = 4,
     MFCS_TEX_CUBE = 5,
     MFCS_TEX_2D_MS = 6,
-    MFCS_TEX_CUBE_ARRAY = 7 /* layers: 6 per cube (2r) */
+    MFCS_TEX_CUBE_ARRAY = 7 /* layers: 6 per cube */
 };
 
 struct mfcs_sampler {
@@ -115,7 +115,7 @@ struct mfcs_sampler {
     uint8_t mip;     /* MTLSamplerMipFilter: 0 not mipmapped, 1 nearest, 2 linear */
     uint8_t addr_r;  /* MFCS_ADDR_* of the third (3D) coordinate */
     uint8_t compare; /* MTLCompareFunction of sample_compare / gather_compare (0 never) */
-    /* lodMinClamp / lodMaxClamp (2v; the sampler's, or the encoder's lodMinClamp:lodMaxClamp:
+    /* lodMinClamp / lodMaxClamp (the sampler's, or the encoder's lodMinClamp:lodMaxClamp:
     * override), applied when lod_clamp is 1 - else 0 .. no limit, Metal's default */
     uint8_t lod_clamp;
     uint8_t max_aniso; /* maxAnisotropy (0 or 1: none) */
@@ -172,7 +172,7 @@ uint32_t mfcs_pipeline_imageblock_pixel_bytes(const struct mfcs_pipeline *p);
 uint32_t mfcs_pipeline_tile_rt_mask(const struct mfcs_pipeline *p);
 #define MFCS_TILE_RT_SLOT(n) (15u - (n)) /* = air2nir.h MF_AIR_TILE_RT_SLOT */
 uint32_t mfcs_pipeline_tex_write_mask(const struct mfcs_pipeline *p);
-/* Texture slots (bit t = texture(t)) this pipeline must read at full precision (2z8): a sampled
+/* Texture slots (bit t = texture(t)) this pipeline must read at full precision: a sampled
  * format whose TMU result is not exact - RGB10A2 and the 16-bit float formats come back as fp16
  * values, filtered in fp16 - is read and filtered in the shader in fp32 instead (the path
  * written textures and 3D textures take). For results that feed further passes, such as the
@@ -233,7 +233,7 @@ struct mfrp_linked_function {
     size_t size;
 };
 /* A kernel with the visible functions its pipeline links statically (MTLComputePipelineDescriptor
- * linkedFunctions .functions / .privateFunctions; 2z2): each is linked into the module and inlined
+ * linkedFunctions .functions / .privateFunctions): each is linked into the module and inlined
  * into its callers, as for render pipelines. mfcs_pipeline_create is this with none. */
 struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t size, const char *name,
                                                   const struct mf_air_constants *constants,
@@ -276,7 +276,7 @@ struct mfrp_pipeline_desc {
     * which variant to compile before the first draw (functions writing [[point_size]] or reading
     * [[point_coord]] are drawn as triangles too - QuartzCore's are) */
     uint8_t topology_class;
-    /* 2z5: translate the AIR on a compile thread instead of in mfrp_pipeline_create (WindowServer,
+    /* translate the AIR on a compile thread instead of in mfrp_pipeline_create (WindowServer,
     * whose frame must not wait for it: QuartzCore's fixed_frag_lph_cpf takes seconds per
     * specialisation on the Pi). The pipeline is returned at once; mfrp_draw_ready answers 0 until
     * it is translated and its variant compiled, -1 with the reason if the AIR does not translate.
@@ -289,12 +289,12 @@ struct mfrp_pipeline_desc {
 struct mfrp_pipeline;
 struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, char *err, size_t err_size);
 void mfrp_pipeline_destroy(struct mfrp_pipeline *p);
-/* 2z5: at most n compile threads for queued (background) translations and compiles; 0 = the
+/* at most n compile threads for queued (background) translations and compiles; 0 = the
  * default (one per CPU, at most 4). MFRP_COMPILE_THREADS overrides. Threads already running are
  * not stopped: set it before the first pipeline. Each compile also uses up to two helper threads
  * (coordinate and vertex shader) at the compile thread's QoS. */
 void mfrp_set_compile_threads(unsigned n);
-/* 2z5: drop every translation and compile still waiting in the background queue (not those
+/* drop every translation and compile still waiting in the background queue (not those
  * already running: at most one per compile thread finishes). Their pipelines stay usable: a later
  * mfrp_draw_ready queues them again, mfrp_draw translates / compiles on the spot. Returns how many
  * were dropped. */
@@ -340,7 +340,7 @@ struct mfrp_pass_desc {
     struct mfrp_attachment depth, stencil;
     uint32_t width, height;
     uint32_t samples; /* the attachments' sample count: 0 or 1, or 4 (4x tile buffer) */
-    /* renderTargetArrayLength (2r2): 0 or 1, or the layers a vertex function's
+    /* renderTargetArrayLength: 0 or 1, or the layers a vertex function's
     * [[render_target_array_index]] picks from (single-sampled; layers past it render to layer 0) */
     uint32_t layers;
 };
@@ -374,10 +374,10 @@ struct mfrp_draw_state {
     float blend_color[4];
     float depth_bias, depth_slope;
     uint8_t depth_clamp;
-    /* setDepthBias:slopeScale:clamp:'s clamp (2u): the offset is limited to [0, clamp] for a positive
+    /* setDepthBias:slopeScale:clamp:'s clamp: the offset is limited to [0, clamp] for a positive
     * clamp, [clamp, 0] for a negative one; 0 does not clamp */
     float depth_bias_clamp;
-    /* setDepthTestMinBound:maxBound: (2z): a fragment is kept only where the depth already in the
+    /* setDepthTestMinBound:maxBound: a fragment is kept only where the depth already in the
     * depth attachment is in [min, max] (both inclusive; the incoming depth does not matter - as
     * this Mac's GPU does, dbt_capture). 0: no depth bounds test (the encoder never set bounds). */
     uint8_t depth_bounds;
@@ -464,7 +464,7 @@ int mfrp_pass_set_color_store(struct mfrp_pass *pass, unsigned index, uint8_t st
                               char *err, size_t err_size);
 /* Set the final action of an attachment reserved with MTLStoreActionUnknown. */
 int mfrp_pass_set_zs_store(struct mfrp_pass *pass, uint8_t stencil, uint8_t store);
-/* A render pass barrier (textureBarrier, memoryBarrier... after the fragment or tile stage, 2y):
+/* A render pass barrier (textureBarrier, memoryBarrier... after the fragment or tile stage):
  * what the pass's draws so far wrote is in memory before its next draws read it. V3D renders a
  * job's draws tile by tile from the tile buffer, so the job ends there (every colour target
  * stored, transient depth/stencil saved to scratch) and the pass goes on in a new job that
@@ -506,7 +506,7 @@ int mfrp_pass_end_mip(struct mfrp_pass *pass, const struct mfcs_texture *root, u
                       uint64_t *gpu_us, char *err, size_t err_size);
 /* Drop a pass without running it. */
 void mfrp_pass_abort(struct mfrp_pass *pass);
-/* For tests (2w): the vertex stride the last mfrp_draw put in its first vertex buffer's
+/* For tests: the vertex stride the last mfrp_draw put in its first vertex buffer's
  * attribute records. */
 uint32_t mfrp_debug_last_vb_stride(void);
 

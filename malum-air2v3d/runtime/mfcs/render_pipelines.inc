@@ -421,16 +421,16 @@ static const struct mf_air_constants *rp_constants(const struct mfcs_constants *
     return out;
 }
 
-/* 2z5: deferred pipelines with the same description (mfrp_pipeline_desc.defer_translation) */
+/* deferred pipelines with the same description (mfrp_pipeline_desc.defer_translation) */
 static pthread_mutex_t g_rp_share_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct mfrp_pipeline *g_rp_share;
-/* 2z5: counters (mfrp_debug_counts) and the compile thread limit (mfrp_set_compile_threads) */
+/* counters (mfrp_debug_counts) and the compile thread limit (mfrp_set_compile_threads) */
 static uint64_t g_rp_ntranslations, g_rp_ncompiles;
 static unsigned g_rp_thread_limit;
 
 /* The AIR of both stages translated into the pipeline's NIR templates, and what the draws need
  * from them (attributes, texture masks); false + err if it does not translate or does not fit the
- * pipeline. Runs in mfrp_pipeline_create, or on a compile thread for defer_translation (2z5). */
+ * pipeline. Runs in mfrp_pipeline_create, or on a compile thread for defer_translation. */
 /* One entry per linked pair of QuartzCore stages. Never store pointers,
  * Metal resources or unresolved descriptor addresses. Only the deferred
  * (WS) path uses this cache. All sizes covered by the payload checksum. */
@@ -748,7 +748,7 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
     memcpy(p->layout, d->layout, sizeof(p->layout));
 
     if (d->defer_translation) {
-        /* 2z5: translated on a compile thread (mfrp_draw_ready queues it again if it is cancelled) */
+        /* translated on a compile thread (mfrp_draw_ready queues it again if it is cancelled) */
         if (d->vs_linked_count || d->fs_linked_count) {
             snprintf(err, err_size, "linked functions are not taken with deferred translation");
             free(p);
@@ -773,7 +773,7 @@ fail:
 void mfrp_pipeline_destroy(struct mfrp_pipeline *p) {
     if (!p) return;
     if (p->share_key) {
-        /* a shared deferred pipeline (2z5): released when its last creator releases it */
+        /* a shared deferred pipeline: released when its last creator releases it */
         pthread_mutex_lock(&g_rp_share_lock);
         pthread_mutex_lock(&p->lock);
         const bool last = --p->app_refs == 0;

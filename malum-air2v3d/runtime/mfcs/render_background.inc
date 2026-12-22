@@ -46,7 +46,7 @@ static void *rp_compile_worker(void *arg) {
         struct rp_variant *v = j->v;
         free(j);
         if (!v) {
-            /* a deferred pipeline's translation (2z5) */
+            /* a deferred pipeline's translation */
             pthread_mutex_lock(&p->lock);
             const bool tmine = p->xlate == RP_X_QUEUED && !p->destroyed;
             if (tmine)
@@ -107,7 +107,7 @@ static void rp_queue_compile(struct mfrp_pipeline *p, const struct rp_key *key) 
     if (no_thread) logf_("mfrp: %s: no compile thread, compiled at its first draw", p->name);
 }
 
-/* ---- deferred translation (2z5) ------------------------------------------------ */
+/* ---- deferred translation ------------------------------------------------ */
 
 /* Queues the translation of deferred pipeline p (RP_X_PENDING) on the compile threads. */
 static void rp_queue_translate(struct mfrp_pipeline *p) {
@@ -458,7 +458,7 @@ int mfrp_draw_ready(const struct mfrp_draw_state *st, char *err, size_t err_size
         snprintf(err, err_size, "draw without a pipeline");
         return -1;
     }
-    /* a deferred pipeline (2z5): translated on a compile thread first */
+    /* a deferred pipeline: translated on a compile thread first */
     pthread_mutex_lock(&p->lock);
     const int xs = p->xlate;
     if (xs == RP_X_FAILED) snprintf(err, err_size, "%s", p->xlate_err);
