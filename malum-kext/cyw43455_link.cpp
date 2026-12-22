@@ -692,6 +692,7 @@ bool ControlLink::send_join() noexcept {
     mem_copy(request, join_request_, sizeof(request));
     join_retry_ = false;
     ++join_tries_;
+    ++counters_->join_tries;
     return iovar(kSetIovar, "join", request, sizeof(request));
 }
 

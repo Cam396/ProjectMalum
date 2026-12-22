@@ -1067,6 +1067,7 @@ void publish_link_counters(const LinkCounters &counters, uint32_t in_use) noexce
     show("MalumWifiLongestQueryUs", counters.longest_query_us);
     show("MalumWifiRestarts", counters.restarts);
     show("MalumWifiLinksLost", counters.links_lost);
+    show("MalumWifiJoinTries", counters.join_tries);
     show("MalumWifiShortTries", counters.short_tries);
     show("MalumWifiLongTries", counters.long_tries);
 }

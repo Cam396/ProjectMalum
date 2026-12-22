@@ -601,15 +601,16 @@ ControlLink::Station settle(ControlLink &radio, std::deque<std::pair<uint32_t, u
     return radio.station();
 }
 
-void test_join_retries(ControlLink &radio) {
+void test_join_retries(ControlLink &radio, LinkCounters &counters) {
     using Station = ControlLink::Station;
+    counters.join_tries = 0;
     CHECK(settle(radio, {{0, 200}}) == Station::Associated && chip.joins == 1);
     // One channel, long enough for a beacon.
     CHECK(load_le32(&chip.join_request[44]) > 103 && load_le32(&chip.join_request[64]) == 1);
     // As on the Pi: not found, then no association, then fine.
     const Bytes first = chip.join_request;
     CHECK(settle(radio, {{3, 100}, {1, 5300}, {0, 200}}) == Station::Associated && chip.joins == 3);
-    CHECK(chip.join_request == first);
+    CHECK(chip.join_request == first && counters.join_tries == 4);
     // Three tries at most, and none once macOS has waited long enough.
     CHECK(settle(radio, {{3, 100}, {3, 100}, {3, 100}, {0, 100}}) == Station::Failed && chip.joins == 3);
     CHECK(radio.last_disconnect_reason() == 1);
@@ -822,7 +823,7 @@ int main() {
     test_late_reply(radio, counters);
     test_send_size(radio);
     test_link_reports(radio);
-    test_join_retries(radio);
+    test_join_retries(radio, counters);
     test_wpa2_key(radio);
     test_key_order(radio);
     test_roam(radio);
