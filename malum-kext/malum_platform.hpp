@@ -211,7 +211,7 @@ struct UncachedDmaRegion {
             return false;
         }
         if (void *cached_va = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(buf)) {
-            mem_zero(cached_va, aligned_sz);
+            ram_zero(cached_va, aligned_sz);
             cpu_cache_clean_inv(cached_va, aligned_sz);
         }
         const uintptr_t mapped = kpi_ml_io_map(pa, aligned_sz);
@@ -285,7 +285,7 @@ struct DeviceDmaRegion {
             release();
             return false;
         }
-        mem_zero(cached_va, bytes);
+        ram_zero(cached_va, bytes);
         cpu_cache_clean_inv(cached_va, bytes);
         dsb_sy();
         phys = pa;

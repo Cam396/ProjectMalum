@@ -829,7 +829,7 @@ int alloc_bo_slot_locked() noexcept {
     return -1;
 }
 
-/* Zeroed, wired memory for a BO. Needs no lock: clearing a large one takes a good part of a second. */
+/* Zeroed, wired memory for a BO. Needs no lock: clearing a large one takes a while. */
 IOBufferMemoryDescriptor *alloc_bo_memory(size_t req_size, void **out_kv) noexcept {
     if (req_size == 0u || req_size > kMaxBoBytes) return nullptr;
     const size_t size = (req_size + kHostPageSize - 1u) & ~(kHostPageSize - 1u);
@@ -847,6 +847,7 @@ IOBufferMemoryDescriptor *alloc_bo_memory(size_t req_size, void **out_kv) noexce
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
         return nullptr;
     }
+    /* Not ram_zero: the descriptor is made with option 0x100, which may ask for an uncached mapping. */
     mem_zero(kv, size);
     cpu_cache_clean_inv(kv, size);
     *out_kv = kv;

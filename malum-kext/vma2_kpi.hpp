@@ -5,6 +5,7 @@
  * vma2_arm64.img by gen_vma2_kpi.py (zero hardcoded offsets).
  */
 
+#include "hot_memory.hpp"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -808,7 +809,6 @@ inline int make_current_thread_realtime(uint32_t period_us, uint32_t computation
 
 namespace ravyn {
 
-/* Minimal freestanding memory helpers (avoids compiler calls to libc memcpy/memset) */
 extern "C" void ravyn_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count);
 
 /* Own pointer trait: `__is_pointer` is a builtin in some clangs but a libstdc++ template name in
@@ -837,19 +837,6 @@ template <typename... Args> inline void klog(const char *fmt, Args... args) noex
         const uint64_t packed[sizeof...(Args)] = {to_darwin_vararg(args)...};
         ravyn_darwin_iolog_tramp(fmt, packed, sizeof...(Args));
     }
-}
-
-inline void mem_zero(void *dst, size_t len) noexcept {
-    auto *p = static_cast<uint8_t *>(dst);
-    for (size_t i = 0; i < len; ++i)
-        p[i] = 0;
-}
-
-inline void mem_copy(void *dst, const void *src, size_t len) noexcept {
-    auto *d = static_cast<uint8_t *>(dst);
-    const auto *s = static_cast<const uint8_t *>(src);
-    for (size_t i = 0; i < len; ++i)
-        d[i] = s[i];
 }
 
 inline uint64_t now_usec() noexcept {

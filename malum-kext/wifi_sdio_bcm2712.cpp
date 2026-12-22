@@ -225,7 +225,8 @@ bool Bcm2712Host::dma_transfer(bool reading, uint32_t argument, uint16_t mode, u
                                uint32_t size) noexcept {
     const unsigned count = build_adma(dma_table_, kDmaSegments, dma_segments_, dma_segment_count_, size);
     if (!count) return false;
-    if (!reading) wifi_perf::fast_copy(dma_data_, data, size);
+    /* Ordinary cached memory on both sides: dma_data_ has default caching, data is heap or stack. */
+    if (!reading) ram_copy(dma_data_, data, size);
     cpu_cache_clean_inv(dma_table_, count * sizeof(AdmaDescriptor));
     cpu_cache_clean_inv(dma_data_, size);
     host_.wr32(kAdmaTable, static_cast<uint32_t>(dma_table_pa_));
@@ -240,7 +241,7 @@ bool Bcm2712Host::dma_transfer(bool reading, uint32_t argument, uint16_t mode, u
     }
     if (reading) {
         cpu_cache_clean_inv(dma_data_, size);
-        wifi_perf::fast_copy(data, dma_data_, size);
+        ram_copy(data, dma_data_, size);
     }
     return true;
 }
