@@ -27,7 +27,8 @@ const char *g_case = "";
 using IOReturn = int32_t;
 using IODirection = uint32_t;
 using IOByteCount = uint64_t;
-constexpr IOReturn kIOReturnSuccess = 0, kIOReturnBadArgument = 1, kIOReturnIOError = 4;
+constexpr IOReturn kIOReturnSuccess = 0, kIOReturnBadArgument = 1, kIOReturnNoMemory = 2,
+                   kIOReturnIOError = 4;
 constexpr IODirection kIODirectionIn = 1u, kIODirectionOut = 2u;
 
 struct OSObject {};
@@ -50,7 +51,7 @@ alignas(64) uint8_t g_page[64];
 int g_mapped, g_map_calls, g_locked, g_completions, g_mapped_at_completion, g_locked_at_completion;
 IOReturn g_status;
 uint64_t g_bytes;
-bool g_io_ok = true;
+bool g_io_ok = true, g_map_ok = true;
 int g_io_calls, g_mapped_during_io;
 
 void on_complete(void *, void *, IOReturn status, uint64_t bytes) {
@@ -62,6 +63,7 @@ void on_complete(void *, void *, IOReturn status, uint64_t bytes) {
 }
 
 IOMemoryMap *kpi_IOMemoryDescriptor_map(IOMemoryDescriptor *, uint32_t) {
+    if (!g_map_ok) return nullptr;
     ++g_mapped;
     ++g_map_calls;
     return &g_map;
@@ -158,6 +160,13 @@ void run() {
             check_done(1, io_ok ? kIOReturnSuccess : kIOReturnIOError);
             CHECK(g_bytes == (io_ok ? md.length : 0u));
         }
+        /* No mapping, no cache maintenance: the transfer must not start. */
+        IOMemoryDescriptor md{dir, kBlocks * 512u};
+        reset("nvme, no mapping", true);
+        g_map_ok = false;
+        CHECK(blk_doAsyncReadWrite(nullptr, &md, 8u, kBlocks, nullptr, &done) == kIOReturnNoMemory);
+        CHECK(g_io_calls == 0 && g_completions == 0);
+        g_map_ok = true;
     }
 }
 

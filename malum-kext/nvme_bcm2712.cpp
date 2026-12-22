@@ -1089,6 +1089,9 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     NvmeDriver &d = *g_nvme;
     const uint64_t sb = d.info.sector_bytes;
     BufferMapping mapping(buffer);
+    /* Without a mapping there is no cache maintenance: a write would store stale memory, and a read would be
+     * overwritten by dirty lines later. */
+    if (nblks != 0u && !mapping.va) return kIOReturnNoMemory;
     mapping.sync(0u, nblks * sb);
 
     int win_slot[kWindow];
