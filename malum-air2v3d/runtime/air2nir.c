@@ -4216,6 +4216,9 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         nir_def *signed_one = nir_ior(b, one, nir_iand_imm(b, x, (int64_t)sign_bit));
         d = nir_fadd(b, t,
                      nir_bcsel(b, nir_fge(b, rem, half), signed_one, nir_imm_floatN_t(b, 0.0, x->bit_size)));
+        /* -0.0 + 0.0 is +0.0: the result has x's sign, set with integer operations so that no float
+         * rule of an optimisation applies to it */
+        d = nir_ior(b, nir_iand_imm(b, d, (int64_t)(sign_bit - 1)), nir_iand_imm(b, x, (int64_t)sign_bit));
     } else if (starts(name, "air.fmod."))
         /* Metal fmod(x, y) = x - y * trunc(x / y) (preserves sign of x) */
         d = nir_fsub(b, a[0], nir_fmul(b, a[1], nir_ftrunc(b, nir_fdiv(b, a[0], a[1]))));

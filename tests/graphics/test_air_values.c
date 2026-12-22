@@ -148,6 +148,45 @@ static void check_bits(const void *bc, size_t bc_size, const char *name, unsigne
     failures += !!bad[0] + !!bad[1] + !!bad[2];
 }
 
+/* x and round(x) as their IEEE encodings */
+static const uint32_t round32[][2] = {
+    {0x00000000, 0x00000000}, /* +0 */
+    {0x80000000, 0x80000000}, /* -0 */
+    {0x3e800000, 0x00000000}, /* 0.25 */
+    {0xbe800000, 0x80000000}, /* -0.25 */
+    {0x3effffff, 0x00000000}, /* just below 0.5 */
+    {0x3f000000, 0x3f800000}, /* 0.5 */
+    {0xbf000000, 0xbf800000}, /* -0.5 */
+    {0xc0200000, 0xc0400000}, /* -2.5 */
+    {0xc0100000, 0xc0000000}, /* -2.25 */
+    {0x7f800000, 0x7f800000}, /* inf */
+};
+static const uint32_t round16[][2] = {
+    {0x0000, 0x0000}, {0x8000, 0x8000}, {0x3400, 0x0000}, {0xb400, 0x8000}, {0x37ff, 0x0000},
+    {0x3800, 0x3c00}, {0xb800, 0xbc00}, {0xc100, 0xc200}, {0xc080, 0xc000}, {0x7c00, 0x7c00},
+};
+
+static void check_round(const void *bc, size_t bc_size, const char *name, unsigned bytes, unsigned ncomp,
+                        const uint32_t (*cases)[2], unsigned n) {
+    unsigned bad = 0;
+    for (unsigned k = 0; k < n; k++) {
+        uint8_t in[16] = {0}, out[16] = {0};
+        for (unsigned c = 0; c < ncomp; c++)
+            memcpy(in + c * bytes, &cases[(k + c) % n][0], bytes);
+        if (!evaluate(bc, bc_size, name, in, bytes * ncomp, out, bytes * ncomp)) {
+            failures++;
+            return;
+        }
+        for (unsigned c = 0; c < ncomp; c++) {
+            uint32_t got = 0;
+            memcpy(&got, out + c * bytes, bytes);
+            if (got != cases[(k + c) % n][1] && !bad++)
+                fprintf(stderr, "FAIL %s: round(0x%x) = 0x%x, want 0x%x\n", name, cases[(k + c) % n][0], got,
+                        cases[(k + c) % n][1]);
+        }
+    }
+    failures += !!bad;
+}
 
 int main(int argc, char **argv) {
     if (argc != 2) {
@@ -174,6 +213,11 @@ int main(int argc, char **argv) {
     check_bits(bc, size, "bits_v4i16", 16, 4);
     check_bits(bc, size, "bits_v2i32", 32, 2);
     check_bits(bc, size, "bits_v2i64", 64, 2);
+    const unsigned n32 = sizeof(round32) / sizeof(round32[0]), n16 = sizeof(round16) / sizeof(round16[0]);
+    check_round(bc, size, "round_f32", 4, 1, round32, n32);
+    check_round(bc, size, "round_f16", 2, 1, round16, n16);
+    check_round(bc, size, "round_v4f16", 2, 4, round16, n16);
+
     glsl_type_singleton_decref();
     if (failures)
         fprintf(stderr, "air values: %d failures\n", failures);
