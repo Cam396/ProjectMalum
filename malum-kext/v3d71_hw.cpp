@@ -972,7 +972,9 @@ IOSurfaceRoot *get_surface_root_locked() noexcept {
 // Consumes the caller's IOSurface reference, including on failure.
 BoEntry *map_iosurface_locked(IOSurface *surf) noexcept {
     IOMemoryDescriptor *md = kpi_IOSurface_getMemoryDescriptor(surf);
-    if (!md) {
+    /* The calls below are only valid for this type: for any other the kernel panics. */
+    const auto *object = reinterpret_cast<const OSObject *>(md);
+    if (!md || !kpi_OSMetaClassBase_metaCast(object, "IOGeneralMemoryDescriptor")) {
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
         return bo_failed_locked(BoFailure::kDescriptor);
     }
