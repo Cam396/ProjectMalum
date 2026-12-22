@@ -621,6 +621,44 @@ void restart_stalled_tx_locked(uint32_t reclaimed) noexcept {
     }
 }
 
+/* Stops the transmitter and empties its ring (caller holds tx_lock). Clearing TE takes the GEM back to the
+ * first descriptor, so the ring must start there again too: with head and tail left where they were, the GEM
+ * waits at descriptor 0 for a frame that the driver queues somewhere else. */
+void stop_tx_locked() noexcept {
+    g_drv->mmio.wr32(kRegNcr, g_drv->mmio.rd32(kRegNcr) | kNcrThalt); /* finish the frame on the wire */
+    (void)platform::wait_us_until(
+        2000u, 10u, []() noexcept { return (g_drv->mmio.rd32(kRegTsr) & eth_tx::kTsrTgo) == 0u; });
+    g_drv->mmio.wr32(kRegNcr, kNcrMpe);
+    (void)g_drv->mmio.rd32(kRegNcr); /* TE is off once this returns: no more reads of the ring */
+
+    TxFreeBatch free_batch{};
+    for (uint32_t i = 0; i < kTxRingSize; ++i) {
+        TxSlotMeta &meta = g_drv->tx_meta[i];
+        g_drv->tx_lin_pool.free(meta.tx_lin_slot);
+        if (meta.tx_lin_slot == eth_tx::kTxRawSlot) g_drv->raw_used--;
+        if (meta.mbuf) free_batch.items[free_batch.count++] = meta.mbuf;
+        if (free_batch.count == TxFreeBatch::kCap) free_batch.flush();
+        meta = {nullptr, 0u, 0u, eth_tx::kTxLinNoSlot};
+        g_drv->tx_ring[i].ctrl = kTxCtrlUsed | ((i == kTxRingSize - 1u) ? kTxCtrlWrap : 0u);
+    }
+    free_batch.flush();
+    g_drv->tx_head = 0u;
+    g_drv->tx_tail = 0u;
+    const uint64_t tx_dma = to_rp1_dma(g_drv->tx_ring_pa);
+    g_drv->mmio.wr32(kRegTbqp, static_cast<uint32_t>(tx_dma & 0xFFFFFFFFULL));
+    g_drv->mmio.wr32(kRegTbqph, static_cast<uint32_t>(tx_dma >> 32));
+}
+
+/* en0 up or down. The network disk keeps the port running without en0. */
+void set_running(bool up) noexcept {
+    platform::ScopedIoLock guard(g_drv->tx_lock);
+    g_drv->running = up;
+    if (up)
+        g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrRe | kNcrTe);
+    else if (!g_drv->raw_on)
+        stop_tx_locked();
+}
+
 /* Drain up to kNapiBatchMax ready RX frames in ONE batched ifnet_input_extended() call! */
 uint32_t poll_rx_batch() noexcept {
     if (!(g_drv->running || g_drv->raw_on) || !g_drv->ifp) return 0u;
@@ -812,6 +850,12 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
     TxFreeBatch free_batch{};
 
     kpi_IOLockLock(g_drv->tx_lock);
+    if (!g_drv->running) { /* en0 went down since the check above */
+        g_drv->tx_counters.drop_not_running++;
+        kpi_IOLockUnlock(g_drv->tx_lock);
+        kpi_mbuf_freem(m);
+        return 0;
+    }
 
     uint32_t tsr = poll_tsr_locked();
     reclaim_tx_locked(free_batch);
@@ -950,12 +994,10 @@ errno_t macb_ioctl(ifnet_t ifp, unsigned long cmd, void *data) noexcept {
                 apply_mac_link_config(g_drv->speed_mbps, g_drv->full_duplex, g_drv->promisc);
             }
             if (want_up && !g_drv->running) {
-                g_drv->running = true;
-                g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrRe | kNcrTe);
+                set_running(true);
                 kpi_ifnet_set_flags(ifp, kIffRunning, kIffRunning);
             } else if (!want_up && g_drv->running) {
-                g_drv->running = false;
-                if (!g_drv->raw_on) g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrThalt);
+                set_running(false);
                 kpi_ifnet_set_flags(ifp, 0u, kIffRunning);
             }
             return 0;
