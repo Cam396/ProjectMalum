@@ -1,0 +1,277 @@
+/* What a kernel computes, without a GPU: mfcs translates and lowers the kernels of air-unit/grid_size.ll
+ * for a dispatch, and each of its threads is run through the NIR that goes to the V3D compiler. The grid
+ * cases expect what tests/pi/grid_size.m measures on Apple's GPUs. */
+#include "nir.h"
+#include "nir_constant_expressions.h"
+#include "mfv3d.h"
+#include "mfv3d_offline.h"
+
+static nir_shader *lowered; /* the last variant, as handed to the V3D compiler */
+
+static bool keep_and_compile(struct mf_device *dev, nir_shader *s, uint32_t tex32,
+                             struct mf_compute_pipeline *out, FILE *log)
+{
+   ralloc_free(lowered);
+   lowered = nir_shader_clone(NULL, s);
+   NIR_PASS(_, lowered, nir_lower_vars_to_ssa);
+   nir_index_ssa_defs(nir_shader_get_entrypoint(lowered));
+   return mf_compute_compile(dev, s, tex32, out, log);
+}
+#define mf_compute_compile keep_and_compile
+#include "mfcs.c"
+#undef mf_compute_compile
+
+typedef nir_const_value value[NIR_MAX_VEC_COMPONENTS];
+
+struct thread {
+   uint32_t group[3], groups[3], local[3];
+   uint8_t *memory[64];
+   value *defs;
+   const nir_block *from;
+   unsigned param_loads;
+};
+
+static struct mf_offline gpu;
+static int failed;
+
+static void fail(const char *kernel, const char *what)
+{
+   fprintf(stderr, "FAIL %s: %s\n", kernel, what);
+   failed = 1;
+}
+
+static uint32_t word(const struct thread *t, nir_src src, unsigned c)
+{
+   return t->defs[src.ssa->index][c].u32;
+}
+
+static void set3(nir_const_value *v, const uint32_t *w)
+{
+   for (unsigned i = 0; i < 3; ++i) v[i].u32 = w[i];
+}
+
+static void run_intrinsic(struct thread *t, const nir_intrinsic_instr *in)
+{
+   const uint16_t *size = lowered->info.workgroup_size;
+   nir_const_value *v = nir_intrinsic_infos[in->intrinsic].has_dest ? t->defs[in->def.index] : NULL;
+   switch (in->intrinsic) {
+   case nir_intrinsic_load_workgroup_id: set3(v, t->group); break;
+   case nir_intrinsic_load_num_workgroups: set3(v, t->groups); break;
+   case nir_intrinsic_load_workgroup_size:
+      for (unsigned i = 0; i < 3; ++i) v[i].u32 = size[i];
+      break;
+   case nir_intrinsic_load_local_invocation_id: set3(v, t->local); break;
+   case nir_intrinsic_load_local_invocation_index:
+      v[0].u32 = (t->local[2] * size[1] + t->local[1]) * size[0] + t->local[0];
+      break;
+   case nir_intrinsic_load_global_invocation_id:
+      for (unsigned i = 0; i < 3; ++i) v[i].u32 = t->group[i] * size[i] + t->local[i];
+      break;
+   case nir_intrinsic_load_ubo: {
+      const uint32_t slot = word(t, in->src[0], 0);
+      const uint8_t *from = slot == MFCS_PARAM_UBO ? g_scratch->map : t->memory[slot];
+      t->param_loads += slot == MFCS_PARAM_UBO;
+      for (unsigned i = 0; i < in->def.num_components; ++i)
+         memcpy(&v[i].u32, from + word(t, in->src[1], 0) + 4 * i, 4);
+      break;
+   }
+   case nir_intrinsic_load_ssbo:
+      for (unsigned i = 0; i < in->def.num_components; ++i)
+         memcpy(&v[i].u32, t->memory[word(t, in->src[0], 0)] + word(t, in->src[1], 0) + 4 * i, 4);
+      break;
+   case nir_intrinsic_store_ssbo:
+      for (unsigned i = 0; i < in->src[0].ssa->num_components; ++i)
+         if (nir_intrinsic_write_mask(in) >> i & 1)
+            memcpy(t->memory[word(t, in->src[1], 0)] + word(t, in->src[2], 0) + 4 * i,
+                   &t->defs[in->src[0].ssa->index][i].u32, 4);
+      break;
+   default:
+      fprintf(stderr, "cannot run %s\n", nir_intrinsic_infos[in->intrinsic].name);
+      exit(1);
+   }
+}
+
+static void run_alu(struct thread *t, const nir_alu_instr *alu)
+{
+   nir_const_value from[NIR_ALU_MAX_INPUTS][NIR_MAX_VEC_COMPONENTS], *src[NIR_ALU_MAX_INPUTS];
+   unsigned bits = nir_op_infos[alu->op].output_size || nir_alu_type_get_type_size(nir_op_infos[alu->op].output_type)
+                      ? 0 : alu->def.bit_size;
+   for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; ++i) {
+      if (!bits && !nir_alu_type_get_type_size(nir_op_infos[alu->op].input_types[i]))
+         bits = alu->src[i].src.ssa->bit_size;
+      for (unsigned c = 0; c < nir_ssa_alu_instr_src_components(alu, i); ++c)
+         from[i][c] = t->defs[alu->src[i].src.ssa->index][alu->src[i].swizzle[c]];
+      src[i] = from[i];
+   }
+   nir_eval_const_opcode(alu->op, t->defs[alu->def.index], NULL, alu->def.num_components, bits ? bits : 32, src, 0);
+}
+
+enum { RAN_ON = -1 };
+static int run_list(struct thread *t, struct exec_list *list);
+
+/* RAN_ON: the end was reached */
+static int run_block(struct thread *t, nir_block *block)
+{
+   value next[16];
+   unsigned n = 0;
+   nir_foreach_phi(phi, block) {
+      assert(n < 16);
+      memcpy(next[n++], t->defs[nir_phi_get_src_from_block(phi, (nir_block *)t->from)->src.ssa->index], sizeof(value));
+   }
+   n = 0;
+   nir_foreach_phi(phi, block) memcpy(t->defs[phi->def.index], next[n++], sizeof(value));
+   t->from = block;
+   nir_foreach_instr(instr, block) {
+      switch (instr->type) {
+      case nir_instr_type_phi: case nir_instr_type_undef: case nir_instr_type_deref: break;
+      case nir_instr_type_load_const: {
+         const nir_load_const_instr *k = nir_instr_as_load_const(instr);
+         memcpy(t->defs[k->def.index], k->value, k->def.num_components * sizeof(k->value[0]));
+         break;
+      }
+      case nir_instr_type_alu: run_alu(t, nir_instr_as_alu(instr)); break;
+      case nir_instr_type_intrinsic: run_intrinsic(t, nir_instr_as_intrinsic(instr)); break;
+      case nir_instr_type_jump: return nir_instr_as_jump(instr)->type;
+      default: fprintf(stderr, "cannot run instruction type %u\n", instr->type); exit(1);
+      }
+   }
+   return RAN_ON;
+}
+
+static int run_list(struct thread *t, struct exec_list *list)
+{
+   foreach_list_typed(nir_cf_node, node, node, list) {
+      int jump = RAN_ON;
+      if (node->type == nir_cf_node_block) {
+         jump = run_block(t, nir_cf_node_as_block(node));
+      } else if (node->type == nir_cf_node_if) {
+         nir_if *nif = nir_cf_node_as_if(node);
+         jump = run_list(t, t->defs[nif->condition.ssa->index][0].b ? &nif->then_list : &nif->else_list);
+      } else {
+         do jump = run_list(t, &nir_cf_node_as_loop(node)->body);
+         while (jump == RAN_ON || jump == nir_jump_continue);
+         jump = jump == nir_jump_break ? RAN_ON : jump;
+      }
+      if (jump != RAN_ON) return jump;
+   }
+   return RAN_ON;
+}
+
+/* Runs every thread of the dispatch; returns the parameter block loads of one thread. */
+static unsigned run_threads(const uint32_t groups[3], struct mf_bo *buffer, struct mf_bo *second, struct mf_bo *texture)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(lowered);
+   const uint16_t *size = lowered->info.workgroup_size;
+   struct thread t = { .defs = calloc(impl->ssa_alloc, sizeof(value)) };
+   memcpy(t.groups, groups, sizeof(t.groups));
+   t.memory[0] = buffer->map;
+   t.memory[1] = second ? second->map : NULL;
+   t.memory[MFCS_TEX_SSBO_BASE] = texture ? texture->map : NULL;
+   const uint32_t threads = size[0] * size[1] * size[2];
+   for (uint32_t g = 0; g < groups[0] * groups[1] * groups[2]; ++g)
+      for (uint32_t i = 0; i < threads; ++i) {
+         const uint32_t group[3] = { g % groups[0], g / groups[0] % groups[1], g / groups[0] / groups[1] };
+         const uint32_t local[3] = { i % size[0], i / size[0] % size[1], i / size[0] / size[1] };
+         memcpy(t.group, group, sizeof(group));
+         memcpy(t.local, local, sizeof(local));
+         t.param_loads = 0;
+         run_list(&t, &impl->body);
+      }
+   free(t.defs);
+   return t.param_loads;
+}
+
+static void *read_module(const char *path, size_t *size)
+{
+   FILE *f = fopen(path, "rb");
+   if (!f) { perror(path); exit(1); }
+   void *bytes = malloc(1 << 16);
+   *size = fread(bytes, 1, 1 << 16, f);
+   fclose(f);
+   return bytes;
+}
+
+static struct mfcs_pipeline *pipeline(const char *module, const char *kernel)
+{
+   char err[512] = "";
+   size_t size;
+   void *bytes = read_module(module, &size);
+   struct mfcs_pipeline *p = mfcs_pipeline_create(bytes, size, kernel, NULL, err, sizeof(err));
+   free(bytes);
+   if (!p) fail(kernel, err);
+   return p;
+}
+
+enum { SIDE = 64, UNWRITTEN = 0xeeeeeeee };
+
+/* amount: threads (dispatchThreads:) or threadgroups */
+static void check_grid(const char *kernel, bool threads, const uint32_t amount[3], const uint32_t tg[3])
+{
+   struct mfcs_pipeline *p = pipeline("grid_size.bc", kernel);
+   if (!p) return;
+   struct mf_bo *out = mf_bo_create(&g_dev, SIDE * SIDE * 4 * 16, "out");
+   memset(out->map, 0xee, out->size);
+   struct mfcs_bindings b = { .buffers[0] = { .handle = out->handle, .va = out->offset, .size = out->size } };
+   uint32_t grid[3], groups[3], hw[3];
+   for (unsigned i = 0; i < 3; ++i) {
+      grid[i] = threads ? amount[i] : amount[i] * tg[i];
+      groups[i] = DIV_ROUND_UP(grid[i], tg[i]);
+   }
+   char err[512] = "", what[160];
+   gpu.csd_count = 0;
+   if (!mfcs_dispatch(p, &b, groups, tg, threads ? grid : NULL, err, sizeof(err))) {
+      fail(kernel, err);
+      return;
+   }
+   /* a large group runs as one workgroup of 256 (coarsened) or as several smaller ones */
+   const uint16_t *size = lowered->info.workgroup_size;
+   const bool whole = tg[0] * tg[1] * tg[2] > 256 && !p->retile_ok;
+   for (unsigned i = 0; i < 3; ++i) hw[i] = whole ? groups[i] : groups[i] * tg[i] / size[i];
+   const unsigned loads = run_threads(hw, out, NULL, NULL);
+   if (!threads && strcmp(kernel, "grid") && loads) fail(kernel, "reads the dispatch's size without a need");
+   unsigned bad = 0;
+   uint32_t got[3] = {0}, want[3] = {0};
+   for (uint32_t z = 0; z < 4; ++z) for (uint32_t y = 0; y < SIDE; ++y) for (uint32_t x = 0; x < SIDE; ++x) {
+      const uint32_t at[3] = { x, y, z };
+      const uint32_t *v = (const uint32_t *)out->map + ((z * SIDE + y) * SIDE + x) * 4;
+      uint32_t w[3] = { UNWRITTEN, UNWRITTEN, UNWRITTEN }, last[3];
+      for (unsigned i = 0; i < 3; ++i) last[i] = MIN2(tg[i], grid[i] - at[i] / tg[i] * tg[i]);
+      if (x < grid[0] && y < grid[1] && z < grid[2]) {
+         if (!strcmp(kernel, "index"))
+            w[0] = (z % tg[2] * last[1] + y % tg[1]) * last[0] + x % tg[0];
+         else
+            memcpy(w, !strcmp(kernel, "grid") ? grid : !strcmp(kernel, "group") ? last : tg, sizeof(w));
+      }
+      if (memcmp(v, w, sizeof(w)) && !bad++) {
+         memcpy(got, v, sizeof(got));
+         memcpy(want, w, sizeof(want));
+      }
+   }
+   if (bad) {
+      snprintf(what, sizeof(what), "%s %ux%ux%u in %ux%ux%u: %u threads wrong, first %u %u %u, want %u %u %u",
+               threads ? "threads" : "groups", amount[0], amount[1], amount[2], tg[0], tg[1], tg[2], bad,
+               got[0], got[1], got[2], want[0], want[1], want[2]);
+      fail(kernel, what);
+   }
+   mf_bo_destroy(&g_dev, out);
+   mfcs_pipeline_destroy(p);
+}
+
+int main(void)
+{
+   mf_offline_init(&gpu);
+   if (!mfcs_init_backend(&mf_offline_ops, &gpu)) return 1;
+   static const struct { bool threads; uint32_t amount[3], group[3]; } dispatches[] = {
+      { true, { 10, 7, 1 }, { 4, 4, 1 } }, { true, { 9, 5, 3 }, { 4, 2, 2 } }, { true, { 3, 2, 1 }, { 8, 8, 1 } },
+      { true, { 8, 8, 1 }, { 4, 4, 1 } }, { true, { 45, 21, 1 }, { 32, 16, 1 } },
+      { false, { 3, 2, 1 }, { 4, 4, 1 } }, { false, { 2, 1, 1 }, { 32, 16, 1 } },
+   };
+   static const char *const kernels[] = { "grid", "group", "nominal", "index" };
+   for (unsigned k = 0; k < ARRAY_SIZE(kernels); ++k)
+      for (unsigned d = 0; d < ARRAY_SIZE(dispatches); ++d)
+         check_grid(kernels[k], dispatches[d].threads, dispatches[d].amount, dispatches[d].group);
+   ralloc_free(lowered);
+   if (failed) return 1;
+   puts("PASS kernel values: grid and threadgroup sizes and thread indices of even and uneven dispatches");
+   return 0;
+}

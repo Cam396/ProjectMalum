@@ -171,6 +171,7 @@ static struct variant *get_variant(struct mfcs_pipeline *p, const struct variant
         logf_("mfcs: %s: %s", p->name, err);
         return NULL;
     }
+    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_group_shape, nir_metadata_control_flow, (void *)key);
     if (p->info.imageblock_pixel_bytes && key->ib_w && key->ib_h) {
         uint32_t ib_bytes = ((uint32_t)key->ib_w * key->ib_h * p->info.imageblock_pixel_bytes + 15u) & ~15u;
         s->info.shared_size = p->info.imageblock_shared_base + ib_bytes;
@@ -659,11 +660,8 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
     uint8_t *sc = scratch->map;
     memset(sc, 0, CS_PARAM_BYTES);
     uint32_t *pw = (uint32_t *)sc;
-    if (grid) {
-        pw[PARAM_GRID / 4 + 0] = grid[0];
-        pw[PARAM_GRID / 4 + 1] = grid[1];
-        pw[PARAM_GRID / 4 + 2] = grid[2];
-    }
+    for (unsigned i = 0; i < 3; i++)
+        pw[PARAM_GRID / 4 + i] = grid ? grid[i] : tgs[i] * tpg[i];
     pw[CS_PARAM_IB / 4 + 0] = key.ib_w;
     pw[CS_PARAM_IB / 4 + 1] = key.ib_h;
     for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {

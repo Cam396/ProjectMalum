@@ -32,6 +32,12 @@ struct nir_shader;
  * kernel's own threadgroup memory), and sizes the workgroup's shared memory to match. */
 #define MF_AIR_TG_PARAM_OFF 4384
 #define MF_AIR_MAX_TG_BUFFERS 31
+/* The dispatch's size in MF_AIR_IB_PARAM_UBO: uvec3 [[threads_per_grid]] (any size with dispatchThreads:,
+ * else threadgroups x threadgroup size), and uvec3 [[threads_per_threadgroup]], which is smaller in the
+ * last group of a row of an uneven grid. The grid is a real word of the block; mfcs replaces loads of the
+ * threadgroup's size, which has no memory behind it. */
+#define MF_AIR_GRID_PARAM_OFF 0
+#define MF_AIR_GROUP_PARAM_OFF 4512
 /* A tile function's implicit imageblock (TBDR tile memory: the render pass's colour attachments)
  * on V3D, which has no programmable tile memory: render target n is read and written in memory as
  * texture slot MF_AIR_TILE_RT_SLOT(n), at the threadgroup's tile (threadgroup_position_in_grid x

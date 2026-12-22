@@ -1002,6 +1002,29 @@ static bool coarsen_workgroup(nir_shader *s, const uint32_t logical[3], bool bou
     return !cc.failed;
 }
 
+/* The threadgroup's size and the thread's index in it. Threads past an uneven grid do not run, so the
+ * last group of a row is smaller, and Apple's GPUs number its threads by that size (tests/pi/grid_size.m). */
+static bool lower_group_shape(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    const struct variant_key *key = data;
+    const bool index = in->intrinsic == nir_intrinsic_load_local_invocation_index;
+    if (index ? !key->bounded || (key->local[1] == 1 && key->local[2] == 1) : !is_group_size_load(in))
+        return false;
+    b->cursor = nir_before_instr(&in->instr);
+    nir_def *size = nir_imm_ivec3(b, (int)key->local[0], (int)key->local[1], (int)key->local[2]);
+    if (key->bounded) {
+        nir_def *first = nir_imul(b, nir_load_workgroup_id(b), size);
+        size = nir_umin(b, nir_isub(b, param(b, PARAM_GRID, 3), first), size);
+    }
+    if (index) {
+        nir_def *id = nir_load_local_invocation_id(b);
+        nir_def *row =
+            nir_iadd(b, nir_imul(b, nir_channel(b, id, 2), nir_channel(b, size, 1)), nir_channel(b, id, 1));
+        size = nir_iadd(b, nir_imul(b, row, nir_channel(b, size, 0)), nir_channel(b, id, 0));
+    }
+    nir_def_replace(&in->def, size);
+    return true;
+}
+
 /* dispatchThreads: threads past the requested count must not run. */
 static void guard_grid(nir_shader *s) {
     nir_function_impl *impl = nir_shader_get_entrypoint(s);

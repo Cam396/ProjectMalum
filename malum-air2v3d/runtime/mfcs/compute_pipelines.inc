@@ -142,6 +142,12 @@ static bool cf_list_has_wg_barrier(struct exec_list *list, bool *in_loop, bool i
     return found;
 }
 
+static bool is_group_size_load(const nir_intrinsic_instr *in) {
+    return in->intrinsic == nir_intrinsic_load_ubo && nir_src_is_const(in->src[0]) &&
+           nir_src_as_uint(in->src[0]) == MFCS_PARAM_UBO && nir_src_is_const(in->src[1]) &&
+           nir_src_as_uint(in->src[1]) == MF_AIR_GROUP_PARAM_OFF;
+}
+
 /* What the kernel uses: textures read / written / queried, samplers, and
  * whether it depends on the threadgroup shape (re-tileable vs coarsenable). */
 static void scan_template(struct mfcs_pipeline *p) {
@@ -167,6 +173,8 @@ static void scan_template(struct mfcs_pipeline *p) {
                 nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
                 switch (in->intrinsic) {
                 case nir_intrinsic_load_ubo:
+                    if (is_group_size_load(in)) shape = true;
+                    FALLTHROUGH;
                 case nir_intrinsic_load_ssbo:
                 case nir_intrinsic_get_ssbo_size:
                     p->buf_used_mask |=

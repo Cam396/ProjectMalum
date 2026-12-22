@@ -713,6 +713,11 @@ static void io_store(struct ctx *c, nir_variable *var, nir_def *d) {
     nir_store_var(&c->b, var, d, nir_component_mask(d->num_components));
 }
 
+static nir_def *load_dispatch_param(nir_builder *b, unsigned offset) {
+    return nir_load_ubo(b, 3, 32, nir_imm_int(b, MF_AIR_IB_PARAM_UBO), nir_imm_int(b, (int)offset),
+                        .align_mul = 16, .align_offset = 0, .range_base = 0, .range = ~0u);
+}
+
 static nir_def *cast_compute_sysval(nir_builder *b, nir_def *v, LLVMTypeRef ty) {
     unsigned n, bits;
     bool f;
@@ -823,6 +828,7 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             (!strcmp(kind, "air.threadgroup_position_in_grid") ||
              !strcmp(kind, "air.threads_per_threadgroup") || !strcmp(kind, "air.threadgroups_per_grid") ||
              !strcmp(kind, "air.threads_per_grid") || !strcmp(kind, "air.threads_per_simdgroup") ||
+             !strcmp(kind, "air.dispatch_threads_per_threadgroup") ||
              !strcmp(kind, "air.simdgroups_per_threadgroup") || !strcmp(kind, "air.buffer") ||
              !strcmp(kind, "air.texture") || !strcmp(kind, "air.sampler") || !strcmp(kind, "air.imageblock")))
             c->s32_uniform_args |= 1ull << argi; /* (a buffer argument: its address) */
@@ -1044,12 +1050,15 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
         } else if (!strcmp(kind, "air.threadgroup_position_in_grid")) {
             new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_workgroup_id(b), ty);
         } else if (!strcmp(kind, "air.threads_per_threadgroup")) {
+            new_val(c, arg, AV_VALUE)->def =
+                cast_compute_sysval(b, load_dispatch_param(b, MF_AIR_GROUP_PARAM_OFF), ty);
+        } else if (!strcmp(kind, "air.dispatch_threads_per_threadgroup")) {
             new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_workgroup_size(b), ty);
         } else if (!strcmp(kind, "air.threadgroups_per_grid")) {
             new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_num_workgroups(b), ty);
         } else if (!strcmp(kind, "air.threads_per_grid")) {
-            nir_def *tpg = nir_imul(b, nir_load_num_workgroups(b), nir_load_workgroup_size(b));
-            new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, tpg, ty);
+            new_val(c, arg, AV_VALUE)->def =
+                cast_compute_sysval(b, load_dispatch_param(b, MF_AIR_GRID_PARAM_OFF), ty);
         } else if (!c->simd32 && !strcmp(kind, "air.thread_index_in_threadgroup")) {
             new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_local_invocation_index(b), ty);
         } else if (c->simd32 && (!strcmp(kind, "air.thread_position_in_threadgroup") ||
