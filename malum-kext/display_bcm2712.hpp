@@ -139,4 +139,4 @@ void direct_job_done(uint64_t seqno, bool ok) noexcept;
 IOMemoryDescriptor *retain_scanout_memory(uint32_t index, bool &dram, uint64_t base = 0,
                                           size_t bytes = 0) noexcept;
 
-}  // namespace malum::display
+} // namespace malum::display

@@ -744,4 +744,4 @@ void charge_client(uintptr_t owner, uint64_t busy_us) noexcept {
     if (owner && busy_us) usage_update(owner, owner, busy_us);
 }
 
-}  // namespace malum::v3d_svc
+} // namespace malum::v3d_svc

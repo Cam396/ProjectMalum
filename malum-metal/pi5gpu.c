@@ -62,8 +62,8 @@ static double now_sec(void) {
 }
 
 static io_connect_t open_v3d(void) {
-    io_service_t svc = IOServiceGetMatchingService(kIOMasterPortDefault,
-                                                   IOServiceMatching("MalumV3DAccelerator"));
+    io_service_t svc =
+        IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
     if (!svc) {
         fprintf(stderr, "error: MalumV3DAccelerator not found in IORegistry\n");
         return IO_OBJECT_NULL;

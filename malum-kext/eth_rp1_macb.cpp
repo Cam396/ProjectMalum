@@ -824,8 +824,8 @@ uint32_t poll_rx_batch() noexcept {
     if ((rsr & 0x0Fu) != 0u) {
         g_drv->mmio.wr32(kRegRsr, rsr & 0x0Fu);
         if ((rsr & 0x08u) != 0u) {
-            klog("[MALUM-ETH] RX HRESP error! RSR=0x%08x RBQP=0x%08x tail=%u\n",
-                 rsr, g_drv->mmio.rd32(kRegRbqp), g_drv->rx_tail);
+            klog("[MALUM-ETH] RX HRESP error! RSR=0x%08x RBQP=0x%08x tail=%u\n", rsr,
+                 g_drv->mmio.rd32(kRegRbqp), g_drv->rx_tail);
         }
     }
 
@@ -1502,9 +1502,10 @@ uint64_t discover_rp1_gem_phys() noexcept {
     const uint32_t rc_bar4_hi = pcie2.rd32(0x40D8u);
     const uint32_t ubus_bar4  = pcie2.rd32(0x410Cu);
 
-    klog("[MALUM-ETH] PCIe2 st=0x%08x misc=0x%08x win0=(0x%x:%08x bl=0x%08x hi=%x/%x) bar2=0x%x:%08x(ub=0x%08x) bar4=0x%x:%08x(ub=0x%08x)\n",
-         st, misc_ctrl, w0_hi, w0_lo, w0_bl, w0_bhi & 0xFFu, w0_lhi & 0xFFu,
-         rc_bar2_hi, rc_bar2_lo, ubus_bar2, rc_bar4_hi, rc_bar4_lo, ubus_bar4);
+    klog("[MALUM-ETH] PCIe2 st=0x%08x misc=0x%08x win0=(0x%x:%08x bl=0x%08x hi=%x/%x) "
+         "bar2=0x%x:%08x(ub=0x%08x) bar4=0x%x:%08x(ub=0x%08x)\n",
+         st, misc_ctrl, w0_hi, w0_lo, w0_bl, w0_bhi & 0xFFu, w0_lhi & 0xFFu, rc_bar2_hi, rc_bar2_lo,
+         ubus_bar2, rc_bar4_hi, rc_bar4_lo, ubus_bar4);
 
     if ((st & 0x30u) != 0x30u) {
         klog("[MALUM-ETH] PCIe2 link not up (st=0x%08x)\n", st);
@@ -1602,8 +1603,7 @@ bool register_ethernet() noexcept {
     g_drv->rp1_bar1_pa = gem_phys - 0x100000ULL;
 
     if (!g_drv->mmio.map(gem_phys, 0x4000u)) {
-        klog("[MALUM-ETH] failed to map RP1 GEM MMIO @ 0x%llx\n",
-             static_cast<unsigned long long>(gem_phys));
+        klog("[MALUM-ETH] failed to map RP1 GEM MMIO @ 0x%llx\n", static_cast<unsigned long long>(gem_phys));
         return false;
     }
 
@@ -1616,8 +1616,8 @@ bool register_ethernet() noexcept {
     const uint32_t prev_sa1b = g_drv->mmio.rd32(kRegSa1b);
     const uint32_t prev_sa1t = g_drv->mmio.rd32(kRegSa1t);
 
-    klog("[MALUM-ETH] RP1 GEM MID=0x%08x DCFG1=0x%08x DCFG6=0x%08x prev(RBQP=0x%x:%08x DMACFG=0x%08x)\n",
-         mid, dcfg1, dcfg6, prev_rbqph, prev_rbqp, prev_dmacfg);
+    klog("[MALUM-ETH] RP1 GEM MID=0x%08x DCFG1=0x%08x DCFG6=0x%08x prev(RBQP=0x%x:%08x DMACFG=0x%08x)\n", mid,
+         dcfg1, dcfg6, prev_rbqph, prev_rbqp, prev_dmacfg);
 
     if (((mid >> 16) & 0xFFFFu) != 0x0007u && ((mid >> 16) & 0xFFFFu) != 0x0002u) {
         klog("[MALUM-ETH] RP1 PCIe link/GEM not present (MID=0x%08x) -> skipping\n", mid);
@@ -1661,10 +1661,8 @@ bool register_ethernet() noexcept {
     const int phy_id1 = mdio_read(kPhyAddr, 2u);
     const int phy_id2 = mdio_read(kPhyAddr, 3u);
     klog("[MALUM-ETH] BCM54213PE PHY@%u ID=%04x:%04x MAC=%02x:%02x:%02x:%02x:%02x:%02x dmaHi=0x%llx\n",
-         kPhyAddr, phy_id1 & 0xFFFF, phy_id2 & 0xFFFF,
-         g_drv->mac[0], g_drv->mac[1], g_drv->mac[2],
-         g_drv->mac[3], g_drv->mac[4], g_drv->mac[5],
-         static_cast<unsigned long long>(g_drv->dma_hi_mask));
+         kPhyAddr, phy_id1 & 0xFFFF, phy_id2 & 0xFFFF, g_drv->mac[0], g_drv->mac[1], g_drv->mac[2],
+         g_drv->mac[3], g_drv->mac[4], g_drv->mac[5], static_cast<unsigned long long>(g_drv->dma_hi_mask));
     if (phy_id1 < 0 || phy_id2 < 0 || ((phy_id1 & 0xFFFF) == 0xFFFF && (phy_id2 & 0xFFFF) == 0xFFFF)) {
         klog("[MALUM-ETH] PHY not responding after GPIO32 reset (MDIO=0x%04x:0x%04x)\n", phy_id1 & 0xFFFF,
              phy_id2 & 0xFFFF);

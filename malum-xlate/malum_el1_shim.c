@@ -621,8 +621,7 @@ static inline int has_gicv3_sysregs(void) {
 /* Called at 0xfffffe000a7f7b24 in pe_fiq_init.
  * Returns 1 if GICv2 handled (caller jumps straight to epilogue 0xfffffe000a7f7c88),
  * returns 0 if GICv3 (caller continues stock GICR/ICC setup). */
-__attribute__((section(".text.gicv2")))
-int malum_gicv2_pe_fiq_init(void) {
+__attribute__((section(".text.gicv2"))) int malum_gicv2_pe_fiq_init(void) {
     if (has_gicv3_sysregs()) return 0;
     volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
     volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
@@ -643,8 +642,7 @@ int malum_gicv2_pe_fiq_init(void) {
     return 1;
 }
 
-__attribute__((section(".text.gicv2")))
-uint64_t malum_gic_read_iar0(void) {
+__attribute__((section(".text.gicv2"))) uint64_t malum_gic_read_iar0(void) {
     if (has_gicv3_sysregs()) {
         uint64_t v = 0;
         __asm__ volatile("mrs %0, S3_0_C12_C8_0" : "=r"(v));
@@ -655,8 +653,7 @@ uint64_t malum_gic_read_iar0(void) {
     return (uint64_t)gicc[0x00c / 4]; /* GICC_IAR */
 }
 
-__attribute__((section(".text.gicv2")))
-void malum_gic_write_eoir0(uint64_t iar) {
+__attribute__((section(".text.gicv2"))) void malum_gic_write_eoir0(uint64_t iar) {
     if (has_gicv3_sysregs()) {
         __asm__ volatile("msr S3_0_C12_C8_1, %0\nisb" :: "r"(iar));
         return;
@@ -670,8 +667,7 @@ void malum_gic_write_eoir0(uint64_t iar) {
 
 /* Replaces AppleARMGICv2::initSharedInterface (0xfffffe0007fb06c8): its loops call
  * writeReg32() without the base, so they store to literal 0x408/0x808. */
-__attribute__((section(".text.gicv2")))
-void malum_gicv2_init_dist(uint8_t *self) {
+__attribute__((section(".text.gicv2"))) void malum_gicv2_init_dist(uint8_t *self) {
     uint32_t num_irqs = *(volatile uint32_t *)(self + 168);
     volatile uint32_t *gicd = *(volatile uint32_t * volatile *)(self + 208);
     if (!gicd) return;
@@ -690,8 +686,7 @@ void malum_gicv2_init_dist(uint8_t *self) {
 
 /* Replaces AppleARMGICv2::initBankedInterface (0xfffffe0007fb072c): same missing-base
  * writeReg32() calls, storing to literal 0x400/0x800. */
-__attribute__((section(".text.gicv2")))
-void malum_gicv2_init_cpu(uint8_t *self) {
+__attribute__((section(".text.gicv2"))) void malum_gicv2_init_cpu(uint8_t *self) {
     volatile uint32_t *gicd = *(volatile uint32_t * volatile *)(self + 208);
     volatile uint32_t *gicc = *(volatile uint32_t * volatile *)(self + 216);
     if (gicd) {
@@ -722,8 +717,7 @@ void malum_gicv2_init_cpu(uint8_t *self) {
  * enough) made the kernel jump to 0. Until the handler exists, treat it like the time before the controller. */
 #define PASSTHRU_HANDLER_OFF 160u /* PassthruInterruptController: the child's handler */
 
-__attribute__((section(".text.gicv2")))
-uint64_t malum_gicv2_sleh_irq_hook(void) {
+__attribute__((section(".text.gicv2"))) uint64_t malum_gicv2_sleh_irq_hook(void) {
     uint64_t ic = *(volatile uint64_t *)VMA2_G_INT_CTRL;
     if (has_gicv3_sysregs()) {
         return ic;

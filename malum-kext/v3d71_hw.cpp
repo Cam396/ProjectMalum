@@ -3550,4 +3550,4 @@ void query_perf_stats(PerfStats &out) noexcept {
     }
 }
 
-}  // namespace malum::v3d
+} // namespace malum::v3d

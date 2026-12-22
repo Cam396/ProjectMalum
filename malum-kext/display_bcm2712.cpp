@@ -4443,4 +4443,4 @@ void start_hotplug_monitor(uint32_t mode_arg, bool edid_from_ddc, uint32_t ddc_p
     }
 }
 
-}  // namespace malum::display
+} // namespace malum::display

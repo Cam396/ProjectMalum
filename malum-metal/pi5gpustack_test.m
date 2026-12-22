@@ -147,7 +147,10 @@ static void test_vulkan(void) {
     printf("\n=== [2] NATIVE VULKAN 1.1 ICD (libMalumV3DVulkan.dylib) ===\n");
     fflush(NULL);
     void *h = dlopen("/usr/local/lib/libMalumV3DVulkan.dylib", 2);
-    if (!h) { printf("  FAIL: dlopen libMalumV3DVulkan.dylib failed\n"); return; }
+    if (!h) {
+        printf("  FAIL: dlopen libMalumV3DVulkan.dylib failed\n");
+        return;
+    }
     int (*fCreateInst)(const void *, const void *, void **) = dlsym(h, "vkCreateInstance");
     int (*fEnumDevs)(void *, uint32_t *, void **) = dlsym(h, "vkEnumeratePhysicalDevices");
     void (*fGetProps)(void *, void *) = dlsym(h, "vkGetPhysicalDeviceProperties");

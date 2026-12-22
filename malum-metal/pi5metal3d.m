@@ -254,22 +254,20 @@ static void mat4_view(float *m, float camX, float camY, float camZ, float yawRad
     mat4_mul(m, R, T);
 }
 
-static int push_quad(MalumMtlVertex *v, int n,
-                     float x0,float y0,float z0, float x1,float y1,float z1,
-                     float x2,float y2,float z2, float x3,float y3,float z3,
-                     float nx,float ny,float nz, float r,float g,float b) {
-    MalumMtlVertex a = {x0,y0,z0, nx,ny,nz, r,g,b,1.0f};
-    MalumMtlVertex c0= {x1,y1,z1, nx,ny,nz, r,g,b,1.0f};
-    MalumMtlVertex c1= {x2,y2,z2, nx,ny,nz, r,g,b,1.0f};
-    MalumMtlVertex d = {x3,y3,z3, nx,ny,nz, r,g,b,1.0f};
+static int push_quad(MalumMtlVertex *v, int n, float x0, float y0, float z0, float x1, float y1, float z1,
+                     float x2, float y2, float z2, float x3, float y3, float z3, float nx, float ny, float nz,
+                     float r, float g, float b) {
+    MalumMtlVertex a = {x0, y0, z0, nx, ny, nz, r, g, b, 1.0f};
+    MalumMtlVertex c0 = {x1, y1, z1, nx, ny, nz, r, g, b, 1.0f};
+    MalumMtlVertex c1 = {x2, y2, z2, nx, ny, nz, r, g, b, 1.0f};
+    MalumMtlVertex d = {x3, y3, z3, nx, ny, nz, r, g, b, 1.0f};
     v[n++] = a; v[n++] = c0; v[n++] = c1;
     v[n++] = a; v[n++] = c1; v[n++] = d;
     return n;
 }
 
-static int push_box(MalumMtlVertex *v, int n, float cx, float cy, float cz,
-                    float sx, float sy, float sz, float rotY, float rotX,
-                    float r, float g, float b) {
+static int push_box(MalumMtlVertex *v, int n, float cx, float cy, float cz, float sx, float sy, float sz,
+                    float rotY, float rotX, float r, float g, float b) {
     float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
     float cy_ = cosf(rotY), sy_ = sinf(rotY), cx_ = cosf(rotX), sx_ = sinf(rotX);
     const float corners[8][3] = {
@@ -312,12 +310,15 @@ extern id objc_getClass(const char *name);
 
 int main(void) {
     @autoreleasepool {
-    mach_port_t v3dSvc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
-    id dev = MTLCreateSystemDefaultDevice();
-    if (!dev && v3dSvc) {
-        Class cls = (Class)objc_getClass("MalumV3DMTLDevice");
-        if (cls) dev = [[cls alloc] performSelector:@selector(initWithAcceleratorPort:) withObject:(id)(uintptr_t)v3dSvc];
-    }
+        mach_port_t v3dSvc =
+            IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
+        id dev = MTLCreateSystemDefaultDevice();
+        if (!dev && v3dSvc) {
+            Class cls = (Class)objc_getClass("MalumV3DMTLDevice");
+            if (cls)
+                dev = [[cls alloc] performSelector:@selector(initWithAcceleratorPort:)
+                                        withObject:(id)(uintptr_t)v3dSvc];
+        }
     if (!dev) { fprintf(stderr, "[PI5METAL3D] FAIL: no Metal device!\n"); return 1; }
     const char *devName = [[dev name] UTF8String];
     printf("[PI5METAL3D] Metal Device: %s\n", devName ? devName : "?");
@@ -341,7 +342,8 @@ int main(void) {
     s_presentPixels = [presentTex contents];
 
     mach_port_t v3dConn = 0;
-    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
+    mach_port_t svc =
+        IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
     if (svc) { IOServiceOpen(svc, mach_task_self_, 0, &v3dConn); IOObjectRelease(svc); }
 
     NSApplication *app = [NSApplication sharedApplication];
@@ -456,11 +458,11 @@ int main(void) {
         /* 3 macOS-27-style Liquid Glass translucent frosted panels over live 3D scene! */
         MalumGlassRect glass[3] = {
             /* Top floating Liquid Glass toolbar pill */
-            { 180.0f, 18.0f, 440.0f, 48.0f, 22.0f, 7.0f, 0.72f, 0.86f, 1.00f, 0.22f, 1.00f, 0.0f },
+            {180.0f, 18.0f, 440.0f, 48.0f, 22.0f, 7.0f, 0.72f, 0.86f, 1.00f, 0.22f, 1.00f, 0.0f},
             /* Left translucent Liquid Glass sidebar card */
-            { 18.0f,  90.0f, 165.0f, 310.0f, 20.0f, 8.0f, 0.65f, 0.78f, 0.98f, 0.18f, 0.95f, 0.0f },
+            {18.0f, 90.0f, 165.0f, 310.0f, 20.0f, 8.0f, 0.65f, 0.78f, 0.98f, 0.18f, 0.95f, 0.0f},
             /* Bottom floating Liquid Glass Dock / Controls capsule */
-            { 210.0f, 424.0f, 380.0f, 56.0f, 26.0f, 7.0f, 0.82f, 0.88f, 1.00f, 0.24f, 1.10f, 0.0f },
+            {210.0f, 424.0f, 380.0f, 56.0f, 26.0f, 7.0f, 0.82f, 0.88f, 1.00f, 0.24f, 1.10f, 0.0f},
         };
 
         /* Encode REAL Apple Metal.framework CommandBuffer -> MalumV3DMetal.bundle -> V3D 7.1.7 */

@@ -306,8 +306,7 @@ bool send_cmd(uint32_t cmd_idx, uint32_t arg, uint32_t resp_flags, uint32_t out_
     uint32_t inhibit = 0x01u;
     if ((resp_flags & 0x03u) == 0x03u && cmd_idx != 12u) inhibit |= 0x02u;
     if (!wait_inhibit(inhibit, 500u)) {
-        klog("[MALUM-SDHCI] CMD%u inhibit timeout (PSTATE=0x%08x)\n",
-             cmd_idx, g_ctl.mmio.rd32(kRegPresent));
+        klog("[MALUM-SDHCI] CMD%u inhibit timeout (PSTATE=0x%08x)\n", cmd_idx, g_ctl.mmio.rd32(kRegPresent));
         return false;
     }
 
@@ -446,8 +445,7 @@ bool switch_to_1v8_signaling() noexcept {
         udelay(2u);
     }
     if (!dat_low) {
-        klog("[MALUM-SDHCI] CMD11 DAT[3:0] stayed high (PSTATE=0x%08x)\n",
-             g_ctl.mmio.rd32(kRegPresent));
+        klog("[MALUM-SDHCI] CMD11 DAT[3:0] stayed high (PSTATE=0x%08x)\n", g_ctl.mmio.rd32(kRegPresent));
         return false;
     }
 
@@ -606,8 +604,8 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *bu
             const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
             g_ctl.mmio.wr32(kRegIntStatus, st);
             g_ctl.last_err = st;
-            klog("[MALUM-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n",
-                 st, aerr, cerr, static_cast<unsigned long long>(lba), count);
+            klog("[MALUM-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n", st, aerr,
+                 cerr, static_cast<unsigned long long>(lba), count);
             return false;
         }
         if ((st & 0x02u) != 0u) {
@@ -666,8 +664,8 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
             const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
             g_ctl.mmio.wr32(kRegIntStatus, st);
             g_ctl.last_err = st;
-            klog("[MALUM-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n",
-                 st, aerr, cerr, static_cast<unsigned long long>(lba), count);
+            klog("[MALUM-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n", st, aerr,
+                 cerr, static_cast<unsigned long long>(lba), count);
             return false;
         }
         if ((st & 0x01u) != 0u) {
@@ -725,8 +723,8 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
             const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
             g_ctl.mmio.wr32(kRegIntStatus, st);
             g_ctl.last_err = st;
-            klog("[MALUM-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n",
-                 st, aerr, cerr, static_cast<unsigned long long>(lba), count);
+            klog("[MALUM-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n", st, aerr,
+                 cerr, static_cast<unsigned long long>(lba), count);
             return false;
         }
         if ((st & 0x02u) != 0u) {
@@ -1063,8 +1061,8 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
         for (uint32_t i = 0; i < 8u; ++i)
             g_ctl.scr[i] = scr[i];
         g_ctl.has_scr = true;
-        klog("[MALUM-SDHCI] SCR=%02x%02x%02x%02x cmd23=%d\n",
-             scr[0], scr[1], scr[2], scr[3], g_ctl.has_cmd23 ? 1 : 0);
+        klog("[MALUM-SDHCI] SCR=%02x%02x%02x%02x cmd23=%d\n", scr[0], scr[1], scr[2], scr[3],
+             g_ctl.has_cmd23 ? 1 : 0);
     }
 
     /* Switch to fastest supported bus speed mode */
@@ -1129,8 +1127,8 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
                     g_ctl.mode_name = "UHS-SDR50";
                     final_mode = retune::Mode::Sdr50;
                     mode_set = true;
-                    klog("[MALUM-SDHCI] SDR50 100MHz TUNED & VERIFIED! (loops=%u HC2=0x%04x)\n",
-                         tloops, g_ctl.mmio.rd16(kRegHostCtl2_16));
+                    klog("[MALUM-SDHCI] SDR50 100MHz TUNED & VERIFIED! (loops=%u HC2=0x%04x)\n", tloops,
+                         g_ctl.mmio.rd16(kRegHostCtl2_16));
                 } else {
                     set_clock(25000000u);
                 }
@@ -1213,10 +1211,8 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
 
     klog("[MALUM-SDHCI] ONLINE! mode=%s clk=%uMHz dma=%s cmd23=%d bench=%uMB/s RCA=0x%04x "
          "SDHC=%d CSDv%u CID=%08x:%08x ro=%d sectors=%llu (%llu MiB)\n",
-         g_ctl.mode_name, g_ctl.active_mhz, g_ctl.use_adma2 ? "ADMA2-64" : "PIO",
-         g_ctl.has_cmd23 ? 1 : 0, mbps,
-         g_ctl.rca >> 16, g_ctl.sdhc ? 1 : 0, csd_ver + 1u, cid3, cid2,
-         g_ctl.read_only ? 1 : 0,
+         g_ctl.mode_name, g_ctl.active_mhz, g_ctl.use_adma2 ? "ADMA2-64" : "PIO", g_ctl.has_cmd23 ? 1 : 0,
+         mbps, g_ctl.rca >> 16, g_ctl.sdhc ? 1 : 0, csd_ver + 1u, cid3, cid2, g_ctl.read_only ? 1 : 0,
          static_cast<unsigned long long>(g_ctl.block_count),
          static_cast<unsigned long long>(g_ctl.capacity_bytes / (1024ULL * 1024ULL)));
     return true;
@@ -1481,9 +1477,8 @@ IOReturn blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t b
     static uint32_t s_io_logs = 0;
     if (s_io_logs < 6u) {
         s_io_logs++;
-        klog("[MALUM-SDHCI] I/O #%u dir=%u lba=%llu cnt=%llu\n",
-             s_io_logs, dir, static_cast<unsigned long long>(block),
-             static_cast<unsigned long long>(count));
+        klog("[MALUM-SDHCI] I/O #%u dir=%u lba=%llu cnt=%llu\n", s_io_logs, dir,
+             static_cast<unsigned long long>(block), static_cast<unsigned long long>(count));
     }
     if (!g_ctl.online || !is_active_instance(self)) {
         kpi_IOLockUnlock(g_ctl.lock);
@@ -2050,4 +2045,4 @@ bool is_online() noexcept {
     return __atomic_load_n(&g_ctl.online, __ATOMIC_ACQUIRE);
 }
 
-}  // namespace malum::sdhci
+} // namespace malum::sdhci

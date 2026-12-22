@@ -8,4 +8,4 @@ bool register_usb() noexcept;
 /* Halt/restart path only: halt both controllers (RS off, wait HCH) and leave them offline. */
 void quiesce() noexcept;
 
-}  // namespace malum::xhci
+} // namespace malum::xhci

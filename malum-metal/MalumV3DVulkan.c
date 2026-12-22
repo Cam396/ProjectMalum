@@ -193,7 +193,8 @@ struct VkCommandBuffer_T {
 VkResult vkCreateInstance(const void *pCreateInfo, const void *pAlloc, VkInstance *pInstance) {
     (void)pCreateInfo; (void)pAlloc;
     if (!pInstance) return VK_ERROR_INITIALIZATION_FAILED;
-    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
+    mach_port_t svc =
+        IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
     if (!svc) return VK_ERROR_INITIALIZATION_FAILED;
     mach_port_t conn = 0;
     if (IOServiceOpen(svc, mach_task_self(), 0, &conn) != KERN_SUCCESS) {

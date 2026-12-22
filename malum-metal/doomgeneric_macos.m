@@ -229,7 +229,8 @@ void DG_Init(void) {
     s_rgba = (uint32_t *)calloc(DOOMGENERIC_RESX * DOOMGENERIC_RESY, sizeof(uint32_t));
 
     /* Open VideoCore VII telemetry for live clock/temp overlay */
-    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
+    mach_port_t svc =
+        IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
     if (svc) {
         IOServiceOpen(svc, mach_task_self_, 0, &s_v3dConn);
         IOObjectRelease(svc);

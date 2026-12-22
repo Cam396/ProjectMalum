@@ -281,8 +281,12 @@ static int run_rcl_clear_test(mach_port_t conn, uint32_t w, uint32_t h, uint32_t
 }
 
 int main(void) {
-    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
-    if (!svc) { printf("FAIL: MalumV3DAccelerator not found\n"); return 1; }
+    mach_port_t svc =
+        IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
+    if (!svc) {
+        printf("FAIL: MalumV3DAccelerator not found\n");
+        return 1;
+    }
     mach_port_t conn = 0;
     if (IOServiceOpen(svc, mach_task_self_, 0, &conn) != KERN_SUCCESS) {
         printf("FAIL: IOServiceOpen\n"); return 1;

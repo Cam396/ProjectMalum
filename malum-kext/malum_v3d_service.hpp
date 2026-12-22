@@ -11,4 +11,4 @@ void update_perf_stats() noexcept;
 // The GPU worked `busy_us` for the client `owner`.
 void charge_client(uintptr_t owner, uint64_t busy_us) noexcept;
 
-}  // namespace malum::v3d_svc
+} // namespace malum::v3d_svc
