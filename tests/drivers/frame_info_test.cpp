@@ -117,6 +117,28 @@ FrameClock at_frame(uint64_t frame, uint64_t started) {
     return c;
 }
 
+void a_new_rate_does_not_invent_frames() {
+    // 120 Hz to 24 Hz with a swap waiting for the next frame. The counter starts again anywhere.
+    for (uint32_t jump = 0u; jump < 64u; ++jump) {
+        const Glass fast{777u, kPeriod / 2u};
+        FrameClock c{};
+        c.restart(fast.period);
+        const uint64_t t = kPeriod * 10u;
+        read(c, fast, t);
+        SwapQueue q{};
+        q.add({0u, t, 0u, 1u, 101u}, c.frame + 1u);
+        q.all_flipped(c.frame + 1u);
+        const uint64_t before = c.frame, slow = kPeriod * 5u / 2u;
+        c.restart(slow);
+        const uint64_t now = t + kPeriod;
+        c.sample(now - 5u, now + 5u, (c.count + jump) & 63u);
+        assert(c.frame == before + 1u);
+        Swap s{};
+        uint64_t time = 0u;
+        assert(q.take(c, now + 5u, s, time) && s.id == 1u && time <= now + 5u && time + slow >= now);
+    }
+}
+
 void swaps_are_told_once_shown() {
     SwapQueue q{};
     Swap s{};
@@ -317,6 +339,7 @@ int main() {
     clock_converges();
     clock_counts_frames();
     clock_with_a_wrong_rate();
+    a_new_rate_does_not_invent_frames();
     swaps_are_told_once_shown();
     direct_swaps_wait_for_their_flip();
     a_left_out_swap_goes_with_the_next_flip();

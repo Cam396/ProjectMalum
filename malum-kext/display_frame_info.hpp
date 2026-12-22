@@ -41,6 +41,8 @@ struct FrameClock {
     uint64_t seen; /* last reading (0: none yet) */
     uint32_t count;
 
+    /* The next reading starts a new frame, whatever it reads: the old count says nothing about the new mode,
+     * and frames that never were would put waiting swaps seconds into the past. */
     void restart(uint64_t new_period) noexcept {
         period = new_period;
         seen = 0ULL;
@@ -55,7 +57,7 @@ struct FrameClock {
         if (!seen) {
             lo = earliest;
             hi = after;
-            frame += 1u + ahead;
+            ++frame;
         } else {
             uint64_t frames = ahead;
             if (past > ahead * period)
