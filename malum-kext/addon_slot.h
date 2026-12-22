@@ -64,7 +64,10 @@ typedef void (*addon_entry_t)(const struct addon_host *host);
 #define ADDON_TRUST_SPARES 32u
 
 /* WindowServer's Metal plug-in asks this bundle, if installed, for a device before it makes its own:
- *     id addon_desktop_device(uint32_t accelerator_port)   (0 or nil: the host uses its own) */
+ *     id addon_desktop_device(uint32_t accelerator_port)   (0 or nil: the host uses its own)
+ * The device comes back retained: the reference is the host's, which hands it to WindowServer without another retain.
+ * Don't create the host's own device in WindowServer, directly or by asking Metal for one: the host would ask the
+ * add-on again, without end. */
 #define ADDON_DESKTOP_BUNDLE "/Library/GPUBundles/AddonDesktop.bundle/Contents/MacOS/AddonDesktop"
 #define ADDON_DESKTOP_SYMBOL "addon_desktop_device"
 
