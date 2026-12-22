@@ -33,7 +33,7 @@ typedef struct {
     int minX, minY, maxX, maxY; // cells actually read
 } Probe;
 
-// The cells rv_vblur_box (MalumV3DMetal.m) reads for one box.
+// The cells rv_vblur_box (plugin/raster_effects.inc) reads for one box.
 static void box(Probe *P, float u, float v, float r) {
     const int W = P->W, H = P->H;
     float x = u * (float)W, y = v * (float)H;
@@ -71,7 +71,7 @@ static void shade(Probe *P, float u, float v) {
     if (U[9] > 0.0f || U[10] > 0.0f || U[11] > 0.0f) box(P, u, v, U[8]);
 }
 
-// rv_raster_tri's pixel walk and texcoord interpolation (MalumV3DMetal.m).
+// rv_raster_tri's pixel walk and texcoord interpolation (plugin/raster_triangle.inc).
 static void raster_cpu(Probe *P, const Vert *a, const Vert *b, const Vert *c, const int clip[4]) {
     float area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
     if (!(area > 1e-6f || area < -1e-6f) || !isfinite(area)) return;

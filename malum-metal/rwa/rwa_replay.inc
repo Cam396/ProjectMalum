@@ -1,5 +1,5 @@
 /*
- * Replay of one WindowServer frame recorded by the Metal plug-in (see malum_cap_* in MalumV3DMetal.m) through the
+ * Replay of one WindowServer frame recorded by the Metal plug-in (see malum_cap_* in plugin/) through the
  * Metal-over-Gallium library: rwa_smoke LIB MANIFEST replay DIR. Included into rwa_smoke.c.
  * SPDX-License-Identifier: MIT
  */

@@ -52,7 +52,8 @@ The old Gallium experiments in `air/`, `drm-xnu/` and `rwa/` aren't part of the 
 
 ## Render and display path
 
-- [MalumV3DMetal.m](MalumV3DMetal.m) has the device, resources, command buffers and encoders.
+- [plugin/](plugin/) has the device, resources, command buffers and encoders. [MalumV3DMetal.m](MalumV3DMetal.m)
+  includes its parts in order and is compiled as one file, so the compiler can inline across them.
   [Runtime AIR](../malum-air2v3d/runtime/) lowers LLVM bitcode through Mesa NIR to V3D.
   [Fixed programs](shaders/): 29 pinned hashes, each checked by the generator before use.
 - [The renderer](renderer/) and [compositor](compositor/) send V3D commands through

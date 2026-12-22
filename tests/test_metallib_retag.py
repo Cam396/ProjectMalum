@@ -1,7 +1,7 @@
 """Host tests for the iOS Simulator metallib header retag (malum-metal/metallib_retag.h).
 
 Builds tests/metallib_retag_test.c and runs it. The plug-in uses the same header inside the
-Simulator's Metal host (MalumV3DMetal.m, -newLibraryWithData:).
+Simulator's Metal host (plugin/device.inc, -newLibraryWithData:).
 """
 
 import shutil

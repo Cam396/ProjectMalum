@@ -77,7 +77,8 @@ Tracked explicitly per `AGENTS.md §4` and `§2`:
    - Keep `malum-bmc` HTTP/UDP bench scripts bound to explicit lab interfaces and documented as unauthenticated test tooling.
 4. **P2 Maintainability — Incremental decomposition of >1,000-line handwritten files**
    - Current oversized handwritten files (tracked; do not split without functional motivation per `AGENTS.md §2`):
-     - `malum-metal/MalumV3DMetal.m` (planned boundary: resources / pipelines / encoders / command submission)
+     - `malum-metal/plugin/` (split by responsibility; `desktop_encoder.inc`, `device.inc`, `command_buffer.inc`,
+       `app_encoder.inc` and `desktop_air.inc` are still over 1,000 lines)
      - `malum-kext/sdhci_bcm2712.cpp`
      - `malum-kext/eth_rp1_macb.cpp`
      - `malum-kext/v3d71_hw.cpp`
