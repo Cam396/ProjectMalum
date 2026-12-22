@@ -245,6 +245,10 @@ so a drive whose write was interrupted has no valid primary table and won't boot
 drops the page cache before reading back, so the check reads the drive. `--skip-verify` skips the
 read-back. `--keep-image` keeps the work image in the cache after writing.
 
+A local packed base goes straight into the `--out` image, and its SHA-256 is known only at the end; if
+it's wrong the image is deleted. With `--disk` or `--boot-from-base` the base is unpacked into the cache
+and checked first, and stays there for the next run.
+
 ## Resuming and cleaning up
 
 Every finished download and decrypted image gets a `.verified` stamp (size, mtime, inode, digest),

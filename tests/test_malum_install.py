@@ -53,6 +53,14 @@ class TestKernelCheck(unittest.TestCase):
         self.path.write_bytes(kernel(extra=b"<dict>" + mi.ROOT_MATCH_SYSTEM + b"</dict>"))
         self.assertIn("--root-dev system", mi.check_kernel(self.path)["warnings"][0])
 
+    def test_compresses_with_and_without_pigz(self) -> None:
+        raw = kernel() * 50
+        self.assertEqual(gzip.decompress(mi.compress(raw)), raw)
+        with mock.patch.object(mi.shutil, "which", lambda name: None):
+            self.assertEqual(mi.compress(raw), gzip.compress(raw, mtime=0))
+        with mock.patch.object(mi.shutil, "which", lambda name: "false"):  # a pigz that fails
+            self.assertEqual(mi.compress(raw), gzip.compress(raw, mtime=0))
+
     def test_accepts_gzip_kernel_and_hashes_the_file(self) -> None:
         packed = gzip.compress(kernel(extra=b"<dict>" + mi.ROOT_MATCH_SYSTEM + b"</dict>"))
         self.path.write_bytes(packed)

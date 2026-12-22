@@ -17,12 +17,17 @@ between it and the iSC container.
 """
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
+import io
 import json
 import lzma
 import os
+import queue
+import threading
 import uuid
+import zlib
 from pathlib import Path
 
 import apfs_xart
@@ -47,6 +52,33 @@ class ComposeError(Exception):
 
 def manifest_path(image: Path) -> Path:
     return image.with_name(image.name + ".json")
+
+
+class Digest:
+    """SHA-256 on a thread of its own, so that it runs while the next chunk is read and written."""
+
+    def __init__(self) -> None:
+        self._hash = hashlib.sha256()
+        self._queue: queue.Queue = queue.Queue(8)
+        self._thread = threading.Thread(target=self._work, daemon=True)
+        self._thread.start()
+
+    def _work(self) -> None:
+        for item in iter(self._queue.get, None):
+            if isinstance(item, int):
+                for at in range(0, item, COPY_CHUNK):
+                    self._hash.update(memoryview(ZERO)[:item - at])
+            else:
+                self._hash.update(item)
+
+    def update(self, item: bytes | int) -> None:
+        """The next bytes; a number stands for that many zero bytes."""
+        self._queue.put(item)
+
+    def result(self) -> str:
+        self._queue.put(None)
+        self._thread.join()
+        return "sha256:" + self._hash.hexdigest()
 
 
 def sha256_file(path: Path, label: str) -> str:
@@ -98,19 +130,30 @@ def reusable(image: Path, inputs: dict) -> dict | None:
 def layout(image: Path) -> dict:
     """EFI, APFS and iSC partitions of a base image, checked."""
     with image.open("rb") as f:
-        try:
-            parts = gpt.entries(f)
-            disk = gpt.disk_guid(f)
-        except ValueError as error:
-            raise ComposeError(f"{image}: {error}", events.MEDIA) from None
-        if [p["type"] for p in parts] != [EFI_TYPE, APFS_TYPE, ISC_TYPE]:
-            raise ComposeError(f"{image} doesn't have the EFI, APFS, iSC layout malum-install builds", events.MEDIA)
-        for p in parts[1:]:
-            f.seek(p["first_lba"] * gpt.SECTOR + 32)
-            if f.read(4) != b"NXSB":
-                raise ComposeError(f"{image}: no APFS container in partition {p['index']}", events.MEDIA)
+        return _layout(f, image.stat().st_size, str(image), f)
+
+
+def _layout(f, size: int, name: str, containers=None) -> dict:
+    """containers: the file to look for the APFS containers in, if their bytes are at hand."""
+    try:
+        parts = gpt.entries(f)
+        disk = gpt.disk_guid(f)
+    except ValueError as error:
+        raise ComposeError(f"{name}: {error}", events.MEDIA) from None
+    if [p["type"] for p in parts] != [EFI_TYPE, APFS_TYPE, ISC_TYPE]:
+        raise ComposeError(f"{name} doesn't have the EFI, APFS, iSC layout malum-install builds", events.MEDIA)
+    for p in parts[1:] if containers else []:
+        containers.seek(p["first_lba"] * gpt.SECTOR + 32)
+        if containers.read(4) != b"NXSB":
+            raise ComposeError(f"{name}: no APFS container in partition {p['index']}", events.MEDIA)
     efi, apfs, isc = parts
-    return {"disk_guid": disk, "efi": efi, "apfs": apfs, "isc": isc, "size": image.stat().st_size}
+    return {"disk_guid": disk, "efi": efi, "apfs": apfs, "isc": isc, "size": size}
+
+
+def check_receipt(name: str | Path, manifest: dict) -> None:
+    if (manifest.get("receipt") or {}).get("system_data_grouped") is not True:
+        raise ComposeError(f"{name}: System and Data aren't volume-grouped (see its manifest). Rebuild the base",
+                           events.MEDIA)
 
 
 def check_base(image: Path, manifest: dict) -> dict:
@@ -127,11 +170,32 @@ def check_base(image: Path, manifest: dict) -> dict:
     if roles.get("xART") != [apfs_xart.XART_ROLE]:
         raise ComposeError(f"{image}: the iSC xART volume has roles {roles.get('xART')}, not xART. Rebuild the "
                            "base on a Mac with this checkout", events.MEDIA)
-    receipt = manifest.get("receipt") or {}
-    if receipt.get("system_data_grouped") is not True:
-        raise ComposeError(f"{image}: System and Data aren't volume-grouped (see its manifest). Rebuild the base",
-                           events.MEDIA)
+    check_receipt(image, manifest)
     return lay
+
+
+def unpack(src: Path, size: int, digest: str, label: str, step: str | None = None):
+    """Yield (offset, bytes) for a .gz or .xz base image, without its all-zero chunks. Raises at the end if the
+    size or the SHA-256 is wrong, so nothing made from it may be used before then."""
+    opener = gzip.open if src.suffix == ".gz" else lzma.open
+    meter, actual, at = media.Meter(label, size, step), Digest(), 0
+    try:
+        with opener(src, "rb") as inp:
+            while chunk := inp.read(COPY_CHUNK):
+                zero = chunk == ZERO[:len(chunk)]
+                actual.update(len(chunk) if zero else chunk)
+                if not zero:
+                    yield at, chunk
+                at += len(chunk)
+                meter.add(len(chunk))
+    except (EOFError, gzip.BadGzipFile, lzma.LZMAError, zlib.error) as error:
+        raise ComposeError(f"{src} is damaged ({error}). Copy it again", events.MEDIA) from None
+    finally:
+        found = actual.result()
+    if at != size:
+        raise ComposeError(f"{src} unpacked to {at} bytes, expected {size}", events.MEDIA)
+    if found != digest:
+        raise ComposeError(f"{src} doesn't match the SHA-256 in its manifest. Copy it again", events.MEDIA)
 
 
 def decompress(src: Path, dst: Path, size: int) -> None:
@@ -151,6 +215,15 @@ def decompress(src: Path, dst: Path, size: int) -> None:
         out.truncate(out.tell())
     if dst.stat().st_size != size:
         raise ComposeError(f"{src} unpacked to {dst.stat().st_size} bytes, expected {size}", events.MEDIA)
+
+
+def packed_only(source: str, manifest: dict, cache: Path) -> Path | None:
+    """The packed base image, if source is a local one and cache/base has no unpacked copy of it."""
+    path = Path(source).expanduser()
+    if is_url(source) or path.suffix not in (".gz", ".xz") or not path.is_file() or \
+            media.stamped(cache / "base" / path.name[:-3], manifest["image"]["sha256"]):
+        return None
+    return path.resolve()
 
 
 def is_url(text: str) -> bool:
@@ -200,7 +273,11 @@ def obtain(source: str, manifest_src: str | None, cache: Path) -> tuple:
             raw.parent.mkdir(parents=True, exist_ok=True)
             tmp = raw.with_name(raw.name + ".part")
             tmp.unlink(missing_ok=True)
-            decompress(path, tmp, size)
+            try:
+                decompress(path, tmp, size)
+            except (ComposeError, OSError):  # a full disk, too: nothing half unpacked stays
+                tmp.unlink(missing_ok=True)
+                raise
             tmp.replace(raw)
         if downloaded:
             downloaded.unlink(missing_ok=True)  # the unpacked copy is the one used from here on
@@ -212,35 +289,37 @@ def obtain(source: str, manifest_src: str | None, cache: Path) -> tuple:
 
 # ---- composing -------------------------------------------------------------------------------
 
-def _copy_extents(src_fd: int, dst_fd: int, start: int, length: int, dst_start: int, meter) -> int:
-    """Copy the allocated parts of [start, start+length) to dst_start; zero chunks stay holes."""
-    end, pos, copied = start + length, start, 0
+def _put(fd: int, data: bytes, at: int) -> None:
+    left = memoryview(data)
+    while left:  # a write can be short, e.g. as the disk fills up
+        done = os.pwrite(fd, left, at)
+        if not done:
+            raise ComposeError(f"short write at byte {at}: is the disk full?")
+        left, at = left[done:], at + done
+
+
+def _extents(fd: int, start: int, length: int, meter):
+    """Yield (offset, bytes) for the allocated parts of [start, start+length), without all-zero chunks."""
+    end, pos = start + length, start
     while pos < end:
         try:
-            data_at = os.lseek(src_fd, pos, os.SEEK_DATA)
-        except OSError:
+            at = os.lseek(fd, pos, os.SEEK_DATA)
+        except OSError as error:
+            if error.errno != errno.ENXIO:  # ENXIO: no data after pos
+                raise
             break
-        if data_at >= end:
+        if at >= end:
             break
-        hole = min(os.lseek(src_fd, data_at, os.SEEK_HOLE), end)
-        at = data_at
-        while at < hole:
-            count = min(COPY_CHUNK, hole - at)
-            data = os.pread(src_fd, count, at)
+        pos = min(os.lseek(fd, at, os.SEEK_HOLE), end)
+        while at < pos:
+            count = min(COPY_CHUNK, pos - at)
+            data = os.pread(fd, count, at)
             if len(data) != count:
                 raise ComposeError(f"short read from the base image at {at}")
             if data != ZERO[:count]:
-                left, to = memoryview(data), dst_start + (at - start)
-                while left:  # a write can be short, e.g. as the disk fills up
-                    done = os.pwrite(dst_fd, left, to)
-                    if not done:
-                        raise ComposeError(f"short write at {to}")
-                    left, to = left[done:], to + done
-            copied += count
+                yield at, data
             meter.add(count)
             at += count
-        pos = hole
-    return copied
 
 
 def allocated(path: Path, start: int, length: int) -> int:
@@ -250,7 +329,9 @@ def allocated(path: Path, start: int, length: int) -> int:
         while pos < end:
             try:
                 a = os.lseek(fd, pos, os.SEEK_DATA)
-            except OSError:
+            except OSError as error:
+                if error.errno != errno.ENXIO:  # ENXIO: no data after pos
+                    raise
                 break
             if a >= end:
                 break
@@ -301,10 +382,53 @@ def boot_partition_files(boot_files: dict, root_guid: str, receipt: dict | None)
     return files
 
 
+def _span(part: dict) -> tuple:
+    return part["first_lba"] * gpt.SECTOR, (part["last_lba"] + 1) * gpt.SECTOR
+
+
 def compose(base: Path, out: Path, size: int, boot_files: dict, receipt: dict | None = None,
-            keep_guids: bool = False) -> dict:
-    """Write a size-byte drive image to out (which must not exist). Returns the new layout."""
+            keep_guids: bool = False, hashed: bool = False) -> dict:
+    """Write a size-byte drive image to out (which must not exist). Returns the new layout, with hashed also the
+    image's SHA-256, taken from the bytes as they are written."""
     lay = layout(base)
+    spans = [_span(lay["apfs"]), _span(lay["isc"])]
+    with base.open("rb") as src:
+        meter = media.Meter("Copying APFS", sum(allocated(base, a, b - a) for a, b in spans), "compose")
+        pieces = (piece for a, b in spans for piece in _extents(src.fileno(), a, b - a, meter))
+        return _write(lay, pieces, out, size, boot_files, receipt, keep_guids, hashed)
+
+
+def packed_layout(packed: Path, size: int) -> dict:
+    """layout() of a packed base image, from its first bytes. The containers aren't looked at."""
+    try:
+        with (gzip.open if packed.suffix == ".gz" else lzma.open)(packed, "rb") as f:
+            head = f.read(64 * gpt.SECTOR)
+    except (EOFError, OSError, lzma.LZMAError, zlib.error) as error:
+        raise ComposeError(f"can't unpack {packed}: {error}. Copy it again", events.MEDIA) from None
+    return _layout(io.BytesIO(head.ljust(64 * gpt.SECTOR, b"\0")), size, str(packed))
+
+
+def compose_packed(packed: Path, manifest: dict, out: Path, size: int, boot_files: dict,
+                   receipt: dict | None = None, keep_guids: bool = False) -> dict:
+    """compose(hashed=True) from a packed base image, without an unpacked copy in between. The base's SHA-256 is
+    known only at the end: if it is wrong this raises, and the caller has to delete out."""
+    want = manifest["image"]
+    lay = packed_layout(packed, want["size"])
+    spans = [_span(lay["apfs"]), _span(lay["isc"])]
+
+    def pieces():
+        for at, chunk in unpack(packed, want["size"], want["sha256"], f"Unpacking {packed.name}", "compose"):
+            for a, b in spans:
+                first, last = max(a, at), min(b, at + len(chunk))
+                if first < last:
+                    yield first, chunk[first - at:last - at]
+
+    return _write(lay, pieces(), out, size, boot_files, receipt, keep_guids, True)
+
+
+def _write(lay: dict, pieces, out: Path, size: int, boot_files: dict, receipt: dict | None, keep_guids: bool,
+           hashed: bool) -> dict:
+    """Write BOOT and the partition tables, then pieces: (offset in the base, bytes) of APFS and iSC, ascending."""
     tl = target_layout(lay, size, keep_guids)
     efi, apfs, isc = tl["parts"]
     root = apfs["guid"]
@@ -313,25 +437,42 @@ def compose(base: Path, out: Path, size: int, boot_files: dict, receipt: dict | 
                              "partitions": [{k: p[k] for k in ("index", "type", "guid", "first_lba", "last_lba",
                                                                 "name")} for p in tl["parts"]]}
     files = boot_partition_files(boot_files, root, receipt)
-    copies = [(lay["apfs"], apfs), (lay["isc"], isc)]
-    total = sum(allocated(base, s["first_lba"] * gpt.SECTOR, (s["last_lba"] - s["first_lba"] + 1) * gpt.SECTOR)
-                for s, _ in copies)
-    meter = media.Meter("Copying APFS", total, "compose")
-    with base.open("rb") as src, out.open("xb") as dst:
+    isc_from, isc_moves = _span(lay["isc"])[0], _span(isc)[0] - _span(lay["isc"])[0]
+    digest = Digest() if hashed else None
+    with out.open("x+b") as dst:
+        fd = dst.fileno()
         dst.truncate(size)
-        for s, d in copies:
-            _copy_extents(src.fileno(), dst.fileno(), s["first_lba"] * gpt.SECTOR,
-                          (s["last_lba"] - s["first_lba"] + 1) * gpt.SECTOR, d["first_lba"] * gpt.SECTOR, meter)
-        efi_off = efi["first_lba"] * gpt.SECTOR
-        efi_len = (efi["last_lba"] - efi["first_lba"] + 1) * gpt.SECTOR
         volume_id = int.from_bytes(uuid.UUID(efi["guid"]).bytes[:4], "little")
-        fat32.write(dst, efi_off, efi_len, files, "BOOT", volume_id)
+        fat32.write(dst, _span(efi)[0], _span(efi)[1] - _span(efi)[0], files, "BOOT", volume_id)
         gpt.write_table(dst, tl["sectors"], tl["parts"], uuid.UUID(tl["disk_guid"]))
         dst.flush()
-        os.fsync(dst.fileno())
+        at, tail = _span(apfs)[0], _span(isc)[1]
+        if digest:
+            _digest_file(fd, 0, at, digest)
+        for offset, data in pieces:
+            offset += isc_moves if offset >= isc_from else 0
+            _put(fd, data, offset)
+            if digest:
+                digest.update(offset - at)
+                digest.update(data)
+                at = offset + len(data)
+        if digest:
+            digest.update(tail - at)
+            _digest_file(fd, tail, size, digest)
+        os.fsync(fd)
     check_composed(out, root, files)
     return {"disk_guid": tl["disk_guid"], "root_partuuid": root, "partitions": tl["parts"],
-            "boot_files": {n: hashlib.sha256(d).hexdigest() for n, d in files.items()}}
+            "boot_files": {n: hashlib.sha256(d).hexdigest() for n, d in files.items()},
+            "sha256": digest.result() if digest else None}
+
+
+def _digest_file(fd: int, start: int, end: int, digest: Digest) -> None:
+    for at in range(start, end, COPY_CHUNK):
+        count = min(COPY_CHUNK, end - at)
+        data = os.pread(fd, count, at)
+        if len(data) != count:
+            raise ComposeError(f"short read from the new image at {at}")
+        digest.update(data)
 
 
 def check_composed(image: Path, root: str, files: dict) -> None:

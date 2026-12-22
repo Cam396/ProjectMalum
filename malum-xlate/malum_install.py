@@ -247,6 +247,16 @@ def kernel_bytes(path: Path) -> bytes:
     return data
 
 
+def compress(raw: bytes) -> bytes:
+    """gzip, with pigz if it is installed (all cores; other bytes than gzip's, but the same file unpacked)."""
+    pigz = shutil.which("pigz")
+    if pigz:
+        r = subprocess.run([pigz, "-9", "-n", "-T", "-c"], input=raw, capture_output=True)
+        if r.returncode == 0:
+            return r.stdout
+    return gzip.compress(raw, mtime=0)
+
+
 def check_kernel(path: Path) -> dict:
     if not path.is_file():
         raise InstallError(f"no kernel at {path}. Build it with malum_pack.py (docs/INSTALL.md, step 1) "
@@ -462,7 +472,7 @@ def stage_radio(kernel: Path, args) -> str:
     except (OSError, ValueError) as error:
         raise InstallError(f"radio firmware: {error}", events.PREFLIGHT, "--no-radio-firmware") from None
     packed = kernel.read_bytes()[:2] == b"\x1f\x8b"
-    kernel.write_bytes(gzip.compress(raw, mtime=0) if packed else raw)
+    kernel.write_bytes(compress(raw) if packed else raw)
     rep.done("radio", f"Wi-Fi and Bluetooth firmware added from {source}")
     return "pinned"
 
@@ -915,16 +925,16 @@ def build_flow(args, rep, p: Plan) -> tuple:
     return receipt, image
 
 
-def finish_manifest(rep, image: Path, receipt: dict, p: Plan) -> None:
-    """--out images get a SHA-256 (they may travel to another machine as a base); drive work
-    images only a stamp, since hashing a whole drive's worth of holes takes minutes."""
+def finish_manifest(rep, image: Path, receipt: dict, p: Plan, digest: str | None = None) -> None:
+    """--out images get a SHA-256 (they may travel to another machine as a base), unless digest already is it;
+    drive work images only a stamp, since hashing a whole drive's worth of holes takes minutes."""
     media.STEP = "hash"
     if p.drive:
         compose.write_manifest(image, receipt, p.inputs, "unhashed:" + sha256_text(json.dumps(p.inputs,
                                                                                               sort_keys=True)))
         return
-    rep.start("hash", f"Hashing {image.name}")
-    m = compose.write_manifest(image, receipt, p.inputs)
+    rep.start("hash", f"Writing the manifest of {image.name}" if digest else f"Hashing {image.name}")
+    m = compose.write_manifest(image, receipt, p.inputs, digest)
     rep.done("hash", f"Manifest {compose.manifest_path(image)}", sha256=m["image"]["sha256"])
 
 
@@ -950,18 +960,32 @@ def compose_flow(args, rep, p: Plan) -> tuple:
         work.mkdir(parents=True, exist_ok=True)
         media.STEP = "base"
         rep.start("base", f"Checking the base image {args.base_image}")
-        base, manifest = compose.obtain(args.base_image, args.base_manifest, args.cache)
-        if p.manifest and manifest["image"] != p.manifest["image"]:
-            raise InstallError("the base manifest changed while preparing", events.MEDIA)
-        if p.inputs is None:
-            p.inputs = inputs_for(args, "compose", p.kernel, p.size, manifest["image"]["sha256"])
-            p.reuse = None if args.rebuild else compose.reusable(image, p.inputs)
-            if args.out and args.out.exists() and not p.reuse:
-                raise InstallError(f"{args.out} exists and wasn't composed from these inputs", events.REFUSED)
-        lay = compose.check_base(base, manifest)
+        if p.reuse and not p.drive:
+            rep.skipped("compose", f"{image} was already composed from the same inputs; reusing it")
+            return p.reuse["receipt"], image
+        # A packed base goes straight into the image that was asked for. For a drive it is unpacked into the cache
+        # instead: nothing unchecked is written to a drive, and the next drive needs no unpacking.
+        packed = compose.packed_only(args.base_image, p.manifest, args.cache) \
+            if p.manifest and p.inputs and not p.drive and not args.boot_from_base else None
+        if packed:
+            base, manifest = None, p.manifest
+            compose.check_receipt(packed, manifest)
+            lay = compose.packed_layout(packed, manifest["image"]["size"])
+            rep.done("base", f"Base image: {packed} ({lay['size'] / 1e9:.1f} GB unpacked); its SHA-256 is checked "
+                             "while it is unpacked", sha256=manifest["image"]["sha256"])
+        else:
+            base, manifest = compose.obtain(args.base_image, args.base_manifest, args.cache)
+            if p.manifest and manifest["image"] != p.manifest["image"]:
+                raise InstallError("the base manifest changed while preparing", events.MEDIA)
+            if p.inputs is None:
+                p.inputs = inputs_for(args, "compose", p.kernel, p.size, manifest["image"]["sha256"])
+                p.reuse = None if args.rebuild else compose.reusable(image, p.inputs)
+                if args.out and args.out.exists() and not p.reuse:
+                    raise InstallError(f"{args.out} exists and wasn't composed from these inputs", events.REFUSED)
+            lay = compose.check_base(base, manifest)
+            rep.done("base", f"Base image verified: {base} ({lay['size'] / 1e9:.1f} GB)",
+                     sha256=manifest["image"]["sha256"])
         p.base_local = base
-        rep.done("base", f"Base image verified: {base} ({lay['size'] / 1e9:.1f} GB)",
-                 sha256=manifest["image"]["sha256"])
         if p.reuse:
             rep.skipped("compose", f"{image} was already composed from the same inputs; reusing it")
             return p.reuse["receipt"], image
@@ -998,14 +1022,18 @@ def compose_flow(args, rep, p: Plan) -> tuple:
         media.STEP = "compose"
         rep.start("compose", f"Composing {image.name}")
         try:
-            result = compose.compose(base, partial, p.size, files, receipt, args.keep_guids)
+            if packed:
+                result = compose.compose_packed(packed, manifest, partial, p.size, files, receipt, args.keep_guids)
+            else:
+                result = compose.compose(base, partial, p.size, files, receipt, args.keep_guids,
+                                         hashed=not p.drive)
         except (compose.ComposeError, ValueError, OSError) as error:
             remove_image(partial)
             raise InstallError(str(error), getattr(error, "code", events.BUILD)) from None
         partial.replace(image)
         rep.done("compose", f"Composed {image}, root PARTUUID={result['root_partuuid']}",
                  root_partuuid=result["root_partuuid"])
-        finish_manifest(rep, image, receipt, p)
+        finish_manifest(rep, image, receipt, p, result["sha256"])
     return receipt, image
 
 

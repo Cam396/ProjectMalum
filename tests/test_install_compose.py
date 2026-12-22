@@ -2,7 +2,9 @@
 """install_compose.py and gpt.write_table against a small synthetic base image."""
 from __future__ import annotations
 
+import errno
 import gzip
+import hashlib
 import json
 import os
 import sys
@@ -149,6 +151,11 @@ class TestBase(Base):
         self.assertEqual(again, path)
 
 
+def stopped_clock():
+    """BOOT's files carry the time of day, so two images made to be compared need one clock."""
+    return mock.patch.object(compose.fat32.time, "time", lambda: 1.8e9)
+
+
 class TestCompose(Base):
     def compose(self, size: int = 96 * MIB, keep: bool = False, receipt: dict | None = None) -> tuple:
         out = self.dir / f"out-{size}-{keep}.img"
@@ -232,6 +239,57 @@ class TestCompose(Base):
             f.write(f.read(1))
         os.utime(out, ns=(5, 5))
         self.assertIsNone(compose.reusable(out, inputs))
+
+    def pack(self) -> Path:
+        packed = self.dir / "base.img.gz"
+        packed.write_bytes(gzip.compress(self.base.read_bytes(), 1))
+        return packed
+
+    def test_the_hash_taken_while_writing_is_the_files(self) -> None:
+        for size in (self.info["size"], 96 * MIB, 101 * MIB + 512):
+            out = self.dir / f"hashed-{size}.img"
+            result = compose.compose(self.base, out, size, fx.BOOT_FILES, {}, hashed=True)
+            self.assertEqual(result["sha256"], "sha256:" + hashlib.sha256(out.read_bytes()).hexdigest())
+
+    @stopped_clock()
+    def test_from_a_packed_base_gives_the_same_image(self) -> None:
+        plain, direct = self.dir / "plain.img", self.dir / "direct.img"
+        a = compose.compose(self.base, plain, 96 * MIB, fx.BOOT_FILES, {}, keep_guids=True, hashed=True)
+        b = compose.compose_packed(self.pack(), self.manifest, direct, 96 * MIB, fx.BOOT_FILES, {}, keep_guids=True)
+        self.assertEqual(a, b)
+        self.assertEqual(plain.read_bytes(), direct.read_bytes())
+        self.assertLess(os.stat(direct).st_blocks * 512, 70 * MIB)  # sparse
+
+    def test_a_changed_or_cut_packed_base_is_an_error(self) -> None:
+        packed = self.pack()
+        wrong = json.loads(json.dumps(self.manifest))
+        wrong["image"]["sha256"] = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(compose.ComposeError, "SHA-256"):
+            compose.compose_packed(packed, wrong, self.dir / "w.img", 96 * MIB, fx.BOOT_FILES)
+        packed.write_bytes(packed.read_bytes()[:-1000])
+        with self.assertRaisesRegex(compose.ComposeError, "damaged"):
+            compose.compose_packed(packed, self.manifest, self.dir / "c.img", 96 * MIB, fx.BOOT_FILES)
+
+    def test_a_failing_seek_is_not_taken_for_the_end_of_the_data(self) -> None:
+        def broken(fd: int, pos: int, how: int) -> int:
+            raise OSError(errno.EIO, "I/O error")
+
+        with self.base.open("rb") as f:
+            for find in (lambda: compose.allocated(self.base, 0, 4096),
+                         lambda: list(compose._extents(f.fileno(), 0, 4096, mock.Mock()))):
+                with mock.patch("os.lseek", broken), self.assertRaisesRegex(OSError, "I/O error"):
+                    find()
+
+    def test_a_full_disk_while_unpacking_leaves_nothing_behind(self) -> None:
+        packed, cache = self.pack(), self.dir / "cache"
+
+        def full(src: Path, dst: Path, size: int) -> None:
+            dst.write_bytes(b"half")
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with mock.patch.object(compose, "decompress", full), self.assertRaisesRegex(OSError, "No space"):
+            compose.obtain(str(packed), str(compose.manifest_path(self.base)), cache)
+        self.assertEqual(list((cache / "base").iterdir()), [])
 
     def test_boot_files_must_not_bring_cmdline(self) -> None:
         with self.assertRaises(compose.ComposeError):

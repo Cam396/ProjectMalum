@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -243,6 +244,49 @@ class TestComposeRuns(Contract):
                 mock.patch.object(mi.media, "dtbs_cached", lambda d: True):
             mi.stage_boot(self.dir / "boot", args)
         self.assertEqual((self.dir / "boot" / mi.build_armstub.STUB).read_bytes(), handoff)
+
+    def packed_run(self, out: Path) -> tuple:
+        files = self.dir / "built"
+        files.mkdir(exist_ok=True)
+        for name in ("kernel_2712.img", mi.build_armstub.STUB, mi.build_armstub.NOTICES):
+            (files / name).write_bytes(b"own " + name.encode())
+
+        def stage(boot: Path, args) -> list:
+            boot.mkdir(parents=True, exist_ok=True)
+            for name, data in fx.BOOT_FILES.items():
+                (boot / name).write_bytes(data)
+            return sorted(fx.BOOT_FILES)
+
+        argv = ["--base-image", str(self.base) + ".gz", "--cache", str(self.cache), "--json", "--size", "96m",
+                "--kernel", str(files / "kernel_2712.img"), "--armstub", str(files / mi.build_armstub.STUB)]
+        with mock.patch.object(mi, "check_kernel", lambda p: {"path": str(p), "sha256": "k", "boot_args": "",
+                                                             "warnings": []}), \
+                mock.patch.object(mi, "check_armstub", lambda p: None), \
+                mock.patch.object(mi, "stage_boot", stage), \
+                mock.patch.object(mi, "stage_radio", lambda kernel, args: "present"):
+            return run_cli(argv + ["--out", str(out)])
+
+    def test_a_packed_base_goes_straight_into_the_image(self) -> None:
+        packed = Path(str(self.base) + ".gz")
+        packed.write_bytes(gzip.compress(self.base.read_bytes(), 1))
+        out = self.dir / "direct.img"
+        code, ev, err = self.packed_run(out)
+        self.assertEqual(code, 0, err)
+        self.check_stream(ev, code)
+        self.assertFalse((self.cache / "base").exists())  # no unpacked copy
+        self.assertEqual(compose.load_manifest(compose.manifest_path(out))["image"]["sha256"],
+                         "sha256:" + hashlib.sha256(out.read_bytes()).hexdigest())
+        code, ev, _ = self.packed_run(out)
+        self.assertEqual((code, self.check_stream(ev, code)["data"]["reused"]), (0, True))
+        with self.base.open("r+b") as f:
+            f.seek(self.info["payload_at"])
+            f.write(b"bitrot")
+        packed.write_bytes(gzip.compress(self.base.read_bytes(), 1))
+        bad = self.dir / "bad.img"
+        code, ev, _ = self.packed_run(bad)
+        self.assertEqual(code, events.MEDIA)
+        self.assertIn("SHA-256", self.check_stream(ev, code)["message"])
+        self.assertEqual(list(self.dir.glob("bad.img*")), [])  # nothing left of it
 
     def test_missing_kernel_is_a_preflight_failure(self) -> None:
         argv = ["--base-image", str(self.base), "--cache", str(self.cache), "--json", "--out",
