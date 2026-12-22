@@ -769,8 +769,13 @@ struct BufferMapping {
         va = kpi_IOMemoryMap_getVirtualAddress(map);
         length = va ? kpi_IOMemoryDescriptor_getLength(md) : 0ULL;
     }
-    ~BufferMapping() {
+    ~BufferMapping() { unmap(); }
+    /* Call this before completing the request: its owner may then free the pages, and XNU panics
+     * (pmap_recycle_page) when a freed page is still mapped. */
+    void unmap() noexcept {
         if (map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(map));
+        map = nullptr;
+        va = 0u;
     }
     BufferMapping(const BufferMapping &) = delete;
     BufferMapping &operator=(const BufferMapping &) = delete;
@@ -1063,7 +1068,7 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     constexpr uint32_t kWindow = 16u;
     NvmeDriver &d = *g_nvme;
     const uint64_t sb = d.info.sector_bytes;
-    const BufferMapping mapping(buffer);
+    BufferMapping mapping(buffer);
     mapping.sync(0u, nblks * sb);
 
     int win_slot[kWindow];
@@ -1118,6 +1123,7 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     while (used > 0u)
         finish_oldest();
     if (!is_write) mapping.sync(0u, nblks * sb);
+    mapping.unmap();
 
     const IOReturn st = good_until == nblks ? kIOReturnSuccess : kIOReturnIOError;
     if (completion && completion->action)
