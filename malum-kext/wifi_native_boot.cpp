@@ -32,6 +32,7 @@ struct NativeStation {
     bool is_d0{};
     ravyn::radio::RestartBudget restarts;
     uint32_t fast{};
+    uint32_t diagnostics{}; // malum_wifi_diag
     alignas(sdio::Dat1Interrupt) uint8_t dat1_memory[sizeof(sdio::Dat1Interrupt)];
 
     sdio::Bcm2712Host host;
@@ -848,7 +849,7 @@ void service_telemetry(NativeStation &station) noexcept {
         ok = station.radio.read_rssi(dbm);
         break;
     case Telemetry::Noise:
-        ok = station.radio.read_noise(dbm);
+        ok = !(station.diagnostics & kDiagNoNoise) && station.radio.read_noise(dbm);
         break;
     case Telemetry::Rate:
         ok = station.radio.read_rate(value);
@@ -926,6 +927,7 @@ void publish_counters(NativeStation &station) noexcept {
         return false;
     station.host.fast().allow(station.fast);
     station.radio.set_fast(station.fast);
+    station.radio.set_diagnostics(station.diagnostics);
     station.radio.set_counters(station.counters);
     station.radio.set_during_scan(during_scan, &station);
     station.scan_frames = 0;
@@ -1222,6 +1224,7 @@ bool start_native_station(bool is_d0, const MmioRegion &firmware, const Firmware
     const bool given = kpi_PE_parse_boot_argn("malum_wifi_fast", &fast, sizeof(fast)) != 0;
     station->fast = fast_options(given, fast);
     station->endpoint.large_pool = (station->fast & kFastPool) != 0;
+    (void)kpi_PE_parse_boot_argn("malum_wifi_diag", &station->diagnostics, sizeof(station->diagnostics));
     uint32_t wpa3 = 0;
     (void)kpi_PE_parse_boot_argn("malum_wifi_wpa3", &wpa3, sizeof(wpa3));
     station->endpoint.wpa3 = wpa3 != 0;

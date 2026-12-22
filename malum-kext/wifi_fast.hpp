@@ -23,6 +23,14 @@ enum FastBit : uint32_t {
 /* Off until each one has been measured on a Pi. */
 inline constexpr uint32_t kFastDefault = 0u;
 
+// Boot-arg malum_wifi_diag=<sum of bits>: tells the causes of lost frames apart. Transmit power is not touched.
+enum : uint32_t {
+    kDiagCounters = 1u << 0, // log every firmware total that changed since the last link report
+    kDiagNoNoise = 1u << 1,  // do not ask for the noise level once a second
+    kDiagRetries = 1u << 2,  // 15 tries for each frame instead of the firmware's default
+    kDiagNoCoex = 1u << 3,   // no Bluetooth coexistence in the Wi-Fi firmware
+};
+
 constexpr uint32_t fast_options(bool present, uint32_t value) noexcept {
     return (present ? value : kFastDefault) & kFastAll;
 }

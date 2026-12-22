@@ -451,12 +451,41 @@ bool ControlLink::read_channel_info(uint16_t chanspec, uint32_t &info) noexcept 
     uint8_t value[4]{};
     if (fast_ & kFastBlockAck) (void)station_iovar("ampdu_rx_ba_wsize", 64);
     if (fast_ & kFastNoSleep) (void)exchange(set_power_save, true, nullptr, value, sizeof(value), false);
+    constexpr uint32_t get_short_retries = 31, set_short_retries = 32, get_long_retries = 33,
+                       set_long_retries = 34;
+    if (diagnostics_ & kDiagRetries) {
+        constexpr uint32_t commands[]{set_short_retries, set_long_retries};
+        for (const auto command : commands) {
+            store_le32(value, 15);
+            (void)exchange(command, true, nullptr, value, sizeof(value), false);
+        }
+        (void)station_iovar("ampdu_retry_limit", 15);
+    }
+    if (diagnostics_ & kDiagNoCoex) (void)station_iovar("btc_mode", 0);
     const auto show = [&value](bool ok) { return ok ? static_cast<int>(load_le32(value)) : -1; };
     const int window = show(iovar(kGetIovar, "ampdu_rx_ba_wsize", value, sizeof(value)));
     const int coexistence = show(iovar(kGetIovar, "btc_mode", value, sizeof(value)));
     const int save = show(exchange(get_power_save, false, nullptr, value, sizeof(value), false));
     klog("[RAVYN-WIFI-NATIVE] radio settings: rx window=%d power save=%d btc_mode=%d\n", window, save,
          coexistence);
+    const int brief = show(exchange(get_short_retries, false, nullptr, value, sizeof(value), false));
+    const int extended = show(exchange(get_long_retries, false, nullptr, value, sizeof(value), false));
+    const int grouped = diagnostics_ ? show(iovar(kGetIovar, "ampdu_retry_limit", value, sizeof(value))) : -1;
+    klog("[RAVYN-WIFI-NATIVE] radio retries: short=%d long=%d ampdu=%d (malum_wifi_diag=%u)\n", brief,
+         extended, grouped, diagnostics_);
+}
+
+// "word:change" for each total that moved. The words are numbered from the start of the block.
+[[gnu::cold, clang::minsize]] void ControlLink::log_counters(ByteView raw) noexcept {
+    unsigned shown = 0;
+    for (unsigned i = 1; i < raw.count / 4 && i < kFirmwareCounterBytes / 4; ++i) {
+        const uint32_t now = load_le32(raw.bytes + 4 * i), change = now - last_counters_[i];
+        last_counters_[i] = now;
+        if (!change || !totals_logged_) continue;
+        if (!(shown++ % 16)) klog("%s[RAVYN-WIFI-NATIVE] totals", shown > 1 ? "\n" : "");
+        klog(" %u:%u", i, change);
+    }
+    if (shown) klog("\n");
 }
 
 bool ControlLink::prepare_station(ReceiveData receive_data, ExternalAuth auth, RoamStarted roam,
@@ -764,6 +793,7 @@ bool ControlLink::read_tx_power(uint8_t &quarter_dbm) noexcept {
     uint32_t bytes = 0;
     if (!exchange(kGetIovar, false, "counters", raw, sizeof(raw), true, {}, &bytes)) return false;
     const bool ok = parse_firmware_counters({raw, bytes}, totals);
+    if (diagnostics_ & kDiagCounters) log_counters({raw, bytes});
     if (!totals_logged_ || !ok)
         klog("[RAVYN-WIFI-NATIVE] firmware counters version=%u length=%u bytes=%u ok=%u\n",
              bytes < 4 ? 0u : load_le16(raw), bytes < 4 ? 0u : load_le16(raw + 2), bytes, ok);

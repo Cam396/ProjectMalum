@@ -98,6 +98,8 @@ class ControlLink {
     unsigned frames_received() const noexcept { return frames_received_; }
     // Before prepare_station(): the malum_wifi_fast bits that are firmware settings.
     void set_fast(uint32_t options) noexcept { fast_ = options; }
+    // Before prepare_station(): the malum_wifi_diag bits.
+    void set_diagnostics(uint32_t options) noexcept { diagnostics_ = options; }
     void set_counters(LinkCounters &counters) noexcept { counters_ = &counters; }
     void set_during_scan(DuringScan during, void *context) noexcept {
         during_scan_ = during;
@@ -135,7 +137,10 @@ class ControlLink {
     bool join_again() noexcept;
     void tune_radio() noexcept;
     void stop_scan(bool version2) noexcept;
+    void log_counters(ByteView raw) noexcept;
     uint32_t fast_ = 0;
+    uint32_t diagnostics_ = 0;
+    uint32_t last_counters_[kFirmwareCounterBytes / 4]{};
     LinkCounters own_counters_{};
     LinkCounters *counters_ = &own_counters_;
     DuringScan during_scan_ = nullptr;
