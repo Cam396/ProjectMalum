@@ -157,12 +157,12 @@ IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options
                      : v3d::retain_bo_memory(type, uc_owner(self));
     if (!md) return kIOReturnNotFound;
     *memory = md;
-    /* kIOMapCopybackCache (0x300) maps V3D BOs as Normal Cacheable WB RAM (SIMD memcpy-safe + fast CPU writes,
+    /* kIOMapCopybackCache maps V3D BOs as Normal Cacheable WB RAM (SIMD memcpy-safe + fast CPU writes,
      * flushed via dc civac in SUBMIT_CL_BATCH / CACHE_SYNC); keep default for HDMI FB (0xFB00). The other
      * scanout buffers (0xFB01..0xFB03, RAM the display reads directly) are mapped write-combined
      * (kIOMapWriteCombineCache) so CPU-written frames reach memory without cache maintenance. */
     if (options) {
-        *options = plane ? (dram ? 0x400u : 0u) : 0x300u;
+        *options = plane ? (dram ? kIOMapWriteCombineCache : 0u) : kIOMapCopybackCache;
     }
     return kIOReturnSuccess;
 }
@@ -645,7 +645,7 @@ void update_perf_stats() noexcept {
     const uint64_t til_pct = pct(d_cl + d_tfu);
 
     const auto display_stats = display::primary_scanout_stats();
-    auto *dict = kpi_OSDictionary_withCapacity(68u);
+    auto *dict = kpi_OSDictionary_withCapacity(72u);
     if (!dict) return;
     // Kept out of line: it is called for each of the keys below, and kext code space is short.
     auto put_u64 = [dict](const char *key, uint64_t val) __attribute__((noinline)) noexcept {
@@ -662,6 +662,10 @@ void update_perf_stats() noexcept {
     put_u64("In use system memory (driver)", cur.alloc_bytes);
     put_u64("V3DBuffers", cur.live_buffers);
     put_u64("V3DBufferFailures", cur.buffer_failures);
+    put_u64("V3DBuffersCleared", cur.cleared_buffers);
+    put_u64("V3DBuffersClearedBytes", cur.cleared_bytes);
+    put_u64("V3DBuffersClearUs", cur.clear_us);
+    put_u64("V3DBuffersUncached", cur.buffers_uncached);
     put_u64("V3DAddressBytes", cur.va_bytes);
     put_u64("V3DAddressHoles", cur.va_holes);
     put_u64("V3DAddressLostBytes", cur.va_lost_bytes);

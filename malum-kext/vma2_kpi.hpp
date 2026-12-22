@@ -44,7 +44,12 @@ inline constexpr IOReturn kIOReturnAborted = static_cast<IOReturn>(0xe00002ebU);
 inline constexpr IODirection kIODirectionIn = 0x1u;
 inline constexpr IODirection kIODirectionOut = 0x2u;
 inline constexpr IODirection kIODirectionInOut = 0x3u;
-inline constexpr IOOptionBits kIOMemoryKernelUserShared = 0x00000100u;
+inline constexpr IOOptionBits kIOMemoryKernelUserShared = 0x00010000u; /* IOBufferMemoryDescriptor.h */
+/* Cache mode of an allocation or a mapping (IOMapTypes.h). It belongs to the pages: setting it for one
+ * mapping changes the others XNU made of the same memory, but not those from ml_io_map. */
+inline constexpr IOOptionBits kIOMapInhibitCache = 0x00000100u;
+inline constexpr IOOptionBits kIOMapCopybackCache = 0x00000300u;
+inline constexpr IOOptionBits kIOMapWriteCombineCache = 0x00000400u;
 
 inline constexpr size_t kHostPageSize = 16384u; /* Apple ARM64 16 KiB pages */
 
@@ -878,6 +883,27 @@ inline void cpu_cache_clean_inv(void *vaddr, size_t len) noexcept {
     (void)vaddr;
     (void)len;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
+/* The memory attribute of a kernel address as the CPU translates it, in MAIR encoding: 0xff cached, 0x44
+ * Normal uncached, 0x0? Device, ~0 not mapped. Interrupts stay off so that nothing else uses PAR_EL1. */
+inline uint32_t memory_attribute(const void *vaddr) noexcept {
+#if defined(__aarch64__)
+    uint64_t daif = 0, par = 0;
+    __asm__ volatile("mrs %0, daif\n"
+                     "msr daifset, #3\n"
+                     "at s1e1r, %2\n"
+                     "isb\n"
+                     "mrs %1, par_el1\n"
+                     "msr daif, %0\n"
+                     : "=&r"(daif), "=&r"(par)
+                     : "r"(vaddr)
+                     : "memory");
+    return (par & 1u) ? ~0u : static_cast<uint32_t>(par >> 56);
+#else
+    (void)vaddr;
+    return 0xffu;
 #endif
 }
 

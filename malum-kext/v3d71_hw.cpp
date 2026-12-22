@@ -256,6 +256,16 @@ struct IrqState {
     uint64_t timeouts;
 };
 
+struct ClearStats {
+    uint64_t count, bytes, us;
+
+    void add(uint64_t size, uint64_t time) noexcept {
+        __atomic_add_fetch(&count, 1u, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&bytes, size, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&us, time, __ATOMIC_RELAXED);
+    }
+};
+
 struct State {
     bool online;
     Recovery recovery;
@@ -313,6 +323,8 @@ struct State {
     uint64_t busy_csd_us;
     uint64_t busy_tfu_us;
     uint64_t bo_alloc_bytes;
+    bool bo_uncached;  /* malum_bo_cache=0 */
+    ClearStats clears; /* new buffers; atomic */
 };
 
 State g{};
@@ -829,12 +841,27 @@ int alloc_bo_slot_locked() noexcept {
     return -1;
 }
 
+/* Clients map buffers copy-back (uc_clientMemoryForType), and so does the kernel. malum_bo_cache=0 asks for
+ * uncached memory, as every version before this switch did: it took 0x100 for kIOMemoryKernelUserShared. */
+IOOptionBits bo_options(bool uncached) noexcept {
+    return kIODirectionInOut |
+           (uncached ? kIOMapInhibitCache : (kIOMemoryKernelUserShared | kIOMapCopybackCache));
+}
+
+/* bzero may use DC ZVA, which faults on Device memory, so ask the MMU first. */
+void clear_bo_memory(void *kv, size_t size) noexcept {
+    const uint32_t attribute = memory_attribute(kv);
+    if (attribute == 0xffu)
+        ram_zero(kv, size);
+    else
+        mem_zero(kv, size);
+}
+
 /* Zeroed, wired memory for a BO. Needs no lock: clearing a large one takes a while. */
 IOBufferMemoryDescriptor *alloc_bo_memory(size_t req_size, void **out_kv) noexcept {
     if (req_size == 0u || req_size > kMaxBoBytes) return nullptr;
     const size_t size = (req_size + kHostPageSize - 1u) & ~(kHostPageSize - 1u);
-    auto *mem = kpi_IOBufferMemoryDescriptor_withOptions(
-        kIOMemoryKernelUserShared | kIODirectionInOut, size, kHostPageSize);
+    auto *mem = kpi_IOBufferMemoryDescriptor_withOptions(bo_options(g.bo_uncached), size, kHostPageSize);
     if (!mem) return nullptr;
     auto *md = reinterpret_cast<IOMemoryDescriptor *>(mem);
     if (kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) != kIOReturnSuccess) {
@@ -847,9 +874,10 @@ IOBufferMemoryDescriptor *alloc_bo_memory(size_t req_size, void **out_kv) noexce
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
         return nullptr;
     }
-    /* Not ram_zero: the descriptor is made with option 0x100, which may ask for an uncached mapping. */
-    mem_zero(kv, size);
+    const uint64_t start = now_usec();
+    clear_bo_memory(kv, size);
     cpu_cache_clean_inv(kv, size);
+    g.clears.add(size, now_usec() - start);
     *out_kv = kv;
     return mem;
 }
@@ -1375,6 +1403,61 @@ void measure_arithmetic(BoEntry &shader, BoEntry &uniforms) noexcept {
          rate.plausible() ? "" : " ABOVE PEAK: work accounting wrong, not reporting it");
 }
 
+/* malum_bo_bench=1: both cache modes next to each other, on memory no client sees. The attribute is read again
+ * after a copy-back mapping like a client's, which changes the pages for the kernel too. Takes no lock. */
+void measure_bo_memory() noexcept {
+    const auto rate = [](size_t bytes, uint64_t us) {
+        return static_cast<unsigned long long>(us ? bytes / us : 0u); /* bytes per us = MB/s */
+    };
+    const auto read = [](const void *kv, size_t bytes) {
+        const auto *p = static_cast<const volatile uint64_t *>(kv);
+        const uint64_t start = now_usec();
+        for (size_t i = 0; i < bytes / sizeof(*p); ++i)
+            (void)p[i];
+        return now_usec() - start;
+    };
+    constexpr size_t sizes[]{1u, 8u, 32u};
+    constexpr bool modes[]{true, false};
+    for (const size_t mib : sizes) {
+        for (const bool uncached : modes) {
+            const size_t bytes = mib << 20;
+            uint64_t t[4]{now_usec()};
+            auto *mem = kpi_IOBufferMemoryDescriptor_withOptions(bo_options(uncached), bytes, kHostPageSize);
+            auto *md = reinterpret_cast<IOMemoryDescriptor *>(mem);
+            if (!mem) continue;
+            if (kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) != kIOReturnSuccess) {
+                kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
+                continue;
+            }
+            if (void *kv = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(mem)) {
+                t[1] = now_usec();
+                clear_bo_memory(kv, bytes);
+                t[2] = now_usec();
+                cpu_cache_clean_inv(kv, bytes);
+                t[3] = now_usec();
+                const uint32_t before = memory_attribute(kv);
+                const uint64_t read_us = read(kv, bytes);
+                const uint64_t start = now_usec();
+                mem_zero(kv, bytes);
+                const uint64_t write_us = now_usec() - start;
+                IOMemoryMap *map = kpi_IOMemoryDescriptor_map(md, kIOMapCopybackCache);
+                const uint32_t after = memory_attribute(kv);
+                klog("[malum:bo] bench %s %u MiB: alloc=%lluus clear=%lluus clean=%lluus read=%lluMB/s "
+                     "write=%lluMB/s attr=0x%02x mapped=%u attr=0x%02x\n",
+                     uncached ? "uncached" : "cached", static_cast<unsigned>(mib),
+                     static_cast<unsigned long long>(t[1] - t[0]),
+                     static_cast<unsigned long long>(t[2] - t[1]),
+                     static_cast<unsigned long long>(t[3] - t[2]), rate(bytes, read_us),
+                     rate(bytes, write_us), before, map ? 1u : 0u, after);
+                if (map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(map));
+                cpu_cache_clean_inv(kv, bytes);
+            }
+            free_bo_memory(mem);
+        }
+    }
+    klog("[malum:bo] bench end\n");
+}
+
 void run_boot_selftests_locked() noexcept {
     with_test_buffers(diagnostics::copy::bytes, diagnostics::copy::bytes, measure_copy);
     with_test_buffers(16384, 4096, measure_arithmetic);
@@ -1480,6 +1563,10 @@ bool init() noexcept {
     (void)kpi_PE_parse_boot_argn("pi5_v3d_d4", &d4_arg, sizeof(d4_arg));
     g.d4_opt_enabled = (d4_arg != 0);
 
+    int bo_cache = 1;
+    (void)kpi_PE_parse_boot_argn("malum_bo_cache", &bo_cache, sizeof(bo_cache));
+    g.bo_uncached = bo_cache == 0;
+
     int pipe_arg = 1;
     (void)kpi_PE_parse_boot_argn("pi5_v3d_pipe", &pipe_arg, sizeof(pipe_arg));
     g.pipe_enabled = (pipe_arg != 0);
@@ -1513,9 +1600,16 @@ bool init() noexcept {
     if (auto *bo = create_bo_locked(TileOverflow::chunk)) {
         g.tiles.address = bo->gpu_va;
         g.tiles.bytes = static_cast<uint32_t>(bo->size_bytes);
+        klog("[malum:bo] new buffers %s, kernel attribute 0x%02x, first clear %lluus\n",
+             g.bo_uncached ? "uncached (malum_bo_cache=0)" : "cached", memory_attribute(bo->kvaddr),
+             static_cast<unsigned long long>(g.clears.us));
     }
     kpi_IOLockUnlock(g.lock);
     kpi_IOLockUnlock(g.hw_lock);
+
+    int bench = 0;
+    (void)kpi_PE_parse_boot_argn("malum_bo_bench", &bench, sizeof(bench));
+    if (bench) kpi_IOCreateThread([](void *) { measure_bo_memory(); }, nullptr);
 
     int run_st = 1;
     (void)kpi_PE_parse_boot_argn("pi5_v3d_selftest", &run_st, sizeof(run_st));
@@ -1884,7 +1978,15 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept 
     BoEntry *bo = find_bo_locked(handle);
     if (bo && bo->owner != owner) bo = nullptr;
     IOMemoryDescriptor *md = nullptr;
+    void *stale = nullptr;
+    size_t bytes = 0u;
     if (bo) {
+        /* No cache maintenance ran for this buffer so far (pi5_v3d_d4). The kernel's cached mapping may have
+         * been read ahead into the cache before the GPU wrote. */
+        if (!bo->cpu_mapped && bo->kind == kBoKindAlloc && !g.bo_uncached) {
+            stale = bo->kvaddr;
+            bytes = bo->size_bytes;
+        }
         bo->cpu_mapped = true;
         md = (bo->kind == kBoKindAlloc)
                  ? reinterpret_cast<IOMemoryDescriptor *>(bo->mem)
@@ -1892,6 +1994,7 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept 
     }
     if (md) kpi_OSObject_retain(reinterpret_cast<const OSObject *>(md));
     kpi_IOLockUnlock(g.lock);
+    if (md && stale) cpu_cache_clean_inv(stale, bytes); /* md keeps the memory */
     return md;
 }
 
@@ -3406,6 +3509,10 @@ void query_perf_stats(PerfStats &out) noexcept {
     out.alloc_bytes = __atomic_load_n(&g.bo_alloc_bytes, __ATOMIC_RELAXED);
     out.live_buffers = __atomic_load_n(&g.live_bos, __ATOMIC_RELAXED);
     out.buffer_failures = __atomic_load_n(&g.bo_failures, __ATOMIC_RELAXED);
+    out.cleared_buffers = __atomic_load_n(&g.clears.count, __ATOMIC_RELAXED);
+    out.cleared_bytes = __atomic_load_n(&g.clears.bytes, __ATOMIC_RELAXED);
+    out.clear_us = __atomic_load_n(&g.clears.us, __ATOMIC_RELAXED);
+    out.buffers_uncached = g.bo_uncached;
     const uint32_t frontier = __atomic_load_n(&g.pages.frontier, __ATOMIC_RELAXED);
     out.va_bytes = static_cast<uint64_t>(frontier > BufferPages::base ? frontier - BufferPages::base : 0u) *
                    PageTable::unit;
