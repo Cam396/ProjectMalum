@@ -17,7 +17,7 @@ static const char *rv_switch_buf(const char *path, char *buf, size_t size, uint6
     const uint64_t now = rv_uptime_ns();
     if (now >= *next) {
         *next = now + 500000000ull;
-        char b[256];
+        char b[MALUM_SWITCH_BYTES];
         memset(b, 0, sizeof(b)); /* NUL past the words: a draw reading buf mid-copy stays inside it */
         int fd = open(path, 0);
         if (fd >= 0) {
@@ -31,7 +31,7 @@ static const char *rv_switch_buf(const char *path, char *buf, size_t size, uint6
 }
 static const char *rv_off_buf(void) {
     if (!MALUM_GRAPHICS_DIAGNOSTICS) return "";
-    static char sBuf[256];
+    static char sBuf[MALUM_SWITCH_BYTES];
     static uint64_t sNext = 0;
     return rv_switch_buf("/private/tmp/malum_off", sBuf, sizeof(sBuf), &sNext);
 }
@@ -40,16 +40,13 @@ static const char *rv_off_buf(void) {
  * writeback of a read-only application pass would have reverted (memcmp of its mirrors). */
 static const char *rv_on_buf(void) {
     if (!MALUM_GRAPHICS_DIAGNOSTICS) return "";
-    static char sBuf[256];
+    static char sBuf[MALUM_SWITCH_BYTES];
     static uint64_t sNext = 0;
     return rv_switch_buf("/private/tmp/malum_on", sBuf, sizeof(sBuf), &sNext);
 }
 static int rv_off(const char *word) {
-    const char *b = rv_off_buf();
-    return b[0] && rv_contains(b, word);
+    return malum_switch_word(rv_off_buf(), word) ? 1 : 0;
 }
-/* 'word' as a whole word (separated by blanks, commas or line ends) in malum_off: for switches
- * whose names prefix one another ("wsair" turns the whole AIR path off, "wsairall" only 2m) */
 static int rv_off_word(const char *word) {
     return malum_switch_word(rv_off_buf(), word) ? 1 : 0;
 }

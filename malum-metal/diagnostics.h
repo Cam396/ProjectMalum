@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "switch_file.h"
+
 // Keep the existing paths, first-open modes and per-process limits used
 // by the graphics tools. No file is opened until it has a record to write.
 typedef struct {
@@ -85,26 +87,6 @@ static inline bool malum_shape_request(const char *text, long length) {
 static inline bool malum_blur_request(const char *text, long length) {
     if (length == 5 && text[4] == '\n') --length;
     return length == 4 && text[0] == 'b' && text[1] == 'l' && text[2] == 'u' && text[3] == 'r';
-}
-
-// 'word' as a whole word of a switch file's text (/private/tmp/malum_off, malum_on): words are
-// separated by blanks, commas or line ends, so a switch whose name prefixes another's ("wsair",
-// "wsairall") is not found inside it.
-static inline bool malum_switch_word(const char *text, const char *word) {
-    size_t n = 0;
-    while (word[n])
-        ++n;
-    if (!n) return false;
-    for (const char *q = text; *q; ++q) {
-        if (q != text && q[-1] != ' ' && q[-1] != '\t' && q[-1] != '\n' && q[-1] != ',') continue;
-        size_t i = 0;
-        while (i < n && q[i] == word[i])
-            ++i;
-        if (i < n) continue;
-        const char e = q[n];
-        if (!e || e == ' ' || e == '\t' || e == '\n' || e == '\r' || e == ',') return true;
-    }
-    return false;
 }
 
 // Keep a resource ID only. The diagnostic must never retain textures or

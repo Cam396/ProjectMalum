@@ -14,6 +14,7 @@
 #include "mfv3d.h"
 #include "mfv3d_iokit.h"
 #include "mip_level.h"
+#include "../switch_file.h"
 
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
@@ -324,12 +325,12 @@ int mfws_init_backend(const struct mf_backend_ops *ops, void *backend, const cha
  *   iconmips   an image drawn smaller than it is reads level 0 again, whatever its filter */
 static bool mfws_off(const char *word) {
     if (!MALUM_GRAPHICS_DIAGNOSTICS) return false;
-    static char s_buf[256];
+    static char s_buf[MALUM_SWITCH_BYTES];
     static uint64_t s_next;
     const uint64_t now = mf_perf_now_ns();
     if (now >= s_next) {
         s_next = now + 500000000ull;
-        char b[256];
+        char b[MALUM_SWITCH_BYTES];
         memset(b, 0, sizeof(b));
         FILE *f = fopen("/private/tmp/malum_off", "r");
         if (f) {
@@ -339,13 +340,7 @@ static bool mfws_off(const char *word) {
         }
         memcpy(s_buf, b, sizeof(s_buf));
     }
-    const size_t wl = strlen(word);
-    for (const char *q = s_buf; (q = strstr(q, word)) != NULL; q += wl) {
-        const bool lb = q == s_buf || q[-1] == ' ' || q[-1] == ',' || q[-1] == '\n' || q[-1] == '\t';
-        const char e = q[wl];
-        if (lb && (e == 0 || e == ' ' || e == ',' || e == '\n' || e == '\t' || e == '\r')) return true;
-    }
-    return false;
+    return malum_switch_word(s_buf, word);
 }
 
 static bool merging(const char *word) {
