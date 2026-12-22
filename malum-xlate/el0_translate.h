@@ -336,6 +336,11 @@ static inline uint32_t fp_fast_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
  * other Tier 3 encoding, so handling them before those decoders changes no other result. Works on XNU's
  * saved context, which XNU reloads every register from on the way out. */
 static inline int fp_fast_emulate(arm_saved_state64_t *ss, uint32_t w) {
+    /* Every other trapped word leaves before the context is read. These are the masks of
+     * fp_fast_regs and frint_regs. */
+    if ((w & 0xfffffc00u) != 0x1e7e0000u && (w & 0xffbe7c00u) != 0x1e284000u &&
+        (w & 0x9fbfec00u) != 0x0e21e800u)
+        return SHIM_UNHANDLED;
     if (!neon_state_ok(ss)) return SHIM_UNHANDLED;
     const uint32_t fpcr = *(const volatile uint32_t *)((const uint8_t *)ss + CTX_FPCR_OFF);
     uint64_t v[2];
