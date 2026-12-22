@@ -22,16 +22,17 @@ LIBRARY="${MALUM_TRY_LIBRARY:-/Library/GPUBundles}"
 die() { echo "malum-plugin-try: $*" >&2; exit 1; }
 covered() { /sbin/mount | grep -qF " on $1 (tmpfs"; }
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
-uncover() {
-    covered "$1" || return 0
-    # a process that has just quit can hold it a few seconds longer
-    for _ in 1 2 3 4 5; do
-        if umount "$1" 2>/dev/null; then return 0; fi
-        sleep 2
-    done
-    echo "still using a plug-in:" >&2
-    lsof 2>/dev/null | awk '/RavynV3DMetal/ { print "  " $1 " (" $2 ")" }' | sort -u >&2
-    die "$1 is in use: quit Safari and other Metal apps, or restart the Mac"
+hide_library() {
+    mount_tmpfs -o nobrowse -s 1m "$LIBRARY" && chmod 755 "$LIBRARY"
+}
+# Both RAM disks go or both stay. With only the one over $SYSTEM left, Metal finds the old copy in $LIBRARY first,
+# and Safari has no GPU without any message.
+uncover_both() {
+    if covered "$LIBRARY"; then umount "$LIBRARY" 2>/dev/null || return 1; fi
+    covered "$SYSTEM" || return 0
+    if umount "$SYSTEM" 2>/dev/null; then return 0; fi
+    hide_library || die "HALF OFF: $SYSTEM is in use and $LIBRARY can't be covered again. Restart the Mac"
+    return 1
 }
 
 case "${1:-}" in
@@ -45,25 +46,29 @@ on)
     [ -d "$LIBRARY" ] || die "no $LIBRARY"
     megabytes=$(($(du -sk "$bundle" | cut -f1) / 1024 + 16))
     trap 'covered "$LIBRARY" && umount "$LIBRARY"; covered "$SYSTEM" && umount "$SYSTEM"; echo "nothing changed" >&2' EXIT
-    mount_tmpfs -s "${megabytes}m" "$SYSTEM"
+    mount_tmpfs -o nobrowse -s "${megabytes}m" "$SYSTEM"
     cp -R "$bundle/Contents" "$SYSTEM/"
     chown -R 0:0 "$SYSTEM"
     chmod -R u+rwX,go+rX,go-w "$SYSTEM"
     # not codesign: macOS adds .fseventsd to the RAM disk, which the bundle check counts as a foreign file
     diff -r "$bundle/Contents" "$SYSTEM/Contents" || die "the copy differs"
-    mount_tmpfs -s 1m "$LIBRARY"
-    chmod 755 "$LIBRARY"
+    hide_library
     trap - EXIT
     echo "trying $(cdhash "$SYSTEM") until the next restart"
     ;;
 off)
     [ "$(id -u)" = 0 ] || die "run it with sudo"
-    uncover "$LIBRARY" # first: the copy at $SYSTEM may be older than the one in here
-    uncover "$SYSTEM"
-    echo "back to the installed plug-in"
+    for _ in 1 2 3 4 5; do # a process that has just quit can hold it a few seconds longer
+        if uncover_both; then echo "back to the installed plug-in"; exit 0; fi
+        sleep 2
+    done
+    echo "still using it:" >&2
+    lsof -- "$SYSTEM" 2>/dev/null | awk 'NR > 1 { print "  " $1 " (" $2 ")" }' | sort -u >&2
+    die "NOT off, still trying $(cdhash "$SYSTEM"): quit Safari and other Metal apps and run it again, or restart the Mac"
     ;;
 status)
     if covered "$SYSTEM"; then echo "trying: $(cdhash "$SYSTEM")"; else echo "installed: $(cdhash "$SYSTEM")"; fi
+    if covered "$SYSTEM" && ! covered "$LIBRARY"; then echo "HALF OFF: run '$0 off' again, or restart the Mac"; fi
     if [ -d "$LIBRARY/$NAME" ]; then echo "found first, not usable by Safari: $(cdhash "$LIBRARY/$NAME") in $LIBRARY"; fi
     ;;
 *)
