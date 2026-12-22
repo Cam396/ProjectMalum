@@ -48,6 +48,10 @@ volume first and only then removes `/Library/GPUBundles/RavynV3DMetal.bundle` fr
 hand often have an old build on the System volume, and that one loads as soon as the `/Library` copy is gone. Keep a
 working image and its matching bundle together so you can roll back.
 
+Without a Mac, run `sudo scripts/malum-plugin-install.sh RavynV3DMetal.bundle` on the Pi and restart. The System volume
+stays as it is: a job mounts a RAM disk with the plug-in (about 80 MB) at that place at every start. A build the kernel
+doesn't trust is not used, and `remove` undoes it.
+
 Don't put a build older than the configuration folding (`mfrp_pipeline_config`) here. Safari loads the plug-in from
 this location, and those builds leave its pages blank: the first accelerated draw compiles QuartzCore's generic
 shader for longer than WebKit waits. `malum-plugin-try.sh` below tests a build in Safari without installing it.
