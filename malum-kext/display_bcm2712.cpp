@@ -228,7 +228,7 @@ void register_dual_boot_display(bool enabled) noexcept;
 struct MfbUcState;
 IOReturn present_display_swap(MfbUcState *, uint32_t) noexcept;
 bool frame_info_sample_locked(DisplayState &) noexcept;
-void frame_info_swap(DisplayState &, const frameinfo::Swap *, bool shown) noexcept;
+void frame_info_swap(DisplayState &, const frameinfo::Swap *) noexcept;
 
 DisplayState &mfb_display(const void *self) noexcept {
     return self == g_secondary.mfb_instance ? g_secondary : g_primary;
@@ -1540,7 +1540,7 @@ void frame_info_presented(DisplayState &d, uint32_t swap, bool ok) noexcept {
         d.info.queue.cancel(swap);
         kpi_IOLockUnlock(d.fb_lock);
     } else if (!__atomic_load_n(&d.direct_state, __ATOMIC_ACQUIRE)) {
-        frame_info_swap(d, nullptr, true);
+        frame_info_swap(d, nullptr);
     }
 }
 
@@ -1583,7 +1583,7 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
         const bool desktop =
             routed && (updates & 1u) != 0u && (disabled & 1u) == 0u && sids[0] != 0u && st->powered;
         const frameinfo::Swap told{in[0] | uint64_t(in[1]) << 32, 0ULL, 0ULL, ticket, desktop ? sids[0] : 0u};
-        if (tell) frame_info_swap(d, &told, !desktop);
+        if (tell) frame_info_swap(d, &told);
         if (desktop) {
             if (early) kpi_IOLockUnlock(st->lock);
             const IOReturn ret = present_display_swap(st, sids[0]);
@@ -2957,8 +2957,9 @@ void frame_info_wake() noexcept {
     kpi_IOLockUnlock(g_info_lock);
 }
 
-/* A swap was accepted (`shown`: it is in the armed list, or changes nothing), or is about to be presented. */
-void frame_info_swap(DisplayState &d, const frameinfo::Swap *swap, bool shown) noexcept {
+/* A swap was accepted or is about to be presented. Null: every swap so far is in the armed list, or changes
+ * nothing. */
+void frame_info_swap(DisplayState &d, const frameinfo::Swap *swap) noexcept {
     if (!__atomic_load_n(&g_info_on, __ATOMIC_ACQUIRE) || !d.fb_lock) return;
     kpi_IOLockLock(d.fb_lock);
     if (frame_info_sample_locked(d)) {
@@ -2966,8 +2967,9 @@ void frame_info_swap(DisplayState &d, const frameinfo::Swap *swap, bool shown) n
         if (swap) {
             d.info.queue.add(*swap, next);
             d.info.queue.swaps[d.info.queue.used - 1u].noted = d.info.clock.seen;
+        } else {
+            d.info.queue.all_flipped(next);
         }
-        if (shown) d.info.queue.all_flipped(next);
         frame_info_wake();
     }
     kpi_IOLockUnlock(d.fb_lock);

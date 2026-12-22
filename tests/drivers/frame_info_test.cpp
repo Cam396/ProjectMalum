@@ -196,6 +196,27 @@ void a_left_out_swap_goes_with_the_next_flip() {
     assert(q.swaps[0].frame == 51u && q.swaps[1].frame == 51u && !q.swaps[2].frame);
 }
 
+void a_pointer_move_does_not_show_a_waiting_picture() {
+    SwapQueue q{};
+    Swap s{};
+    uint64_t time = 0u;
+    const uint64_t t0 = 100u * kPeriod;
+    // Two pictures wait for the GPU while the pointer moves.
+    q.add(swap(1u, t0), 51u);
+    q.add(swap(2u, t0), 51u);
+    q.add(pointer(3u, t0), 51u);
+    q.add(pointer(4u, t0), 51u);
+    FrameClock c = at_frame(51u, t0 + kPeriod);
+    assert(q.take(c, t0 + kPeriod, s, time) && s.id == 3u && time == t0 + kPeriod);
+    assert(q.take(c, t0 + kPeriod, s, time) && s.id == 4u);
+    assert(!q.take(c, t0 + kPeriod, s, time));
+    q.flipped_to(101u, 52u);
+    q.flipped_to(102u, 53u);
+    c = at_frame(53u, t0 + 3u * kPeriod);
+    assert(q.take(c, t0 + 3u * kPeriod, s, time) && s.id == 1u && time == t0 + 2u * kPeriod);
+    assert(q.take(c, t0 + 3u * kPeriod, s, time) && s.id == 2u && time == t0 + 3u * kPeriod);
+}
+
 void nothing_waits_for_ever() {
     SwapQueue q{};
     Swap s{};
@@ -227,8 +248,8 @@ void pointer_moves_do_not_push_a_picture_out() {
         q.add(swap(1u, t0), 51u);
         for (uint32_t i = 0u; i < moves; ++i) {
             q.add(pointer(2u + i, t0), 51u);
-            q.all_flipped(51u);
         }
+        q.flipped_to(101u, 51u);
         const FrameClock c = at_frame(51u, t0 + kPeriod);
         Swap s{};
         uint64_t time = 0u;
@@ -299,6 +320,7 @@ int main() {
     swaps_are_told_once_shown();
     direct_swaps_wait_for_their_flip();
     a_left_out_swap_goes_with_the_next_flip();
+    a_pointer_move_does_not_show_a_waiting_picture();
     nothing_waits_for_ever();
     pointer_moves_do_not_push_a_picture_out();
     messages();

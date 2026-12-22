@@ -139,14 +139,17 @@ struct SwapQueue {
         uint32_t waiting = 0u;
         for (uint32_t i = 0u; i < used; ++i)
             waiting += swaps[i].frame == 0u;
-        if (waiting >= kWaiting) flipped(next);
+        if (swap.surface && waiting >= kWaiting) flipped(next);
         if (used == kSize) {
             uint32_t drop = 0u;
             while (drop < used && swaps[drop].surface)
                 ++drop;
             remove(drop < used ? drop : 0u);
         }
-        swaps[used++] = swap;
+        swaps[used] = swap;
+        /* A pointer move is in the armed list already. A picture that waits for the GPU is not. */
+        if (!swap.surface) swaps[used].frame = next;
+        ++used;
     }
 
     void remove(uint32_t at) noexcept {
