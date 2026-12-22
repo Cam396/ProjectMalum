@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""Malum's EL1 shim emulation of FJCVTZS, SHA-3 and FRINT32/64 (el0_translate.h) against exact models of the Arm
-pseudocode. The Pi 5's Cortex-A76 and the Altra's Neoverse N1 lack all three.
+"""Malum's EL1 shim emulation of FJCVTZS, SHA-3, SHA-512 and FRINT32/64 (el0_translate.h) against exact models of
+the Arm pseudocode. The Pi 5's Cortex-A76 and the Altra's Neoverse N1 lack all four.
 macOS check: run el0_simd_probe 0 to 14 there into FILE, then test_el1_simd.py --check-probe FILE."""
+import hashlib
 import math
 import platform
 import random
@@ -31,6 +32,8 @@ static int fp_emulate(arm_saved_state64_t *ss, uint32_t w) {
     *(uint32_t *)((uint8_t *)ss + CTX_NEON_FLAVOR_OFF) = ARM_NEON_SAVED_STATE64;
     if (fp_fast_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED; /* FJCVTZS, FRINT32/64 */
     if ((w & 0xff000000u) == 0xce000000u && sha3_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
+    if (sha512_run_emulate(ss, &w, 1) == SHIM_HANDLED) return SHIM_HANDLED;
+    if (sha512_glue_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED; /* inside a SHA-512 run */
     return -1;
 }
 int main(void) {
@@ -121,6 +124,58 @@ def ref_fjcvtzs(bits, fz=False):
     if t != value:
         return t % 2 ** 32, 0, IXC
     return t % 2 ** 32, 1, 0
+
+
+def ror(v, n):
+    return ((v >> n) | (v << (64 - n))) & M64
+
+
+def ref_sha512(op, d, n, m):
+    """SHA512H, SHA512H2, SHA512SU0, SHA512SU1 and the two instructions between them; registers are (lo, hi)."""
+    if op == "h":
+        def step(w, x, y, z):
+            return (w + ((x & y) ^ (~x & z)) + (ror(x, 14) ^ ror(x, 18) ^ ror(x, 41))) & M64
+        hi = step(d[1], m[1], n[0], n[1])
+        return step(d[0], (hi + m[0]) & M64, m[1], n[0]), hi
+    if op == "h2":
+        def step(w, x, y, z):
+            return (w + ((x & y) ^ (x & z) ^ (y & z)) + (ror(x, 28) ^ ror(x, 34) ^ ror(x, 39))) & M64
+        hi = step(d[1], m[0], m[1], n[0])
+        return step(d[0], hi, m[0], m[1]), hi
+    if op == "su0":
+        return tuple((w + (ror(x, 1) ^ ror(x, 8) ^ (x >> 7))) & M64 for w, x in ((d[0], d[1]), (d[1], n[0])))
+    if op == "su1":
+        return tuple((d[i] + m[i] + (ror(n[i], 19) ^ ror(n[i], 61) ^ (n[i] >> 6))) & M64 for i in (0, 1))
+    if op == "add":
+        return tuple((n[i] + m[i]) & M64 for i in (0, 1))
+    both = (n[0] | n[1] << 64 | m[0] << 128 | m[1] << 192) >> 8 * op  # EXT #op
+    return both & M64, both >> 64 & M64
+
+
+def sha512_block(msg):
+    """SHA-512 of a message shorter than 112 bytes, made of the models above as compilers use the instructions."""
+    primes = [p for p in range(2, 410) if all(p % q for q in range(2, p))]
+
+    def root(p, k):  # first 64 bits of the fraction of the k-th root
+        lo, hi = 0, p << 64
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if mid ** k <= p << 64 * k else (lo, mid)
+        return lo & M64
+    init = [root(p, 2) for p in primes[:8]]
+    ks = [root(p, 3) for p in primes[:80]]
+    words = struct.unpack(">16Q", msg + b"\x80" + bytes(119 - len(msg)) + struct.pack(">Q", 8 * len(msg)))
+    w = [tuple(words[i:i + 2]) for i in range(0, 16, 2)]
+    ab, cd, ef, gh = start = [tuple(init[i:i + 2]) for i in range(0, 8, 2)]
+    for i in range(40):
+        if i >= 8:
+            new = ref_sha512("su0", w[0], w[1], None)
+            w = w[1:] + [ref_sha512("su1", new, w[7], ref_sha512(8, None, w[4], w[5]))]
+        t = ref_sha512("add", None, w[min(i, 7)], (ks[2 * i], ks[2 * i + 1]))
+        t = ref_sha512("add", None, ref_sha512(8, None, t, t), gh)
+        t = ref_sha512("h", t, ref_sha512(8, None, ef, gh), ref_sha512(8, None, cd, ef))
+        ab, cd, ef, gh = ref_sha512("h2", t, cd, ab), ab, ref_sha512("add", None, cd, t), ef
+    return struct.pack(">8Q", *((a + b) & M64 for s, e in zip(start, (ab, cd, ef, gh)) for a, b in zip(s, e)))
 
 
 def interesting(dbl, rng):
@@ -273,6 +328,33 @@ class El1SimdTest(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(q[rd], r)
                 self.assertEqual(fpsr, 0)
+
+    def test_sha512(self):
+        for msg in (b"", b"abc", bytes(range(111))):
+            self.assertEqual(sha512_block(msg), hashlib.sha512(msg).digest())  # the models are right
+        rng = random.Random(5)
+        words = {"h": 0xCE608000, "h2": 0xCE608400, "su1": 0xCE608800, "su0": 0xCEC08000, "add": 0x4EE08400}
+        words |= {i: 0x6E000000 | i << 11 for i in range(16)}  # EXT #i
+        cases, want = [], []
+        for _ in range(60):
+            for op, base in words.items():
+                d, n, m = (rng.randrange(32) for _ in range(3))  # often the same register twice
+                regs = {r: (rng.getrandbits(64), rng.getrandbits(64)) for r in (d, n, m)}
+                cases.append((base | (0 if op == "su0" else m << 16) | n << 5 | d, 0, regs))
+                want.append((d, ref_sha512(op, regs[d], regs[n], regs[m])))
+        for (rc, fpsr, _, _, q), (rd, r), (word, _, regs) in zip(self.run_words(cases), want, cases):
+            with self.subTest(word=hex(word)):
+                self.assertEqual(rc, 0)
+                self.assertEqual(q[rd], r)
+                self.assertEqual(fpsr, 0)
+                for i, v in regs.items():
+                    self.assertTrue(i == rd or q[i] == v)
+
+    def test_sha512_neighbours_refused(self):
+        # SU0 with a set bit in Rm's place, H with bit 12 set, EXT and ADD of 64-bit vectors, ADD V.4S
+        words = (0xCEC18000, 0xCE609000, 0x2E000000, 0x0EE08400, 0x4EA08400, 0xCE608C00 ^ 0x1000)
+        for (rc, *_), word in zip(self.run_words([(w, 0, {}) for w in words]), words):
+            self.assertEqual(rc, -1, hex(word))
 
     def test_other_words_untouched(self):
         (rc, fpsr, _, _, q), = self.run_words([(0xD503201F, 0, {})])  # NOP

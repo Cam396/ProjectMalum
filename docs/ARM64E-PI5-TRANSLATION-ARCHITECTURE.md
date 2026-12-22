@@ -81,7 +81,7 @@ Apple Big Sur `11.6` `arm64e` binaries are compiled with `-arch arm64e` (baselin
 | **Branch Target ID (`FEAT_BTI`)** | Hint-space | **Hardware NOP (0%)** | `bti` encodings are in HINT space (`0xD503241F..`), free NOP on A76. |
 | **Apple `APRR` / `SPRR` (`S3_6_C15_C1_5`, `S3_4_C15_*`)** | Custom MSR | **NO (Traps `ESR_EC=0x18`)** | Advertise `APRR=0` in `commpage` + `MAP_JIT` fallback + EL1 MSR handler for 274 static sites. |
 | **Apple Matrix Coprocessor (`AMX`, `0x00201xxx`)** | Custom Coprocessor | **NO** | Advertise `hw.optional.amx_version = 0` in `sysctl`/`commpage` → `Accelerate`/`BNNS` take native NEON path automatically. |
-| **`SHA3` / `SHA512` / `FHM`** | Yes | **NO** | Advertise `0` in `commpage` → `corecrypto` selects native `SHA256`/NEON paths. |
+| **`SHA3` / `SHA512` / `FHM`** | Yes | **NO** | Advertise `0` in `commpage` → `corecrypto` selects native `SHA256`/NEON paths. The EL1 shim emulates SHA3 and SHA512 for programs that use them without asking. |
 
 ### 2.2 Cortex-A76 Microarchitectural Parameters That Govern Our Design
 

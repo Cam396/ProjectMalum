@@ -126,6 +126,83 @@ static inline int sha3_emulate(arm_saved_state64_t *ss, uint32_t w) {
     return SHIM_HANDLED;
 }
 
+/* FEAT_SHA512. Apple compilers may assume it on every Mac, so native programs use it without a check; the A76
+ * does not have it.
+ *   SHA512H   Qd, Qn, Vm.2D    : mask 0xffe0fc00, match 0xce608000
+ *   SHA512H2  Qd, Qn, Vm.2D    : mask 0xffe0fc00, match 0xce608400
+ *   SHA512SU1 Vd.2D, Vn.2D, Vm.2D : mask 0xffe0fc00, match 0xce608800
+ *   SHA512SU0 Vd.2D, Vn.2D     : mask 0xfffffc00, match 0xcec08000
+ * Same contract as sha3_emulate. */
+static inline uint64_t ror64(uint64_t v, uint32_t n) {
+    return (v >> n) | (v << (64u - n));
+}
+
+static inline int sha512_emulate(arm_saved_state64_t *ss, uint32_t w) {
+    const uint32_t op = w & 0xffe0fc00u;
+    const int su0 = (w & 0xfffffc00u) == 0xcec08000u;
+    uint64_t n[2], m[2], d[2], r[2];
+    if (!(su0 || op == 0xce608000u || op == 0xce608400u || op == 0xce608800u) || !neon_state_ok(ss))
+        return SHIM_UNHANDLED;
+    read_qreg(ss, (w >> 5) & 31u, n);
+    read_qreg(ss, (w >> 16) & 31u, m);
+    read_qreg(ss, w & 31u, d);
+    if (su0) {
+        r[0] = d[0] + (ror64(d[1], 1) ^ ror64(d[1], 8) ^ (d[1] >> 7));
+        r[1] = d[1] + (ror64(n[0], 1) ^ ror64(n[0], 8) ^ (n[0] >> 7));
+    } else if (op == 0xce608800u) { /* SU1 */
+        for (uint32_t i = 0; i < 2u; ++i)
+            r[i] = d[i] + m[i] + (ror64(n[i], 19) ^ ror64(n[i], 61) ^ (n[i] >> 6));
+    } else if (op == 0xce608000u) { /* H */
+        r[1] =
+            d[1] + ((m[1] & n[0]) ^ (~m[1] & n[1])) + (ror64(m[1], 14) ^ ror64(m[1], 18) ^ ror64(m[1], 41));
+        const uint64_t t = r[1] + m[0];
+        r[0] = d[0] + ((t & m[1]) ^ (~t & n[0])) + (ror64(t, 14) ^ ror64(t, 18) ^ ror64(t, 41));
+    } else { /* H2 */
+        r[1] = d[1] + ((n[0] & m[1]) ^ (n[0] & m[0]) ^ (m[1] & m[0])) +
+               (ror64(m[0], 28) ^ ror64(m[0], 34) ^ ror64(m[0], 39));
+        r[0] = d[0] + ((r[1] & m[0]) ^ (r[1] & m[1]) ^ (m[1] & m[0])) +
+               (ror64(r[1], 28) ^ ror64(r[1], 34) ^ ror64(r[1], 39));
+    }
+    write_qreg(ss, w & 31u, r);
+    ss->pc += 4ULL;
+    return SHIM_HANDLED;
+}
+
+/* The two plain NEON instructions compilers put between the SHA-512 ones:
+ *   EXT Vd.16B, Vn.16B, Vm.16B, #imm4 : mask 0xffe08400, match 0x6e000000
+ *   ADD Vd.2D, Vn.2D, Vm.2D           : mask 0xffe0fc00, match 0x4ee08400 */
+static inline int sha512_glue_emulate(arm_saved_state64_t *ss, uint32_t w) {
+    uint64_t n[2], m[2], r[2];
+    const int ext = (w & 0xffe08400u) == 0x6e000000u;
+    if (!ext && (w & 0xffe0fc00u) != 0x4ee08400u) return SHIM_UNHANDLED;
+    read_qreg(ss, (w >> 5) & 31u, n);
+    read_qreg(ss, (w >> 16) & 31u, m);
+    if (ext) {
+        const uint64_t v[4] = {n[0], n[1], m[0], m[1]};
+        const uint32_t at = (w >> 14) & 1u, sh = 8u * ((w >> 11) & 7u);
+        for (uint32_t i = 0; i < 2u; ++i)
+            r[i] = sh ? (v[at + i] >> sh) | (v[at + i + 1u] << (64u - sh)) : v[at + i];
+    } else {
+        r[0] = n[0] + m[0];
+        r[1] = n[1] + m[1];
+    }
+    write_qreg(ss, w & 31u, r);
+    ss->pc += 4ULL;
+    return SHIM_HANDLED;
+}
+
+/* Emulate the SHA-512 instruction code[0] and go on through the ones after it, so that a round costs one trap
+ * and not one per instruction. Stops at the first other word or after `words`, which the caller limits to the
+ * page it looked up. */
+static inline int sha512_run_emulate(arm_saved_state64_t *ss, const volatile uint32_t *code, uint32_t words) {
+    if (words == 0u || sha512_emulate(ss, code[0]) != SHIM_HANDLED) return SHIM_UNHANDLED;
+    for (uint32_t i = 1; i < words; ++i) {
+        const uint32_t w = code[i];
+        if (sha512_emulate(ss, w) != SHIM_HANDLED && sha512_glue_emulate(ss, w) != SHIM_HANDLED) break;
+    }
+    return SHIM_HANDLED;
+}
+
 /* FEAT_FRINTTS (ARMv8.5), scalar and vector: FRINT32Z / FRINT32X / FRINT64Z / FRINT64X Sd|Dd, Sn|Dn
  *   0001_1110_00t_1_0100_oo_10000_nnnnn_ddddd   (mask 0xffbe7c00, match 0x1e284000)
  *   t (bit 22): 0 single, 1 double; bit 23 set (half precision, reserved) is unallocated. oo (16:15): bit 15

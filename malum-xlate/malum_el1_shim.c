@@ -476,8 +476,14 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         return SHIM_HANDLED;
     }
 
-    /* 3. FEAT_SHA3: EOR3 / BCAX / RAX1 / XAR on the saved NEON context (el0_translate.h). */
-    if ((w & 0xff000000u) == 0xce000000u && sha3_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
+    /* 3. FEAT_SHA3 and FEAT_SHA512 on the saved NEON context (el0_translate.h). SHA-512 goes on up to the end
+     *    of the 4 KiB that kva is known to map. */
+    if ((w & 0xff000000u) == 0xce000000u) {
+        if (sha3_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
+        const uint32_t words = (uint32_t)(0x1000ULL - (pc & 0xfffULL)) / 4u;
+        if (sha512_run_emulate(ss, (const volatile uint32_t *)kva, words) == SHIM_HANDLED)
+            return SHIM_HANDLED;
+    }
 
     /* SMP race guard: another core may have just finished Tier-1 page rewriting
      * between this core's instruction fetch (which trapped on PAC/BTI/ECV) and
