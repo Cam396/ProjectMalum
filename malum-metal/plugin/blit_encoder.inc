@@ -160,6 +160,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
     }
     if (!_cb) return;
     rv_cb_use(_cb, src);
+    rv_cb_use(_cb, dst);
     char why[300];
     why[0] = 0;
     if (!malum_is_cls(src, "MalumV3DTexture") || !malum_is_cls(dst, "MalumV3DTexture")) {
@@ -296,6 +297,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
        destinationLevel:(NSUInteger)dl
       destinationOrigin:(MTLOrigin)do_ {
     if (!_cb) return;
+    rv_cb_use(_cb, dst);
     char why[300];
     why[0] = 0;
     if (!malum_is_cls(src, "MalumV3DBuffer") || !malum_is_cls(dst, "MalumV3DTexture")) {
