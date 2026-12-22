@@ -352,22 +352,24 @@ bool parse_edid_full(const uint8_t *edid, uint32_t edid_len, EdidMode &out) noex
     out.white_x = ((static_cast<uint32_t>(edid[33]) << 2) | ((bw_lo >> 2) & 3u)) << 6;
     out.white_y = ((static_cast<uint32_t>(edid[34]) << 2) | (bw_lo & 3u)) << 6;
 
-    /* Parse all 4 Block-0 18-byte descriptor slots (DTDs, monitor name 0xFC, range limits 0xFD) */
+    /* Parse all 4 Block-0 18-byte descriptor slots (DTDs, monitor name 0xFC, range limits 0xFD, serial number
+     * as text 0xFF) */
     bool have_pref = false;
     uint32_t pref_h_mm = 0u, pref_v_mm = 0u;
     for (uint32_t slot = 0; slot < 4u; ++slot) {
         const uint8_t *d = edid + 54u + slot * 18u;
-        if (d[0] == 0u && d[1] == 0u && d[2] == 0u && d[3] == 0xFCu) {
-            if (!out.monitor_name[0]) {
+        if (d[0] == 0u && d[1] == 0u && d[2] == 0u && (d[3] == 0xFCu || d[3] == 0xFFu)) {
+            char *text = d[3] == 0xFCu ? out.monitor_name : out.serial_text;
+            if (!text[0]) {
                 uint32_t n = 0u;
                 for (; n < 13u; ++n) {
                     const uint8_t ch = d[5u + n];
                     if (ch == 0x0Au || ch == 0x00u) break;
-                    out.monitor_name[n] = static_cast<char>(ch);
+                    text[n] = static_cast<char>(ch);
                 }
-                while (n > 0u && out.monitor_name[n - 1u] == ' ')
+                while (n > 0u && text[n - 1u] == ' ')
                     --n;
-                out.monitor_name[n] = 0;
+                text[n] = 0;
             }
             continue;
         }

@@ -1,12 +1,31 @@
 #include "display_edid.hpp"
 #include <cassert>
+#include <cstring>
 
 static void checksum(uint8_t *block) {
     block[127] = 0;
     for (unsigned i = 0; i < 127; ++i) block[127] -= block[i];
 }
 
+// The name and the serial number as text.
+static void identity() {
+    using namespace malum::mbox;
+    EdidMode mode{};
+    uint8_t data[128] = {0, 255, 255, 255, 255, 255, 255, 0};
+    data[35] = 0x20; // one mode, 640x480
+    checksum(data);
+    assert(parse_edid_full(data, sizeof data, mode) && !mode.serial_text[0]);
+
+    std::memcpy(data + 54, "\0\0\0\xff\0SN 0042 \n   ", 18);
+    std::memcpy(data + 72, "\0\0\0\xfc\0Thirteen char", 18);
+    std::memcpy(data + 90, "\0\0\0\xff\0second one\n  ", 18);
+    checksum(data);
+    assert(parse_edid_full(data, sizeof data, mode));
+    assert(!std::strcmp(mode.serial_text, "SN 0042") && !std::strcmp(mode.monitor_name, "Thirteen char"));
+}
+
 int main() {
+    identity();
     using namespace malum::mbox;
     EdidMode mode{};
     uint8_t data[256] = {0, 255, 255, 255, 255, 255, 255, 0};
