@@ -1,0 +1,681 @@
+/* A pass's jobs: uploads, waits, load and store, submission.
+ * Part of mfcs.c, which is compiled as a whole. */
+/* 'size' bytes of upload memory: BO + offset + CPU pointer */
+static void *rp_alloc(struct mfrp_pass *ps, uint32_t size, struct mf_bo **bo, uint32_t *off) {
+    size = (size + 255u) & ~255u;
+    if (!ps->narena || ps->arena_used + size > ps->arena[ps->narena - 1]->size) {
+        if (ps->narena >= 64) return NULL;
+        const uint32_t sz = size > RP_ARENA_SIZE ? size : RP_ARENA_SIZE;
+        struct mf_bo *b = rp_bo_take_locked(sz, true, "mfrp_upload");
+        if (!b || !b->map) return NULL;
+        ps->arena[ps->narena++] = b;
+        ps->arena_used = 0;
+    }
+    *bo = ps->arena[ps->narena - 1];
+    *off = ps->arena_used;
+    ps->arena_used += size;
+    void *p = (uint8_t *)(*bo)->map + *off;
+    memset(p, 0, size);
+    return p;
+}
+
+static void rp_release_shadows_locked(struct mfrp_pass *ps) {
+    for (uint32_t i = 0; i < ps->nshadow; i++) {
+        if (ps->shadow[i].cache_ent) {
+            shadow_cache_unpin_locked(ps->shadow[i].cache_ent);
+            ps->shadow[i].cache_ent = NULL;
+        } else {
+            rp_bo_give_locked(ps->shadow[i].dst.bo);
+        }
+    }
+    ps->nshadow = ps->nshadow_copied = 0;
+}
+
+static void rp_pass_free_locked(struct mfrp_pass *ps) {
+    /* A pass that fails or is dropped after queueing a copy: the shadow goes
+     * back to the pool, or is sampled by an unqueued compute job, only once
+     * the copy is done. */
+    if (ps->copy_receipt && g_kio_used) (void)mf_iokit_wait_seqno(g_kio_used, ps->copy_receipt);
+    ps->copy_receipt = 0;
+    mf_job_destroy(&ps->job);
+    for (unsigned i = 0; i < 2; ++i)
+        if (ps->zs_scratch[i]) rp_bo_give_locked(ps->zs_scratch[i]);
+    rp_release_shadows_locked(ps);
+    if (ps->pool) rp_pool_put(ps->pool);
+    for (uint32_t i = 0; i < ps->narena; i++)
+        rp_bo_give_locked(ps->arena[i]);
+    for (struct rp_chunk *c = ps->wraps, *n; c; c = n) {
+        n = c->next;
+        free(c);
+    }
+    free(ps);
+}
+
+/* Damage brackets the actual GPU write, including a queued job's lifetime.
+ * A failed store invalidates the region even if a different thread has
+ * already consumed the first mark. */
+static void rp_mark_store(const struct mfrp_pass *ps, bool ok) {
+    const struct mfrp_output *out = &ps->output;
+    if (!out->mark) return;
+    const struct mf_rt_target *rt = &ps->job.rt[0];
+    const struct mf_surface *s = &rt->surf;
+    struct mf_rect r = {0};
+    if (ok && !ps->failed && ps->njobs == 1 && ps->nrt == 1 && ps->samples == 1 && ps->layers == 1 &&
+        !ps->zs_on && rt->store && rt->load == MF_LOAD_LOAD && !rt->resolve.bo && s->bo &&
+        s->bo->handle == out->handle && !s->offset && s->tiling == MF_TILING_RASTER &&
+        s->stride == out->pitch && s->width == out->width && s->height == out->height &&
+        ps->width == out->width && ps->height == out->height)
+        r = ps->job.store_bounds;
+    out->mark(out->sid, out->width, out->height, r.x0, r.y0, r.x1, r.y1);
+}
+
+static void rp_retire_locked(void) {
+    struct mfrp_pass *ps = in_flight[0];
+    bool ok = mf_iokit_finish_cl(g_kio_used, &ps->submitted, ps->receipt, ps->post_sync);
+    rp_mark_store(ps, ok);
+    if (!ok) {
+        for (uint32_t i = 0; i < ps->nrt; i++)
+            if (ps->rts[i].surf.bo)
+                shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle, ps->output.sid);
+        __atomic_store_n(&ps->ticket->failed, 1, __ATOMIC_RELEASE);
+    }
+    --in_flight_count;
+    memmove(in_flight, in_flight + 1, in_flight_count * sizeof(in_flight[0]));
+    --g_kio_used->render_pending;
+    __atomic_sub_fetch(&ps->ticket->outstanding, 1u, __ATOMIC_RELEASE);
+    rp_pass_free_locked(ps);
+}
+
+static void rp_drain_locked(void) {
+    while (in_flight_count)
+        rp_retire_locked();
+}
+
+void mfrp_desktop_barrier(void) {
+    if (!in_flight_count) return;
+    pthread_mutex_lock(&g_lock);
+    rp_drain_locked();
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* Search newest first, including earlier aliases after a matching read.
+ * Only two reads of one owned allocation may pass each other. CPU access,
+ * destruction and unknown bindings require exclusive access. */
+static void rp_wait_storage_locked(uint32_t handle, uint32_t va, bool shared_read, uint32_t sid) {
+    if (!handle && !sid) return;
+    for (unsigned i = in_flight_count; i; --i) {
+        const struct mfrp_pass *ps = in_flight[i - 1];
+        for (const struct rp_chunk *c = ps->wraps; c; c = c->next) {
+            for (uint32_t b = 0; b < c->used; ++b) {
+                const struct mf_bo *prior = &c->bo[b];
+                if (prior->handle != handle && !(sid && sid == prior->surface_id)) continue;
+                if (!sid && shared_read && prior->shared_read && va && prior->offset == va) continue;
+                while (i--)
+                    rp_retire_locked();
+                return;
+            }
+        }
+    }
+}
+
+static void rp_wait_access_locked(uint32_t handle, uint32_t va, bool shared_read) {
+    rp_wait_storage_locked(handle, va, shared_read, 0);
+}
+
+static void rp_wait_handle_locked(uint32_t handle) {
+    rp_wait_access_locked(handle, 0, false);
+}
+
+void mfrp_wait_resource(uint32_t handle) {
+    if (!handle || !in_flight_count) return;
+    pthread_mutex_lock(&g_lock);
+    rp_wait_handle_locked(handle);
+    pthread_mutex_unlock(&g_lock);
+}
+
+int mfrp_resource_busy(uint32_t handle) {
+    if (!handle || !in_flight_count) return 0;
+    pthread_mutex_lock(&g_lock);
+    int busy = 0;
+    for (unsigned i = 0; i < in_flight_count && !busy; ++i)
+        for (const struct rp_chunk *c = in_flight[i]->wraps; c && !busy; c = c->next)
+            for (uint32_t b = 0; b < c->used && !busy; ++b)
+                busy = c->bo[b].handle == handle;
+    pthread_mutex_unlock(&g_lock);
+    return busy;
+}
+
+void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
+    pass->ticket = ticket;
+}
+
+int mfrp_finish(struct mfrp_ticket *ticket) {
+    if (__atomic_load_n(&ticket->outstanding, __ATOMIC_ACQUIRE)) {
+        pthread_mutex_lock(&g_lock);
+        while (in_flight_count && __atomic_load_n(&ticket->outstanding, __ATOMIC_RELAXED))
+            rp_retire_locked();
+        pthread_mutex_unlock(&g_lock);
+    }
+    return !__atomic_load_n(&ticket->failed, __ATOMIC_ACQUIRE);
+}
+
+static enum mf_format rp_zs_format(uint32_t depth_fmt, uint32_t stencil_fmt) {
+    if (depth_fmt == 250) return MF_FORMAT_D16;
+    if (depth_fmt == 252 || depth_fmt == 260) return MF_FORMAT_D32F;
+    (void)stencil_fmt;
+    return MF_FORMAT_D24S8; /* Depth24Unorm_Stencil8, Stencil8 */
+}
+
+/* Depth32Float_Stencil8 has no packed V3D load/store format. Within
+ * each driver-owned image the first half holds D32F rows and the second
+ * holds UIF S8. Raster S8 loads can stall on a narrow final tile. Keep
+ * both halves 64-byte aligned and fit a full UIF block row even at 1x1. */
+uint32_t mfrp_zs_pitch(uint32_t width, uint32_t height) {
+    if (!width || !height) return 0;
+    const uint32_t size = mf_surface_uif_size_fmt(width, height, MF_FORMAT_S8);
+    const uint32_t row = (size + height - 1) / height;
+    return 2 * (((row > width * 4 ? row : width * 4) + 63) & ~63u);
+}
+
+/* Stencil8 is UIF S8 as well. Raster S8 stores stopped the render list
+ * on the Pi (RCL timeouts in small passes), and Mesa never asks the TLB
+ * for raster depth or stencil. The pitch is wide enough that 'height'
+ * rows hold the padded UIF image. */
+uint32_t mfrp_s8_pitch(uint32_t width, uint32_t height) {
+    if (!width || !height) return 0;
+    const uint32_t size = mf_surface_uif_size_fmt(width, height, MF_FORMAT_S8);
+    const uint32_t row = (size + height - 1) / height;
+    return ((row > width ? row : width) + 63) & ~63u;
+}
+
+void mfcs_bind_depth_plane(struct mfcs_texture *tex) {
+    /* Each mip starts with D32F. Preserve its offset past all preceding
+    * planes. Array slices need a separate image stride to skip stencil. */
+    if (tex->pixel_format != 260 || !tex->owned_bo || tex->kind != MFCS_TEX_2D || tex->layers > 1 ||
+        tex->levels > MFCS_MAX_LEVELS)
+        return;
+    tex->pixel_format = 252;
+    tex->pitch /= 2;
+    for (unsigned l = 0; l < tex->levels; ++l)
+        tex->level_pitch[l] /= 2;
+}
+
+static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment *a, bool stencil, char *err,
+                             size_t err_size) {
+    if (!a->pixel_format || (a->load != 1 && !a->store)) return true;
+    const char *name = stencil ? "stencil" : "depth";
+    const bool combined = a->pixel_format == 260;
+    if (!combined && a->pixel_format != (stencil ? 253 : 252)) {
+        snprintf(err, err_size, "%s attachment format %u does not support load/store", name, a->pixel_format);
+        return false;
+    }
+    const unsigned f = ps->samples == 4 ? 2 : 1;
+    const uint32_t pitch = combined ? a->pitch / 2 : a->pitch;
+    const uint64_t image = (uint64_t)a->pitch * a->height * f;
+    const uint64_t end = a->offset + image + (uint64_t)(ps->layers - 1) * a->layer_stride;
+    if (!a->handle || !a->va || a->width < ps->width || a->height < ps->height || a->offset % 16 ||
+        pitch % 16 ||
+        (combined && (a->pitch % 128 || a->offset % 64 || a->layer_stride % 64 ||
+                      a->pitch < mfrp_zs_pitch(a->width * f, a->height * f))) ||
+        (stencil && !combined &&
+         (a->offset % 64 || a->layer_stride % 64 || a->pitch < mfrp_s8_pitch(a->width * f, a->height * f))) ||
+        pitch < (uint64_t)f * a->width * (combined || !stencil ? 4 : 1) || end > UINT32_MAX ||
+        end > (uint64_t)UINT32_MAX + 1 - a->va ||
+        (ps->layers > 1 && (a->layer_stride % 16 || a->layer_stride < image))) {
+        snprintf(err, err_size, "%s attachment has invalid GPU memory or layout", name);
+        return false;
+    }
+    struct mf_bo *bo = rp_wrap_ex(ps, a->handle, a->va, (uint32_t)end, a->gpu_clean, a->no_post_sync, false);
+    if (!bo) {
+        snprintf(err, err_size, "out of memory");
+        return false;
+    }
+    struct mf_zs_target *t = &ps->zs[stencil];
+    if (stencil)
+        mf_surface_init_uif(&t->surf, bo, a->offset + (combined ? image / 2 : 0), a->width * f, a->height * f,
+                            MF_FORMAT_S8);
+    else
+        mf_surface_init_raster(&t->surf, bo, a->offset, a->width, a->height, pitch, MF_FORMAT_D32F);
+    t->load = a->load == 1;
+    t->store = a->store != 0;
+    t->layer_stride = a->layer_stride;
+    return true;
+}
+
+static void rp_zs_invalidate(const struct mfrp_pass *ps) {
+    for (unsigned i = 0; i < 2; ++i)
+        if (ps->job.zs[i].store && !ps->zs_scratch[i] &&
+            (!i || !ps->job.zs[0].store || ps->job.zs[0].surf.bo != ps->job.zs[i].surf.bo))
+            shadow_cache_invalidate_locked(ps->job.zs[i].surf.bo->handle, 0);
+}
+
+/* indirect-list space a draw needs left over: its records, and at the job's end the generic
+ * tile list of every layer (a layered pass: one per layer, under 256 bytes each) */
+static uint32_t rp_indirect_room(const struct mfrp_pass *ps) {
+    return 64 * 1024 + (ps->layers > 1 ? ps->layers * 256u : 0u);
+}
+
+/* Start the pass's next V3D job. The first job applies the pass's load
+ * actions; later ones continue from what the previous job stored. */
+static bool rp_job_begin(struct mfrp_pass *ps) {
+    struct mf_rt_target rts[MFRP_MAX_RTS];
+    memcpy(rts, ps->rts, sizeof(rts));
+    if (ps->njobs)
+        for (uint32_t i = 0; i < ps->nrt; i++)
+            if (rts[i].surf.bo) rts[i].load = MF_LOAD_LOAD;
+    if (!mf_job_begin_targets_layers(&g_dev, &ps->job, ps->pool, rts, ps->nrt, ps->width, ps->height,
+                                     ps->samples, ps->layers))
+        return false;
+    bool all_load = true;
+    for (uint32_t i = 0; i < ps->nrt; i++)
+        if (rts[i].surf.bo && rts[i].load != MF_LOAD_LOAD) all_load = false;
+    ps->job.render_bbox_only = all_load;
+    if (ps->zs_on)
+        mf_job_set_zs_targets(&ps->job, ps->zs, ps->zs_fmt, ps->zs_clear_depth, ps->zs_clear_stencil);
+    ps->njobs++;
+    return !ps->job.failed;
+}
+
+/* Fill the shadow copies the job about to run samples (TFU, raster -> UIF). */
+static int rp_copy_shadows(struct mfrp_pass *ps, char *err, size_t err_size) {
+    for (; ps->nshadow_copied < ps->nshadow; ps->nshadow_copied++) {
+        struct rp_shadow *sh = &ps->shadow[ps->nshadow_copied];
+        if (!sh->needs_copy) continue;
+        /* A queued copy runs after the queued jobs that write its source. The
+         * job that samples it is submitted after it, and it keeps the shadow. */
+        uint64_t *queued = rp_ordered() && sh->dst.bo->no_sync ? &ps->copy_receipt : NULL;
+        if (!queued)
+            rp_wait_storage_locked(sh->handle, sh->src.bo->offset, sh->src.bo->shared_read,
+                                   sh->src.bo->surface_id);
+        const uint32_t dirty = sh->cache_ent ? shadow_dirty_for_view(sh->cache_ent, sh->levels) : 0;
+        if (!tfu_fill_shadow_locked(&sh->src, &sh->dst, sh->levels, dirty ? dirty : UINT32_MAX,
+                                    sh->level_offset, sh->level_pitch, &sh->mt, sh->width, sh->height,
+                                    sh->mtl, queued, err, err_size))
+            return 0;
+        sh->needs_copy = false;
+        if (sh->cache_ent) {
+            sh->cache_ent->dirty_levels &= ~dirty;
+            sh->cache_ent->valid = true;
+        }
+    }
+    return 1;
+}
+
+/* BOs the draw's texture copies would add to the current job: one per unit
+ * whose texture has no copy in the job yet. */
+static uint32_t rp_new_shadow_bos(const struct mfrp_pass *ps, const struct mfrp_draw_state *st,
+                                  const struct rp_variant *v) {
+    uint32_t n = 0;
+    for (uint32_t u = 0; u < v->nunits; u++) {
+        const struct mfcs_texture *bt = &st->fs.textures[v->units[u].tex];
+        bool have = false;
+        for (uint32_t i = 0; i < ps->nshadow && !have; i++) {
+            const struct rp_shadow *sh = &ps->shadow[i];
+            have = sh->handle == bt->handle && sh->offset == bt->offset && sh->pitch == bt->pitch &&
+                   sh->width == bt->width && sh->height == bt->height &&
+                   sh->levels == (bt->levels > 1 ? bt->levels : 1);
+        }
+        n += !have;
+    }
+    return n;
+}
+
+void mfrp_track_output(struct mfrp_pass *ps, struct mfrp_output output) {
+    ps->output = output;
+    if (ps->nrt && ps->rts[0].surf.bo && ps->rts[0].surf.bo->handle == output.handle)
+        ps->rts[0].surf.bo->surface_id = output.sid;
+}
+
+/* The pass can submit intermediate jobs while recording a draw. Every store
+ * needs to participate, even if the encoder is discarded before pass_end. */
+static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
+    // All client allocations are in wraps. Recheck here because another
+    // encoder can submit between two draws. Job-private allocations remain
+    // in the pool and are never handed out until the receipt is complete.
+    // Ordered (rp_ordered), the kernel runs this job after the earlier ones and
+    // does its cache maintenance in between (MALUM_JOB_CACHE_SYNC, which also
+    // keeps its binning from overlapping the previous render). Only a job that
+    // syncs from user space here, before it is queued, still waits.
+    const bool ordered =
+        rp_ordered() && !sub->prefer_userspace_sync && sub->bo_handle_count <= MALUM_JOB_BUFFERS;
+    for (const struct rp_chunk *c = ps->wraps; c && in_flight_count && !ordered; c = c->next)
+        for (uint32_t b = 0; b < c->used; ++b)
+            rp_wait_storage_locked(c->bo[b].handle, c->bo[b].offset, c->bo[b].shared_read,
+                                   c->bo[b].surface_id);
+    const struct mf_bo *target = ps->job.rt[0].surf.bo;
+    const bool tracked =
+        !ps->output.mark || (target && ps->output.sid && ps->output.sid == target->surface_id &&
+                             ps->output.handle == target->handle);
+    rp_mark_store(ps, true);
+    if (ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->nrt == 1 && !ps->zs_on &&
+        ps->samples == 1 && ps->layers == 1 && ps->njobs == 1) {
+        if (in_flight_count == RP_MAX_POOLS - 1) rp_retire_locked();
+        ps->receipt = mf_iokit_submit_cl_async(g_kio_used, sub, &ps->post_sync);
+        if (!ps->receipt) {
+            rp_mark_store(ps, false);
+            return false;
+        }
+        ps->submitted = *sub;
+        ps->copy_receipt = 0; /* the receipt retires after the copies */
+        __atomic_add_fetch(&ps->ticket->outstanding, 1u, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&ps->ticket->queued, 1u, __ATOMIC_RELAXED);
+        in_flight[in_flight_count] = ps;
+        ++in_flight_count;
+#if MALUM_GRAPHICS_DIAGNOSTICS
+        if (g_log) logf_("mfrp: submitted with %u pending renders", (unsigned)in_flight_count);
+#endif
+        ++g_kio_used->render_pending;
+        return true;
+    }
+    bool ok = g_dev.ops->submit_cl(g_dev.backend, sub);
+    if (ok) ps->copy_receipt = 0; /* the job ran after the copies */
+    rp_mark_store(ps, ok);
+    return ok;
+}
+
+void mfrp_pass_set_prepare_split(struct mfrp_pass *ps, void (*prepare)(void *), void *ctx) {
+    ps->prepare_split = prepare;
+    ps->prepare_ctx = ctx;
+}
+
+/* Preserve colour, depth and stencil across jobs in the same pass.
+ * Called with g_lock held, before the next draw makes its texture copies. */
+static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size_t err_size) {
+    if (ps->zs_on) {
+        struct mf_zs_target intermediate[2] = {0};
+        for (unsigned i = 0; i < 2; ++i) {
+            if (!(i ? ps->has_stencil : ps->has_depth)) continue;
+            /* Packed D24S8 scratch already carries both aspects. */
+            if (i && ps->has_depth && ps->zs_fmt == MF_FORMAT_D24S8) continue;
+            struct mf_zs_target *t = &ps->zs[i];
+            if (!t->surf.bo) {
+                const unsigned f = ps->samples == 4 ? 2 : 1;
+                const enum mf_format fmt = i ? MF_FORMAT_S8 : ps->zs_fmt;
+                const uint32_t size =
+                    (mf_surface_uif_size_fmt(f * ps->width, f * ps->height, fmt) + 4095u) & ~4095u;
+                if (!size || ps->layers > UINT32_MAX / size ||
+                    !(ps->zs_scratch[i] = rp_bo_take_locked(size * ps->layers, false, "mfrp_zs"))) {
+                    snprintf(err, err_size, "out of GPU memory for depth/stencil between jobs (%ux%u)",
+                             ps->width, ps->height);
+                    return 0;
+                }
+                t->layer_stride = ps->layers > 1 ? size : 0;
+                mf_surface_init_uif(&t->surf, ps->zs_scratch[i], 0, f * ps->width, f * ps->height, fmt);
+            }
+            intermediate[i] = *t;
+            intermediate[i].store = true;
+            t->load = true;
+        }
+        mf_job_set_zs_targets(&ps->job, intermediate, ps->zs_fmt, ps->zs_clear_depth, ps->zs_clear_stencil);
+    }
+    /* the samples go on to the next job; the resolve is the last job's */
+    for (uint32_t i = 0; i < ps->job.nrt; i++) {
+        if (ps->job.rt[i].surf.bo) ps->job.rt[i].store = true;
+        memset(&ps->job.rt[i].resolve, 0, sizeof(ps->job.rt[i].resolve));
+    }
+    struct mf_submit_cl sub;
+    const uint32_t draws = ps->job.draw_count, bos = ps->job.bo_count;
+    /* A capacity split can execute inside mfrp_draw, before endEncoding.
+    * A texture's source may itself be a mirror, so prepare before TFU. */
+    if (ps->prepare_split) {
+        /* A split can upload host mirrors before the usual end-of-pass
+       * dependency check. This callback runs with the backend locked. */
+        rp_drain_locked();
+        ps->prepare_split(ps->prepare_ctx);
+    }
+    if (!rp_copy_shadows(ps, err, err_size)) return 0;
+    const uint64_t t0 = mf_perf_now_ns();
+    if (ps->job.failed || !mf_job_end(&ps->job, &sub)) {
+        snprintf(err, err_size, "render job encoding failed (%u BOs)", bos);
+        return 0;
+    }
+    if (!rp_submit_render(ps, &sub)) {
+        char why[300];
+        snprintf(err, err_size, "render job submit failed (kr 0x%x%s)", rp_last_kr(),
+                 rp_wait_why(why, sizeof(why)));
+        return 0;
+    }
+    mf_perf_record_mfrp(mf_perf_now_ns() - t0, &ps->job, reason, 0);
+    ps->gpu_us += rp_last_job_us();
+    ps->draws_done += draws;
+    /* Invalidate cached shadows of any colour target this job wrote: a split job stores every
+    * target, whatever the pass's own store action (2y: before, only targets the pass stores at
+    * its end, so a texture copy of a DontCare target made before a barrier stayed in use) */
+    for (uint32_t i = 0; i < ps->nrt; i++)
+        if (ps->rts[i].surf.bo) shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle, ps->output.sid);
+    rp_zs_invalidate(ps);
+    /* the job has finished (submissions are synchronous): release shadow pins / uncached BOs */
+    rp_release_shadows_locked(ps);
+    logf_("mfrp: pass %ux%u split: job %u ran %u draws, %u BOs", ps->width, ps->height, ps->njobs, draws,
+          bos);
+    mf_job_destroy(&ps->job);
+    if (!rp_job_begin(ps)) {
+        snprintf(err, err_size, "render job set-up failed (%ux%u, %u targets)", ps->width, ps->height,
+                 ps->nrt);
+        return 0;
+    }
+    return 1;
+}
+
+struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, size_t err_size) {
+    err[0] = 0;
+    if (!g_ok) {
+        snprintf(err, err_size, "GPU back end not initialised");
+        return NULL;
+    }
+    if (d->samples > 1 && d->samples != 4) {
+        snprintf(err, err_size, "attachments with %u samples: V3D's tile buffer holds 1 or 4", d->samples);
+        return NULL;
+    }
+    const uint32_t samples = d->samples == 4 ? 4 : 1, sf = samples == 4 ? 2 : 1;
+    const uint32_t layers = d->layers > 1 ? d->layers : 1;
+    if (layers > MF_MAX_LAYERS || (layers > 1 && samples != 1)) {
+        snprintf(err, err_size,
+                 layers > MF_MAX_LAYERS ? "%u layers: V3D's binner takes at most %u"
+                                        : "%u layers of multisampled attachments (no 2D multisample "
+                                          "array textures)",
+                 layers, MF_MAX_LAYERS);
+        return NULL;
+    }
+    struct mfrp_pass *ps = calloc(1, sizeof(*ps));
+    if (!ps) {
+        snprintf(err, err_size, "out of memory");
+        return NULL;
+    }
+    ps->samples = samples;
+    ps->layers = layers;
+    struct mf_rt_target rts[MFRP_MAX_RTS];
+    memset(rts, 0, sizeof(rts));
+    uint32_t nrt = 0;
+    pthread_mutex_lock(&g_lock);
+    if (in_flight_count == RP_MAX_POOLS - 1) rp_retire_locked();
+    for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {
+        const struct mfrp_attachment *a = &d->color[i];
+        if (!a->pixel_format) continue;
+        bool ok;
+        const enum mf_format f = rp_rt_format(a->pixel_format, &ok);
+        if (f == MF_FORMAT_BGR10_XR && (i || samples != 1)) {
+            snprintf(err, err_size, "BGR10_XR requires single-sample colour 0");
+            goto fail;
+        }
+        if (!ok || !a->handle || !a->va) {
+            snprintf(err, err_size,
+                     ok ? "colour attachment %u has no GPU memory"
+                        : "colour attachment %u: pixel format %u is not supported",
+                     i, a->pixel_format);
+            goto fail;
+        }
+        const uint32_t cpp = mf_format_cpp(f);
+        if (a->pitch % 16 || a->offset % 16 || a->pitch < sf * a->width * cpp) {
+            snprintf(err, err_size,
+                     "colour attachment %u is misaligned for the tile buffer (offset %u, pitch %u)", i,
+                     a->offset, a->pitch);
+            goto fail;
+        }
+        if (layers > 1 && (a->layer_stride % 16 || a->layer_stride < a->pitch * a->height)) {
+            snprintf(err, err_size,
+                     "colour attachment %u: slices %u bytes apart, misaligned for the tile buffer", i,
+                     a->layer_stride);
+            goto fail;
+        }
+        /* 4x: the samples, twice as many rows of twice the pixels (struct mf_rt_target) */
+        struct mf_bo *bo =
+            rp_wrap_ex(ps, a->handle, a->va,
+                       a->pitch * a->height * sf + (layers - 1) * (layers > 1 ? a->layer_stride : 0),
+                       a->gpu_clean != 0, a->no_post_sync != 0, false);
+        if (!bo) {
+            snprintf(err, err_size, "out of memory");
+            goto fail;
+        }
+        mf_surface_init_raster(&rts[i].surf, bo, a->offset, a->width, a->height, a->pitch, f);
+        rts[i].layer_stride = layers > 1 ? a->layer_stride : 0;
+        if (a->resolve_handle) {
+            if (samples != 4) {
+                snprintf(err, err_size,
+                         "colour attachment %u: a resolve texture for a single-sampled attachment", i);
+                goto fail;
+            }
+            if (!mf_format_tlb_resolvable(f)) {
+                snprintf(err, err_size,
+                         "colour attachment %u: pixel format %u cannot be resolved (V3D's tile buffer "
+                         "averages 8-bit and 16-bit float formats only)",
+                         i, a->pixel_format);
+                goto fail;
+            }
+            if (!a->resolve_va || a->resolve_pitch % 16 || a->resolve_offset % 16 ||
+                a->resolve_pitch < a->width * cpp) {
+                snprintf(err, err_size,
+                         "colour attachment %u: resolve texture misaligned for the tile buffer (offset %u, "
+                         "pitch %u)",
+                         i, a->resolve_offset, a->resolve_pitch);
+                goto fail;
+            }
+            struct mf_bo *rbo = rp_wrap_ex(ps, a->resolve_handle, a->resolve_va, a->resolve_pitch * a->height,
+                                           a->resolve_gpu_clean != 0, a->resolve_no_post_sync != 0, false);
+            if (!rbo) {
+                snprintf(err, err_size, "out of memory");
+                goto fail;
+            }
+            mf_surface_init_raster(&ps->resolve_surf[i], rbo, a->resolve_offset, a->width, a->height,
+                                   a->resolve_pitch, f);
+            if (a->resolve) rts[i].resolve = ps->resolve_surf[i];
+        } else if (a->resolve) {
+            snprintf(err, err_size, "colour attachment %u: multisample resolve without a resolve texture", i);
+            goto fail;
+        }
+        rts[i].load = a->load == 1 ? MF_LOAD_LOAD : a->load == 2 ? MF_LOAD_CLEAR : MF_LOAD_DONT_CARE;
+        rts[i].store = a->store != 0;
+        for (int c = 0; c < 4; c++)
+            rts[i].clear[c] = (float)a->clear[c];
+        nrt = i + 1;
+    }
+    ps->width = d->width;
+    ps->height = d->height;
+    ps->pool = rp_pool_get(rp_compact(d, nrt));
+    while (!ps->pool && in_flight_count) {
+        rp_retire_locked();
+        ps->pool = rp_pool_get(rp_compact(d, nrt));
+    }
+    if (!ps->pool) {
+        snprintf(err, err_size, "too many render passes in flight");
+        goto fail;
+    }
+    memcpy(ps->rts, rts, sizeof(rts));
+    ps->nrt = nrt;
+    ps->has_depth = d->depth.pixel_format && d->depth.pixel_format != 253;
+    ps->has_stencil = d->stencil.pixel_format != 0;
+    if (d->depth.pixel_format || d->stencil.pixel_format) {
+        ps->zs_on = true;
+        ps->zs_fmt = rp_zs_format(d->depth.pixel_format, d->stencil.pixel_format);
+        ps->zs_clear_depth = d->depth.pixel_format ? (float)d->depth.clear[0] : 1.0f;
+        ps->zs_clear_stencil = d->stencil.pixel_format ? (uint8_t)d->stencil.clear[1] : 0;
+        if (!rp_zs_attachment(ps, &d->depth, false, err, err_size) ||
+            !rp_zs_attachment(ps, &d->stencil, true, err, err_size))
+            goto fail;
+    }
+    if (!rp_job_begin(ps)) {
+        snprintf(err, err_size, "render job set-up failed (%ux%u, %u targets)", d->width, d->height, nrt);
+        goto fail;
+    }
+    /* which memory each pass renders to: the draws' "unit" lines name the textures they read */
+    for (unsigned i = 0; g_log && i < nrt; i++) {
+        const struct mfrp_attachment *a = &d->color[i];
+        if (a->pixel_format)
+            logf_(
+                "mfrp: pass begins %ux%u: colour %u fmt %u %ux%u pitch %u off %u handle %u va 0x%x, load %u "
+                "store %u",
+                d->width, d->height, i, a->pixel_format, a->width, a->height, a->pitch, a->offset, a->handle,
+                a->va, a->load, a->store);
+    }
+    pthread_mutex_unlock(&g_lock);
+    return ps;
+
+fail:
+    rp_pass_free_locked(ps);
+    pthread_mutex_unlock(&g_lock);
+    logf_("mfrp: pass refused: %s", err);
+    return NULL;
+}
+
+void mfrp_pass_abort(struct mfrp_pass *ps) {
+    if (!ps) return;
+    pthread_mutex_lock(&g_lock);
+    rp_pass_free_locked(ps);
+    pthread_mutex_unlock(&g_lock);
+}
+
+static int rp_stage_key(const struct mfrp_pipeline *p, const struct rp_stage *st,
+                        const struct mfrp_stage_bindings *b, uint8_t *tex_key, uint32_t *swz_key,
+                        struct sampler_key *smp_key, const char *what, char *err, size_t err_size) {
+    for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
+        if (!(st->tex_mask & (1u << t))) continue;
+        const struct mfcs_texture *bt = &b->textures[t];
+        if (!bt->handle) continue; /* reads as zero (see unbound_zero) */
+        const struct fmt_desc *f = fmt_lookup(bt->pixel_format);
+        if (!f) {
+            snprintf(err, err_size, "%s: %s texture %u pixel format %u is not supported", p->name, what, t,
+                     bt->pixel_format);
+            return 0;
+        }
+        const uint32_t align = f->bpp > 4 ? 8 : fmt_is_422(f) ? 4 : f->bpp;
+        if (bt->offset % align || bt->pitch % align) {
+            snprintf(err, err_size, "%s: %s texture %u is misaligned", p->name, what, t);
+            return 0;
+        }
+        const char *want = NULL;
+        if (!tex_kind_ok(st->info.texture_dim[t], bt->kind, &want)) {
+            snprintf(err, err_size, "%s: %s texture %u is a %s texture, the function takes a %s texture",
+                     p->name, what, t, tex_kind_name(bt->kind), want);
+            return 0;
+        }
+        tex_key[t] = (uint8_t)(f - k_formats + 1);
+        swz_key[t] = swz_norm(bt->swizzle);
+        if (swz_key[t] == 0xffffffffu) {
+            snprintf(err, err_size, "%s: %s texture %u swizzle %08x is not a MTLTextureSwizzleChannels",
+                     p->name, what, t, bt->swizzle);
+            return 0;
+        }
+    }
+    for (unsigned s = 0; s < MFCS_MAX_SAMPLERS; s++) {
+        if (!(st->smp_mask & (1u << s))) continue;
+        const struct mfcs_sampler *bs = &b->samplers[s];
+        struct sampler_key *k = &smp_key[s];
+        k->used = 1;
+        k->normalized = 1;
+        if (!bs->valid) continue; /* undefined in Metal: nearest, clamp to edge, normalised */
+        k->normalized = 1;
+        k->min_linear = bs->min_linear;
+        k->mag_linear = bs->mag_linear;
+        k->addr_s = bs->addr_s;
+        k->addr_t = bs->addr_t;
+        k->normalized = bs->normalized;
+        k->border = bs->border;
+        k->mip = bs->mip;
+        k->addr_r = bs->addr_r;
+        k->compare = bs->compare;
+        smp_key_from(k, bs);
+    }
+    for (unsigned i = 0; i < st->info.inline_sampler_count && i < MF_AIR_MAX_INLINE_SAMPLERS; i++)
+        decode_inline_sampler(st->info.inline_sampler_bits[i], &smp_key[MFCS_MAX_SAMPLERS + i]);
+    return 1;
+}
