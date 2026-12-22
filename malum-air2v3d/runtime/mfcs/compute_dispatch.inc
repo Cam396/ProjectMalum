@@ -236,8 +236,12 @@ static struct variant *get_variant(struct mfcs_pipeline *p, const struct variant
             return NULL;
         }
     }
-    if (s->info.shared_size > 0)
+    if (s->info.shared_size > 0) {
+        /* air2nir claims no more than an element's alignment; the offsets, all known now, may prove more */
+        NIR_PASS(_, s, nir_opt_constant_folding);
+        NIR_PASS(_, s, nir_opt_load_store_update_alignments);
         NIR_PASS(_, s, nir_shader_instructions_pass, pack_16bit_shared_io, nir_metadata_control_flow, NULL);
+    }
     s->info.num_textures = v->nunits;
     s->info.num_images = 0;
     s->info.workgroup_size_variable = false;

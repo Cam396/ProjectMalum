@@ -2,7 +2,8 @@
  * dp5_*.ll), pointers chosen among thread arrays (alloca_select.ll) and long shuffles (shuffle.ll).
  *
  * Usage: test_air2nir_unit AIRDIR
- *   AIRDIR holds the .bc files tests/air.sh assembles: int64.bc, alloca_select.bc, shuffle.bc and dp5_*.bc from
+ *   AIRDIR holds the .bc files tests/air.sh assembles: int64.bc, alloca_select.bc, shuffle.bc,
+ *   thread_memory.bc and dp5_*.bc from
  *   the .ll of the same name, and the pairs a draw needs, each linked into one module (llvm-link),
  *   as darwin-pi5 packs them into one library: dp5_as_pair.bc (dp5_as_vertex + dp5_as_fragment),
  *   dp5_caploop3x3_pair.bc and dp5_caploopbuf_pair.bc (dp5_caploop_vs + the fragment function).
@@ -39,41 +40,49 @@ struct unit_case {
 };
 
 static const struct unit_case cases[] = {
-   /* 64-bit integer arithmetic whose 32-bit result needs the upper half (nir_lower_int64) */
-   { "int64", "u64_umod", NULL, MESA_SHADER_COMPUTE, 0x7, 0, 0, 0, NULL },
-   { "int64", "u64_mulhi", NULL, MESA_SHADER_COMPUTE, 0x7, 0, 0, 0, NULL },
-   { "int64", "u64_addshr", NULL, MESA_SHADER_COMPUTE, 0x7, 0, 0, 0, NULL },
-   /* buffer arguments whose metadata has no air.address_space */
-   { "dp5_as_kernel", "as_kernel", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL },
-   { "dp5_as_threadgroup", "as_threadgroup", NULL, MESA_SHADER_COMPUTE, 0x1, 0x1, 0, 0, NULL },
-   { "dp5_as_argbuf_constant", "as_argbuf_constant", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0,
+    /* 64-bit integer arithmetic whose 32-bit result needs the upper half (nir_lower_int64) */
+    {"int64", "u64_umod", NULL, MESA_SHADER_COMPUTE, 0x7, 0, 0, 0, NULL},
+    {"int64", "u64_mulhi", NULL, MESA_SHADER_COMPUTE, 0x7, 0, 0, 0, NULL},
+    {"int64", "u64_addshr", NULL, MESA_SHADER_COMPUTE, 0x7, 0, 0, 0, NULL},
+    /* buffer arguments whose metadata has no air.address_space */
+    {"dp5_as_kernel", "as_kernel", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
+    {"dp5_as_threadgroup", "as_threadgroup", NULL, MESA_SHADER_COMPUTE, 0x1, 0x1, 0, 0, NULL},
+    {"dp5_as_argbuf_constant", "as_argbuf_constant", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0,
      /* argument buffers are not translated yet */
-     "argument kind air.indirect_buffer not supported yet" },
-   { "dp5_as_pair", "as_vertex", NULL, MESA_SHADER_VERTEX, 0x1, ANY, 0, ANY, NULL },
-   { "dp5_as_pair", "as_fragment", "as_vertex", MESA_SHADER_FRAGMENT, 0x3, ANY, 0, 0x1, NULL },
-   /* an image write and a uint4 render target 2 */
-   { "dp5_image_write", "image_write", NULL, MESA_SHADER_COMPUTE, 0, 0, 0x1, 0, NULL },
-   { "dp5_rt2uint", "rt2uint", NULL, MESA_SHADER_FRAGMENT, 0, ANY, 0, 0x4, NULL },
-   /* texture.fence() between a write and the next read */
-   { "texture_fence", "fence_twice", NULL, MESA_SHADER_COMPUTE, 0, 0, 0x1, 0, NULL },
-   /* loops with a constant trip count (3x3) and one read from a buffer */
-   { "dp5_caploop3x3_pair", "caploop_vs", NULL, MESA_SHADER_VERTEX, 0, ANY, 0, ANY, NULL },
-   { "dp5_caploop3x3_pair", "caploop3x3", "caploop_vs", MESA_SHADER_FRAGMENT, 0, ANY, 0x1, 0x1, NULL },
-   { "dp5_caploopbuf_pair", "caploopbuf", "caploop_vs", MESA_SHADER_FRAGMENT, 0x1, ANY, 0x1, 0x1, NULL },
-   /* a pointer select or phi over two thread arrays, and choices that must be refused */
-   { "alloca_select", "alloca_select", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL },
-   { "alloca_select", "alloca_phi", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL },
-   { "alloca_select", "alloca_select_ptrs", NULL, MESA_SHADER_COMPUTE, 0x7, 0, 0, 0, NULL },
-   { "alloca_select", "alloca_select_tg", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
-     "select between pointers into different buffers" },
-   { "alloca_select", "alloca_phi_tg", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
-     "phi of pointers into different" },
-   { "alloca_select", "alloca_ptrs_late", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
-     "stored in grouped thread arrays after a load" },
-   /* shuffles longer than Metal's vectors */
-   { "shuffle", "shuffle_8", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL },
-   { "shuffle", "shuffle_6", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL, "shufflevector to 6 components" },
-   { "shuffle", "shuffle_32", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL, "shufflevector to 32 components" },
+     "argument kind air.indirect_buffer not supported yet"},
+    {"dp5_as_pair", "as_vertex", NULL, MESA_SHADER_VERTEX, 0x1, ANY, 0, ANY, NULL},
+    {"dp5_as_pair", "as_fragment", "as_vertex", MESA_SHADER_FRAGMENT, 0x3, ANY, 0, 0x1, NULL},
+    /* an image write and a uint4 render target 2 */
+    {"dp5_image_write", "image_write", NULL, MESA_SHADER_COMPUTE, 0, 0, 0x1, 0, NULL},
+    {"dp5_rt2uint", "rt2uint", NULL, MESA_SHADER_FRAGMENT, 0, ANY, 0, 0x4, NULL},
+    /* texture.fence() between a write and the next read */
+    {"texture_fence", "fence_twice", NULL, MESA_SHADER_COMPUTE, 0, 0, 0x1, 0, NULL},
+    /* loops with a constant trip count (3x3) and one read from a buffer */
+    {"dp5_caploop3x3_pair", "caploop_vs", NULL, MESA_SHADER_VERTEX, 0, ANY, 0, ANY, NULL},
+    {"dp5_caploop3x3_pair", "caploop3x3", "caploop_vs", MESA_SHADER_FRAGMENT, 0, ANY, 0x1, 0x1, NULL},
+    {"dp5_caploopbuf_pair", "caploopbuf", "caploop_vs", MESA_SHADER_FRAGMENT, 0x1, ANY, 0x1, 0x1, NULL},
+    /* a pointer select or phi over two thread arrays, and choices that must be refused */
+    {"alloca_select", "alloca_select", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
+    {"alloca_select", "alloca_phi", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
+    {"alloca_select", "alloca_select_ptrs", NULL, MESA_SHADER_COMPUTE, 0x7, 0, 0, 0, NULL},
+    {"alloca_select", "alloca_select_tg", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
+     "select between pointers into different buffers"},
+    {"alloca_select", "alloca_phi_tg", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
+     "phi of pointers into different"},
+    {"alloca_select", "alloca_ptrs_late", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
+     "stored in grouped thread arrays after a load"},
+    /* shuffles longer than Metal's vectors */
+    {"shuffle", "shuffle_8", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
+    {"shuffle", "shuffle_6", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
+     "shufflevector to 6 components"},
+    {"shuffle", "shuffle_32", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
+     "shufflevector to 32 components"},
+    /* a thread array over 16 KiB: indexed by the turns of short loops, and with any value */
+    {"thread_memory", "big_loop", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
+    {"thread_memory", "big_runtime", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL, "of 32768 bytes"},
+    /* threadgroup memory: see check_threadgroup_alignment */
+    {"thread_memory", "tg_apart_20", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
+    {"thread_memory", "tg_apart_16", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
 };
 
 static nir_shader *
@@ -144,6 +153,37 @@ run_case(struct mf_device *dev, const char *dir, const struct unit_case *c, char
                info.stage == MESA_SHADER_VERTEX ? p.vs.qpu_count : p.fs.qpu_count, p.vs.qpu_count,
                p.fs.qpu_count);
    return true;
+}
+
+/* A float4 may be one access only where the address is known to be a multiple of 16: V3D's vector
+ * accesses wrap at 16 bytes (Mesa, nir_to_vir.c), and MetalPerformanceShaders calls float4s that are
+ * 20 bytes apart 16-byte aligned. 'want': the alignment every threadgroup access must have. */
+static void check_threadgroup_alignment(struct mf_device *dev, const char *dir, const char *name,
+                                        unsigned want) {
+    struct mf_air_varyings v = {0};
+    struct mf_air_info info;
+    char err[256] = "";
+    nir_shader *s = translate_case(dev, dir, "thread_memory", name, &v, &info, err, sizeof(err));
+    CHECK(s, "%s: %s", name, err);
+    if (!s) return;
+    nir_opt_load_store_update_alignments(s); /* as mfcs does for every variant */
+    unsigned seen = 0;
+    nir_foreach_block(block, nir_shader_get_entrypoint(s)) {
+        nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic) continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+            if (in->intrinsic != nir_intrinsic_load_shared && in->intrinsic != nir_intrinsic_store_shared)
+                continue;
+            const unsigned align =
+                nir_combined_align(nir_intrinsic_align_mul(in), nir_intrinsic_align_offset(in));
+            CHECK(want == 16 ? align >= 16 : align == want,
+                  "%s: a threadgroup access has alignment %u, want %u", name, align, want);
+            seen++;
+        }
+    }
+    CHECK(seen == 2, "%s: %u threadgroup accesses, want 2", name, seen);
+    printf("%s: %u threadgroup accesses looked at, alignment %u wanted\n", name, seen, want);
+    ralloc_free(s);
 }
 
 /* run_case in a child process: true if it passed; 'msg' holds its message or how it died */
@@ -218,6 +258,8 @@ main(int argc, char **argv)
          printf("%s %s: %s\n", ok ? "OK   " : "FAIL ", c->name, msg);
       }
    }
+   check_threadgroup_alignment(&dev, argv[1], "tg_apart_20", 4);
+   check_threadgroup_alignment(&dev, argv[1], "tg_apart_16", 16);
    if (failures)
       printf("FAILED: %d failure(s)\n", failures);
    else

@@ -1281,6 +1281,12 @@ static void make_outputs(struct ctx *c, LLVMTypeRef ret, LLVMValueRef outs_md, s
  * narrower values are bit fields of a word. Indirect indices are lowered to
  * selects after translation (nir_lower_indirect_derefs_to_if_else_trees), then to SSA. */
 
+/* The convolution of MetalPerformanceShaders has 256 KiB a thread and uses a few words of it, in short
+ * loops. Unrolled, only those words are left. An index that is still unknown then must choose among all
+ * the array's words, so such an array has a lower limit. */
+#define PRIV_MAX_WORDS 65536u
+#define PRIV_MAX_INDEXED_WORDS 4096u
+
 static nir_deref_instr *priv_word(struct ctx *c, nir_variable *var, nir_def *byte_off) {
     nir_builder *b = &c->b;
     return nir_build_deref_array(b, nir_build_deref_var(b, var), nir_ushr_imm(b, byte_off, 2));
@@ -1321,6 +1327,14 @@ static void priv_store(struct ctx *c, const struct aval *p, nir_def *val) {
     }
 }
 
+/* Threadgroup memory is only as aligned as its elements: MetalPerformanceShaders calls float4s that are 20
+ * bytes apart 16-byte aligned, and one V3D access to four words must not cross a multiple of 16 bytes.
+ * mfcs finds the larger alignments that the addresses themselves prove. */
+static unsigned shared_align(unsigned align, unsigned bits) {
+    const unsigned element = bits >= 32 ? 4 : bits / 8;
+    return align && align < element ? align : element;
+}
+
 /* Store 'val' through a device / threadgroup / thread-private pointer. */
 static void store_ptr(struct ctx *c, struct aval *p, nir_def *val, unsigned align) {
     nir_builder *b = &c->b;
@@ -1339,7 +1353,7 @@ static void store_ptr(struct ctx *c, struct aval *p, nir_def *val, unsigned alig
         priv_store(c, p, val);
     } else if (p->kind == AV_PTR_SHARED) {
         nir_store_shared(b, val, p->offset, .write_mask = nir_component_mask(val->num_components),
-                         .align_mul = align ? align : 4, .align_offset = 0);
+                         .align_mul = shared_align(align, val->bit_size), .align_offset = 0);
     } else {
         nir_store_ssbo(b, val, nir_imm_int(b, p->res), p->offset,
                        .write_mask = nir_component_mask(val->num_components), .align_mul = align ? align : 4,
@@ -1355,7 +1369,8 @@ static nir_def *load_ptr(struct ctx *c, const struct aval *p, unsigned n, unsign
     if (p->kind == AV_PTR_PRIV) {
         ld = priv_load(c, p, n, bits);
     } else if (p->kind == AV_PTR_SHARED) {
-        ld = nir_load_shared(b, n, bits, p->offset, .align_mul = align ? align : 4, .align_offset = 0);
+        ld =
+            nir_load_shared(b, n, bits, p->offset, .align_mul = shared_align(align, bits), .align_offset = 0);
     } else if (p->kind == AV_PTR_SSBO && p->cand) {
         /* read every buffer it can be (the ones it is not at offset 0) and keep the right value */
         ld = NULL;
@@ -4762,13 +4777,13 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         }
         size *= LLVMConstIntGetZExtValue(cnt);
         const unsigned words = (unsigned)((size + 3) / 4);
-        if (!words || words > 4096) {
+        if (!words || words > PRIV_MAX_WORDS) {
             fail(c, "alloca of %llu bytes", (unsigned long long)size);
             break;
         }
         struct hash_entry *ge = c->alloca_group ? _mesa_hash_table_search(c->alloca_group, inst) : NULL;
         struct alloca_group *g = ge ? ge->data : NULL, *root = g ? group_find(g) : NULL;
-        if (root && root->total > 4096 * 4) {
+        if (root && root->total > PRIV_MAX_WORDS * 4) {
             fail(c, "thread arrays of %llu bytes that one pointer can point into",
                  (unsigned long long)root->total);
             break;
@@ -5788,6 +5803,22 @@ static bool list_indexes_private_array(struct exec_list *list) {
     return false;
 }
 
+/* The size in words of a private array over PRIV_MAX_INDEXED_WORDS that still has a run-time index, or 0. */
+static unsigned large_indexed_array(nir_shader *s) {
+    nir_foreach_block(block, nir_shader_get_entrypoint(s)) {
+        nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_deref) continue;
+            nir_deref_instr *d = nir_instr_as_deref(instr);
+            if (d->deref_type != nir_deref_type_array || !nir_deref_mode_is(d, nir_var_function_temp) ||
+                nir_src_is_const(d->arr.index))
+                continue;
+            const unsigned words = glsl_get_length(nir_deref_instr_parent(d)->type);
+            if (words > PRIV_MAX_INDEXED_WORDS) return words;
+        }
+    }
+    return 0;
+}
+
 static bool list_has_loop(struct exec_list *list) {
     foreach_list_typed(nir_cf_node, node, node, list) {
         if (node->type == nir_cf_node_loop) return true;
@@ -5997,9 +6028,14 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
        * ones select between the words */
         if (stage == MESA_SHADER_COMPUTE) unroll_private_array_loops(c.b.shader);
         NIR_PASS(_, c.b.shader, nir_opt_constant_folding);
-        NIR_PASS(_, c.b.shader, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp,
-                 UINT32_MAX);
-        NIR_PASS(_, c.b.shader, nir_lower_vars_to_ssa);
+        const unsigned large = large_indexed_array(c.b.shader);
+        if (large) {
+            fail(&c, "run-time index into a thread array of %u bytes", large * 4);
+        } else {
+            NIR_PASS(_, c.b.shader, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp,
+                     UINT32_MAX);
+            NIR_PASS(_, c.b.shader, nir_lower_vars_to_ssa);
+        }
     }
     if (!c.failed && c.has_subgroups) {
         /* Lower subgroup reductions and scans (nir_reduce / inclusive_scan /
