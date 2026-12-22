@@ -88,7 +88,7 @@ struct DriverState {
     TxSlotMeta tx_meta[kTxRingSize];
     uint32_t tx_head, tx_tail, raw_used, tx_bytes;
     uint64_t tx_queued, tx_done;
-    bool online, running, raw_on, tx_kick;
+    bool online, running, stopped, raw_on, tx_kick;
     eth_tx::Counters tx_counters;
 };
 IOLock g_lock;
@@ -237,6 +237,8 @@ void stopped_for_shutdown() {
     for (int i = 0; i < 5; ++i)
         CHECK(send(1u));
     quiesce();
+    set_running(true); /* ifconfig en0 up during the shutdown */
+    CHECK(!g_drv->running && !(g_gem.ncr & (kNcrTe | kNcrRe)));
     CHECK(!(g_gem.ncr & (kNcrTe | kNcrRe)));
     g_gem.busy = false; /* its status register reads idle once TE is off */
     const uint32_t starts = g_gem.starts;

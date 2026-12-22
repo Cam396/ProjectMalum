@@ -291,6 +291,7 @@ struct DriverState {
     bool mdio_fault;
     bool promisc;
     bool running;
+    bool stopped; /* by quiesce(), until the restart (tx_lock) */
     bool online;
     bool tx_kick;                /* malum_eth_txkick: restart a transmitter that stopped with frames queued */
     uint32_t tx_bytes;           /* queued by macOS and not sent yet (tx_lock) */
@@ -718,6 +719,7 @@ void stop_tx_locked() noexcept {
 /* en0 up or down. The network disk keeps the port running without en0. */
 void set_running(bool up) noexcept {
     platform::ScopedIoLock guard(g_drv->tx_lock);
+    if (g_drv->stopped) return;
     g_drv->running = up;
     if (up)
         g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrRe | kNcrTe);
@@ -1331,8 +1333,11 @@ bool wait_for_interrupt(uint64_t us) noexcept {
     if (kpi_assert_wait_deadline(&g_drv->irq_hits, kThreadUnint, at + delta) != kThreadWaiting) return false;
     g_drv->mmio.wr32(kRegIer, kIntWanted);
     __asm__ volatile("dsb sy" ::: "memory");
-    /* A frame that came after the last look and before the enable. The interrupt should find it too. */
-    if ((g_drv->running || g_drv->raw_on) && (g_drv->rx_ring[g_drv->rx_tail].addr & kRxAddrUsed))
+    /* A frame that came after the last look and before the enable: the interrupt should find it too. And an
+     * interrupt from the round before whose handler ran late, after the last look: it has cleared the cause
+     * and its wakeup found nobody asleep. */
+    if (((g_drv->running || g_drv->raw_on) && (g_drv->rx_ring[g_drv->rx_tail].addr & kRxAddrUsed)) ||
+        __atomic_load_n(&g_drv->irq_status, __ATOMIC_ACQUIRE))
         (void)kpi_thread_wakeup_prim(&g_drv->irq_hits, true, kThreadAwakened);
     const bool timed_out = kpi_thread_block(nullptr) == kThreadTimedOut;
     g_drv->mmio.wr32(kRegIdr, 0xFFFFFFFFu);
@@ -1904,6 +1909,7 @@ eth_tx::Counters get_tx_counters() noexcept {
 void quiesce() noexcept {
     if (!g_drv || !g_drv->online || !g_drv->tx_lock) return;
     kpi_IOLockLock(g_drv->tx_lock);
+    g_drv->stopped = true; /* ifconfig cannot start it again */
     g_drv->running = false;
     g_drv->raw_on = false;
     const uint32_t ncr = g_drv->mmio.rd32(kRegNcr);

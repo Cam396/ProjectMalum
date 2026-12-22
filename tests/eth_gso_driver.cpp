@@ -180,7 +180,7 @@ struct DriverState {
     TxSlotMeta tx_meta[kTxRingSize];
     uint32_t tx_head, tx_tail, raw_used, tx_bytes, tx_wait, mtu, speed_mbps;
     uint64_t tx_queued, tx_done, tx_packets, tx_drops, last_activity_us;
-    bool running, raw_on, tx_kick;
+    bool running, stopped, raw_on, tx_kick;
     eth_tx::Counters tx_counters;
     platform::DeviceDmaRegion gso_headers;
 };
