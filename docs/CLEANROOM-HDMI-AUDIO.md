@@ -115,6 +115,12 @@ threshold register for tuning.
     DMA buffer. The one-shot start diagnostic of round 8 is gone, which departs from the specification; the published
     counters carry the figures needed since round 10.
 
+11. **Formats follow the video mode (round 14).** The verifier found that the offered rates were worked out once per boot.
+    A mode with less room left the stream silent, and one with more room showed nothing new. Now the list is made again
+    half a second after a mode change or a change of monitor. If the format in use is no longer in it, the stream pauses
+    and goes on with the same channels and bits at 48 kHz, or else in stereo. It does not go back by itself. The number
+    of channels is limited to what the first monitor lists. Not tried on a Pi yet.
+
 ## Living with the null output device
 
 With `malum_hdmi_audio=1` and a monitor that takes audio, the kext publishes `MalumHdmiAudioDevice`. The

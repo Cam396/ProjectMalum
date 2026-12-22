@@ -1362,6 +1362,29 @@ void test_raw_rate_probe() {
 /* Round 9: ACR N choice, resuming at a frame, software clock, ports.    */
 /* ------------------------------------------------------------------ */
 
+void test_keep_format() {
+    /* entries: 0-2 stereo 16/20/24 bit, 3-5 5.1, 6-8 7.1; rate bits 0-6 = 32 44.1 48 88.2 96 176.4 192 kHz */
+    uint32_t rates[calc::kPcmFormatCount] = {0x7Fu, 0u, 0x7Fu, 0x7Fu, 0u, 0u, 0x7Fu, 0u, 0u};
+    const auto expect = [&](const char *name, uint32_t format, uint32_t hz, uint32_t want_format,
+                            uint32_t want_hz) {
+        const calc::format_choice c = calc::keep_format(rates, format, hz);
+        report(name, want_format, c.format);
+        report(name, want_hz, c.hz);
+    };
+    expect("keep: still offered", 6u, 192000u, 6u, 192000u);
+    expect("keep: first choice", 0u, 0u, 0u, 48000u);
+    rates[6] = 0x1Fu; /* the new mode has room for 7.1 up to 96 kHz */
+    expect("keep: channels stay, rate drops", 6u, 192000u, 6u, 48000u);
+    rates[6] = 0x18u;
+    expect("keep: no 48 kHz", 6u, 192000u, 6u, 96000u);
+    rates[6] = 0u;
+    expect("keep: no room for 7.1", 6u, 48000u, 0u, 48000u);
+    rates[0] = 0u;
+    expect("keep: no 16 bit stereo", 6u, 48000u, 2u, 48000u);
+    rates[2] = rates[3] = 0u;
+    expect("keep: nothing offered", 3u, 48000u, 3u, 0u);
+}
+
 void test_acr_n_choice() {
     /* Clocks the recommended N divides well enough stay on it. */
     report("r9 N 148.5 MHz 48k", 6144u, calc::pick_acr_n(148500000u, 48000u, 6144u));
@@ -2080,6 +2103,7 @@ int main() {
     test_dither();
     test_full_scale();
     test_tv_edid();
+    test_keep_format();
     test_acr_n_choice();
     test_start_budget();
     test_clip_stats();

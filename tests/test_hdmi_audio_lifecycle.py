@@ -121,6 +121,23 @@ class TestHdmiAudioLifecycle(unittest.TestCase):
             self.assertEqual(len(used), count)
             self.assertEqual(used, sorted(set(used)))
 
+    def test_formats_follow_the_video_mode(self) -> None:
+        """Checked before the stream joins the new link, also without a stream, and changed only while paused."""
+        def body(name: str) -> str:
+            return next(self.code[a:b] for n, a, b in self.spans if n == name)
+
+        def in_order(text: str, *steps: str) -> None:
+            at = [text.index(s) for s in steps]
+            self.assertEqual(at, sorted(at), steps)
+
+        in_order(body("watchdog_tick"), "refresh_formats(es)", "arm_idle_tick(es)", "track_position(es)")
+        in_order(body("eng_init_hardware"), "addAudioStream", "arm_idle_tick(es)")
+        in_order(body("eng_stop_engine"), "running = false", "arm_idle_tick(es)")
+        in_order(body("refresh_formats"), "hw_link_ready()", "offered_rates(", "hw_sink_key() != key",
+                 "pauseAudioEngine(", "if (es->running)", "beginConfigurationChange(", "clearAvailableFormats(",
+                 "add_formats(", "hardwareFormatChanged(", "hardwareSampleRateChanged(",
+                 "completeConfigurationChange(", "resumeAudioEngine(")
+
     def test_loop_zero_is_anchored_at_the_dma_start(self) -> None:
         """An anchor taken after the start's log lines is 10 ms late on a serial console."""
         start = next(s for s in self.spans if s[0] == "eng_start_engine")

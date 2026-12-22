@@ -346,7 +346,7 @@ bool hw_link_ready() noexcept;
 /* Sink product name captured at boot ("HDMI" fallback); valid once a sink is ready. */
 const char *hw_sink_name() noexcept;
 
-/* The LPCM descriptors of the sink the device was published for (spec 12.1). */
+/* The LPCM descriptors of the sink that would play now, else of the one the device was published for. */
 const calc::lpcm_caps &hw_sink_caps() noexcept;
 
 /* Raw malum_hdmi_audio_thr boot-arg override for HDMI_MAI_THR (spec 7.3); 0 = use default. */

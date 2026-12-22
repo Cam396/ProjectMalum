@@ -149,9 +149,11 @@ struct engine_state {
     bool hw_up = false; /* atomic */
     uint32_t soft_frame = 0;
     uint64_t soft_time = 0;
-    uint64_t t_hw_up = 0;   /* when the transport last came up */
-    uint64_t retry_at = 0;  /* next attempt to bring it up; 0 = not until the sink changes */
-    uint64_t retry_key = 0; /* hw_sink_key() the retry schedule belongs to */
+    uint64_t t_hw_up = 0;     /* when the transport last came up */
+    uint64_t retry_at = 0;    /* next attempt to bring it up; 0 = not until the sink changes */
+    uint64_t formats_key = 0; /* hw_sink_key() the offered formats were last checked for */
+    uint64_t formats_at = 0;  /* when to check them again; 0 = nothing to do */
+    uint64_t retry_key = 0;   /* hw_sink_key() the retry schedule belongs to */
     uint32_t retry_count = 0;
     const char *last_fault = nullptr;
 
@@ -646,8 +648,103 @@ void track_position(engine_state *es) noexcept {
         transport_down(es, "DMA channel stalled past the stall threshold");
 }
 
+/* Tell IOAudioFamily every format and rate in es->rates (spec 13.1): what Audio MIDI Setup shows. */
+uint32_t add_formats(const engine_state *es) noexcept {
+    uint32_t count = 0u;
+    for (uint32_t n = 0; n < calc::kPcmFormatCount; ++n) {
+        const audio_stream_format f = stream_format(calc::kPcmFormats[n]);
+        for (const calc::rate_info &r : calc::kRates) {
+            if (!((es->rates[n] >> r.cta_bit) & 1u)) continue;
+            const audio_sample_rate hz = {r.hz, 0u};
+            kpi_IOAudioStream_addAvailableFormat(
+                es->stream, reinterpret_cast<const _IOAudioStreamFormat *>(&f),
+                reinterpret_cast<const _IOAudioSampleRate *>(&hz),
+                reinterpret_cast<const _IOAudioSampleRate *>(&hz), nullptr, 0u);
+            ++count;
+        }
+    }
+    return count;
+}
+
+/* What the monitor lists and its video mode has room for, per format, up to the channels there is a buffer
+ * for. */
+void offered_rates(const engine_state *es, uint32_t (&rates)[calc::kPcmFormatCount]) noexcept {
+    for (uint32_t n = 0; n < calc::kPcmFormatCount; ++n) {
+        const calc::pcm_format &f = calc::kPcmFormats[n];
+        rates[n] = f.channels <= es->channels ? calc::format_rates(hw_sink_caps(), f, hw_unproven()) : 0u;
+        for (const calc::rate_info &r : calc::kRates) /* the EDID does not know the mode it is used in */
+            if (((rates[n] >> r.cta_bit) & 1u) && !hw_format_fits(f.channels, r.hz))
+                rates[n] &= ~(1u << r.cta_bit);
+    }
+}
+
+/* After a mode change or with another monitor, once the link has settled: offer what fits now. If that no
+ * longer has the format in use, the stream pauses and goes on in calc::keep_format()'s choice; without that
+ * it would run on in silence. Runs on the work loop, before transport_poll() joins the new link. */
+void refresh_formats(engine_state *es) noexcept {
+    const uint64_t now = kpi_mach_absolute_time();
+    const uint64_t key = hw_sink_key();
+    if (key != es->formats_key) {
+        es->formats_key = key;
+        es->formats_at = now + mach_ms(kSinkSettleMs);
+        return;
+    }
+    if (es->formats_at == 0u || now < es->formats_at || hw_unusable() || !hw_link_ready()) return;
+    uint32_t rates[calc::kPcmFormatCount];
+    offered_rates(es, rates);
+    if (hw_sink_key() != key) return; /* changed meanwhile: the next tick starts over */
+    es->formats_at = 0u;
+    const calc::format_choice next = calc::keep_format(rates, es->format, es->sample_rate_hz);
+    bool same = true;
+    for (uint32_t n = 0; n < calc::kPcmFormatCount; ++n)
+        same = same && rates[n] == es->rates[n];
+    if (same || next.hz == 0u) return;
+
+    const bool change = next.format != es->format || next.hz != es->sample_rate_hz;
+    const bool resume = change && es->running;
+    if (resume) {
+        const int32_t rc = kpi_IOAudioEngine_pauseAudioEngine(es->engine_obj);
+        if (es->running) {
+            klog("[MALUM-AUDIO] formats not updated: the engine did not pause (0x%x)\n", rc);
+            return;
+        }
+    }
+    kpi_IOAudioEngine_beginConfigurationChange(es->engine_obj);
+    for (uint32_t n = 0; n < calc::kPcmFormatCount; ++n)
+        es->rates[n] = rates[n];
+    kpi_IOAudioStream_clearAvailableFormats(es->stream);
+    const uint32_t count = add_formats(es);
+    if (change) {
+        es->format = next.format;
+        es->sample_rate_hz = next.hz;
+        const audio_stream_format f = stream_format(calc::kPcmFormats[next.format]);
+        const audio_sample_rate hz = {next.hz, 0u};
+        kpi_IOAudioEngine_setSampleOffset(es->engine_obj, sample_offset(next.hz));
+        (void)kpi_IOAudioStream_hardwareFormatChanged(es->stream,
+                                                      reinterpret_cast<const _IOAudioStreamFormat *>(&f));
+        (void)kpi_IOAudioEngine_hardwareSampleRateChanged(es->engine_obj,
+                                                          reinterpret_cast<const _IOAudioSampleRate *>(&hz));
+    }
+    kpi_IOAudioEngine_completeConfigurationChange(es->engine_obj);
+    const int32_t rc = resume ? kpi_IOAudioEngine_resumeAudioEngine(es->engine_obj) : kIOReturnSuccess;
+    klog(
+        "[MALUM-AUDIO] new video mode or monitor: %u formats offered, %s %u channels, %u bit, %u Hz (0x%x)\n",
+        count, change ? "changed to" : "still", calc::kPcmFormats[es->format].channels,
+        calc::kPcmFormats[es->format].bits, es->sample_rate_hz, rc);
+    publish_counters(es);
+}
+
+/* Without a stream the timer only looks for a new mode. */
+void arm_idle_tick(engine_state *es) noexcept {
+    if (es->timer) (void)kpi_IOTimerEventSource_setTimeoutMS(es->timer, kPublishPeriodMs);
+}
+
 void watchdog_tick(engine_state *es) noexcept {
-    if (!__atomic_load_n(&es->active, __ATOMIC_ACQUIRE)) return;
+    refresh_formats(es);
+    if (!__atomic_load_n(&es->active, __ATOMIC_ACQUIRE)) {
+        arm_idle_tick(es);
+        return;
+    }
     track_position(es);
 
     const uint64_t now = kpi_mach_absolute_time();
@@ -880,7 +977,7 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
     kpi_IOAudioEngine_setSampleOffset(self, sample_offset(es->sample_rate_hz));
     if (es->channels > 2u) publish_layout(self, es->channels);
 
-    /* Page-aligned PCM buffer, large enough for every format offered */
+    /* Page-aligned PCM buffer, large enough for every format this monitor can be offered in any mode */
     es->pcm_bytes = kRingFrames * es->channels * 4u;
     IOBufferMemoryDescriptor *buf =
         kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, es->pcm_bytes, kHostPageSize);
@@ -910,20 +1007,7 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
     }
     kpi_IOAudioStream_setSampleBuffer(stream, es->pcm_va, es->pcm_bytes);
 
-    /* One entry per format and rate the sink lists (spec 13.1): what Audio MIDI Setup shows. */
-    uint32_t advertised = 0u;
-    for (uint32_t n = 0; n < calc::kPcmFormatCount; ++n) {
-        const audio_stream_format f = stream_format(calc::kPcmFormats[n]);
-        for (const calc::rate_info &r : calc::kRates) {
-            if (!((es->rates[n] >> r.cta_bit) & 1u)) continue;
-            const audio_sample_rate hz = {r.hz, 0u};
-            kpi_IOAudioStream_addAvailableFormat(stream, reinterpret_cast<const _IOAudioStreamFormat *>(&f),
-                                                 reinterpret_cast<const _IOAudioSampleRate *>(&hz),
-                                                 reinterpret_cast<const _IOAudioSampleRate *>(&hz), nullptr,
-                                                 0u);
-            ++advertised;
-        }
-    }
+    const uint32_t advertised = add_formats(es);
     /* Set the initial format without calling format-change callbacks (spec 13.1). */
     const audio_stream_format initial = stream_format(calc::kPcmFormats[es->format]);
     kpi_IOAudioStream_setFormat(stream, reinterpret_cast<const _IOAudioStreamFormat *>(&initial), false);
@@ -981,6 +1065,8 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(mute));
     }
     publish_counters(es);
+    /* from here on it looks for mode changes; if it cannot be had now, the first start tries again */
+    if (ensure_watchdog(es) == kIOReturnSuccess) arm_idle_tick(es);
     return true;
 }
 
@@ -1130,6 +1216,7 @@ int32_t eng_stop_engine(void *self) noexcept {
     publish_counters(es); /* while `running` still holds, so the last run's length stays readable */
     es->running = false;
     (void)kpi_IORegistryEntry_setPropStr(self, "MalumAudioTransport", "stopped");
+    arm_idle_tick(es);
     return kIOReturnSuccess;
 }
 
@@ -1383,15 +1470,13 @@ bool engine_register_device(const char *compatible) noexcept {
     es->dither_state = calc::kDitherSeed;
     for (uint32_t n = 0; n < calc::kPcmFormatCount; ++n) {
         const calc::pcm_format &f = calc::kPcmFormats[n];
-        if (f.channels <= hw_max_channels())
-            es->rates[n] = calc::format_rates(hw_sink_caps(), f, hw_unproven());
-        for (const calc::rate_info &r : calc::kRates) /* the EDID does not know the mode it is used in */
-            if (!hw_format_fits(f.channels, r.hz)) es->rates[n] &= ~(1u << r.cta_bit);
-        if (es->rates[n] != 0u) es->channels = f.channels; /* the table goes up */
-        if (es->sample_rate_hz != 0u || es->rates[n] == 0u) continue;
-        es->format = n;
-        es->sample_rate_hz = calc::preferred_rate(es->rates[n]);
+        if (f.channels <= hw_max_channels() && calc::format_rates(hw_sink_caps(), f, hw_unproven()) != 0u)
+            es->channels = f.channels; /* the table goes up; another mode may have room for them */
     }
+    offered_rates(es, es->rates);
+    const calc::format_choice first = calc::keep_format(es->rates, 0u, 0u);
+    es->format = first.format;
+    es->sample_rate_hz = first.hz;
     if (es->sample_rate_hz == 0u) {
         klog("[MALUM-AUDIO] engine control block: sink advertises no LPCM rate\n");
         return false;

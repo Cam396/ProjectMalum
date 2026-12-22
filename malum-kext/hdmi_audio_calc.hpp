@@ -390,6 +390,20 @@ inline constexpr uint32_t format_rates(const lpcm_caps &caps, const pcm_format &
     return f.channels == 8u && !(unproven & kUnprovenFast) ? mask & 0x1Fu : mask;
 }
 
+/* What to play when the offered rates (per entry of kPcmFormats) may no longer hold what is set: the same if
+ * they do, else the same channels and bits at the preferred rate, else the first format there is. hz = 0 when
+ * nothing is offered. */
+struct format_choice {
+    uint32_t format, hz;
+};
+inline constexpr format_choice keep_format(const uint32_t (&rates)[kPcmFormatCount], uint32_t format,
+                                           uint32_t hz) noexcept {
+    if (rate_in_mask(rates[format], hz)) return {format, hz};
+    for (uint32_t n = 0u; rates[format] == 0u && n < kPcmFormatCount; ++n)
+        if (rates[n] != 0u) format = n;
+    return {format, preferred_rate(rates[format])};
+}
+
 /* macOS orders 5.1 and 7.1 as L R C LFE Ls Rs (Rls Rrs), HDMI has the LFE before the centre (spec 19.D item 2).
  * The word at position `slot` of a frame carries this channel of macOS. */
 inline constexpr uint32_t channel_in_slot(uint32_t slot, uint32_t channels) noexcept {

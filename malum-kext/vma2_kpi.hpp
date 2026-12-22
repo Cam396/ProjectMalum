@@ -588,6 +588,12 @@ ravyn::IOReturn kpi_IOAudioEngine_decrementActiveUserClients(void *self);
 ravyn::IOReturn kpi_IOAudioEngine_startClient(void *self, ravyn::IOAudioEngineUserClient *client);
 void kpi_IOAudioEngine_setSampleRate(void *self, const ravyn::_IOAudioSampleRate *rate);
 ravyn::IOReturn kpi_IOAudioEngine_addAudioStream(void *self, ravyn::IOAudioStream *stream);
+ravyn::IOReturn kpi_IOAudioEngine_hardwareSampleRateChanged(void *self,
+                                                            const ravyn::_IOAudioSampleRate *rate);
+ravyn::IOReturn kpi_IOAudioEngine_pauseAudioEngine(void *self);
+ravyn::IOReturn kpi_IOAudioEngine_resumeAudioEngine(void *self);
+void kpi_IOAudioEngine_beginConfigurationChange(void *self);
+void kpi_IOAudioEngine_completeConfigurationChange(void *self);
 void kpi_IOAudioEngine_setDescription(void *self, const char *description);
 void kpi_IOAudioEngine_setSampleOffset(void *self, uint32_t numSamples);
 void kpi_IOAudioEngine_setNumSampleFramesPerBuffer(void *self, uint32_t numFrames);
@@ -606,6 +612,9 @@ void kpi_IOAudioStream_addAvailableFormat(ravyn::IOAudioStream *self,
                                           const ravyn::_IOAudioSampleRate *minRate,
                                           const ravyn::_IOAudioSampleRate *maxRate, const void *driverExt,
                                           uint32_t driverExtSize);
+void kpi_IOAudioStream_clearAvailableFormats(ravyn::IOAudioStream *self);
+ravyn::IOReturn kpi_IOAudioStream_hardwareFormatChanged(ravyn::IOAudioStream *self,
+                                                        const ravyn::_IOAudioStreamFormat *format);
 ravyn::IOReturn kpi_IOAudioStream_setFormat(ravyn::IOAudioStream *self,
                                             const ravyn::_IOAudioStreamFormat *format, bool callDriver);
 /* IOAudioFamily controls (IOAudioLevelControl / IOAudioToggleControl / IOAudioControl).

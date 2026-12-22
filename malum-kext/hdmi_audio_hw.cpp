@@ -1005,7 +1005,7 @@ volatile uint64_t *hw_ring_base() noexcept {
     return g_hw->ring.valid() ? reinterpret_cast<volatile uint64_t *>(g_hw->ring.uncached_va) : nullptr;
 }
 
-/* The device keeps the name and rates of the sink it was published for. */
+/* The device keeps the name of the sink it was published for. */
 static const sink_slot &first_sink() noexcept {
     const uint32_t p = __atomic_load_n(&g_preferred_port, __ATOMIC_ACQUIRE);
     return g_sinks[p < 2u ? p : 0u];
@@ -1016,7 +1016,8 @@ const char *hw_sink_name() noexcept {
 }
 
 const calc::lpcm_caps &hw_sink_caps() noexcept {
-    return first_sink().caps;
+    const uint32_t p = choose_port({sink_word(0u), sink_word(1u)});
+    return p == calc::kNoPort ? first_sink().caps : g_sinks[p].caps;
 }
 
 uint32_t hw_thr_override() noexcept {
