@@ -12,7 +12,7 @@ mkdir -p "$project/build/tests/air"
 cd "$project/build/tests/air"
 read -ra libs < "$OUT/mesa.libs"
 read -ra llvm_libs < "$OUT/llvm-static.libs"
-for name in air2nir_fc air2nir_ptr air2nir_unit air_stitch; do
+for name in air2nir_fc air2nir_ptr air2nir_unit air_values air_stitch; do
     xcrun clang $CFLAGS -I"$("$llvm" --includedir)" -Wl,-dead_strip \
         "$fixtures/test_$name.c" "$OUT/lib/libair2nir.a" "$OUT/lib/libmfv3d.a" \
         "$OUT/lib/libmalum_mesa.a" "$OUT/obj/mfcs_zstd_stubs.o" \
@@ -50,6 +50,9 @@ done
 "$("$llvm" --bindir)/llvm-as" "$unit/alloca_select.ll" -o alloca_select.bc
 "$("$llvm" --bindir)/llvm-as" "$unit/shuffle.ll" -o shuffle.bc
 ./air2nir_unit .
+# The values some intrinsics give, evaluated by NIR's constant folding.
+"$("$llvm" --bindir)/llvm-as" "$unit/values.ll" -o values.bc
+./air_values .
 xcrun clang -fobjc-arc -framework Foundation -framework Metal -framework CoreImage \
     "$fixtures/air_stitch/stitch_oracle.m" -o stitch_oracle
 python3 -B - "$fixtures"/air_stitch/*.metal <<'PY'

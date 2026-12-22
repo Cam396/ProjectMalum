@@ -3844,6 +3844,33 @@ static nir_def *hyperbolic(nir_builder *b, nir_def *v, char which) {
     return v->bit_size == 16 ? nir_f2f16(b, d) : d;
 }
 
+/* air.ctz ('t'), air.clz ('l') and air.popcount ('p'). Metal's result has the operand's width, and
+ * ctz(0) and clz(0) are that width; NIR's results are 32-bit, find_lsb(0) is -1 and uclz takes only
+ * 32-bit operands. */
+static nir_def *bit_scan(nir_builder *b, nir_def *x, char op) {
+    const unsigned bits = x->bit_size;
+    nir_def *r;
+    if (bits == 64) {
+        nir_def *lo = nir_unpack_64_2x32_split_x(b, x), *hi = nir_unpack_64_2x32_split_y(b, x);
+        if (op == 'p')
+            r = nir_iadd(b, nir_bit_count(b, lo), nir_bit_count(b, hi));
+        else if (op == 'l')
+            r = nir_bcsel(b, nir_ine_imm(b, hi, 0), nir_uclz(b, hi), nir_iadd_imm(b, nir_uclz(b, lo), 32));
+        else
+            r = nir_bcsel(b, nir_ine_imm(b, lo, 0), nir_find_lsb(b, lo),
+                          nir_iadd_imm(b, nir_umin(b, nir_find_lsb(b, hi), nir_imm_int(b, 32)), 32));
+    } else {
+        nir_def *w = nir_u2u32(b, x);
+        if (op == 'p')
+            r = nir_bit_count(b, w);
+        else if (op == 'l')
+            r = nir_iadd_imm(b, nir_uclz(b, w), -(int)(32 - bits));
+        else /* -1, for no bit set, is the largest unsigned value */
+            r = nir_umin(b, nir_find_lsb(b, w), nir_imm_int(b, bits));
+    }
+    return nir_u2uN(b, r, bits);
+}
+
 static void emit_call(struct ctx *c, LLVMValueRef inst) {
     nir_builder *b = &c->b;
     LLVMValueRef callee = LLVMGetCalledValue(inst);
@@ -4164,11 +4191,11 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         nir_def *rsh = nir_iand_imm(b, nir_ineg(b, sh), (int64_t)(bits - 1));
         d = nir_ior(b, nir_ishl(b, a[0], sh), nir_ushr(b, a[0], rsh));
     } else if (starts(name, "air.ctz."))
-        d = nir_find_lsb(b, a[0]);
+        d = bit_scan(b, a[0], 't');
     else if (starts(name, "air.clz."))
-        d = nir_uclz(b, a[0]);
+        d = bit_scan(b, a[0], 'l');
     else if (starts(name, "air.popcount."))
-        d = nir_bit_count(b, a[0]);
+        d = bit_scan(b, a[0], 'p');
     else if (starts(name, "air.floor."))
         d = nir_ffloor(b, a[0]);
     else if (starts(name, "air.ceil."))
