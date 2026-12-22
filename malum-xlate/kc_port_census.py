@@ -592,7 +592,8 @@ def main() -> None:
         extra = f"  imm: {' '.join(r['imm_changes'])}" if r.get("imm_changes") else ""
         print(f"  {r['status']:13s} {r['name']:36s} {r['ref']} -> {r['new'] or '-':20s} {r['method']}{extra}")
     # Malum's own regions live in FairPlayIOKit's dead body: shift them with the kext
-    regions = {"SHIM_VA": (0xFFFFFE0008D80000, 0x8000), "KEXT_RO": (0xFFFFFE0008D00000, 0x7F000),
+    regions = {"SHIM_VA": (0xFFFFFE0008D80000, 0x8000), "KEXT_RO": (0xFFFFFE0008D00000, 0x6F000),
+               "ADDON_SLOT": (0xFFFFFE0008D6F000, 0x10000),
                "KEXT_RX": (0xFFFFFE0008D88000, 0x6F000), "KEXT_RW": (0xFFFFFE000AD1E000, 0x6000)}
     rsegs = {(lo, hi): None for lo, hi, n in ref.entries if n == "com.apple.driver.FairPlayIOKit"}
     tsegs = [(lo, hi) for lo, hi, n in tgt.entries if n == "com.apple.driver.FairPlayIOKit"]

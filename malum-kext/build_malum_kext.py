@@ -4,7 +4,8 @@ suite (`pi5_kext`) into macOS 27.2.1 `vma2_arm64_e.img`.
 
 Memory placement inside dead FairPlayIOKit cipher regions (zero live symbol overlap,
 zero writes outside FairPlayIOKit; com.apple.filesystems.udf is untouched):
-  - RO (.rodata)        : 0xfffffe0008d00000 .. 0xfffffe0008d7f000 (508 KiB max)
+  - RO (.rodata)        : 0xfffffe0008d00000 .. 0xfffffe0008d6f000 (444 KiB max)
+  - add-on slot         : 0xfffffe0008d6f000 .. 0xfffffe0008d7f000 ( 64 KiB), empty as built, addon_slot.h
   - RX (.text)          : 0xfffffe0008d88000 .. 0xfffffe0008df7000 (444 KiB max)
   - RW (.data + .bss)   : 0xfffffe000ad1e000 .. 0xfffffe000ad24000 ( 24 KiB max)
 
