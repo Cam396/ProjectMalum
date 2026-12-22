@@ -15,6 +15,7 @@ static void rv_q_run(MalumV3DCommandQueue *q) {
     q->_rvPosted = 0;
     q->_rvRunning = 1;
     rv_q_unlock(q);
+    [q retain]; /* the last command buffer may hold the last reference */
     for (;;) {
         rv_q_lock(q);
         q->_rvKick = 0;
@@ -46,6 +47,7 @@ static void rv_q_run(MalumV3DCommandQueue *q) {
         }
         q->_rvRunning = 0;
         rv_q_unlock(q);
+        [q release];
         return;
     }
 }
@@ -102,8 +104,8 @@ MALUM_COMMAND_ERRORS("command buffer")
     if (_rvCompletedGroup) {
         dispatch_release(_rvScheduledGroup);
         dispatch_release(_rvCompletedGroup);
-        [_queue release];
     }
+    [_queue release];
     [super dealloc];
 }
 - (id)userDictionary {

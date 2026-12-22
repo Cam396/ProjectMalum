@@ -29,11 +29,13 @@
 }
 - (id)commandBuffer {
     MalumV3DCommandBuffer *cb = [[MalumV3DCommandBuffer alloc] init];
-    cb->_device = _device; cb->_queue = self; cb->_conn = _conn; cb->_status = 0;
+    cb->_device = _device;
+    cb->_conn = _conn;
+    cb->_status = 0;
+    cb->_queue = [self retain]; /* an app may keep only the command buffer */
     if (_rvSlots) {
         cb->_rvScheduledGroup = dispatch_group_create();
         cb->_rvCompletedGroup = dispatch_group_create();
-        [self retain]; /* commandQueue remains valid after completion */
         rv_cb_set_defer(cb);
     }
     return [cb autorelease];
