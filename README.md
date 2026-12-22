@@ -116,6 +116,25 @@ pile of custom system registers. The Cortex-A76 has none of that.
 
 That's `malum_v3d_3d_game.m`. Every frame is deterministic, so you can reproduce this one exactly.
 
+### Desktop frame rate
+
+Frames per second that WindowServer put together at 1080p, before and after its render jobs on the desktop
+picture were merged. All of it is from one boot on 2026-12-21, overclocked (`malum_perf_sustain=3100/1250`), with a
+diagnostics build of the Metal plug-in that switches the change on and off. Each number is one run of 8 seconds,
+old and new in turn.
+
+| Workload | Before | After |
+|---|---|---|
+| 200 moving Core Animation layers | 45.0, 53.4 | 58.7, 58.7, 57.2 |
+| The same under a blurred view | 30.0, 29.6 | 42.6, 45.1 |
+| Scrolling a long page in Safari | 45.2 | 41.4, 53.4 |
+| A window redrawn with Core Graphics | 59.2, 57.6 | 55.1, 59.8 |
+| Dragging a window | 26.8, 24.2 | 29.6, 29.6, 27.7 |
+
+Core Graphics shows no gain, and scrolling varies too much between runs to say how much it gained. The first scroll
+run (9.7 before the change) is left out because Safari was still starting. Dragging a window is the slowest case and
+doesn't reach 60.
+
 ## Getting started
 
 You need an Apple silicon Mac to build the image, a Pi 5 with a proper power supply, and your own copy of the
