@@ -575,65 +575,85 @@ extern void os_unfair_lock_lock(void *lock);
 extern void os_unfair_lock_unlock(void *lock);
 static uint32_t gScanoutStagesLock;
 
-/* with one monitor the conversion goes straight into the display's back buffer (V3D user-client selector 21)
+/* The conversion goes straight into the back buffer of the surface's display (V3D user-client selector 21)
  * and the swap only flips to it, instead of into a stage that the swap then copies (8 MB, 5.7 ms per frame at
- * 1080p). nil: use the stage. Not with a second monitor, a scaled surface, an older kernel, or the word
- * "directdisplay" in /private/tmp/malum_off. */
-static void malum_fb_follow(BOOL sizeMismatch);
+ * 1080p). No texture: use the stage. That is for a surface whose display is not known yet or that both displays
+ * show, a scaled surface, an older kernel, or the word "directdisplay" in /private/tmp/malum_off. */
+static void malum_follow(MalumDisplay *display, BOOL sizeMismatch);
 static kern_return_t rv_direct_call(uint64_t op, uint32_t sid, uint64_t a, uint64_t b, uint64_t c,
                                     uint64_t *out) {
     const uint64_t in[5] = {op, sid, a, b, c};
     uint32_t n = out ? 4u : 0u;
     return IOConnectCallScalarMethod(gDev.conn, MALUM_DIRECT_SCANOUT, in, 5u, out, out ? &n : NULL);
 }
-static MalumV3DTexture *rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, uint32_t w, uint32_t h,
-                                         int *index, int *lost) {
-    static MalumV3DTexture *tex[MALUM_DISPLAY_BUFFERS];
-    static double retry;
+struct rv_direct {
+    MalumV3DTexture *texture;
+    MalumDisplay *display;
+    int buffer, lost;
+};
+static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, uint32_t w, uint32_t h) {
+    static MalumV3DTexture *textures[2][MALUM_DISPLAY_BUFFERS];
+    static double retry[2];
     /* 3: any of the kernel's scanout buffers (three- and four-buffer scanout); 0: buffers 0 and 1 only, for
      * a kernel that does not know operation 3 */
     static uint64_t acquireOp = 3;
-    if (rv_off_word("directdisplay")) return nil;
-    malum_fb_follow(w != gDisplay.mode.width || h != gDisplay.mode.height);
-    const double now = rv_host_seconds();
-    if (now < retry || w != gDisplay.mode.width || h != gDisplay.mode.height || (gDisplay.mode.pitch & 3u) ||
-        gDisplay.mode.pitch < w * 4u || !gDisplay.cpu[0])
-        return nil;
+    /* a kernel that does not know operation 4: only its single display can be drawn to directly */
+    static BOOL oneDisplay;
+    struct rv_direct none = {0};
     uint64_t out[4] = {0};
-    kern_return_t kr = rv_direct_call(acquireOp, sid, w, h, gDisplay.mode.pitch, out);
+    if (rv_off_word("directdisplay")) return none;
+    if (!oneDisplay && rv_direct_call(4, sid, 0, 0, 0, out) != KERN_SUCCESS) {
+        oneDisplay = YES;
+        out[0] = 0;
+    }
+    const BOOL known = out[0] < 2u;
+    const unsigned which = known ? (unsigned)out[0] : 0;
+    MalumDisplay *display = which ? &gSecondDisplay : &gDisplay;
+    malum_follow(display, w != display->mode.width || h != display->mode.height);
+    const MalumDisplayMode mode = display->mode;
+    const double now = rv_host_seconds();
+    if (!known || now < retry[which] || w != mode.width || h != mode.height || (mode.pitch & 3u) ||
+        mode.pitch < w * 4u || !display->cpu[0])
+        return none;
+    const uint64_t in[6] = {acquireOp, sid, w, h, mode.pitch, which};
+    uint32_t n = 4;
+    kern_return_t kr = oneDisplay
+                           ? rv_direct_call(acquireOp, sid, w, h, mode.pitch, out)
+                           : IOConnectCallScalarMethod(gDev.conn, MALUM_DIRECT_SCANOUT, in, 6u, out, &n);
     if (kr == (kern_return_t)0xe00002c2 && acquireOp == 3) { /* kIOReturnBadArgument: an older kernel */
         acquireOp = 0;
         MALUM_PRESENT_LOG("direct to display: kernel hands out two buffers only");
-        kr = rv_direct_call(acquireOp, sid, w, h, gDisplay.mode.pitch, out);
+        kr = rv_direct_call(acquireOp, sid, w, h, mode.pitch, out);
     }
     if (kr != KERN_SUCCESS) {
-        if (kr != (kern_return_t)0xe00002d5) retry = now + 1.0; /* kIOReturnBusy: only this frame */
-        return nil;
+        if (kr != (kern_return_t)0xe00002d5) retry[which] = now + 1.0; /* kIOReturnBusy: only this frame */
+        return none;
     }
-    *lost = (out[0] & 0x100u) != 0; /* a job failed: no telling what the buffers hold */
+    none.lost = (out[0] & 0x100u) != 0; /* a job failed: no telling what the buffers hold */
     out[0] &= ~(uint64_t)0x100u;
     if (out[0] >= MALUM_DISPLAY_BUFFERS) {
-        rv_direct_call(2, sid, out[0], 0, 0, NULL);
-        retry = now + 1.0;
-        return nil;
+        rv_direct_call(2, sid, out[0], 0, which, NULL);
+        retry[which] = now + 1.0;
+        return none;
     }
     const int i = (int)out[0];
-    const uint64_t bytes = (uint64_t)gDisplay.mode.pitch * h;
-    malum_display_plane(&gDisplay, gDev.conn, (unsigned)i);
-    uint8_t *cpu = gDisplay.cpu[i];
-    if (!tex[i]) tex[i] = [[MalumV3DTexture alloc] init];
-    if (out[2] != bytes || !out[1] || !out[3] || !cpu || !tex[i]) {
-        rv_direct_call(2, sid, out[0], 0, 0, NULL);
-        retry = now + 1.0;
-        return nil;
+    const uint64_t bytes = (uint64_t)mode.pitch * h;
+    malum_display_plane(display, gDev.conn, (unsigned)i);
+    uint8_t *cpu = display->cpu[i];
+    MalumV3DTexture **slot = &textures[which][i];
+    if (!*slot) *slot = [[MalumV3DTexture alloc] init];
+    MalumV3DTexture *t = *slot;
+    if (out[2] != bytes || !out[1] || !out[3] || !cpu || !t) {
+        rv_direct_call(2, sid, out[0], 0, which, NULL);
+        retry[which] = now + 1.0;
+        return none;
     }
-    MalumV3DTexture *t = tex[i];
     if (t->_boHandle && t->_boHandle != (uint32_t)out[3]) mfws_onepass_forget(t->_boHandle);
     t->_device = dev;
     t->_conn = gDev.conn;
     t->_width = w;
     t->_height = h;
-    t->_pitch = gDisplay.mode.pitch;
+    t->_pitch = mode.pitch;
     t->_pixelFormat = 80u;
     t->_bytesLen = (NSUInteger)bytes;
     t->_boHandle = (uint32_t)out[3];
@@ -643,8 +663,7 @@ static MalumV3DTexture *rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
     t->_parentBuf = nil;
     t->_cpuDirty = 0;
     t->_gpuNeedsCpuSync = 0;
-    *index = i;
-    return t;
+    return (struct rv_direct){t, display, i, none.lost};
 }
 
 /* overlap: the commit that draws a finished desktop picture does not wait for the GPU. The kernel flips to
@@ -721,28 +740,33 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
         uint32_t sid, handle, va, take;
     };
     static struct Conversion
-        history[MALUM_DISPLAY_BUFFERS]; /* the last conversion into each scanout buffer */
+        history[2][MALUM_DISPLAY_BUFFERS]; /* the last conversion into each display's scanout buffers */
     static uint32_t lastSource; // diagnostic comparison only, under gScanoutStagesLock
     int otherSlot = 0, remapped = 0;
     struct Conversion next = {0};
-    int directIndex = -1, lost = 0;
     const uint64_t acquireStart = rv_uptime_ns();
-    MalumV3DTexture *direct = rv_direct_target(device, sid, width, height, &directIndex, &lost);
+    const struct rv_direct target = rv_direct_target(device, sid, width, height);
+    MalumV3DTexture *direct = target.texture;
+    const int directIndex = direct ? target.buffer : -1, lost = target.lost;
+    const unsigned which = direct ? target.display->index : 0;
     const uint64_t acquireTime = rv_uptime_ns() - acquireStart;
     if (lost || !direct) memset(history, 0, sizeof(history));
     if (direct) {
-        next = (struct Conversion){gDisplay.mode, sid, direct->_boHandle, direct->_gpuVa};
-        const struct Conversion prev = history[directIndex];
+        next = (struct Conversion){target.display->mode, sid, direct->_boHandle, direct->_gpuVa};
+        const struct Conversion prev = history[which][directIndex];
         for (int b = 0; b < MALUM_DISPLAY_BUFFERS; ++b)
-            if (b != directIndex && history[b].sid == sid) otherSlot = 1;
+            if (b != directIndex && history[which][b].sid == sid) otherSlot = 1;
         remapped = prev.handle != next.handle || prev.va != next.va || !malum_same_mode(prev.mode, next.mode);
         fresh = prev.sid != sid || remapped;
         held = fresh ? 0 : prev.take;
         // Consume the selected buffer: only a successful handoff can establish the
         // next reusable conversion. Other buffers that hold the surface keep their
         // older takes (bufage); patching only the last take consumes them too.
-        for (int b = 0; b < MALUM_DISPLAY_BUFFERS; ++b)
-            if (b == directIndex || (ages == 1u && history[b].sid == sid)) history[b].sid = 0;
+        history[which][directIndex].sid = 0;
+        for (unsigned b = 0; ages == 1u && b < 2 * MALUM_DISPLAY_BUFFERS; ++b) {
+            struct Conversion *c = &history[b / MALUM_DISPLAY_BUFFERS][b % MALUM_DISPLAY_BUFFERS];
+            if (c->sid == sid) c->sid = 0;
+        }
     }
     if (direct) {
         for (unsigned i = 0; i < sizeof(stages) / sizeof(stages[0]); ++i) {
@@ -822,19 +846,19 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
             rv_gpu_onepass_pair(source, stage);
             if (!direct) slot->take = take;
             if (direct) {
-                const kern_return_t rc = rv_direct_call(1, sid, (uint64_t)directIndex, seq, 0, NULL);
+                const kern_return_t rc = rv_direct_call(1, sid, (uint64_t)directIndex, seq, which, NULL);
                 if (seq && rc != KERN_SUCCESS)
                     mfws_flush();
                 else
                     *job = seq;
-                if (rc == KERN_SUCCESS) history[directIndex] = next;
+                if (rc == KERN_SUCCESS) history[which][directIndex] = next;
                 static uint32_t sDirect = 0;
                 if (rc != KERN_SUCCESS || sDirect < 4u) {
                     if (sDirect < 40u) ++sDirect;
                     if (sDirect < 40u)
                         MALUM_PRESENT_LOG(
-                            "direct to display: surface=%u buffer=%d %ux%u whole=%d job=%llu rc=0x%x", sid,
-                            directIndex, width, height, fresh, (unsigned long long)seq, rc);
+                            "direct to display %u: surface=%u buffer=%d %ux%u whole=%d job=%llu rc=0x%x",
+                            which, sid, directIndex, width, height, fresh, (unsigned long long)seq, rc);
                 }
                 os_unfair_lock_unlock(&gScanoutStagesLock);
                 return;
@@ -852,7 +876,7 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
         } else {
             mfws_onepass_forget(stage->_boHandle);
             if (direct)
-                rv_direct_call(2, sid, (uint64_t)directIndex, 0, 0, NULL);
+                rv_direct_call(2, sid, (uint64_t)directIndex, 0, which, NULL);
             else
                 [slot->texture release];
             if (!direct) *slot = (struct Stage){0}; /* the next conversion finds a fresh stage */
@@ -941,13 +965,13 @@ static int malum_scanout_acquire(uint32_t *outVa, uint8_t **outCpu, uint32_t *ou
 }
 
 // Only WindowServer tracks live HDMI changes. A size mismatch shortens the polling interval.
-static void malum_fb_follow(BOOL sizeMismatch) {
+static void malum_follow(MalumDisplay *display, BOOL sizeMismatch) {
     if (!gDev.isWindowServer || !gDev.conn) return;
     const double now = rv_host_seconds();
-    if (now < gDisplay.nextCheck) return;
-    gDisplay.nextCheck = now + (sizeMismatch ? 0.25 : 1.0);
-    const MalumDisplayMode before = gDisplay.mode;
-    switch (malum_refresh_display(&gDisplay, gDev.conn)) {
+    if (now < display->nextCheck) return;
+    display->nextCheck = now + (sizeMismatch ? 0.25 : 1.0);
+    const MalumDisplayMode before = display->mode;
+    switch (malum_refresh_display(display, gDev.conn)) {
     case MalumDisplayCurrent:
         break;
     case MalumDisplayRetry:
@@ -955,10 +979,13 @@ static void malum_fb_follow(BOOL sizeMismatch) {
         break;
     case MalumDisplayReplaced:
         MALUM_PRESENT_LOG("Display %ux%u -> %ux%u, generation %llu, pitch=%u gpuVa=0x%x", before.width,
-                          before.height, gDisplay.mode.width, gDisplay.mode.height,
-                          (unsigned long long)gDisplay.mode.generation, gDisplay.mode.pitch, gDisplay.gpuVa);
+                          before.height, display->mode.width, display->mode.height,
+                          (unsigned long long)display->mode.generation, display->mode.pitch, display->gpuVa);
         break;
     }
+}
+static void malum_fb_follow(BOOL sizeMismatch) {
+    malum_follow(&gDisplay, sizeMismatch);
 }
 
 static int64_t malum_scanout_flip(int idx) {

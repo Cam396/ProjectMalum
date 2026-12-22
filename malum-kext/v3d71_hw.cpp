@@ -300,7 +300,7 @@ struct State {
     BoFailure bo_failure;   /* lock */
     uint64_t bo_failures;   /* client CREATE/IMPORT requests that failed */
     IOSurfaceRoot *surface_root;
-    DisplayMapping scanouts[MALUM_DISPLAY_BUFFERS]; /* one per scanout buffer index */
+    DisplayMapping scanouts[2][MALUM_DISPLAY_BUFFERS]; /* display, scanout buffer index */
     /* Scanout telemetry: TFU jobs whose output is the HDMI framebuffer BO, i.e. the
      * WindowServer present path (Metal commit -> TFU -> FB). */
     uint64_t fb_presents;
@@ -1725,15 +1725,16 @@ bool import_iosurface(uint32_t surface_id, task_t task, uintptr_t owner, BoCreat
     return ok;
 }
 
-bool get_or_map_scanout_gpu_va(uint32_t index, uint64_t base, size_t bytes, BoCreateResult &out) noexcept {
-    if (!g.online || !base || !bytes || index >= MALUM_DISPLAY_BUFFERS) return false;
+bool get_or_map_scanout_gpu_va(uint32_t display, uint32_t index, uint64_t base, size_t bytes,
+                               BoCreateResult &out) noexcept {
+    if (!g.online || !base || !bytes || display > 1u || index >= MALUM_DISPLAY_BUFFERS) return false;
     // Never nest the framebuffer lock inside the GPU lock. The descriptor holds
     // this allocation alive even if hot-plug retires the plane in between.
     bool dram = false;
-    auto *md = display::retain_scanout_memory(index, dram, base, bytes);
+    auto *md = display::retain_scanout_memory(display, index, dram, base, bytes);
     if (!md) return false;
     kpi_IOLockLock(g.lock);
-    auto &slot = g.scanouts[index];
+    auto &slot = g.scanouts[display][index];
     auto *old = slot.buffer.handle ? find_bo_locked(slot.buffer.handle) : nullptr;
     const bool in_use = old && (old->pins || g.direct_owner || g.recovery.blocked());
     const bool ok = slot.resolve(
@@ -2034,14 +2035,16 @@ namespace {
 
 // Is the handle, or the GPU address, one of the scanout buffers' mappings? Under the V3D lock.
 bool scanout_mapping(uint32_t handle) noexcept {
-    for (const auto &m : g.scanouts)
-        if (m.owns(handle)) return true;
+    for (const auto &display : g.scanouts)
+        for (const auto &m : display)
+            if (m.owns(handle)) return true;
     return false;
 }
 
 bool scanout_target(uint32_t address) noexcept {
-    for (const auto &m : g.scanouts)
-        if (m.contains(address)) return true;
+    for (const auto &display : g.scanouts)
+        for (const auto &m : display)
+            if (m.contains(address)) return true;
     return false;
 }
 

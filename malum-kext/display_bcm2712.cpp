@@ -211,6 +211,10 @@ RetiredScans retire_small_scans_locked(DisplayState &d, size_t frame_bytes) noex
     d.flips.restart();
     return old;
 }
+
+/* The displays that surfaces were swapped to. Never held while something waits. */
+IOLock *g_swaps_lock = nullptr;
+SurfaceDisplays g_surface_displays{};
 IOLock *g_dual_lock = nullptr;
 uintptr_t g_dual_owner = 0;
 task_t g_dual_task = nullptr;
@@ -2925,11 +2929,12 @@ bool register_display() noexcept {
     return g_primary.mfb_instance != nullptr || g_boot_fb != nullptr;
 }
 
-uint32_t fb_snapshot(FramebufferDesc &out) noexcept {
-    if (g_primary.fb_lock) kpi_IOLockLock(g_primary.fb_lock);
-    out = g_primary.fb;
-    const uint32_t gen = g_primary.fb_phys_gen;
-    if (g_primary.fb_lock) kpi_IOLockUnlock(g_primary.fb_lock);
+uint32_t fb_snapshot(FramebufferDesc &out, uint32_t display) noexcept {
+    auto &d = display ? g_secondary : g_primary;
+    if (d.fb_lock) kpi_IOLockLock(d.fb_lock);
+    out = d.fb;
+    const uint32_t gen = d.fb_phys_gen;
+    if (d.fb_lock) kpi_IOLockUnlock(d.fb_lock);
     return gen;
 }
 
@@ -3423,8 +3428,8 @@ static void scanout_release_for_display(DisplayState &d, uintptr_t owner) noexce
     kpi_IOLockUnlock(d.fb_lock);
 }
 
-ScanoutStats primary_scanout_stats() noexcept {
-    auto &d = g_primary;
+ScanoutStats scanout_stats(uint32_t display) noexcept {
+    auto &d = display ? g_secondary : g_primary;
     if (!d.fb_lock) return {};
     kpi_IOLockLock(d.fb_lock);
     auto stats = d.scan_stats;
@@ -3455,8 +3460,9 @@ void scanout_release(uintptr_t owner) noexcept {
     scanout_release_for_display(g_primary, owner);
 }
 
-IOMemoryDescriptor *retain_scanout_memory(uint32_t index, bool &dram, uint64_t base, size_t bytes) noexcept {
-    auto &d = g_primary;
+IOMemoryDescriptor *retain_scanout_memory(uint32_t display, uint32_t index, bool &dram, uint64_t base,
+                                          size_t bytes) noexcept {
+    auto &d = display ? g_secondary : g_primary;
     if (!d.fb_lock || index >= ring::kMaxBuffers) return nullptr;
     kpi_IOLockLock(d.fb_lock);
     const auto *r = scan_region(d, index);
@@ -3474,6 +3480,7 @@ IOMemoryDescriptor *retain_scanout_memory(uint32_t index, bool &dram, uint64_t b
 namespace {
 
 bool prepare_dual_scanout(DisplayState &d) noexcept {
+    if (!g_swaps_lock) g_swaps_lock = kpi_IOLockAlloc();
     if (!d.present_lock) d.present_lock = kpi_IOLockAlloc();
     if (!d.fb_lock) d.fb_lock = kpi_IOLockAlloc();
     if (!d.fb_md)
@@ -3549,6 +3556,11 @@ void direct_settle_locked(DisplayState &d) noexcept {
 
 IOReturn present_display_swap(MfbUcState *st, uint32_t sid) noexcept {
     auto &d = *st->display;
+    if (g_swaps_lock) {
+        kpi_IOLockLock(g_swaps_lock);
+        g_surface_displays.swapped(sid, d.secondary ? 1u : 0u);
+        kpi_IOLockUnlock(g_swaps_lock);
+    }
     const auto owner = __atomic_load_n(&g_dual_owner, __ATOMIC_ACQUIRE);
     if (!owner || !d.present_lock || !__atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE)) {
         return kIOReturnNotReady;
@@ -3790,18 +3802,57 @@ IOReturn enable_dual_presentation(task_t task, uintptr_t owner) noexcept {
     return kIOReturnSuccess;
 }
 
-/* with one monitor, WindowServer's driver converts a finished frame straight into the back buffer and the
+namespace {
+
+bool connected(const DisplayState &d) noexcept {
+    return __atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE) != 0u;
+}
+
+/* The surface has a new picture outside this display's buffers: its next swap has to copy that. */
+void direct_forget(DisplayState &d, uint32_t sid) noexcept {
+    if (!d.present_lock) return;
+    kpi_IOLockLock(d.present_lock);
+    if (d.direct_sid == sid) {
+        direct_settle_locked(d);
+        if (d.direct_sid == sid && d.direct_state != 0u) { // an older picture that was never swapped
+            d.conversions.expire();
+            d.direct_state = 0u;
+        }
+    }
+    if (d.direct_shown == sid) d.direct_shown = 0u;
+    kpi_IOLockUnlock(d.present_lock);
+}
+
+} // namespace
+
+uint32_t direct_display(task_t task, uintptr_t owner, uint32_t sid) noexcept {
+    constexpr uint32_t none = 2u;
+    if (!sid || !owns_dual_presentation(task, owner)) return none;
+    const bool first = connected(g_primary), second = connected(g_secondary);
+    if (!first || !second) return first ? 0u : second ? 1u : none;
+    if (!g_swaps_lock) return none;
+    kpi_IOLockLock(g_swaps_lock);
+    const uint32_t usual = g_surface_displays.find(sid);
+    kpi_IOLockUnlock(g_swaps_lock);
+    return usual < none ? usual : none;
+}
+
+/* WindowServer's driver converts a finished frame straight into the back buffer of its display and the
  * swap only flips to it, instead of converting into a buffer of its own that the swap then copies (8 MB, 5.7 ms).
  * kUnavailable / kBusy: the driver uses the copying way for this frame. `buffers`: how many scanout buffers
  * the driver can map (2 for drivers that know only MALUM_FB_PRIMARY and MALUM_FB_BACK). */
-ScanoutResult direct_acquire(task_t task, uintptr_t owner, uint32_t sid, uint32_t width, uint32_t height,
-                             uint32_t pitch, ScanoutBuffer &out, bool &lost, uint32_t buffers) noexcept {
-    auto &d = g_primary;
+ScanoutResult direct_acquire(task_t task, uintptr_t owner, uint32_t display, uint32_t sid, uint32_t width,
+                             uint32_t height, uint32_t pitch, ScanoutBuffer &out, bool &lost,
+                             uint32_t buffers) noexcept {
     lost = false;
-    if (!sid || !owns_dual_presentation(task, owner) || !d.present_lock ||
-        __atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE) == 0u ||
-        __atomic_load_n(&g_secondary.digital_out_state, __ATOMIC_ACQUIRE) != 0u)
-        return ScanoutResult::kUnavailable;
+    if (display > 1u || !sid || !owns_dual_presentation(task, owner)) return ScanoutResult::kUnavailable;
+    auto &d = display ? g_secondary : g_primary;
+    auto &other = display ? g_primary : g_secondary;
+    if (!d.present_lock || !connected(d)) return ScanoutResult::kUnavailable;
+    // The surface may have been on the other display until now.
+    if (__atomic_load_n(&other.direct_sid, __ATOMIC_RELAXED) == sid ||
+        __atomic_load_n(&other.direct_shown, __ATOMIC_RELAXED) == sid)
+        direct_forget(other, sid);
     kpi_IOLockLock(d.present_lock);
     direct_settle_locked(d);
     ScanoutResult r = ScanoutResult::kUnavailable;
@@ -3832,19 +3883,15 @@ ScanoutResult direct_acquire(task_t task, uintptr_t owner, uint32_t sid, uint32_
     return r;
 }
 
-/* The surface has a new picture in a buffer of the driver's: its next swap has to copy that. */
 void direct_forget(uint32_t sid) noexcept {
-    auto &d = g_primary;
-    if (!d.present_lock) return;
-    kpi_IOLockLock(d.present_lock);
-    if (d.direct_sid == sid) direct_settle_locked(d);
-    if (d.direct_shown == sid) d.direct_shown = 0u;
-    kpi_IOLockUnlock(d.present_lock);
+    direct_forget(g_primary, sid);
+    direct_forget(g_secondary, sid);
 }
 
-bool direct_finish(task_t task, uintptr_t owner, uint32_t sid, uint32_t index, bool drawn,
+bool direct_finish(task_t task, uintptr_t owner, uint32_t display, uint32_t sid, uint32_t index, bool drawn,
                    uint64_t seqno) noexcept {
-    auto &d = g_primary;
+    if (display > 1u) return false;
+    auto &d = display ? g_secondary : g_primary;
     if (!owns_dual_presentation(task, owner) || !d.present_lock) return false;
     kpi_IOLockLock(d.present_lock);
     const bool ok = d.direct_state == 1u && d.direct_sid == sid && d.direct_index == index;
@@ -3875,11 +3922,13 @@ bool direct_finish(task_t task, uintptr_t owner, uint32_t sid, uint32_t index, b
 
 /* Called by the GPU queue's thread after each job, with no lock held. */
 void direct_job_done(uint64_t seqno, bool ok) noexcept {
-    auto &d = g_primary;
-    if (!d.present_lock || __atomic_load_n(&d.direct_seq, __ATOMIC_SEQ_CST) != seqno) return;
-    kpi_IOLockLock(d.present_lock);
-    if (d.direct_state == 3u && d.direct_seq == seqno) direct_show_locked(d, ok);
-    kpi_IOLockUnlock(d.present_lock);
+    DisplayState *const displays[2] = {&g_primary, &g_secondary};
+    for (auto *d : displays) {
+        if (!d->present_lock || __atomic_load_n(&d->direct_seq, __ATOMIC_SEQ_CST) != seqno) continue;
+        kpi_IOLockLock(d->present_lock);
+        if (d->direct_state == 3u && d->direct_seq == seqno) direct_show_locked(*d, ok);
+        kpi_IOLockUnlock(d->present_lock);
+    }
 }
 
 bool owns_dual_presentation(task_t task, uintptr_t owner) noexcept {
@@ -3893,6 +3942,11 @@ void release_dual_presentation(uintptr_t owner) noexcept {
     if (__atomic_load_n(&g_dual_owner, __ATOMIC_ACQUIRE) == owner) {
         __atomic_store_n(&g_dual_owner, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&g_dual_task, static_cast<task_t>(nullptr), __ATOMIC_RELEASE);
+        if (g_swaps_lock) {
+            kpi_IOLockLock(g_swaps_lock);
+            g_surface_displays = {};
+            kpi_IOLockUnlock(g_swaps_lock);
+        }
         DisplayState *displays[2] = {&g_primary, &g_secondary};
         for (auto *d : displays) {
             if (!d->present_lock) continue;

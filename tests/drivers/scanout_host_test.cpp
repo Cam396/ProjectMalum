@@ -287,6 +287,49 @@ static void call_times() {
     assert(t.calls == 6 && t.total_us == 62998 && t.over_1ms == 4 && t.over_8ms == 2);
 }
 
+static void surface_displays() {
+    using malum::display::SurfaceDisplays;
+    constexpr auto unknown = SurfaceDisplays::unknown;
+    SurfaceDisplays known{};
+    known.swapped(0, 0);
+    assert(known.find(0) == unknown && known.find(7) == unknown);
+    // Certain after a few swaps to one display.
+    for (uint32_t i = 1; i <= 5; ++i) {
+        known.swapped(7, 0);
+        known.swapped(8, 1);
+        assert(known.find(7) == (i < known.certain ? unknown : 0) &&
+               known.find(8) == (i < known.certain ? unknown : 1));
+    }
+    // It moves to the other display.
+    known.swapped(7, 1);
+    assert(known.find(7) == unknown);
+    known.swapped(7, 1);
+    known.swapped(7, 1);
+    assert(known.find(7) == 1 && known.find(8) == 1);
+    // Mirrored: on both displays in turn, never certain.
+    for (uint32_t i = 0; i < 20; ++i) {
+        known.swapped(9, i % 2);
+        assert(known.find(9) == unknown);
+    }
+    // More surfaces than room: the ones in use stay.
+    for (uint32_t i = 0; i < 100; ++i) {
+        known.swapped(100 + i, 0);
+        known.swapped(7, 1);
+        assert(known.find(7) == 1);
+    }
+    assert(known.find(8) == unknown);
+    // The clock wraps around.
+    const uint32_t shift = UINT32_MAX - 1 - known.clock;
+    for (auto &s : known.surfaces)
+        s.use += shift;
+    known.clock += shift;
+    for (uint32_t i = 0; i < 40; ++i) {
+        known.swapped(300 + i, 0);
+        known.swapped(7, 1);
+        assert(known.find(7) == 1);
+    }
+}
+
 static void conversion_history() {
     malum::display::ConversionHistory history{};
     history.copy_attempt(true);
@@ -427,6 +470,7 @@ int main() {
     observations();
     conversion_history();
     receipts();
+    surface_displays();
     call_times();
     compositing();
     alignas(8) uint32_t framebuffer[16]{};

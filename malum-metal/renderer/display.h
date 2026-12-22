@@ -7,6 +7,7 @@ typedef struct {
 } MalumDisplayMode;
 
 typedef struct {
+    unsigned index; // 0 or 1
     MalumDisplayMode mode;
     uint8_t *cpu[MALUM_DISPLAY_BUFFERS]; // by scanout buffer index
     uint32_t handle, gpuVa;
@@ -14,10 +15,11 @@ typedef struct {
     double nextCheck;
 } MalumDisplay;
 
-static inline bool malum_display_mode(mach_port_t connection, MalumDisplayMode *mode) {
+static inline bool malum_display_mode(mach_port_t connection, unsigned index, MalumDisplayMode *mode) {
+    const uint64_t which = index;
     uint64_t info[5] = {0};
     uint32_t count = 5;
-    if (IOConnectCallScalarMethod(connection, MALUM_FRAMEBUFFER_INFO, NULL, 0, info, &count) !=
+    if (IOConnectCallScalarMethod(connection, MALUM_FRAMEBUFFER_INFO, &which, 1, info, &count) !=
             KERN_SUCCESS ||
         count != 5)
         return false;
@@ -34,18 +36,20 @@ static inline bool malum_same_mode(MalumDisplayMode a, MalumDisplayMode b) {
            a.size == b.size;
 }
 
-// Scanout buffer `plane` is memory type MALUM_FB_PRIMARY + plane. Mapping a buffer again returns the
+// Scanout buffer `plane` is memory type MALUM_FB_PRIMARY + plane, or MALUM_FB_SECOND + plane for the
+// second display. Mapping a buffer again returns the
 // mapping the process already has. The kernel finds a mapping to end by memory type and ignores the
 // address, so an unmap here could end the one in use. Every buffer stays mapped, also for presenters that
 // still write to the previous ones. There is at most one mapping for each buffer.
 //
 // The display can change between the metadata query and a CPU or GPU map.
 // Publish only mappings bracketed by matching snapshots.
-static inline uint8_t *malum_map_plane(mach_port_t connection, unsigned plane, MalumDisplayMode mode) {
+static inline uint8_t *malum_map_plane(mach_port_t connection, unsigned index, unsigned plane,
+                                       MalumDisplayMode mode) {
     mach_vm_address_t address = 0;
     mach_vm_size_t size = 0;
-    const int status = IOConnectMapMemory64(connection, MALUM_FB_PRIMARY + plane, mach_task_self(), &address,
-                                            &size, kIOMapAnywhere);
+    const int status = IOConnectMapMemory64(connection, (index ? MALUM_FB_SECOND : MALUM_FB_PRIMARY) + plane,
+                                            mach_task_self(), &address, &size, kIOMapAnywhere);
     uint8_t *cpu = (uint8_t *)(uintptr_t)address;
     return status == KERN_SUCCESS && size >= (uint64_t)mode.pitch * mode.height ? cpu : NULL;
 }
@@ -53,10 +57,10 @@ static inline uint8_t *malum_map_plane(mach_port_t connection, unsigned plane, M
 // Map scanout buffer `plane` (1 .. MALUM_DISPLAY_BUFFERS - 1) once the framebuffer is mapped.
 static inline void malum_display_plane(MalumDisplay *display, mach_port_t connection, unsigned plane) {
     if (!plane || plane >= MALUM_DISPLAY_BUFFERS || display->cpu[plane] || !display->cpu[0]) return;
-    uint8_t *back = malum_map_plane(connection, plane, display->mode);
+    uint8_t *back = malum_map_plane(connection, display->index, plane, display->mode);
     if (!back) return;
     MalumDisplayMode observed;
-    if (malum_display_mode(connection, &observed) && malum_same_mode(observed, display->mode))
+    if (malum_display_mode(connection, display->index, &observed) && malum_same_mode(observed, display->mode))
         display->cpu[plane] = back;
 }
 
@@ -68,18 +72,19 @@ typedef enum { MalumDisplayRetry, MalumDisplayCurrent, MalumDisplayReplaced } Ma
 
 static inline MalumDisplayChange malum_refresh_display(MalumDisplay *display, mach_port_t connection) {
     MalumDisplayMode next, observed;
-    if (!malum_display_mode(connection, &next)) return MalumDisplayRetry;
+    if (!malum_display_mode(connection, display->index, &next)) return MalumDisplayRetry;
     if (display->cpu[0] && malum_same_mode(display->mode, next)) return MalumDisplayCurrent;
-    uint8_t *cpu = malum_map_plane(connection, 0, next);
+    uint8_t *cpu = malum_map_plane(connection, display->index, 0, next);
     if (!cpu) return MalumDisplayRetry;
 
+    const uint64_t which = display->index;
     uint64_t gpu[3] = {0};
     uint32_t count = 3;
     const bool mapped =
-        IOConnectCallScalarMethod(connection, MALUM_FRAMEBUFFER_VA, NULL, 0, gpu, &count) == KERN_SUCCESS &&
+        IOConnectCallScalarMethod(connection, MALUM_FRAMEBUFFER_VA, &which, 1, gpu, &count) == KERN_SUCCESS &&
         count == 3 && gpu[0] && gpu[0] <= UINT32_MAX && gpu[1] && gpu[1] <= UINT32_MAX &&
         gpu[2] >= (uint64_t)next.pitch * next.height;
-    if (!malum_display_mode(connection, &observed) || !malum_same_mode(observed, next))
+    if (!malum_display_mode(connection, display->index, &observed) || !malum_same_mode(observed, next))
         return MalumDisplayRetry;
 
     for (unsigned i = 0; i < MALUM_DISPLAY_BUFFERS; ++i)

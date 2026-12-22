@@ -566,16 +566,24 @@ static void scanout_requests() {
     assert(!valid_wait_input(wait, 3));
     wait[0] = 0;
     assert(!valid_wait_input(wait, 2));
-    uint64_t in[] = {0, 7, 1920, 1080, 7680};
+    uint64_t in[] = {0, 7, 1920, 1080, 7680, 1, 0};
     assert(valid_direct_input(in, 5) && !valid_direct_input(in, 4));
-    assert(!valid_direct_input(nullptr, 5) && !valid_direct_input(in, 6));
+    assert(!valid_direct_input(nullptr, 5) && !valid_direct_input(in, 7));
+    assert(valid_direct_input(in, 6)); // for the second display
+    in[5] = 2;
+    assert(!valid_direct_input(in, 6));
     in[4] = 1ULL << 32;
     assert(!valid_direct_input(in, 5));
     in[0] = 1;
     in[2] = 1;
     in[3] = 1ULL << 32;
     in[4] = 0;
-    assert(valid_direct_input(in, 5) && valid_direct_input(in, 4));
+    assert(valid_direct_input(in, 5) && valid_direct_input(in, 4) && !valid_direct_input(in, 6));
+    in[4] = 1; // on the second display
+    assert(valid_direct_input(in, 5));
+    in[4] = 2;
+    assert(!valid_direct_input(in, 5));
+    in[4] = 0;
     in[0] = 2;
     assert(!valid_direct_input(in, 5));
     in[3] = 0;
@@ -587,8 +595,14 @@ static void scanout_requests() {
     // Operation 3 acquires like 0, from all scanout buffers.
     uint64_t any[] = {3, 7, 1920, 1080, 7680};
     assert(valid_direct_input(any, 5) && !valid_direct_input(any, 4));
-    any[0] = 4;
+    any[0] = 5;
     assert(!valid_direct_input(any, 5));
+    // Operation 4 asks for a surface's display.
+    uint64_t which[] = {4, 7, 0, 0, 0};
+    assert(valid_direct_input(which, 3) && valid_direct_input(which, 5));
+    which[2] = 1;
+    assert(!valid_direct_input(which, 3));
+    static_assert(MALUM_FB_LAST == MALUM_FB_SECOND + MALUM_DISPLAY_BUFFERS - 1);
     uint32_t next = MALUM_FB_PRIMARY - 1;
     assert(malum::v3d::issue_handle(next) == MALUM_FB_PRIMARY - 1);
     assert(malum::v3d::issue_handle(next) == MALUM_FB_LAST + 1);

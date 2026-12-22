@@ -119,4 +119,36 @@ struct SwapReceipts {
     }
 };
 
+// WindowServer gives each display its own surfaces and uses them again. The
+// last swaps of a surface therefore tell where its next picture goes, before
+// the swap has come. A mirrored surface alternates and stays unknown.
+struct SurfaceDisplays {
+    static constexpr uint32_t limit = 16, certain = 3, unknown = ~0u;
+    struct {
+        uint32_t surface, display, swaps, use;
+    } surfaces[limit];
+    uint32_t clock;
+
+    void swapped(uint32_t surface, uint32_t display) noexcept {
+        if (!surface) return;
+        auto *slot = &surfaces[0];
+        for (auto &s : surfaces) {
+            if (s.surface == surface) {
+                slot = &s;
+                break;
+            }
+            if (clock - s.use > clock - slot->use) slot = &s;
+        }
+        if (slot->surface != surface || slot->display != display) *slot = {surface, display, 0, 0};
+        if (slot->swaps < certain) ++slot->swaps;
+        slot->use = ++clock;
+    }
+
+    uint32_t find(uint32_t surface) const noexcept {
+        for (const auto &s : surfaces)
+            if (surface && s.surface == surface) return s.swaps == certain ? s.display : unknown;
+        return unknown;
+    }
+};
+
 } // namespace malum::display

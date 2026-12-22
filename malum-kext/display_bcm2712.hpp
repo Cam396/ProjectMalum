@@ -37,11 +37,11 @@ void release_dual_presentation(uintptr_t owner) noexcept;
 bool register_display() noexcept;
 /* Consistent copy of the scanout framebuffer; returns its generation, which changes whenever an
  * HDMI hot-plug moves the framebuffer or changes its size (the V3D client then maps it again). */
-uint32_t fb_snapshot(FramebufferDesc &out) noexcept;
+uint32_t fb_snapshot(FramebufferDesc &out, uint32_t display = 0u) noexcept;
 
 /* Tear-free scanout (two framebuffers flipped at frame start on the HVS6 display list). */
 enum class ScanoutResult : uint32_t { kOk = 0, kUnavailable, kBusy, kBadState };
-// Primary output only. Observations are collected on normal buffer reuse,
+// One output. Observations are collected on normal buffer reuse,
 // so the final outstanding flip may have no observation yet.
 struct PresentationStats {
     uint64_t rejected, copies, failures, expired, superseded;
@@ -85,7 +85,7 @@ struct ScanoutStats {
     DirectStats direct;
     PresentationStats presentation;
 
-    // One outstanding primary flip at most. Cursor-only list changes and
+    // One outstanding flip at most. Cursor-only list changes and
     // resets with no outstanding flip must not advance any counter.
     void settle(bool observed = false) noexcept {
         if (armed == confirmed + uncertain + replaced) return;
@@ -108,7 +108,7 @@ struct ScanoutStats {
     // `frames`: frame starts since the previous flip (UINT32_MAX: unknown, or a long time).
     void gap(uint32_t frames) noexcept { ++gaps[frames < 3u ? frames : 3u]; }
 };
-ScanoutStats primary_scanout_stats() noexcept;
+ScanoutStats scanout_stats(uint32_t display) noexcept;
 SwapTimes swap_times() noexcept;
 
 struct ScanoutBuffer {
@@ -126,17 +126,20 @@ ScanoutResult scanout_acquire(uintptr_t owner, uint64_t timeout_us, ScanoutBuffe
 ScanoutResult scanout_flip(uintptr_t owner, uint32_t index, uint32_t *out_frame) noexcept;
 /* Owner closed: its last frame goes back to buffer 0, which is scanned out again. */
 void scanout_release(uintptr_t owner) noexcept;
-/* draw a surface's picture straight into the back buffer; its swap then only flips */
-ScanoutResult direct_acquire(void *task, uintptr_t owner, uint32_t sid, uint32_t width, uint32_t height,
-                             uint32_t pitch, ScanoutBuffer &out, bool &lost, uint32_t buffers = 2u) noexcept;
+/* The display (0 or 1) that a surface's next picture goes to. 2: not known, it cannot be drawn directly. */
+uint32_t direct_display(void *task, uintptr_t owner, uint32_t sid) noexcept;
+/* draw a surface's picture straight into that display's back buffer; its swap then only flips */
+ScanoutResult direct_acquire(void *task, uintptr_t owner, uint32_t display, uint32_t sid, uint32_t width,
+                             uint32_t height, uint32_t pitch, ScanoutBuffer &out, bool &lost,
+                             uint32_t buffers = 2u) noexcept;
 void direct_forget(uint32_t sid) noexcept;
-bool direct_finish(void *task, uintptr_t owner, uint32_t sid, uint32_t index, bool drawn,
+bool direct_finish(void *task, uintptr_t owner, uint32_t display, uint32_t sid, uint32_t index, bool drawn,
                    uint64_t seqno) noexcept;
 /* the GPU queue: job 'seqno' is over. A picture swapped before that is shown now. */
 void direct_job_done(uint64_t seqno, bool ok) noexcept;
 // Retain the current backing under fb_lock. For GPU mappings the requested
 // physical span must still belong to the plane acquired before the mode change.
-IOMemoryDescriptor *retain_scanout_memory(uint32_t index, bool &dram, uint64_t base = 0,
+IOMemoryDescriptor *retain_scanout_memory(uint32_t display, uint32_t index, bool &dram, uint64_t base = 0,
                                           size_t bytes = 0) noexcept;
 
 } // namespace malum::display

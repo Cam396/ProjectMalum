@@ -136,6 +136,11 @@ IOReturn uc_clientClose(void *self) noexcept {
     return kIOReturnSuccess;
 }
 
+/* Optional first input of the framebuffer queries. */
+uint32_t requested_display(const IOExternalMethodArguments &args) noexcept {
+    return args.scalarInput && args.scalarInputCount && args.scalarInput[0] == 1u ? 1u : 0u;
+}
+
 // 26B131 uses the dedicated _windowserver account for presentation.
 bool window_server() noexcept {
     if (kpi_kauth_getuid() != 88u) return false;
@@ -153,13 +158,15 @@ IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options
     const bool plane = type >= MALUM_FB_PRIMARY && type <= MALUM_FB_LAST;
     if (plane && !can_access_scanout()) return kIOReturnNotPrivileged;
     bool dram = false;
-    auto *md = plane ? display::retain_scanout_memory(type - MALUM_FB_PRIMARY, dram)
+    const uint32_t which = type - MALUM_FB_PRIMARY;
+    auto *md = plane ? display::retain_scanout_memory(which / MALUM_DISPLAY_BUFFERS,
+                                                      which % MALUM_DISPLAY_BUFFERS, dram)
                      : v3d::retain_bo_memory(type, uc_owner(self));
     if (!md) return kIOReturnNotFound;
     *memory = md;
     /* kIOMapCopybackCache maps V3D BOs as Normal Cacheable WB RAM (SIMD memcpy-safe + fast CPU writes,
      * flushed via dc civac in SUBMIT_CL_BATCH / CACHE_SYNC); keep default for HDMI FB (0xFB00). The other
-     * scanout buffers (0xFB01..0xFB03, RAM the display reads directly) are mapped write-combined
+     * scanout buffers (0xFB01..0xFB07, RAM the display reads directly) are mapped write-combined
      * (kIOMapWriteCombineCache) so CPU-written frames reach memory without cache maintenance. */
     if (options) {
         *options = plane ? (dram ? kIOMapWriteCombineCache : 0u) : kIOMapCopybackCache;
@@ -267,11 +274,11 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             return v3d::import_iosurface(static_cast<uint32_t>(args->scalarInput[0]), task, uc_owner(self),
                                          buffer);
         });
-    case MALUM_FRAMEBUFFER_INFO: { /* GET_FB_INFO -> [0]=framebuffer generation (HDMI hot-plug), [1]=w, [2]=h, [3]=stride, [4]=size */
+    case MALUM_FRAMEBUFFER_INFO: { /* GET_FB_INFO([display]) -> [0]=framebuffer generation (HDMI hot-plug), [1]=w, [2]=h, [3]=stride, [4]=size */
         if (!args->scalarOutput || args->scalarOutputCount < 5u) return kIOReturnBadArgument;
         display::FramebufferDesc fb{};
         /* not the physical address: a generation that changes when the framebuffer is replaced */
-        args->scalarOutput[0] = display::fb_snapshot(fb);
+        args->scalarOutput[0] = display::fb_snapshot(fb, requested_display(*args));
         args->scalarOutput[1] = fb.width;
         args->scalarOutput[2] = fb.height;
         args->scalarOutput[3] = fb.stride;
@@ -280,10 +287,11 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         return kIOReturnSuccess;
     }
     case MALUM_FRAMEBUFFER_VA:
-        return publish_buffer(*args, kIOReturnNotFound, [](auto &buffer) {
+        return publish_buffer(*args, kIOReturnNotFound, [&](auto &buffer) {
+            const uint32_t which = requested_display(*args);
             display::FramebufferDesc fb{};
-            (void)display::fb_snapshot(fb);
-            return v3d::get_or_map_scanout_gpu_va(0, fb.phys_addr, fb.size, buffer);
+            (void)display::fb_snapshot(fb, which);
+            return v3d::get_or_map_scanout_gpu_va(which, 0, fb.phys_addr, fb.size, buffer);
         });
     case MALUM_WAIT_SEQNO:    /* WAIT_SEQNO: scalarIn[0] = seqno, [1] = timeout_us (0 = poll) */
     case MALUM_QUERY_QUEUE: { /* QUERY_QUEUE, optionally scalarIn[0] = own seqno for its failure detail */
@@ -350,7 +358,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         if (r == display::ScanoutResult::kBusy) return kIOReturnBusy;
         if (r != display::ScanoutResult::kOk) return kIOReturnUnsupported;
         v3d::BoCreateResult res{};
-        if (!v3d::get_or_map_scanout_gpu_va(buf.index, buf.phys, buf.size, res)) {
+        if (!v3d::get_or_map_scanout_gpu_va(0, buf.index, buf.phys, buf.size, res)) {
             display::scanout_release(uc_owner(self));
             return kIOReturnNoMemory;
         }
@@ -416,35 +424,48 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
                    ? kIOReturnSuccess
                    : kIOReturnBadArgument;
     }
-    case MALUM_DIRECT_SCANOUT: { /* DIRECT_SCANOUT: (0, surface, width, height, pitch) -> index, gpu va, size, handle
+    case MALUM_DIRECT_SCANOUT: { /* DIRECT_SCANOUT: (0, surface, width, height, pitch[, display]) -> index, gpu va, size, handle
                      *                 (3, ...): as 0, for a driver that maps all MALUM_DISPLAY_BUFFERS buffers
-                     *                 (1, surface, index[, seqno]): drawn, or being drawn by that job.
-                     *                 (2, surface, index): given up. Bit 8 requests a full redraw after history loss. */
+                     *                 (1, surface, index[, seqno, display]): drawn, or being drawn by that job.
+                     *                 (2, surface, index[, 0, display]): given up.
+                     *                 (4, surface, 0) -> the display its next picture can be drawn to, 2: none.
+                     * Bit 8 of the index requests a full redraw after history loss. */
         const auto *in = args->scalarInput;
         if (!valid_direct_input(in, args->scalarInputCount)) return kIOReturnBadArgument;
         const auto task = client_task(self);
         const auto owner = uc_owner(self);
         const auto sid = static_cast<uint32_t>(in[1]);
         if (in[0] == 1u || in[0] == 2u) {
-            return display::direct_finish(task, owner, sid, static_cast<uint32_t>(in[2]), in[0] == 1u,
-                                          args->scalarInputCount > 3u ? in[3] : 0ULL)
+            return display::direct_finish(
+                       task, owner, args->scalarInputCount > 4u ? static_cast<uint32_t>(in[4]) : 0u, sid,
+                       static_cast<uint32_t>(in[2]), in[0] == 1u, args->scalarInputCount > 3u ? in[3] : 0ULL)
                        ? kIOReturnSuccess
                        : kIOReturnUnsupported;
+        }
+        if (in[0] == 4u) {
+            if (!args->scalarOutput || args->scalarOutputCount < 1u) return kIOReturnBadArgument;
+            args->scalarOutput[0] = display::direct_display(task, owner, sid);
+            args->scalarOutputCount = 1u;
+            return kIOReturnSuccess;
         }
         if (!args->scalarOutput || args->scalarOutputCount < 4u) {
             return kIOReturnBadArgument;
         }
+        // An older driver names no display and draws for the first one only.
+        const bool named = args->scalarInputCount > 5u;
+        if (!named && display::direct_display(task, owner, sid) != 0u) return kIOReturnUnsupported;
+        const uint32_t which = named ? static_cast<uint32_t>(in[5]) : 0u;
         display::ScanoutBuffer buf;
         mem_zero(&buf, sizeof(buf));
         bool lost = false;
-        const auto r = display::direct_acquire(task, owner, sid, static_cast<uint32_t>(in[2]),
+        const auto r = display::direct_acquire(task, owner, which, sid, static_cast<uint32_t>(in[2]),
                                                static_cast<uint32_t>(in[3]), static_cast<uint32_t>(in[4]),
                                                buf, lost, in[0] == 3u ? uint32_t{MALUM_DISPLAY_BUFFERS} : 2u);
         if (r == display::ScanoutResult::kBusy) return kIOReturnBusy;
         if (r != display::ScanoutResult::kOk) return kIOReturnUnsupported;
         v3d::BoCreateResult res{};
-        if (!v3d::get_or_map_scanout_gpu_va(buf.index, buf.phys, buf.size, res)) {
-            (void)display::direct_finish(task, owner, sid, buf.index, false, 0ULL);
+        if (!v3d::get_or_map_scanout_gpu_va(which, buf.index, buf.phys, buf.size, res)) {
+            (void)display::direct_finish(task, owner, which, sid, buf.index, false, 0ULL);
             return kIOReturnNoMemory;
         }
         args->scalarOutput[0] = buf.index | (lost ? 0x100u : 0u);
@@ -645,8 +666,8 @@ void update_perf_stats() noexcept {
     const uint64_t ren_pct = pct(d_cl + d_csd);
     const uint64_t til_pct = pct(d_cl + d_tfu);
 
-    const auto display_stats = display::primary_scanout_stats();
-    auto *dict = kpi_OSDictionary_withCapacity(72u);
+    const auto display_stats = display::scanout_stats(0u), second_stats = display::scanout_stats(1u);
+    auto *dict = kpi_OSDictionary_withCapacity(80u);
     if (!dict) return;
     // Kept out of line: it is called for each of the keys below, and kext code space is short.
     auto put_u64 = [dict](const char *key, uint64_t val) __attribute__((noinline)) noexcept {
@@ -689,6 +710,11 @@ void update_perf_stats() noexcept {
     put_u64("MalumPrimaryDirectFrames", display_stats.direct.frames);
     put_u64("MalumPrimaryDirectEncodeUs", display_stats.direct.encode_us);
     put_u64("MalumPrimaryDirectGpuUs", display_stats.direct.gpu_us);
+    put_u64("MalumSecondFlipsArmed", second_stats.armed);
+    put_u64("MalumSecondFlipsConfirmed", second_stats.confirmed);
+    put_u64("MalumSecondDirectFrames", second_stats.direct.frames);
+    put_u64("MalumSecondCopiesStarted", second_stats.presentation.copies);
+    put_u64("MalumSecondPresentationFailures", second_stats.presentation.failures);
     // What a swap costs WindowServer, on all displays: a pointer move (SwapBegin to the armed list), the
     // SwapSubmit call, and waiting for another swap on the same connection.
     const auto times = display::swap_times();

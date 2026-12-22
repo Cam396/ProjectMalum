@@ -70,7 +70,7 @@ void query_perf_stats(PerfStats &out) noexcept;
 inline constexpr uintptr_t kKernelOwner = 0u;
 bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept;
 bool import_iosurface(uint32_t surface_id, task_t task, uintptr_t owner, BoCreateResult &out) noexcept;
-bool get_or_map_scanout_gpu_va(uint32_t index, uint64_t phys_addr, size_t size_bytes,
+bool get_or_map_scanout_gpu_va(uint32_t display, uint32_t index, uint64_t phys_addr, size_t size_bytes,
                                BoCreateResult &out) noexcept;
 /* Associate a WindowServer-owned BGRA conversion BO with the source IOSurface.
  * Present uses the swap's IOSurface identity and the kernel's destination. */

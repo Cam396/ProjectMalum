@@ -10,9 +10,12 @@ inline bool valid_wait_input(const uint64_t *in, uint32_t count) noexcept {
 // Metal pads all requests to five words. A completion sequence may use all 64 bits.
 // Operation 3 is operation 0 for a driver that maps all MALUM_DISPLAY_BUFFERS buffers.
 inline bool valid_direct_input(const uint64_t *in, uint32_t count) noexcept {
-    if (!in || count < 3 || count > 5 || in[0] > 3 || (in[1] | in[2]) > UINT32_MAX) return false;
-    if (in[0] == 0 || in[0] == 3) return count == 5 && (in[3] | in[4]) <= UINT32_MAX;
-    return in[2] < MALUM_DISPLAY_BUFFERS && (count < 5 || in[4] == 0) && (in[0] == 1 || count < 4 || !in[3]);
+    if (!in || count < 3 || count > 6 || in[0] > 4 || (in[1] | in[2]) > UINT32_MAX) return false;
+    if (in[0] == 0 || in[0] == 3)
+        return count >= 5 && (in[3] | in[4]) <= UINT32_MAX && (count < 6 || in[5] < 2);
+    if (count > 5) return false;
+    if (in[0] == 4) return !in[2];
+    return in[2] < MALUM_DISPLAY_BUFFERS && (count < 5 || in[4] < 2) && (in[0] == 1 || count < 4 || !in[3]);
 }
 
 inline IOReturn completion(bool finished) noexcept {

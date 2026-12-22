@@ -11,7 +11,7 @@ static int map_status, gpu_status;
 static size_t length = 4096;
 
 // Like the kernel: a buffer has one mapping per process, and mapping it again returns that one.
-enum { planes = MALUM_FB_LAST - MALUM_FB_PRIMARY + 1, buffer_count = 2 * planes };
+enum { planes = MALUM_DISPLAY_BUFFERS, buffer_count = 2 * planes };
 static uint8_t buffers[buffer_count][4096];
 static bool mapped[buffer_count];
 static unsigned current[planes]; // the buffer behind each memory type
@@ -29,11 +29,18 @@ static int query(unsigned method, uint64_t *output, unsigned *count) {
     return gpu_status;
 }
 
+static unsigned expected; // the display that the code under test may ask for
+static unsigned plane_of(unsigned type) {
+    assert(type >= MALUM_FB_PRIMARY && type <= MALUM_FB_LAST);
+    assert((type >= MALUM_FB_SECOND) == expected);
+    return type - (expected ? MALUM_FB_SECOND : MALUM_FB_PRIMARY);
+}
+
 static int acquire(mach_port_t port, unsigned type, mach_vm_address_t *address, mach_vm_size_t *size) {
-    assert(port == 72 && type >= MALUM_FB_PRIMARY && type <= MALUM_FB_LAST);
+    assert(port == 72);
     ++calls;
     if (map_status) return map_status;
-    const unsigned buffer = current[type - MALUM_FB_PRIMARY];
+    const unsigned buffer = current[plane_of(type)];
     mapped[buffer] = true;
     *address = (uintptr_t)buffers[buffer];
     *size = length;
@@ -42,11 +49,12 @@ static int acquire(mach_port_t port, unsigned type, mach_vm_address_t *address, 
 
 // Like the kernel: the type names the buffer whose mapping ends. The address is ignored.
 static int release(unsigned type) {
-    mapped[current[type - MALUM_FB_PRIMARY]] = false;
+    mapped[current[plane_of(type)]] = false;
     return 0;
 }
 
-#define IOConnectCallScalarMethod(c, s, p, n, o, count) query(s, o, count)
+#define IOConnectCallScalarMethod(c, s, p, n, o, count)                                                      \
+    (assert((n) == 1 && *(p) == expected), query(s, o, count))
 #define IOConnectMapMemory64(c, h, task, a, sz, f) acquire(c, h, a, sz)
 #define IOConnectUnmapMemory64(c, h, task, a) release(h)
 #include "renderer/display.h"
@@ -154,5 +162,17 @@ int main(void) {
         current[i] = i;
     for (unsigned i = 0; i < 3; ++i)
         change_mode(&screen);
+
+    // The second display has its own mode, buffers and memory types.
+    MalumDisplay second = {.index = 1};
+    expected = 1;
+    for (unsigned i = 0; i < planes; ++i)
+        current[i] = planes + i;
+    for (unsigned i = 0; i < 3; ++i)
+        change_mode(&second);
+    malum_display_plane(&second, 72, 3);
+    assert(second.cpu[0] == buffers[planes] && second.cpu[3] == buffers[planes + 3]);
+    assert(screen.cpu[0] == buffers[0] && screen.cpu[1] == buffers[1]);
+    check_mapped(&screen);
     puts("PASS display geometry, mode changes, and buffers in use that stay mapped");
 }

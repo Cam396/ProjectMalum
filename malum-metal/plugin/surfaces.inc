@@ -15,6 +15,7 @@ static struct {
     MalumRenderer hwCtx;
 } gDev;
 static MalumDisplay gDisplay;
+static MalumDisplay gSecondDisplay = {.index = 1}; /* only drawn to directly, see rv_direct_target */
 
 /* Present diagnostics -> /private/tmp/malum_present.log (WindowServer only, capped). */
 static int gPresentLogFd = -1;
