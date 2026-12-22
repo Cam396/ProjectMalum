@@ -31,7 +31,7 @@ static uint64_t rv_le64(const uint8_t *p) {
     memcpy(&v, p, 8);
     return v;
 }
-/* 2z5: how much of WindowServer runs from its AIR.
+/* how much of WindowServer runs from its AIR.
  *   0  none: MALUM_WS_AIR=0, or the word "wsair" in /private/tmp/malum_off - every hand path;
  *   1  the default: QuartzCore's compute kernels and the Liquid Glass render passes from their
  *      AIR, and all render passes without a built-in implementation;
@@ -371,7 +371,7 @@ static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
         snprintf(w->why, sizeof(w->why), "V3D back end unavailable");
         pso->_rvAirState = -1;
     } else {
-        /* 2z5: the AIR is translated on the compile thread, not here (fixed_frag_lph_cpf takes
+        /* the AIR is translated on the compile thread, not here (fixed_frag_lph_cpf takes
          * seconds per specialisation on the Pi; 2z4 did it on WindowServer's thread at pipeline
          * creation). Pipelines with the same description are one mfrp pipeline. */
         w->d.defer_translation = 1;
@@ -387,7 +387,7 @@ static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
     }
     if (pso->_rvAirState < 0) rv_ws_air_decline(pso, w->why);
 }
-/* whether the current AIR level runs this pipeline from its AIR (2z5: checked at every draw, so
+/* whether the current AIR level runs this pipeline from its AIR (checked at every draw, so
  * the switches apply to pipelines made before they changed) */
 static int rv_ws_air_allows(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipelineState *pso,
                             BOOL dynamicShader) {
@@ -434,7 +434,7 @@ static int rv_ws_fn_constants(id f, const void *bc, size_t size, struct mfcs_con
  *     the render target, a pixel format or sampler mfrp does not take);
  *   - the variant a draw needs is still compiling (WindowServer's frame does not wait for a cold
  *     compile: mfrp_draw_ready; the variant compiles on the background threads meanwhile);
- *   - the AIR level (rv_ws_air_mode, 2z5): 2m is opt-in ("2m" in RV_WS_AIR_OPTIN); by default
+ *   - the AIR level (rv_ws_air_mode): 2m is opt-in ("2m" in RV_WS_AIR_OPTIN); by default
  *     glass and passes without a built-in renderer run from AIR. MALUM_WS_LEGACY_COMPOSITE,
  *     MALUM_WS_AIR=0 or "wsair" in /private/tmp/malum_off: all hand paths; "wsairall" there: 2m
  *     off. Checked at every draw. */
@@ -1120,7 +1120,7 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
         sNext = sNext < 4096 ? sNext * 4 : sNext + 4096;
         uint64_t nTr = 0, nCo = 0;
         uint32_t nQ = 0, nTh = 0;
-        mfrp_debug_counts(&nTr, &nCo, &nQ, &nTh); /* 2z5: each distinct pipeline translated once */
+        mfrp_debug_counts(&nTr, &nCo, &nQ, &nTh); /* each distinct pipeline translated once */
         rv_ws_air_log(
             "AIR: %llu draws in %llu passes (last: %u draws, %llu us); hand path: %llu draws while their "
             "variant compiled, %llu declined; %llu lost in failed passes; mfrp: %llu translations, %llu "

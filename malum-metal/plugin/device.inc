@@ -85,7 +85,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
         if (addon) return addon;
         gDev.isWindowServer = 1;
         gIsWindowServer = 1;
-        /* 2z5: one background compile at a time in WindowServer, set before its first pipeline (a
+        /* one background compile at a time in WindowServer, set before its first pipeline (a
          * compile uses up to three threads: fragment, coordinate and vertex shader, at utility
          * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. 2z4 compiled on four
          * threads at once. */
@@ -228,7 +228,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
 - (BOOL)supportsDynamicLibraries { return NO; }
 - (BOOL)supportsRaytracing { return NO; }
 - (BOOL)supportsPrimitiveMotionBlur { return NO; }
-/* (2z; before, the stub left both untouched.) On this Mac both are the same reading of the
+/* (before, the stub left both untouched.) On this Mac both are the same reading of the
  * mach_absolute_time clock in nanoseconds (CLOCK_UPTIME_RAW; measured: cpu == gpu). The GPU time
  * this device reports (GPUStartTime / GPUEndTime) is on that clock too, so the GPU timestamp is the
  * same reading. */
@@ -318,7 +318,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
     (void)fs;
     return NO;
 }
-/* 2q: V3D's tile buffer holds 1 or 4 samples per pixel (TILE_RENDERING_MODE_CFG multisample_mode_4x);
+/* V3D's tile buffer holds 1 or 4 samples per pixel (TILE_RENDERING_MODE_CFG multisample_mode_4x);
  * 4x textures, render passes, resolves, sample masks, per-sample shading and texture2d_ms reads */
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count {
     return count == 1 || count == 4;
@@ -585,7 +585,7 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
         else if ((kind == RV_TEX_1D_ARRAY || kind == RV_TEX_2D_ARRAY) &&
                  [desc respondsToSelector:@selector(arrayLength)])
             imgs = [desc arrayLength] ? [desc arrayLength] : 1;
-        else if (kind == RV_TEX_CUBE_ARRAY) /* 2r: 6 images per cube, slice 6 * index + face */
+        else if (kind == RV_TEX_CUBE_ARRAY) /* 6 images per cube, slice 6 * index + face */
             imgs = 6u * ([desc respondsToSelector:@selector(arrayLength)] && [desc arrayLength]
                              ? [desc arrayLength]
                              : 1u);
@@ -1117,7 +1117,7 @@ static id rv_new_air_render_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **
             if (a && rv_msg_u(a, @selector(pixelFormat), 0)) rt_over = i;
         }
     }
-    /* 2z2: what the descriptor asks for that V3D cannot do, before anything is translated - a
+    /* what the descriptor asks for that V3D cannot do, before anything is translated - a
      * post-tessellation vertex function ([[patch]]: Apple reports its patchType, 1 triangle /
      * 2 quad), vertex amplification (no multiview), dynamic libraries */
     const NSUInteger patch = vf ? rv_msg_u(vf, @selector(patchType), 0) : 0;
@@ -1182,7 +1182,7 @@ static id rv_new_air_render_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **
 
 #include "desktop_air.inc"
 
-/* 'desc' (2z2; nil from -newComputePipelineStateWithFunction:): its linkedFunctions are linked in,
+/* 'desc' (nil from -newComputePipelineStateWithFunction:): its linkedFunctions are linked in,
  * its label and maxTotalThreadsPerThreadgroup kept */
 static id rv_new_air_compute_pipeline(RavynV3DMTLDevice *dev, id fn, id desc, NSError **err) {
     char msg[384];
@@ -1283,7 +1283,7 @@ static int rv_ws_foreign_lib(id pathOrURL) {
     }
     return r;
 }
-/* Which Apple library a WindowServer library was loaded from (2m): QuartzCore's default.metallib
+/* Which Apple library a WindowServer library was loaded from: QuartzCore's default.metallib
  * or SkyLight's shaders (RV_LIB_*). Pipelines made of its functions take the functions' AIR from there. */
 static id rv_lib_tag(id lib, id src) {
     if (!lib || !src || !malum_is_cls(lib, "MalumV3DLibrary")) return lib;
@@ -1924,7 +1924,7 @@ static void malum_warn_stub_library(void) {
     }
     if (pso) [pso release];
 }
-/* 2l: a tile render pipeline (MTLTileRenderPipelineDescriptor). Its tile function is a kernel on
+/* a tile render pipeline (MTLTileRenderPipelineDescriptor). Its tile function is a kernel on
  * the render pass's tile memory, which V3D has no programmable form of: mfcs runs it as a compute
  * kernel with the tile memory in memory - render target n is the colour attachment's texture, bound
  * at texture slot MFCS_TILE_RT_SLOT(n), read and written at the threadgroup's tile - and the render
@@ -2039,7 +2039,7 @@ static id rv_new_tile_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **err) {
     if (pso) [pso release];
 }
 /* Mesh render pipelines (object and mesh functions): V3D has no mesh shading - applications get nil
- * and the reason (2z2; before, the descriptor went down the vertex path and failed as "function
+ * and the reason (before, the descriptor went down the vertex path and failed as "function
  * without AIR bitcode"). WindowServer keeps the old route. */
 - (id)rvMeshRefusal:(id)desc error:(NSError **)err {
     id mf = rv_msg_o(desc, @selector(meshFunction)), of = rv_msg_o(desc, @selector(objectFunction));
@@ -2084,7 +2084,7 @@ static id malum_cs_desc_fn(id desc) {
 }
 /* Dynamic libraries a pipeline descriptor brings (preloadedLibraries / insertLibraries, or a render
  * stage's): the device has none (supportsDynamicLibraries NO), so a function that calls into one
- * cannot be translated - refused with the reason (2z2). NULL: none. */
+ * cannot be translated - refused with the reason. NULL: none. */
 static const char *rv_desc_dylibs(id desc, SEL which, const char *what, char *why, size_t whyLen) {
     NSArray *libs = [desc respondsToSelector:which] ? rv_msg_o(desc, which) : nil;
     if (![libs count]) return NULL;
@@ -2093,7 +2093,7 @@ static const char *rv_desc_dylibs(id desc, SEL which, const char *what, char *wh
     return why;
 }
 /* What a compute pipeline descriptor asks for beyond its function that V3D does not do: NULL,
- * else the reason (2w: stage input attributes - a kernel's [[stage_in]] fetched through
+ * else the reason (stage input attributes - a kernel's [[stage_in]] fetched through
  * stageInputDescriptor; mfcs has no vertex fetch for compute. 2z2: dynamic libraries.) Read and
  * honoured elsewhere: label, maxTotalThreadsPerThreadgroup, linkedFunctions (rv_new_air_compute_pipeline).
  * Hints that change nothing here: threadGroupSizeIsMultipleOfThreadExecutionWidth,

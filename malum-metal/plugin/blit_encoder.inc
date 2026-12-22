@@ -40,7 +40,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
 /* Fences and queue barriers order this encoder's work after earlier encoders'; every encoder here
  * runs to completion, in order, before the next one starts (copies and fills are synchronous, a
  * render pass runs at its -endEncoding, each compute dispatch is one CSD job waited for): nothing
- * to wait for (2z). */
+ * to wait for. */
 - (void)updateFence:(id)f {
     (void)f;
 }
@@ -52,7 +52,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
     (void)b;
 }
 /* Layout hints: a texture here has one layout (raster rows in shared memory) for the CPU and the
- * GPU alike, so there is nothing to convert (2z). */
+ * GPU alike, so there is nothing to convert. */
 - (void)optimizeContentsForGPUAccess:(id)t {
     (void)t;
 }

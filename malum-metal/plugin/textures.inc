@@ -127,7 +127,7 @@
  * made with replaces the texture's (the forms without one keep the texture's - as on Apple's
  * GPUs, tests/graphics/mfcs/swz_capture.m). A range of its levels and of its array slices / cube faces, as
  * a texture of a type Metal allows for the texture's (2D <-> 2D array, cube / cube array / 2D
- * array -> 2D / 2D array / cube of 6 slices / cube array of 6k slices (2r), 1D <-> 1D array,
+ * array -> 2D / 2D array / cube of 6 slices / cube array of 6k slices, 1D <-> 1D array,
  * 3D -> 3D); anything else is refused with a
  * log line and nil instead of handing back the texture itself. */
 - (id)rvViewWithPixelFormat:(NSUInteger)pf

@@ -11,7 +11,7 @@ static int gRvLogLines = 0;
  * Each named feature falls back to its old behaviour (skip the draw / do not run the kernel). */
 extern long read(int, void *, unsigned long);
 static int rv_contains(const char *s, const char *sub);
-/* a switch file's words, read again at most every half second (2z5: it used to be every 4096
+/* a switch file's words, read again at most every half second (it used to be every 4096
  * calls, which on a quiet system could take minutes to notice a change) */
 static const char *rv_switch_buf(const char *path, char *buf, size_t size, uint64_t *next) {
     const uint64_t now = rv_uptime_ns();
@@ -49,7 +49,7 @@ static int rv_off(const char *word) {
     return b[0] && rv_contains(b, word);
 }
 /* 'word' as a whole word (separated by blanks, commas or line ends) in malum_off: for switches
- * whose names prefix one another (2z5: "wsair" matched inside "wsairall", so writing "wsairall"
+ * whose names prefix one another ("wsair" matched inside "wsairall", so writing "wsairall"
  * turned the whole AIR path off instead of 2m only) */
 static int rv_off_word(const char *word) {
     return malum_switch_word(rv_off_buf(), word) ? 1 : 0;

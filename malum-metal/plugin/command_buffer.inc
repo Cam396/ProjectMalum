@@ -1571,7 +1571,7 @@ static int malum_present_timing_fd(void) {
     return __atomic_load_n(&_status, __ATOMIC_ACQUIRE);
 }
 /* MTLGPUProtection options the caller set; content protection itself (which keeps the output from
- * unprotected readers) is not something V3D can enforce: only stored and reported back (2z) */
+ * unprotected readers) is not something V3D can enforce: only stored and reported back */
 - (NSUInteger)protectionOptions {
     return _rvProtection;
 }

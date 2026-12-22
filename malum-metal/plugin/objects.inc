@@ -115,10 +115,10 @@
      * and samples return (mfcs_texture.swizzle); writes, blits, attachments and CPU access see the
      * stored channels, as in Metal. */
     uint32_t _rvSwizzle;
-    /* texture type (METAL-GAPS 2o): RV_TEX_* (the MFCS_TEX_* values; 0 = 2D); its images per mip
+    /* texture type: RV_TEX_* (the MFCS_TEX_* values; 0 = 2D); its images per mip
      * level - _rvImgs (array length, 6 per cube) or, 3D, _rvDepth at level 0 halved per level -
      * stored one after the other, each _rvLvlPitch[l] x (level height) bytes (rv_tex_image); a
-     * view's first array slice in its root texture. A 4x texture (RV_TEX_2D_MS, 2q) keeps its
+     * view's first array slice in its root texture. A 4x texture (RV_TEX_2D_MS) keeps its
      * samples as V3D's tile buffer stores them: rows of 2 x width pixels, 2 x height of them,
      * sample s of pixel (x, y) at (2x + (s & 1), 2y + (s >> 1)); _pitch is such a row's */
     uint8_t _rvKind;
@@ -442,8 +442,8 @@ struct RvFcVal {
     RavynV3DMTLDevice *_device;
     NSString *_fnName;
     void *_mfcs;              /* struct mfcs_pipeline: kernel translated from the function's AIR */
-    NSString *_rvLabel;       /* the descriptor's label (2z2) */
-    NSUInteger _rvMaxThreads; /* the descriptor's maxTotalThreadsPerThreadgroup, 0 = none (2z2) */
+    NSString *_rvLabel;       /* the descriptor's label */
+    NSUInteger _rvMaxThreads; /* the descriptor's maxTotalThreadsPerThreadgroup, 0 = none */
 }
 - (id)device;
 - (NSUInteger)maxTotalThreadsPerThreadgroup;
@@ -518,7 +518,7 @@ struct RvFcVal {
     uint8_t _rvMinLinear, _rvMagLinear, _rvAddrS, _rvAddrT, _rvBorder, _rvMip;
     /* MTLSamplerAddressMode of r (3D textures), MTLCompareFunction (sample_compare) */
     uint8_t _rvAddrR, _rvCompare;
-    /* lodMinClamp, lodMaxClamp, maxAnisotropy (2v: were not read) */
+    /* lodMinClamp, lodMaxClamp, maxAnisotropy (were not read) */
     float _rvLodMin, _rvLodMax;
     uint8_t _rvAniso;
 }
@@ -656,7 +656,7 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
     struct rv_cb_op *_rvOps;
     int _rvNops, _rvCapOps, _rvPc;
     MalumV3DCommandBuffer *_rvNext;
-    NSUInteger _rvProtection, _rvErrorOptions; /* what the application set (2z) */
+    NSUInteger _rvProtection, _rvErrorOptions; /* what the application set */
 }
 - (id)blitCommandEncoder;
 - (id)computeCommandEncoder;
@@ -707,7 +707,7 @@ static void rv_cb_seed_later(MalumV3DCommandBuffer *cb, MalumV3DTexture *r);
     NSUInteger _inlineLens[12];
     NSUInteger _boundOffs[31];
     id _boundSamps[16];
-    /* setSamplerState:lodMinClamp:lodMaxClamp:atIndex: (2v): the clamps that replace the sampler's */
+    /* setSamplerState:lodMinClamp:lodMaxClamp:atIndex: the clamps that replace the sampler's */
     uint8_t _sampLodSet[16];
     float _sampLodMin[16], _sampLodMax[16];
     /* setBytes data of any size and slot (compute kernels from AIR) */
@@ -718,7 +718,7 @@ static void rv_cb_seed_later(MalumV3DCommandBuffer *cb, MalumV3DTexture *r);
     /* [[threadgroup(n)]] buffer lengths (setThreadgroupMemoryLength:atIndex:) */
     NSUInteger _tgLen[31];
     NSString *_label;
-    NSUInteger _dispatchType; /* MTLDispatchType the encoder was made with (2z) */
+    NSUInteger _dispatchType; /* MTLDispatchType the encoder was made with */
     BOOL _usesIndirect;       /* useResource / useHeap: kernels may reach more than the bound resources */
 }
 - (void)setComputePipelineState:(MalumV3DComputePipelineState *)pso;
@@ -763,7 +763,7 @@ struct rv_mirror_set;
     MalumV3DRenderPipelineState *_tilePso;
     MalumV3DComputeCommandEncoder *_tileCE;
     uint32_t _tileW, _tileH;
-    /* WindowServer draws from AIR (2m): the open mfrp pass (struct mfrp_pass *), its target, the
+    /* WindowServer draws from AIR: the open mfrp pass (struct mfrp_pass *), its target, the
      * buffers it reads and its draws so far (rv_ws_air_pass_end) */
     void *_airPass;
     MalumV3DTexture *_airDst;

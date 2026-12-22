@@ -30,11 +30,11 @@
     NSString *_label;
     char _err[240];
     BOOL _ended;
-    /* a parallel render encoder's sub-encoders one after the other (2x): the invocation indices
+    /* a parallel render encoder's sub-encoders one after the other: the invocation indices
      * where the next sub-encoder starts - the draw state goes back to a new encoder's there */
     NSUInteger *_segs;
     NSUInteger _nsegs;
-    NSUInteger _dispType; /* compute: the MTLDispatchType it was made with (2z) */
+    NSUInteger _dispType; /* compute: the MTLDispatchType it was made with */
 }
 @end
 static void rv_rec_set_dispatch_type(id r, NSUInteger dt) {
@@ -181,7 +181,7 @@ static BOOL rv_rec_ptr_arg(id inv, SEL sel, NSUInteger idx, NSUInteger nargs, si
     Class c = rv_rec_real_class(_kind);
     id sig = c ? [(id)c instanceMethodSignatureForSelector:sel] : nil;
     if (!sig) sig = [super methodSignatureForSelector:sel];
-    if (!sig) sig = rv_app_signature(sel); /* recorded as the caller passed it; fails at replay (2z) */
+    if (!sig) sig = rv_app_signature(sel); /* recorded as the caller passed it; fails at replay */
     return sig;
 }
 - (void)rvRecFail:(const char *)m {
@@ -472,14 +472,14 @@ static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
 }
 - (void)pushDebugGroup:(NSString *)s { (void)s; }
 - (void)popDebugGroup { }
-/* see the blit encoder's: earlier encoders have finished (2z) */
+/* see the blit encoder's: earlier encoders have finished */
 - (void)barrierAfterQueueStages:(NSUInteger)a beforeStages:(NSUInteger)b {
     (void)a;
     (void)b;
 }
 - (id)methodSignatureForSelector:(SEL)sel {
     id sig = [super methodSignatureForSelector:sel];
-    if (!sig) sig = rv_app_signature(sel); /* 2z: as the caller passed it */
+    if (!sig) sig = rv_app_signature(sel); /* as the caller passed it */
     return sig;
 }
 /* anything else is not done: the command buffer fails naming it */

@@ -8,7 +8,7 @@
  * dispatch through the compute encoder (views of the two levels, a linear clamp-to-edge
  * sampler), in order, synchronously, like the other blit commands. What cannot run - a texture
  * that is not ours, a level view or format mfcs refuses - fails the command buffer with the
- * reason (status Error), as Metal reports GPU work that did not execute. 3D textures (2r): kernel
+ * reason (status Error), as Metal reports GPU work that did not execute. 3D textures: kernel
  * pectin_generate_mip3d, the trilinear sample at each texel's centre (a 2x2x2 box), one dispatch
  * per level from 3D views - bit-exact with Apple's on Apple's GPU (mip_capture's 3d_* cases). */
 #include "mfcs_mip_air.h"
@@ -46,7 +46,7 @@ static MalumV3DComputePipelineState *rv_builtin_pipeline(int k, RavynV3DMTLDevic
             mp = mfcs_pipeline_create(kRvBuiltin[k].air, kRvBuiltin[k].size, kRvBuiltin[k].name, NULL, emsg,
                                       sizeof(emsg));
         if (mp && k == RV_BUILTIN_MIP)
-            /* 2z8: each level is made from the one above, so the source is read at full precision
+            /* each level is made from the one above, so the source is read at full precision
              * (RGB10A2 / 16-bit float: in the shader, not through the TMU's fp16 result) */
             mfcs_pipeline_set_exact_sampling(mp, 1u << 0);
         if (mp) {
@@ -239,7 +239,7 @@ static BOOL rv_blit_copy_rows(MalumV3DCommandBuffer *cb, MalumV3DBuffer *dst, NS
         const NSUInteger levels = tex->_rvLevels > 1 ? tex->_rvLevels : 1;
         if (levels < 2) return; /* one level: nothing to generate */
         const BOOL is3d =
-            tex->_rvKind == RV_TEX_3D; /* 2r: one 3D view per level, kernel pectin_generate_mip3d */
+            tex->_rvKind == RV_TEX_3D; /* one 3D view per level, kernel pectin_generate_mip3d */
         const NSUInteger slices = is3d ? 1u : rv_tex_imgs(tex, 0);
         const NSUInteger vtype = is3d                                                           ? 7u
                                  : tex->_rvKind == RV_TEX_1D || tex->_rvKind == RV_TEX_1D_ARRAY ? 0u

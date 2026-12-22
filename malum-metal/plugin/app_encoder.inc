@@ -197,7 +197,7 @@ static const char *rv_app_att_image(struct mfcs_texture *mt, MalumV3DTexture *t,
     return NULL;
 }
 /* colour / depth / stencil attachment of a render pass descriptor; *samples: its texture's
- * sample count (0: no texture). layers > 1: a layered pass (renderTargetArrayLength, 2r2) - the
+ * sample count (0: no texture). layers > 1: a layered pass (renderTargetArrayLength) - the
  * attachment's slices (cube faces, 3D depth planes) from its slice on, one per layer */
 static const char *rv_app_attachment(struct mfrp_attachment *ma, id att, BOOL color,
                                      struct rv_mirror_set *mir, uint32_t *samples, NSUInteger layers) {
@@ -366,9 +366,9 @@ MALUM_COMMAND_ERRORS("render command encoder")
     const char *bad = NULL;
     id atts = rv_msg_o(desc, @selector(colorAttachments));
     uint32_t w = 0, h = 0;
-    /* the attachments' sample count (Metal: all the same): 4 - V3D's 4x tile buffer (2q) */
+    /* the attachments' sample count (Metal: all the same): 4 - V3D's 4x tile buffer */
     uint32_t samples = 0, asamples = 0;
-    /* layered rendering (2r2): the vertex function's [[render_target_array_index]] picks one of
+    /* layered rendering: the vertex function's [[render_target_array_index]] picks one of
      * 'layers' slices of every attachment (a geometry shader hands the layer to V3D's binner,
      * which keeps tile lists per layer) */
     const NSUInteger layers = rv_msg_u(desc, @selector(renderTargetArrayLength), 0);
@@ -425,7 +425,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
     if (rv_msg_o(desc, @selector(visibilityResultBuffer)) && !bad) {
         /* only an error when a draw turns occlusion counting on (setVisibilityResultMode) */
     }
-    /* 2z2: what the pass descriptor asks for that V3D cannot do - a rasterization rate map (variable
+    /* what the pass descriptor asks for that V3D cannot do - a rasterization rate map (variable
      * rasterization rate), custom sample positions (areProgrammableSamplePositionsSupported NO: V3D's
      * 4x positions are fixed), counter sample buffers (the device has no counter sets) */
     if (!bad && rv_msg_o(desc, @selector(rasterizationRateMap)))
@@ -477,7 +477,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
     _st.viewport[5] = 1.0;
     return self;
 }
-/* The draw state of a new encoder of this pass (2x: the next sub-encoder of a parallel render
+/* The draw state of a new encoder of this pass (the next sub-encoder of a parallel render
  * encoder starts with Metal's defaults - no pipeline, bindings or depth/stencil state, the full
  * viewport - while the pass and its attachments carry on) */
 - (void)rvResetDrawState {
@@ -659,7 +659,7 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
     mb->offset = (uint32_t)off;
     mb->size = off < b->_length ? (uint32_t)(b->_length - off) : 0;
 }
-/* attributeStride: (2w) of a binding; MTLAttributeStrideStatic (RV_NSU_MAX) is none: 0, as the
+/* attributeStride: of a binding; MTLAttributeStrideStatic (RV_NSU_MAX) is none: 0, as the
  * plain setters leave it (Apple's GPU, scratchpad r2w/dyn4.m) */
 - (void)rvSetStride:(NSUInteger)st index:(NSUInteger)idx stage:(int)s {
     if (idx >= MFCS_MAX_BUFFERS) return;
@@ -728,7 +728,7 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
     for (NSUInteger k = 0; k < r.length; ++k)
         [self rvSetBuffer:b ? b[k] : nil offset:o ? o[k] : 0 index:r.location + k stage:0];
 }
-/* attributeStride: forms (2w): the stride of a MTLBufferLayoutStrideDynamic layout */
+/* attributeStride: forms: the stride of a MTLBufferLayoutStrideDynamic layout */
 - (void)setVertexBuffer:(id)b offset:(NSUInteger)o attributeStride:(NSUInteger)st atIndex:(NSUInteger)i {
     [self rvSetBuffer:b offset:o index:i stage:0];
     [self rvSetStride:st index:i stage:0];
@@ -858,7 +858,7 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
     for (NSUInteger i = 0; h && i < c; ++i)
         [self rvKeep:h[i]];
 }
-/* Render pass barriers (2y; before, no-ops). What a pass's functions write here is its attachments
+/* Render pass barriers (before, no-ops). What a pass's functions write here is its attachments
  * (fragment and tile stages): vertex and fragment functions' buffer stores and texture writes are
  * refused when the pipeline is made. A barrier after the fragment or tile stage over textures or
  * render targets - a later draw reads an attachment as a texture; the deprecated -textureBarrier -
@@ -918,7 +918,7 @@ enum { RV_STAGE_FRAGMENT = 2, RV_STAGE_TILE = 4 };
 - (void)insertDebugSignpost:(NSString *)s {
     (void)s;
 }
-/* The depth bounds test (2z): fragments are kept where the depth already in the depth attachment is
+/* The depth bounds test: fragments are kept where the depth already in the depth attachment is
  * in [min, max] (V3D 7.1's depth bounds test, as this Mac's GPU: dbt_capture). Metal turns it off
  * for [0, 1] (its default) and requires 0 <= min <= max <= 1. */
 - (void)setDepthTestMinBound:(float)mn maxBound:(float)mx {
@@ -935,7 +935,7 @@ enum { RV_STAGE_FRAGMENT = 2, RV_STAGE_TILE = 4 };
     _st.depth_bounds_max = mx;
 }
 /* Logical to physical colour attachment remapping: the identity (no map, or each logical index i
- * to physical i) is what draws do; another mapping is refused (2z) - the pipeline's colour
+ * to physical i) is what draws do; another mapping is refused - the pipeline's colour
  * outputs are bound to the attachment of the same index. */
 - (void)setColorAttachmentMap:(id)map {
     if (_failed || _ended || !map || ![map respondsToSelector:@selector(getPhysicalIndexForLogicalIndex:)])
@@ -954,7 +954,7 @@ enum { RV_STAGE_FRAGMENT = 2, RV_STAGE_TILE = 4 };
         }
     }
 }
-/* Vertex amplification: one view (count 1, no offsets) is a plain draw; more views are refused (2z) -
+/* Vertex amplification: one view (count 1, no offsets) is a plain draw; more views are refused -
  * V3D has no multiview, and pipelines with maxVertexAmplificationCount > 1 are refused as well. */
 - (void)setVertexAmplificationCount:(NSUInteger)count
                        viewMappings:(const MTLVertexAmplificationViewMapping *)vm {

@@ -343,7 +343,7 @@ static BOOL malum_tex_level(MalumV3DTexture *t, NSUInteger level, uint8_t **p, N
     *h = t->_height >> level ? t->_height >> level : 1;
     return YES;
 }
-/* texture types (METAL-GAPS 2o), the values of mfcs.h MFCS_TEX_* */
+/* texture types, the values of mfcs.h MFCS_TEX_* */
 enum {
     RV_TEX_2D = 0,
     RV_TEX_1D = 1,
@@ -351,8 +351,8 @@ enum {
     RV_TEX_2D_ARRAY = 3,
     RV_TEX_3D = 4,
     RV_TEX_CUBE = 5,
-    RV_TEX_2D_MS = 6 /* 4x (2q) */,
-    RV_TEX_CUBE_ARRAY = 7 /* 6 images per cube (2r) */
+    RV_TEX_2D_MS = 6 /* 4x */,
+    RV_TEX_CUBE_ARRAY = 7 /* 6 images per cube */
 };
 static const char *rv_kind_name(uint8_t k) {
     static const char *n[8] = {"2D", "1D",   "1D array",       "2D array",

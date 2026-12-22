@@ -172,7 +172,7 @@ struct mf_render_pipeline {
     bool msaa, sample_rate;
     uint32_t vpm_bin_As, vpm_bin_Vc, vpm_bin_Ve;
     uint32_t vpm_As, vpm_Vc, vpm_Ve;
-    /* layered rendering (2r2): the vertex function writes [[render_target_array_index]]. V3D's
+    /* layered rendering: the vertex function writes [[render_target_array_index]]. V3D's
     * binner sorts a primitive into a layer's tile lists only by a geometry shader's vertex
     * header, so a pass-through GS (as v3dv adds for multiview) hands every primitive on with the
     * layer of its first vertex (Apple's provoking vertex); gs_prim: MF_GS_PRIM_* it takes in.
@@ -190,7 +190,7 @@ struct mf_render_pipeline {
  * vertex 1 for odd primitive IDs. */
 enum { MF_GS_PRIM_POINTS = 0, MF_GS_PRIM_LINES = 1, MF_GS_PRIM_TRIANGLES = 2, MF_GS_PRIM_TRIANGLE_STRIP = 3 };
 
-/* The vertex stage of a layered pipeline (2r2), after the FS of 'out' is compiled: 'vs' (gone
+/* The vertex stage of a layered pipeline, after the FS of 'out' is compiled: 'vs' (gone
  * through mf_vs_prepare, consumed) writes VARYING_SLOT_LAYER; a pass-through geometry shader
  * for 'gs_prim' primitives is made from its outputs and the coordinate, vertex, GS bin and GS
  * render programs compiled and linked; the pipeline is finished (VPM configuration). */
@@ -504,7 +504,7 @@ struct mf_job {
     * every sample of every target and of depth/stencil; loads and stores move all samples
     * (struct mf_rt_target), a depth/stencil surface is 2x as wide and tall as the pass */
     bool msaa;
-    /* layered pass (2r2): 'layers' layers rendered from per-layer tile lists (the binner sorts
+    /* layered pass: 'layers' layers rendered from per-layer tile lists (the binner sorts
     * primitives by their geometry shader's layer); each target's layer k at k * layer_stride,
     * depth/stencil's at k * zs[i].layer_stride. 0 or 1: one layer. */
     uint32_t layers;
@@ -515,7 +515,7 @@ struct mf_job {
 bool mf_job_begin_targets(struct mf_device *dev, struct mf_job *job, struct mf_job_pool *pool,
                           const struct mf_rt_target *rts, uint32_t nrt, uint32_t width, uint32_t height,
                           uint32_t samples);
-/* Same, 'layers' layers (2r2: 1 .. MF_MAX_LAYERS; single-sampled): tile lists and tile state for
+/* Same, 'layers' layers (1 .. MF_MAX_LAYERS; single-sampled): tile lists and tile state for
  * each, every target's layer k at k * its layer_stride (mf_job.zs[i].layer_stride for depth/stencil) */
 #define MF_MAX_LAYERS 256
 bool mf_job_begin_targets_layers(struct mf_device *dev, struct mf_job *job, struct mf_job_pool *pool,
@@ -708,7 +708,7 @@ typedef void (*mf_fs_inputs_cb)(void *ctx, const struct mf_fs_inputs *in);
 struct mf_fs_ms {
     bool msaa;
     bool alpha_to_coverage, alpha_to_one;
-    /* the FS rasterises points (2t): [[point_coord]] comes from V3D's implicit point varyings
+    /* the FS rasterises points: [[point_coord]] comes from V3D's implicit point varyings
     * (v3d_fs_key.is_points) */
     bool points;
     uint8_t clip_distances;
@@ -796,12 +796,12 @@ struct mf_cl_stats {
     uint32_t bcl_packets, rcl_packets, gtl_packets;
     uint32_t draws, supertiles, shader_records, gs_records;
     uint32_t errors;
-    /* the last SAMPLER_STATE a shader's TMU config P1 points at (2v) */
+    /* the last SAMPLER_STATE a shader's TMU config P1 points at */
     uint32_t samplers;
     float sampler_min_lod, sampler_max_lod;
     bool sampler_aniso;
     uint32_t sampler_max_aniso;
-    /* draws binned with CFG_BITS' depth bounds test on, and the last DEPTH_BOUNDS_TEST_LIMITS (2z) */
+    /* draws binned with CFG_BITS' depth bounds test on, and the last DEPTH_BOUNDS_TEST_LIMITS */
     uint32_t depth_bounds_draws;
     float depth_bounds_min, depth_bounds_max;
 };

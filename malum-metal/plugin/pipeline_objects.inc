@@ -232,7 +232,7 @@ static int rv_cs_selftest(const char *fn) {
 /* AIR kernels: V3D runs 16-wide QPUs and workgroups of <= 256 invocations; a kernel that
  * only uses thread_position_in_grid takes any threadgroup up to 1024 (re-tiled by mfcs). */
 /* a descriptor's maxTotalThreadsPerThreadgroup lowers it (Apple reports that value, e.g. 64 or 1000;
- * requiredThreadsPerThreadgroup leaves it alone - measured, 2z2) */
+ * requiredThreadsPerThreadgroup leaves it alone - measured) */
 - (NSUInteger)maxTotalThreadsPerThreadgroup {
     /* an app that names its limit gets it whenever such a group can run at all (MPSGraph: 512) */
     const NSUInteger own = _mfcs ? mfcs_pipeline_max_threads((struct mfcs_pipeline *)_mfcs) : 1024;

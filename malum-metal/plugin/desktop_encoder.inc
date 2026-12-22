@@ -2,7 +2,7 @@
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
 #include "mfws_glue.inc" /* V3D back end: rv_gpu_try(), mfws_flush() (MALUM_WS_GPU=0: off) */
 static void rv_ws_air_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-/* 2l: the tile functions' bindings (-setTile*:) live on an internal compute encoder of the
+/* the tile functions' bindings (-setTile*:) live on an internal compute encoder of the
  * command buffer; -dispatchThreadsPerTile: runs the tile render pipeline's kernel there. */
 static MalumV3DComputeCommandEncoder *rv_tile_ce(MalumV3DComputeCommandEncoder **slot,
                                                  MalumV3DCommandBuffer *cb) {
@@ -1718,7 +1718,7 @@ RV_TILE_SETTERS
     } else if (!_colorTex) {
         snprintf(why, sizeof(why), "dispatchThreadsPerTile: the pass has no colour attachment");
     } else {
-        rv_ws_air_pass_end(self); /* the AIR draws so far (2m) */
+        rv_ws_air_pass_end(self); /* the AIR draws so far */
         mfrp_desktop_barrier();
         mfws_flush(); /* and the hand paths' queued draws */
         if ((_hwPassActive || _wsHwPassActive) && gDev.hwCtx.pass.active) {
@@ -2437,7 +2437,7 @@ static int gMalumPresentSeq = 0;
     (void)s;
 }
 - (void)endEncoding {
-    rv_ws_air_pass_end(self); /* WindowServer's AIR draws (2m) */
+    rv_ws_air_pass_end(self); /* WindowServer's AIR draws */
     /* Only kick async early for offscreen passes; leave display-surface passes open so consecutive
      * load=1 encoders targeting the 1920x1080 display surface merge into ONE V3D tile pass! */
     int isDisplay = (_colorTex && malum_present_rank_size(_colorTex) > 0);

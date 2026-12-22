@@ -9,7 +9,7 @@
     if (_label) [_label release];
     [super dealloc];
 }
-/* residency sets: every allocation of this device is in GPU memory while it exists (2z) */
+/* residency sets: every allocation of this device is in GPU memory while it exists */
 - (void)addResidencySet:(id)r {
     (void)r;
 }

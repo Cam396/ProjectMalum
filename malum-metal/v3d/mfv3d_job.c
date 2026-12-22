@@ -1093,7 +1093,7 @@ static void emit_texture_state(struct draw_ctx *dc, uint32_t unit) {
             sampler.wrap_s = tb->wrap_s;
             sampler.wrap_t = tb->wrap_t;
             sampler.mip_filter_nearest = tb->mip_filter != 2;
-            /* lodMinClamp / lodMaxClamp and maxAnisotropy (2v; v3dvx_device.c pack_sampler_state) */
+            /* lodMinClamp / lodMaxClamp and maxAnisotropy (v3dvx_device.c pack_sampler_state) */
             sampler.min_level_of_detail = tb->min_lod / 256.0f;
             sampler.max_level_of_detail = tb->max_lod / 256.0f;
             if (tb->max_aniso > 1) {
@@ -1126,7 +1126,7 @@ static void emit_texture_state(struct draw_ctx *dc, uint32_t unit) {
         rec.insert_primitive_id_as_first_varying_to_fragment_shader = _fs->uses_pid && !(p)->has_gs;         \
         rec.do_scoreboard_wait_on_first_thread_switch = _fs->lock_scoreboard_on_first_thrsw;                 \
         rec.disable_implicit_point_line_varyings = !_fs->uses_implicit_point_line_varyings;                  \
-        /* [[point_size]] (2t): from the last geometry stage's VPM output, else POINT_SIZE */                \
+        /* [[point_size]]: from the last geometry stage's VPM output, else POINT_SIZE */                     \
         rec.point_size_in_shaded_vertex_data =                                                               \
             (p)->has_gs ? ((const struct v3d_gs_prog_data *)(p)->gs.prog_data)->writes_psiz                  \
                         : _vs->writes_psiz;                                                                  \
@@ -1283,7 +1283,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     if (p->has_gs && (!write_uniforms(&dc, &p->gs, &gsu) || !write_uniforms(&dc, &p->gs_bin, &gsbu)))
         return false;
 
-    /* Shader state record + attribute records, 32-byte aligned; a layered pipeline's (2r2)
+    /* Shader state record + attribute records, 32-byte aligned; a layered pipeline's
     * starts with the geometry shader's record and parameters (v3dvx_cmd_buffer.c
     * cmd_buffer_emit_gl_shader_state: GL_SHADER_STATE_INCLUDING_GS points at them) */
     struct mf_cl *ind = &job->indirect;
@@ -1830,7 +1830,7 @@ static bool zs_needs_tile_clear(const struct mf_job *job) {
 }
 
 /* Generic tile list of a general pass: per target load / store; of layer 'layer' of a layered
- * pass (2r2: each target's memory layer_stride bytes per layer further on) */
+ * pass (each target's memory layer_stride bytes per layer further on) */
 static void emit_general_tile_list(struct mf_job *job, uint32_t layer) {
     struct mf_cl *cl = &job->indirect;
     mf_cl_align(cl, 32);
@@ -2291,7 +2291,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
             sy1 = sy0 + 1;
         }
     }
-    /* layer 0's tile list was set up above; a layered pass (2r2) renders each further layer from
+    /* layer 0's tile list was set up above; a layered pass renders each further layer from
     * its own tile lists (64 bytes per tile and layer: v3dvx_cmd_buffer.c
     * cmd_buffer_emit_render_pass_layer_rcl) with its own generic tile list */
     const uint32_t nlayers = job->general && job->layers > 1 ? job->layers : 1;
@@ -2652,7 +2652,7 @@ bool mf_compute_run(struct mf_device *dev, const struct mf_compute_dispatch *dis
                 sampler.wrap_s = tb->wrap_s;
                 sampler.wrap_t = tb->wrap_t;
                 sampler.mip_filter_nearest = tb->mip_filter != 2;
-                /* lodMinClamp / lodMaxClamp and maxAnisotropy (2v; v3dvx_device.c pack_sampler_state) */
+                /* lodMinClamp / lodMaxClamp and maxAnisotropy (v3dvx_device.c pack_sampler_state) */
                 sampler.min_level_of_detail = tb->min_lod / 256.0f;
                 sampler.max_level_of_detail = tb->max_lod / 256.0f;
                 if (tb->max_aniso > 1) {

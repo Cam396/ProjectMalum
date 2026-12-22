@@ -95,7 +95,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
 - (NSUInteger)dispatchType {
     return _dispatchType;
 }
-/* see the blit encoder's: nothing to wait for (2z) */
+/* see the blit encoder's: nothing to wait for */
 - (void)updateFence:(id)f {
     (void)f;
 }
@@ -113,7 +113,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
     _usesIndirect = YES;
 }
 /* the stage-in region feeds a pipeline's stage_in inputs; pipelines with a stageInputDescriptor are
- * refused when they are made (2w), and for any other pipeline Metal ignores the region (2z) */
+ * refused when they are made, and for any other pipeline Metal ignores the region */
 - (void)setStageInRegion:(MTLRegion)r {
     (void)r;
 }
@@ -152,7 +152,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
     for (NSUInteger i = 0; i < r.length; ++i)
         [self setBuffer:(b ? b[i] : nil) offset:(o ? o[i] : 0) atIndex:r.location + i];
 }
-/* attributeStride: forms (2w). The stride only matters to a kernel's [[stage_in]] read through a
+/* attributeStride: forms. The stride only matters to a kernel's [[stage_in]] read through a
  * stageInputDescriptor with a MTLBufferLayoutStrideDynamic layout; compute pipelines with stage
  * input attributes are refused when they are made, so the binding is the buffer's. */
 - (void)setBuffer:(id)buf offset:(NSUInteger)off attributeStride:(NSUInteger)st atIndex:(NSUInteger)idx {
