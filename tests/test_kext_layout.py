@@ -201,7 +201,7 @@ class TestKextLayout(unittest.TestCase):
         for cold in (
             "vc_mailbox.cpp",
             "boot_device.cpp",
-            "vc_mailbox.cpp",
+            "fan_pi5.cpp",
             "sysinfo_pi5.cpp",
             "bluetooth_cyw43455.cpp",
             "hdmi_audio_hw.cpp",
