@@ -22,6 +22,15 @@ static BOOL rv_is_sim_metal_host(void) {
 static BOOL rv_claims_apple_families(void) {
     return rv_is_sim_metal_host();
 }
+/* The code calling -supportsFamily: is WebKit's WebGL: the check in WebCore whether WebGL can run at all, or
+ * ANGLE, which runs it. 'ra' is the method's return address (both call it, neither jumps to it). */
+static BOOL rv_caller_is_webgl(const void *ra) {
+    MalumDlInfo di;
+    if (!ra || !dladdr(ra, &di) || !di.dli_fname) return NO;
+    const char *name = strrchr(di.dli_fname, '/');
+    name = name ? name + 1 : di.dli_fname;
+    return strcmp(name, "WebCore") == 0 || strcmp(name, "libANGLE-shared.dylib") == 0;
+}
 static void rv_sim_host_note(void) {
     static int sLogged = 0;
     if (__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED)) return;
@@ -191,7 +200,13 @@ static id rv_addon_desktop_device(mach_port_t port) {
              gDev.iprev);
     return [NSString stringWithUTF8String:name];
 }
-- (BOOL)isDepth24Stencil8PixelFormatSupported { return YES; }
+/* Such an attachment can be cleared and tested but not loaded or stored here (rp_zs_attachment), and an
+ * application that is told YES takes it for its depth buffers: ANGLE does for every WebGL context with
+ * depth and stencil. Told NO it takes Depth32Float_Stencil8, which does all of it. WindowServer keeps
+ * the answer it was brought up with. */
+- (BOOL)isDepth24Stencil8PixelFormatSupported {
+    return gIsWindowServer ? YES : NO;
+}
 - (NSUInteger)readWriteTextureSupport { return 1; }
 - (NSUInteger)argumentBuffersSupport {
     return 0; /* Tier 1: no Tier 2 (C3, B10) */
@@ -316,6 +331,19 @@ static id rv_addon_desktop_device(mach_port_t port) {
      * features these families imply that V3D lacks. "wsfam" in malum_off: Common1 only, as
      * for applications (read when WindowServer starts). */
     if (gIsWindowServer && family >= 1001 && family <= 1004 && !rv_off("wsfam")) return YES;
+    /* WebKit has no WebGL without Mac2, and asks for nothing between that and none. Of what the family
+     * promises, WebKit's two callers use: 4x multisampling, instancing with base vertex and instance,
+     * texture swizzles, non-uniform dispatches, passes without attachments, argument buffers of
+     * uniform blocks (all here); block compressed textures (asked separately: NO); and what is not
+     * here and ends the command buffer with an error: occlusion queries, more than four colour
+     * attachments. Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
+     * the answer of this device. "webglfam" in malum_off: no WebGL, as before. */
+    if (family == 2002 && rv_caller_is_webgl(__builtin_return_address(0)) && !rv_off("webglfam")) {
+        static int sLogged = 0;
+        if (!__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED))
+            malum_public_log("V3D: Mac2 reported to WebKit's WebGL");
+        return YES;
+    }
     return NO;
 }
 /* the MTLFeatureSet values (iOS, tvOS, macOS GPU families 1/2): all of them imply features this

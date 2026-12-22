@@ -139,6 +139,7 @@ extern int getpid(void);
 extern uint64_t clock_gettime_nsec_np(int clock_id);
 #define RV_CLOCK_UPTIME_RAW 8
 extern size_t strlen(const char *s);
+extern char *strrchr(const char *s, int c);
 
 typedef struct {
     const char *dli_fname;

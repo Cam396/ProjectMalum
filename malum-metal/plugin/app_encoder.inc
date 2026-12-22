@@ -1024,6 +1024,54 @@ static void rv_app_draw_config(MalumV3DAppRenderEncoder *e) {
     if (!e->_st.config && !__atomic_exchange_n(&missing, 1, __ATOMIC_RELAXED))
         malum_public_log("V3D: a draw's configuration buffer is not readable: its whole shader is compiled");
 }
+/* The buffers a pipeline reaches through argument buffers (MTLArgumentEncoder), bound for one draw at the
+ * numbers its functions read them at. V3D binds buffers by number and size; the GPU never follows the
+ * address in the argument buffer. It is read here, on the CPU, and must be inside a buffer this encoder
+ * was given, by useResource: or a binding, as Metal asks of the application. What was bound at those
+ * numbers is kept in 'was'. */
+struct rv_indirect {
+    struct mfcs_buffer mb;
+    MalumV3DBuffer *obj;
+    uint8_t stage, slot;
+};
+- (unsigned)rvBindIndirect:(struct rv_indirect *)was max:(unsigned)max {
+    unsigned n = 0, slot, buffer, ident;
+    for (unsigned s = 0; s < 2; ++s) {
+        for (unsigned i = 0; mfrp_pipeline_indirect(_st.pipeline, s, i, &slot, &buffer, &ident); ++i) {
+            const struct mfcs_buffer *ab = &rv_stage(self, (int)s)->buffers[buffer];
+            MalumV3DBuffer *abo = _bufObj[s][buffer];
+            uint64_t value = 0;
+            const uint8_t *field =
+                abo         ? malum_argument_slot(abo->_contents, abo->_length, ab->offset, ident)
+                : ab->bytes ? malum_argument_slot((void *)(uintptr_t)ab->bytes, ab->bytes_len, 0, ident)
+                            : NULL;
+            char m[160];
+            if (!field || n == max) {
+                snprintf(m, sizeof(m), "argument buffer %u: entry %u is not readable", buffer, ident);
+                [self rvFail:m];
+                return n;
+            }
+            memcpy(&value, field, sizeof(value));
+            MalumV3DBuffer *to = nil;
+            for (NSUInteger k = _nkeep; value && k && !to; --k) {
+                MalumV3DBuffer *b = malum_is_cls(_keep[k - 1], "MalumV3DBuffer") ? _keep[k - 1] : nil;
+                const uint64_t base = b ? [b gpuAddress] : 0;
+                if (b && value >= base && value - base < b->_length) to = b;
+            }
+            if (value && !to) {
+                snprintf(m, sizeof(m), "argument buffer %u: entry %u is in no buffer the encoder uses",
+                         buffer, ident);
+                [self rvFail:m];
+                return n;
+            }
+            struct mfcs_buffer *mb = &rv_stage(self, (int)s)->buffers[slot];
+            was[n++] = (struct rv_indirect){*mb, _bufObj[s][slot], (uint8_t)s, (uint8_t)slot};
+            [self rvSetBuffer:to offset:to ? value - [to gpuAddress] : 0 index:slot stage:(int)s];
+            if (_failed) return n;
+        }
+    }
+    return n;
+}
 - (void)rvDraw:(struct mfrp_draw *)dr {
     [self rvDraw:dr index:nil];
 }
@@ -1049,8 +1097,18 @@ static void rv_app_draw_config(MalumV3DAppRenderEncoder *e) {
     /* A/B: "selfcopy" copies a texture that is also this pass's target for the TMU, as before */
     _st.copy_self_reads = (uint8_t)rv_off_word("selfcopy");
     rv_app_draw_config(self);
+    struct rv_indirect was[2 * MFCS_MAX_BUFFERS];
+    const unsigned nwas = [self rvBindIndirect:was max:2 * MFCS_MAX_BUFFERS];
+    _st.indirect_bound = !_failed;
     const uint64_t t0 = rv_uptime_ns();
-    const int drawn = mfrp_draw(_pass, &_st, dr, err, sizeof(err));
+    const int drawn = !_failed && mfrp_draw(_pass, &_st, dr, err, sizeof(err));
+    if (drawn && _mir.ranged) rv_app_note_draw(self, dr, ib);
+    for (unsigned i = nwas; i; --i) {
+        const struct rv_indirect *w = &was[i - 1];
+        rv_stage(self, w->stage)->buffers[w->slot] = w->mb;
+        _bufObj[w->stage][w->slot] = w->obj;
+    }
+    if (_failed) return;
     const uint64_t ms = (rv_uptime_ns() - t0) / 1000000u;
     if (ms >= 250) {
         char m[96];
@@ -1062,7 +1120,6 @@ static void rv_app_draw_config(MalumV3DAppRenderEncoder *e) {
         return;
     }
     if (mfrp_pipeline_writes_memory(_st.pipeline)) _passWrites = YES;
-    if (_mir.ranged) rv_app_note_draw(self, dr, ib);
     ++_draws;
 }
 - (void)drawPrimitives:(NSUInteger)pt
