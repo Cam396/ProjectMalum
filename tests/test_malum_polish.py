@@ -114,6 +114,12 @@ class TestMalumPolish(unittest.TestCase):
         self.assertIn("killall -9 -u cam sharedfilelistd", calls)
         self.assertFalse(self.state.exists())
 
+    def test_an_fstab_without_a_final_newline_keeps_its_last_line(self) -> None:
+        self.fstab.write_text("UUID=keep none apfs ro")
+        self.assertEqual(self.run_script("--user", "cam", "--hide-volume", "X").returncode, 0)
+        self.assertEqual(self.fstab.read_text(),
+                         f"UUID=keep none apfs ro\nUUID={UUID} none apfs rw,nobrowse\n")
+
     def test_names_and_volumes_are_optional(self) -> None:
         self.assertEqual(self.run_script("--user", "cam").returncode, 0)
         self.assertFalse([c for c in self.calls() if c.startswith(("scutil", "dscl", "osascript"))])

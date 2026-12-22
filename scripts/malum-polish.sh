@@ -191,6 +191,8 @@ if [ -n "$HOST" ]; then
 fi
 if [ -n "$FULL" ]; then dscl . -create "/Users/$TARGET_USER" RealName "$FULL"; fi
 if [ -n "$FSTAB_LINES" ]; then
+    # Without a final newline the first line would be joined to the last one already there.
+    if [ -s "$FSTAB" ] && [ -n "$(tail -c 1 "$FSTAB")" ]; then echo >> "$FSTAB"; fi
     printf '%s' "$FSTAB_LINES" >> "$FSTAB"
     hidden="$(hide_in_sidebar "${UUIDS[@]}")" || echo "WARNING: couldn't change Finder's sidebar" >&2
     if [ -n "$hidden" ]; then
