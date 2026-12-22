@@ -242,6 +242,34 @@ class TestComposeRuns(Contract):
 
 
 class TestDriveSafety(Contract):
+    def test_the_drive_holding_a_file_url_base_is_refused(self) -> None:
+        with mock.patch.object(drv, "disks_behind", lambda p: {"sdb"} if Path(p) == self.base else set()):
+            code, ev, _ = run_cli(["--base-image", self.base.as_uri(), "--boot-from-base", "--cache",
+                                   str(self.cache), "--json", "--disk", "sdb", "--dry-run"])
+        self.assertEqual(code, events.REFUSED)
+        self.assertIn(drv.PROTECTED, self.check_stream(ev, code)["message"])
+
+    def test_the_writer_is_told_every_source_with_home_expanded(self) -> None:
+        args = mi.build_parser().parse_args(["--disk", "sdb", "--cache", str(self.cache), "--ipsw=~/a.ipsw",
+                                             "--base-image", "file:///mnt/my%20usb/base.img",
+                                             "--base-manifest", "/mnt/b/base.json", "--kernel", "/mnt/k/kernel.img",
+                                             "--armstub=~/stub.bin", "--radio-firmware", "/mnt/r"])
+        ran = []
+
+        def run(cmd, **kw):
+            ran.append(cmd)
+            return mock.Mock(returncode=events.WRITE)
+
+        rep = mock.Mock(json=False)
+        drive = drv.Drive("sdb", 1, "m", "USB", (), "f")
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}), mock.patch.object(mi.subprocess, "run", run), \
+                self.assertRaises(mi.InstallError):
+            (self.cache / "work").mkdir(parents=True)
+            mi.write_drive(args, rep, drive, self.base)
+        protected = [ran[0][i + 1] for i, a in enumerate(ran[0]) if a == "--protect"]
+        self.assertEqual(protected, [str(self.cache), str(self.dir / "a.ipsw"), "/mnt/my usb/base.img",
+                                     "/mnt/b/base.json", "/mnt/k/kernel.img", str(self.dir / "stub.bin"), "/mnt/r"])
+
     def test_refused_drives_exit_10_with_the_reason(self) -> None:
         for disk, reason in (("sda", "not on a USB or SD bus"), ("sdc", "mounted at"), ("nvme1n1", "internal NVMe"),
                              ("sdz", "not connected"), ("nvme0n1", "mounted at /")):
@@ -276,7 +304,7 @@ class TestDriveSafety(Contract):
     def test_drive_run_hands_the_checked_drive_to_the_writer(self) -> None:
         seen = {}
 
-        def fake_write(args, rep, drive, image, ipsw):
+        def fake_write(args, rep, drive, image):
             seen.update(drive=drive, image=image, size=image.stat().st_size)
             return {"disk": drive.name, "bytes_written": 1, "verified": True}
 

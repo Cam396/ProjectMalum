@@ -28,6 +28,8 @@ import tempfile
 import time
 import traceback
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -493,13 +495,22 @@ def inputs_for(args, mode: str, kernel: dict | None, size: int, base_digest: str
 
 
 def protect_paths(args) -> list:
+    """The files and directories whose drive must never be offered or erased."""
     paths = [args.cache]
     if args.ipsw:
-        paths.append(args.ipsw)
-    if args.base_image and not compose.is_url(args.base_image):
-        paths.append(Path(args.base_image).expanduser())
+        paths.append(args.ipsw.expanduser())
+    for source in (args.base_image, args.base_manifest):
+        if not source:
+            continue
+        if source.startswith("file://"):
+            paths.append(Path(url2pathname(urlsplit(source).path)))
+        elif not compose.is_url(source):
+            paths.append(Path(source).expanduser())
+    paths += [args.kernel.expanduser(), args.armstub.expanduser()]
+    if args.radio_firmware:
+        paths.append(args.radio_firmware.expanduser())
     if args.out:
-        paths.append(args.out)
+        paths.append(args.out.expanduser())
     return paths
 
 
@@ -538,16 +549,15 @@ def tail(path: Path, count: int = 12) -> str:
         return ""
 
 
-def write_drive(args, rep, drive, image: Path, ipsw: Path | None) -> dict:
+def write_drive(args, rep, drive, image: Path) -> dict:
     work = args.cache / "work"
     result = work / "write-result.json"
     result.unlink(missing_ok=True)
     cmd = sudo_prefix(args) + [sys.executable, str(HERE / "install_drive.py"), "write", "--disk", drive.name,
                                "--size", str(drive.size), "--fingerprint", drive.fingerprint, "--image", str(image),
-                               "--result", str(result), "--protect", str(args.cache)]
-    for extra in ([ipsw] if ipsw else []) + ([Path(args.base_image)] if args.base_image and
-                                               not compose.is_url(args.base_image) else []):
-        cmd += ["--protect", str(extra)]
+                               "--result", str(result)]
+    for path in protect_paths(args):
+        cmd += ["--protect", str(path)]
     if args.skip_verify:
         cmd.append("--skip-verify")
     if os.environ.get(install_drive.TEST_IMAGES_ENV) == "1":
@@ -811,10 +821,9 @@ def install(args, rep) -> int:
         receipt, image = build_flow(args, rep, p)
     else:
         receipt, image = compose_flow(args, rep, p)
-    ipsw = (Path(args.ipsw).expanduser().resolve() if args.ipsw else None)
     if p.drive:
         with media.Lock(args.cache):
-            receipt["write"] = write_drive(args, rep, p.drive, image, ipsw)
+            receipt["write"] = write_drive(args, rep, p.drive, image)
         if not args.keep_image:
             remove_image(image)
     saved = save_receipt(args, receipt)
