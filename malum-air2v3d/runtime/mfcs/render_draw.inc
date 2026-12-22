@@ -25,6 +25,10 @@ static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, co
                 snprintf(err, err_size, "out of memory");
                 return 0;
             }
+        } else if (st->info.vs_output_mask & (1u << i)) {
+            snprintf(err, err_size, "%s: buffer %u is written by the vertex function but not bound", p->name,
+                     i);
+            return 0;
         } else {
             /* declared but not bound: the function does not read it on this draw's paths
           * (unused arguments are declared too); point it at zeroed memory */
@@ -608,6 +612,8 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
         }
     }
     d.prim_type = prim;
+    d.wireframe = st->fill_lines;
+    d.discard = p->discard;
     d.first_vertex = dr->vertex_start;
     d.vertex_count = dr->vertex_count;
     d.instance_count = dr->instance_count;

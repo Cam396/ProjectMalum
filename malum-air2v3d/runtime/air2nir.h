@@ -137,7 +137,8 @@ struct mf_air_info {
     /* fragment: 1 + the [[buffer(n)]] of QuartzCore's shader configuration (MF_AIR_CONFIG_TYPE),
      * 0: none. Its size is buffer_size[n]. */
     uint8_t config_buffer;
-    uint8_t indirect_count; /* argument buffer entries read (vertex, fragment) */
+    uint32_t vs_output_mask; /* vertex function without a result: the device buffers it may write */
+    uint8_t indirect_count;  /* argument buffer entries read (vertex, fragment) */
     struct mf_air_indirect indirect[MF_AIR_MAX_INDIRECT];
 };
 

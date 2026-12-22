@@ -31,6 +31,7 @@
 #include "compiler/glsl_types.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
+#include "compiler/nir/nir_format_convert.h"
 #include "compiler/nir/nir_serialize.h"
 #include "util/blob.h"
 #include "util/half_float.h"
@@ -1075,10 +1076,17 @@ static bool pipeline_compile(struct mf_device *dev, nir_shader *vs, nir_shader *
 
 /* Format the FS key describes a general target with (the tile buffer holds
  * RGBA for BGRA targets: the load/store packets swap). */
+/* is_uint: integers of either sign, which take 32-bit writes as they are */
 static enum pipe_format rt_pipe_format(enum mf_format f, bool *is_f32, bool *is_uint) {
     *is_f32 = false;
     *is_uint = false;
     switch (f) {
+#define X(name, type, bits, bytes, image, pipe)                                                              \
+    case MF_FORMAT_##name:                                                                                   \
+        *is_uint = f != MF_FORMAT_R11G11B10F;                                                                \
+        return PIPE_FORMAT_##pipe;
+        MF_PLAIN_TARGETS(X)
+#undef X
     case MF_FORMAT_RGBA16F:
         return PIPE_FORMAT_R16G16B16A16_FLOAT;
     case MF_FORMAT_RG16F:
@@ -1252,6 +1260,20 @@ static bool lower_alpha_to_one(nir_builder *b, nir_intrinsic_instr *in, void *da
     return true;
 }
 
+/* 8-bit signed normalised targets: the shader writes the integers (Mesa has this for 16 bits only) */
+static bool lower_snorm8(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    const uint32_t *targets = data;
+    if (in->intrinsic != nir_intrinsic_store_output) return false;
+    const unsigned at = nir_intrinsic_io_semantics(in).location;
+    if (at < FRAG_RESULT_DATA0 || !(*targets & (1u << (at - FRAG_RESULT_DATA0)))) return false;
+    b->cursor = nir_before_instr(&in->instr);
+    static const unsigned bits[4] = {8, 8, 8, 8};
+    nir_def *v = nir_f2f32(b, in->src[0].ssa);
+    nir_src_rewrite(&in->src[0], nir_format_float_to_snorm(b, v, bits));
+    nir_intrinsic_set_src_type(in, nir_type_int32);
+    return true;
+}
+
 static bool fs_stage(struct mf_device *dev, nir_shader *fs, uint32_t num_vattrs,
                      const uint8_t *vattr_components, bool swap_rb, bool blend, int rt_mode, bool depth_only,
                      uint32_t tex_32bit_mask, const enum mf_format *rt_formats, uint32_t nrt,
@@ -1276,6 +1298,10 @@ static bool fs_stage(struct mf_device *dev, nir_shader *fs, uint32_t num_vattrs,
     const bool a2one_tlb = ms && ms->alpha_to_one && !(data_out & ~BITFIELD64_BIT(FRAG_RESULT_DATA0));
     if (ms && ms->alpha_to_one && !a2one_tlb)
         NIR_PASS(_, fs, nir_shader_intrinsics_pass, lower_alpha_to_one, nir_metadata_control_flow, NULL);
+    uint32_t snorm8 = 0;
+    for (uint32_t i = 0; rt_formats && i < nrt && i < V3D_MAX_DRAW_BUFFERS; i++)
+        if (mf_format_norm(rt_formats[i]) == 127) snorm8 |= 1u << i;
+    if (snorm8) NIR_PASS(_, fs, nir_shader_intrinsics_pass, lower_snorm8, nir_metadata_control_flow, &snorm8);
     struct v3d_fs_key fk;
     memset(&fk, 0, sizeof(fk));
     fk.base.sampler_is_32b = tex_32bit_mask;
@@ -1306,6 +1332,8 @@ static bool fs_stage(struct mf_device *dev, nir_shader *fs, uint32_t num_vattrs,
         for (uint32_t i = 0; i < nrt && i < V3D_MAX_DRAW_BUFFERS; i++) {
             bool f32, uint_;
             fk.color_fmt[i].format = rt_pipe_format(rt_formats[i], &f32, &uint_);
+            if (mf_format_norm(rt_formats[i]) > 127) fk.norm_16 |= 1u << i;
+            if (mf_format_norm(rt_formats[i]) == 32767) fk.snorm |= 1u << i;
             for (int c = 0; c < 4; c++)
                 fk.color_fmt[i].swizzle[c] = c;
             if (fs->info.outputs_written & BITFIELD64_BIT(FRAG_RESULT_DATA0 + i)) fk.cbufs |= 1u << i;
@@ -1322,6 +1350,17 @@ static bool fs_stage(struct mf_device *dev, nir_shader *fs, uint32_t num_vattrs,
                 rt_formats[i] == MF_FORMAT_BGRA8_UNORM || rt_formats[i] == MF_FORMAT_R8_UNORM ||
                 rt_formats[i] == MF_FORMAT_RG8_UNORM)
                 fk.f32_color_rb |= 1u << i;
+        }
+    }
+    if (ms && ms->soft_blend) {
+        fk.software_blend = true;
+        for (uint32_t i = 0; i < nrt && i < MF_MAX_RTS; i++) {
+            fk.blend[i].rgb_func = ms->blend[i].func_rgb;
+            fk.blend[i].rgb_src_factor = ms->blend[i].src_rgb;
+            fk.blend[i].rgb_dst_factor = ms->blend[i].dst_rgb;
+            fk.blend[i].alpha_func = ms->blend[i].func_a;
+            fk.blend[i].alpha_src_factor = ms->blend[i].src_a;
+            fk.blend[i].alpha_dst_factor = ms->blend[i].dst_a;
         }
     }
     fk.is_points = ms && ms->points;

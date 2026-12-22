@@ -272,7 +272,7 @@ struct mfrp_pipeline_desc {
     uint32_t depth_format, stencil_format; /* MTLPixelFormat, 0 = none */
     uint32_t sample_count; /* rasterSampleCount: 1, or 4 for 4x multisampled passes (V3D has no other) */
     uint8_t alpha_to_coverage, alpha_to_one; /* alphaToCoverageEnabled, alphaToOneEnabled */
-    /* rasterizationEnabled; 0 (vertex function only) is refused */
+    /* rasterizationEnabled; 0: the vertex function runs for its stores, the fragment function is ignored */
     uint8_t rasterization_enabled;
     uint8_t has_vertex_desc;
     struct mfrp_vertex_attr attr[MFRP_MAX_ATTRS];
@@ -384,6 +384,7 @@ struct mfrp_draw_state {
     float blend_color[4];
     float depth_bias, depth_slope;
     uint8_t depth_clamp;
+    uint8_t fill_lines; /* MTLTriangleFillModeLines */
     /* setDepthBias:slopeScale:clamp:'s clamp: the offset is limited to [0, clamp] for a positive
     * clamp, [clamp, 0] for a negative one; 0 does not clamp */
     float depth_bias_clamp;

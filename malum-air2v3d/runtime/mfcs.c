@@ -34,6 +34,7 @@
 #include "compiler/nir/nir_format_convert.h"
 #include "util/hash_table.h"
 #include "util/mesa-blake3.h"
+#include "util/blend.h"
 #include "util/half_float.h"
 
 #define MFCS_PARAM_UBO 31     /* NIR UBO index of mfcs' parameter block */

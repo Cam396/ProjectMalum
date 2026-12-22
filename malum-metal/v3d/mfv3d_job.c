@@ -93,6 +93,11 @@ static bool swap_rb(enum mf_format f) {
 
 static uint32_t format_cpp(enum mf_format fmt) {
     switch (fmt) {
+#define X(name, type, bits, bytes, ...)                                                                      \
+    case MF_FORMAT_##name:                                                                                   \
+        return bytes;
+        MF_PLAIN_TARGETS(X)
+#undef X
     case MF_FORMAT_R8_UINT:
     case MF_FORMAT_S8:
     case MF_FORMAT_R8_UNORM:
@@ -122,6 +127,14 @@ uint32_t mf_format_cpp(enum mf_format fmt) {
  * size in bytes. sRGB and 10-bit formats live at 16F in the tile buffer. */
 static void rt_internal(enum mf_format f, uint32_t *type, uint32_t *bpp, uint32_t *bytes) {
     switch (f) {
+#define X(name, t, bits, ...)                                                                                \
+    case MF_FORMAT_##name:                                                                                   \
+        *type = V3D_INTERNAL_TYPE_##t;                                                                       \
+        *bpp = V3D_INTERNAL_BPP_##bits;                                                                      \
+        *bytes = bits / 8;                                                                                   \
+        return;
+        MF_PLAIN_TARGETS(X)
+#undef X
     case MF_FORMAT_RGBA16F:
     case MF_FORMAT_BGR10A2_UNORM:
     case MF_FORMAT_RGB10A2_UNORM:
@@ -184,6 +197,32 @@ bool mf_format_tlb_resolvable(enum mf_format f) {
     return type == V3D_INTERNAL_TYPE_8 || type == V3D_INTERNAL_TYPE_16F;
 }
 
+uint32_t mf_format_norm(enum mf_format f) {
+    switch (f) {
+    case MF_FORMAT_R8_SNORM:
+    case MF_FORMAT_RG8_SNORM:
+    case MF_FORMAT_RGBA8_SNORM:
+        return 127;
+    case MF_FORMAT_R16_SNORM:
+    case MF_FORMAT_RG16_SNORM:
+    case MF_FORMAT_RGBA16_SNORM:
+        return 32767;
+    case MF_FORMAT_R16_UNORM:
+    case MF_FORMAT_RG16_UNORM:
+    case MF_FORMAT_RGBA16_UNORM:
+        return 65535;
+    default:
+        return 0;
+    }
+}
+
+bool mf_format_is_int(enum mf_format f) {
+    if (mf_format_norm(f)) return false;
+    uint32_t type, bpp, bytes;
+    rt_internal(f, &type, &bpp, &bytes);
+    return type != V3D_INTERNAL_TYPE_8 && type != V3D_INTERNAL_TYPE_16F && type != V3D_INTERNAL_TYPE_32F;
+}
+
 static uint16_t f32_to_f16(float f) {
     uint32_t x;
     memcpy(&x, &f, 4);
@@ -218,7 +257,17 @@ static uint32_t unorm8_clear(float v) {
 /* Clear colour words as the tile buffer holds them (v3dvx_device.c
  * get_hw_clear_color). BGRA targets are swapped by the load/store
  * packets, so the tile buffer is RGBA for them too. */
-static void rt_clear_words(enum mf_format f, const float c[4], uint32_t w[4]) {
+static uint32_t clear_int(double v, double lo, double hi) {
+    v = !(v > lo) ? lo : v > hi ? hi : v; /* a NaN is the least value */
+    return v < 0 ? (uint32_t)(int32_t)v : (uint32_t)v;
+}
+
+static void rt_clear_words(enum mf_format f, const double clear[4], uint32_t w[4]) {
+    const float c[4] = {(float)clear[0], (float)clear[1], (float)clear[2], (float)clear[3]};
+    const double norm = mf_format_norm(f);
+    double color[4];
+    for (int i = 0; i < 4; i++)
+        color[i] = norm ? rint(fmax(-1, fmin(1, clear[i])) * norm) : clear[i];
     uint32_t type, bpp, bytes;
     rt_internal(f, &type, &bpp, &bytes);
     memset(w, 0, 4 * sizeof(uint32_t));
@@ -240,18 +289,25 @@ static void rt_clear_words(enum mf_format f, const float c[4], uint32_t w[4]) {
     case V3D_INTERNAL_TYPE_32F:
         memcpy(w, c, bytes);
         break;
-    case V3D_INTERNAL_TYPE_16UI:
-        for (int i = 0; i < 2; i++) {
-            uint32_t v = !(c[i] > 0) ? 0u : c[i] >= 65535 ? 65535u : (uint32_t)c[i];
-            w[0] |= v << (16 * i);
-        }
-        break;
-    case V3D_INTERNAL_TYPE_32UI:
+    case V3D_INTERNAL_TYPE_8I:
     case V3D_INTERNAL_TYPE_8UI:
         for (int i = 0; i < 4; i++)
-            w[i] = (uint32_t)c[i];
-        if (type == V3D_INTERNAL_TYPE_8UI)
-            w[0] = (w[0] & 0xff) | (w[1] & 0xff) << 8 | (w[2] & 0xff) << 16 | (w[3] & 0xff) << 24;
+            w[0] |= (type == V3D_INTERNAL_TYPE_8I ? clear_int(color[i], -128, 127) & 0xff
+                                                  : clear_int(color[i], 0, 255))
+                    << (8 * i);
+        break;
+    case V3D_INTERNAL_TYPE_16I:
+    case V3D_INTERNAL_TYPE_16UI:
+        for (uint32_t i = 0; i < bytes / 2; i++)
+            w[i / 2] |= (type == V3D_INTERNAL_TYPE_16I ? clear_int(color[i], -32768, 32767) & 0xffff
+                                                       : clear_int(color[i], 0, 65535))
+                        << (16 * (i % 2));
+        break;
+    case V3D_INTERNAL_TYPE_32I:
+    case V3D_INTERNAL_TYPE_32UI:
+        for (uint32_t i = 0; i < bytes / 4; i++)
+            w[i] = type == V3D_INTERNAL_TYPE_32I ? clear_int(color[i], INT32_MIN, INT32_MAX)
+                                                 : clear_int(color[i], 0, UINT32_MAX);
         break;
     default:
         for (int i = 0; i < 4; i++) {
@@ -850,6 +906,9 @@ uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *dra
                 else
                     note_bo(&nb, unit - 1 < 8 ? draw->ubo_bo[unit - 1] : NULL);
                 break;
+            case QUNIFORM_SSBO_OFFSET:
+                note_bo(&nb, u->data[i] < draw->ubo_count ? draw->ubos[u->data[i]] : NULL);
+                break;
             case QUNIFORM_SPILL_OFFSET:
                 note_bo(&nb, p->spill_bo);
                 break;
@@ -914,6 +973,13 @@ static bool write_uniforms(struct draw_ctx *dc, const struct mf_shader *sh, stru
             }
             emit_reloc_u32(cl, dc->draw->ubo_bo[unit - 1], dc->draw->ubo_offset[unit - 1] + off);
             break;
+        case QUNIFORM_SSBO_OFFSET: /* a buffer the vertex function writes: the same table as the UBOs' */
+            if (u->data[i] >= dc->draw->ubo_count || !dc->draw->ubos[u->data[i]]) {
+                fprintf(stderr, "mfv3d: shader writes unbound buffer %u\n", u->data[i]);
+                return false;
+            }
+            emit_reloc_u32(cl, dc->draw->ubos[u->data[i]], dc->draw->ubo_offsets[u->data[i]]);
+            break;
         case QUNIFORM_TMU_CONFIG_P0: {
             if (unit >= dc->draw->num_textures) return false;
             /* texture state address | P0 config bits from the compiler */
@@ -946,6 +1012,13 @@ static bool write_uniforms(struct draw_ctx *dc, const struct mf_shader *sh, stru
             break;
         case QUNIFORM_TEXTURE_FIRST_LEVEL:
             mf_cl_u32(cl, 0);
+            break;
+        case QUNIFORM_BLEND_CONSTANT_R:
+        case QUNIFORM_BLEND_CONSTANT_G:
+        case QUNIFORM_BLEND_CONSTANT_B:
+        case QUNIFORM_BLEND_CONSTANT_A:
+            f = dc->draw->blend_color[u->contents[i] - QUNIFORM_BLEND_CONSTANT_R];
+            mf_cl_u32(cl, *(uint32_t *)&f);
             break;
         case QUNIFORM_LINE_WIDTH:
         case QUNIFORM_AA_LINE_WIDTH:
@@ -1015,6 +1088,21 @@ static void pack_texture_state(struct mf_cl *cl, const struct mf_texture_binding
         case MF_FORMAT_ASTC_8X8:
         case MF_FORMAT_ASTC_8X8_SRGB:
             tex.texture_type = TEXTURE_DATA_FORMAT_ASTC_8X8;
+            break;
+        case MF_FORMAT_R11G11B10F:
+            tex.texture_type = TEXTURE_DATA_FORMAT_R11F_G11F_B10F;
+            break;
+        case MF_FORMAT_RGB9E5:
+            tex.texture_type = TEXTURE_DATA_FORMAT_RGB9_E5;
+            break;
+        case MF_FORMAT_R8_SNORM:
+            tex.texture_type = TEXTURE_DATA_FORMAT_R8_SNORM;
+            break;
+        case MF_FORMAT_RG8_SNORM:
+            tex.texture_type = TEXTURE_DATA_FORMAT_RG8_SNORM;
+            break;
+        case MF_FORMAT_RGBA8_SNORM:
+            tex.texture_type = TEXTURE_DATA_FORMAT_RGBA8_SNORM;
             break;
         case MF_FORMAT_RGBA32F:
             tex.texture_type = TEXTURE_DATA_FORMAT_RGBA32F;
@@ -1468,12 +1556,16 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     /* Per-draw binning state (v3dvx_cmd_buffer.c / v3dx_emit.c subsets). */
     struct mf_cl *bcl = &job->bcl;
     mf_cl_emit(bcl, CFG_BITS, cfg) {
-        cfg.enable_forward_facing_primitive = draw->cull_mode != MF_CULL_FRONT;
-        cfg.enable_reverse_facing_primitive = draw->cull_mode != MF_CULL_BACK;
+        /* culling is for triangles, but V3D drops points and lines too without this bit */
+        cfg.enable_forward_facing_primitive =
+            !draw->discard && (draw->cull_mode != MF_CULL_FRONT || draw->prim_type == MF_PRIM_POINTS ||
+                               draw->prim_type == MF_PRIM_LINES || draw->prim_type == MF_PRIM_LINE_STRIP);
+        cfg.enable_reverse_facing_primitive = !draw->discard && draw->cull_mode != MF_CULL_BACK;
         /* V3D evaluates winding in bottom-left (+Y up) space while Metal/Vulkan use
        * top-left (+Y down), so the bit is inverted (same as v3dvx_cmd_buffer.c). */
         cfg.clockwise_primitives = draw->front_ccw;
         cfg.direct3d_provoking_vertex = draw->provoking_first;
+        cfg.direct3d_wireframe_triangles_mode = draw->wireframe;
         cfg.z_clipping_mode = V3D_Z_CLIP_MODE_ZERO_TO_ONE;
         cfg.z_clamp_mode = draw->depth_clamp;
         cfg.enable_depth_offset = draw->depth_bias_enable;
@@ -1754,6 +1846,11 @@ static void pack_clear_color_rgba8(const float c[4], uint32_t *out) {
 
 static uint32_t rt_img_format(enum mf_format f) {
     switch (f) {
+#define X(name, type, bits, bytes, image, ...)                                                               \
+    case MF_FORMAT_##name:                                                                                   \
+        return V3D_OUTPUT_IMAGE_FORMAT_##image;
+        MF_PLAIN_TARGETS(X)
+#undef X
     case MF_FORMAT_RG16F:
         return V3D_OUTPUT_IMAGE_FORMAT_RG16F;
     case MF_FORMAT_R16F:
@@ -2454,7 +2551,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
             const enum mf_format f = t && t->surf.bo ? t->surf.format : MF_FORMAT_RGBA8_UNORM;
             uint32_t type, bpp, bytes, w[4];
             rt_internal(f, &type, &bpp, &bytes);
-            rt_clear_words(f, t ? t->clear : (const float[4]){0, 0, 0, 0}, w);
+            rt_clear_words(f, t ? t->clear : (const double[4]){0, 0, 0, 0}, w);
             const uint32_t stride =
                 v3d_compute_rt_row_row_stride_128_bits(job->tile_w, v3d_internal_bpp_words(bpp));
             mf_cl_emit(rcl, TILE_RENDERING_MODE_CFG_RENDER_TARGET_PART1, rt) {
@@ -2466,6 +2563,9 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
                     : type == V3D_INTERNAL_TYPE_16UI ? V3D_RENDER_TARGET_TYPE_CLAMP_16UI
                     : type == V3D_INTERNAL_TYPE_32UI ? V3D_RENDER_TARGET_TYPE_CLAMP_32UI
                     : type == V3D_INTERNAL_TYPE_8UI  ? V3D_RENDER_TARGET_TYPE_CLAMP_8UI
+                    : type == V3D_INTERNAL_TYPE_8I   ? V3D_RENDER_TARGET_TYPE_CLAMP_8I
+                    : type == V3D_INTERNAL_TYPE_16I  ? V3D_RENDER_TARGET_TYPE_CLAMP_16I
+                    : type == V3D_INTERNAL_TYPE_32I  ? V3D_RENDER_TARGET_TYPE_CLAMP_32I
                                                      : V3D_RENDER_TARGET_TYPE_CLAMP_8;
                 rt.stride = stride;
                 rt.base_address = base;

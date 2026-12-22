@@ -864,7 +864,9 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
                                       ? (int64_t)LLVMGetPointerAddressSpace(ty)
                                       : -1;
             /* constant buffers (addrspace 2) become UBOs; device buffers (addrspace 1)
-          * become SSBOs in compute kernels (read+write) or UBOs in graphics stages;
+          * become SSBOs in compute kernels (read+write) or UBOs in graphics stages, except those a
+          * vertex function without a result writes (transform feedback: nothing is rasterized, so
+          * V3D runs it once a vertex, not once to bin and once to draw);
           * threadgroup buffers (addrspace 3) map to compute shared memory. */
             if (space == 3) {
                 if (b->shader->info.stage != MESA_SHADER_COMPUTE) {
@@ -891,7 +893,14 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
                 return;
             } else {
                 int sz = md_find(ops, n, "air.buffer_size");
-                const bool is_ssbo = (space == 1 && b->shader->info.stage == MESA_SHADER_COMPUTE);
+                const bool vs_output =
+                    space == 1 && b->shader->info.stage == MESA_SHADER_VERTEX &&
+                    md_find(ops, n, "air.read") < 0 &&
+                    LLVMGetTypeKind(LLVMGetReturnType(LLVMGlobalGetValueType(LLVMGetParamParent(arg)))) ==
+                        LLVMVoidTypeKind;
+                const bool is_ssbo =
+                    (space == 1 && b->shader->info.stage == MESA_SHADER_COMPUTE) || vs_output;
+                if (vs_output) c->info->vs_output_mask |= 1u << loc;
                 struct aval *a = new_val(c, arg, is_ssbo ? AV_PTR_SSBO : AV_PTR_UBO);
                 a->res = loc;
                 a->offset = nir_imm_int(b, 0);

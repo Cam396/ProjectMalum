@@ -880,7 +880,7 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
         rts[i].load = a->load == 1 ? MF_LOAD_LOAD : a->load == 2 ? MF_LOAD_CLEAR : MF_LOAD_DONT_CARE;
         rts[i].store = a->store != 0;
         for (int c = 0; c < 4; c++)
-            rts[i].clear[c] = (float)a->clear[c];
+            rts[i].clear[c] = a->clear[c];
         nrt = i + 1;
     }
     ps->width = d->width;

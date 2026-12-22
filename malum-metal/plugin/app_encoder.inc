@@ -17,7 +17,7 @@
     id *_keep;
     NSUInteger _nkeep, _capKeep;
     uint32_t _rtW, _rtH;
-    NSUInteger _fillMode, _visMode;
+    NSUInteger _visMode;
     uint32_t _draws;
     BOOL _failed, _ended;
     BOOL _passWrites; /* a draw of this pass used a pipeline that stores to memory */
@@ -493,7 +493,6 @@ MALUM_COMMAND_ERRORS("render command encoder")
     _st.viewport[2] = _rtW;
     _st.viewport[3] = _rtH;
     _st.viewport[5] = 1.0;
-    _fillMode = 0;
     _visMode = 0;
     _tilePso = nil; /* (kept by rvKeep:) */
     if (_tileCE) {
@@ -600,7 +599,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
     _st.winding = (uint8_t)w;
 }
 - (void)setTriangleFillMode:(NSUInteger)m {
-    _fillMode = m;
+    _st.fill_lines = m == 1;
 }
 - (void)setDepthClipMode:(NSUInteger)m {
     _st.depth_clamp = m == 1 ? 1 : 0;
@@ -1083,10 +1082,6 @@ struct rv_indirect {
     }
     if (!_st.pipeline) {
         [self rvFail:"draw without an application render pipeline"];
-        return;
-    }
-    if (_fillMode != 0) {
-        [self rvFail:"MTLTriangleFillModeLines is not supported"];
         return;
     }
     if (_visMode != 0) {

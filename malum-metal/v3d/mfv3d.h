@@ -263,6 +263,37 @@ enum mf_tiling {
     MF_TILING_UBLINEAR_2
 };
 
+/* Render targets that need nothing but their description (v3dvx_formats.c): name, the tile buffer's
+ * type and bits per pixel there, bytes per pixel in memory, the image format, Gallium's format. The
+ * normalised ones are integers there: the shader converts (mf_format_norm). */
+#define MF_PLAIN_TARGETS(X)                                                                                  \
+    X(R11G11B10F, 16F, 64, 4, R11F_G11F_B10F, R11G11B10_FLOAT)                                               \
+    X(R8_SINT, 8I, 32, 1, R8I, R8_SINT)                                                                      \
+    X(RG8_SINT, 8I, 32, 2, RG8I, R8G8_SINT)                                                                  \
+    X(RG8_UINT, 8UI, 32, 2, RG8UI, R8G8_UINT)                                                                \
+    X(RGBA8_SINT, 8I, 32, 4, RGBA8I, R8G8B8A8_SINT)                                                          \
+    X(RGBA8_UINT, 8UI, 32, 4, RGBA8UI, R8G8B8A8_UINT)                                                        \
+    X(R16_SINT, 16I, 32, 2, R16I, R16_SINT)                                                                  \
+    X(R16_UINT, 16UI, 32, 2, R16UI, R16_UINT)                                                                \
+    X(RG16_SINT, 16I, 32, 4, RG16I, R16G16_SINT)                                                             \
+    X(RGBA16_SINT, 16I, 64, 8, RGBA16I, R16G16B16A16_SINT)                                                   \
+    X(RGBA16_UINT, 16UI, 64, 8, RGBA16UI, R16G16B16A16_UINT)                                                 \
+    X(RGB10A2_UINT, 16UI, 64, 4, RGB10_A2UI, R10G10B10A2_UINT)                                               \
+    X(R16_UNORM, 16UI, 32, 2, R16UI, R16_UNORM)                                                              \
+    X(RG16_UNORM, 16UI, 32, 4, RG16UI, R16G16_UNORM)                                                         \
+    X(RGBA16_UNORM, 16UI, 64, 8, RGBA16UI, R16G16B16A16_UNORM)                                               \
+    X(R16_SNORM, 16I, 32, 2, R16I, R16_SNORM)                                                                \
+    X(RG16_SNORM, 16I, 32, 4, RG16I, R16G16_SNORM)                                                           \
+    X(RGBA16_SNORM, 16I, 64, 8, RGBA16I, R16G16B16A16_SNORM)                                                 \
+    X(R8_SNORM, 8I, 32, 1, R8I, R8_SNORM)                                                                    \
+    X(RG8_SNORM, 8I, 32, 2, RG8I, R8G8_SNORM)                                                                \
+    X(RGBA8_SNORM, 8I, 32, 4, RGBA8I, R8G8B8A8_SNORM)                                                        \
+    X(R32_SINT, 32I, 32, 4, R32I, R32_SINT)                                                                  \
+    X(RG32_SINT, 32I, 64, 8, RG32I, R32G32_SINT)                                                             \
+    X(RG32_UINT, 32UI, 64, 8, RG32UI, R32G32_UINT)                                                           \
+    X(RGBA32_SINT, 32I, 128, 16, RGBA32I, R32G32B32A32_SINT)                                                 \
+    X(RGBA32_UINT, 32UI, 128, 16, RGBA32UI, R32G32B32A32_UINT)
+
 /* Only what stage 1 needs: 32bpp BGRA8/RGBA8 surfaces. */
 /* R32_UINT: raw 32-bit pixels; the FS reads (framebuffer fetch) and writes them
  * itself, e.g. to blend in the shader or to encode formats the TLB lacks. */
@@ -292,12 +323,19 @@ enum mf_format {
     MF_FORMAT_S8,
     MF_FORMAT_ASTC_8X8,
     MF_FORMAT_ASTC_8X8_SRGB,
+    MF_FORMAT_RGB9E5, /* sampled only */
+#define X(name, ...) MF_FORMAT_##name,
+    MF_PLAIN_TARGETS(X)
+#undef X
 };
 
 /* Bytes per stored element (one block for compressed textures). */
 uint32_t mf_format_cpp(enum mf_format fmt);
 /* whether the tile buffer can resolve a 4x target of this format (8-bit and 16-bit float) */
 bool mf_format_tlb_resolvable(enum mf_format fmt);
+bool mf_format_is_int(enum mf_format fmt);
+/* what 1.0 is in a normalised format the tile buffer holds as integers; 0 for every other format */
+uint32_t mf_format_norm(enum mf_format fmt);
 
 /* Compare functions (match V3D_COMPARE_FUNC_* 0..7). */
 enum mf_compare_func {
@@ -434,7 +472,7 @@ struct mf_rt_target {
     struct mf_surface surf; /* surf.bo == NULL: no target in this slot */
     enum mf_load_action load;
     bool store;
-    float clear[4];
+    double clear[4]; /* a float does not hold every 32-bit integer */
     /* 4x multisampled passes (mf_job_begin_targets samples 4): 'surf' holds the samples, as V3D
     * lays them out (v3d_nir_lower_txf_ms.c): an image twice as wide and as tall, sample s of
     * pixel (x, y) at (2x + (s & 1), 2y + (s >> 1)) - surf.width / height are the pixels', the
@@ -671,6 +709,9 @@ struct mf_draw {
     bool depth_write;
     uint8_t depth_func; /* enum mf_compare_func */
     bool depth_clamp;
+    bool
+        discard; /* no fragments: the binner runs the coordinate shader, with its stores, and keeps nothing */
+    bool wireframe; /* the edges of triangles instead of their inside */
     bool depth_bias_enable;
     float depth_bias_factor, depth_bias_units;
     float depth_bias_limit; /* DEPTH_OFFSET Limit (Vulkan depthBiasClamp: 0 = none) */
@@ -769,6 +810,12 @@ struct mf_fs_ms {
     * (v3d_fs_key.is_points) */
     bool points;
     uint8_t clip_distances;
+    /* V3D blends 8-bit and 16-bit float targets only: with soft_blend the shader blends all of them
+     * (Gallium's enums; a target without blending: ADD, ONE, ZERO), and the draws say blend = false */
+    bool soft_blend;
+    struct {
+        uint8_t func_rgb, src_rgb, dst_rgb, func_a, src_a, dst_a;
+    } blend[MF_MAX_RTS];
 };
 bool mf_pipeline_compile_fs_targets_cb(struct mf_device *dev, struct nir_shader *fs, uint32_t num_vattrs,
                                        const uint8_t *vattr_components, const enum mf_format *rt_formats,

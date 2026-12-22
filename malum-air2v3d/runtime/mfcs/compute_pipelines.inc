@@ -373,5 +373,6 @@ void mfcs_pipeline_set_exact_sampling(struct mfcs_pipeline *p, uint32_t tex_mask
  * filtering is the format's). 8-bit formats are exact in fp16; 32-bit floats already take the
  * memory path when filtered. */
 static bool tmu_inexact_format(const struct fmt_desc *f) {
-    return f && (f->id == F_RGB10A2 || f->id == F_RGBA16F || f->id == F_RG16F || f->id == F_R16F);
+    return f && (f->id == F_RGB10A2 || f->id == F_RGBA16F || f->id == F_RG16F || f->id == F_R16F ||
+                 f->id == F_RG11B10F || f->id == F_RGB9E5);
 }

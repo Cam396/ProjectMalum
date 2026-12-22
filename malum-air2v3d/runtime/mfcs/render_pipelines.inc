@@ -33,6 +33,7 @@ struct mfrp_pipeline {
     /* rasterSampleCount (1 or 4) and its alpha to coverage / alpha to one (struct mf_fs_ms) */
     uint32_t samples;
     struct mf_fs_ms ms;
+    bool discard;           /* rasterizationEnabled NO */
     uint8_t topology_class; /* mfrp_pipeline_desc.topology_class */
     /* vertex attribute records, in attribute-location order */
     uint32_t nattrs;
@@ -722,6 +723,17 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
     // a cache hit or a fresh translation. Stores and atomics set this flag.
     p->vs.read_only = !p->vs.tmpl->info.writes_memory;
     p->fs.read_only = !p->fs.tmpl->info.writes_memory;
+    for (unsigned i = 0; i < p->nrt; i++)
+        if ((p->fs.info.fb_fetch_mask & (1u << i)) && mf_format_norm(p->rt_fmt[i]) == 127) {
+            snprintf(err, err_size,
+                     "colour attachment %u: 8-bit signed normalised targets cannot be read back", i);
+            return false;
+        }
+    if (!p->vs.read_only && !p->discard) {
+        snprintf(err, err_size,
+                 "a vertex function without a position can only be used with rasterization off");
+        return false;
+    }
     rp_scan_textures(p->vs.tmpl, &p->vs.tex_mask, &p->vs.smp_mask);
     rp_scan_textures(p->fs.tmpl, &p->fs.tex_mask, &p->fs.smp_mask);
     rp_scan_buffer_bounds(p->vs.tmpl, &p->vs.ptr_ok_mask, p->vs.ptr);
@@ -767,12 +779,20 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
         snprintf(err, err_size, "GPU back end not initialised");
         return NULL;
     }
-    /* rasterizationEnabled NO (a vertex function run for its buffer stores, no fragments): V3D
-     * would need the primitives dropped after the vertex stage, which mfrp does not do */
+    /* rasterizationEnabled NO: the vertex function is run for its buffer stores. Both faces are
+     * culled (struct mf_draw's discard), so no tile's list gets a primitive, the render-time vertex
+     * shader never runs and each store is made once a vertex, by the coordinate shader. */
+    struct mfrp_pipeline_desc vertex_only;
     if (!d->rasterization_enabled) {
-        snprintf(err, err_size,
-                 "render pipelines with rasterization disabled (vertex function only) are not supported");
-        return NULL;
+        vertex_only = *d;
+        vertex_only.fs_bitcode = NULL;
+        vertex_only.fs_name = NULL;
+        vertex_only.fs_linked = NULL;
+        vertex_only.fs_constants = NULL;
+        vertex_only.fs_size = 0;
+        vertex_only.fs_linked_count = 0;
+        vertex_only.alpha_to_coverage = vertex_only.alpha_to_one = 0;
+        d = &vertex_only;
     }
     /* no fragment function: depth/stencil only (rp_null_fs) */
     if (!d->fs_bitcode && (d->fs_size || d->fs_linked_count)) {
@@ -796,6 +816,7 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
     p->samples = d->sample_count == 4 ? 4 : 1;
     p->ms.msaa = p->samples == 4;
     p->topology_class = d->topology_class;
+    p->discard = !d->rasterization_enabled;
     p->ms.alpha_to_coverage = p->ms.msaa && d->alpha_to_coverage;
     p->ms.alpha_to_one = d->alpha_to_one != 0;
     for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {
@@ -831,6 +852,31 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
             return NULL;
         }
         p->nrt = i + 1;
+        if (mf_format_is_int(p->rt_fmt[i])) p->color[i].blend = 0; /* integers are never blended */
+        if (!p->color[i].blend) continue;
+        if (mf_format_norm(p->rt_fmt[i]) == 127) {
+            snprintf(err, err_size, "colour attachment %u: 8-bit signed normalised targets cannot be blended",
+                     i);
+            free(p);
+            return NULL;
+        }
+        if (!rp_format_has_alpha(p->rt_fmt[i])) {
+            p->color[i].src_rgb = rp_opaque_factor(p->color[i].src_rgb);
+            p->color[i].dst_rgb = rp_opaque_factor(p->color[i].dst_rgb);
+            p->color[i].dst_a = rp_opaque_factor(p->color[i].dst_a);
+            if (p->color[i].src_a != 10) p->color[i].src_a = rp_opaque_factor(p->color[i].src_a);
+        }
+        p->ms.soft_blend |= !mf_format_tlb_resolvable(p->rt_fmt[i]);
+    }
+    for (unsigned i = 0; p->ms.soft_blend && i < p->nrt; i++) {
+        struct mfrp_color_desc *t = &p->color[i];
+        p->ms.blend[i].func_rgb = t->blend ? t->op_rgb : PIPE_BLEND_ADD; /* the same numbers in Metal */
+        p->ms.blend[i].func_a = t->blend ? t->op_a : PIPE_BLEND_ADD;
+        p->ms.blend[i].src_rgb = t->blend ? rp_pipe_factor(t->src_rgb) : PIPE_BLENDFACTOR_ONE;
+        p->ms.blend[i].dst_rgb = t->blend ? rp_pipe_factor(t->dst_rgb) : PIPE_BLENDFACTOR_ZERO;
+        p->ms.blend[i].src_a = t->blend ? rp_pipe_factor(t->src_a) : PIPE_BLENDFACTOR_ONE;
+        p->ms.blend[i].dst_a = t->blend ? rp_pipe_factor(t->dst_a) : PIPE_BLENDFACTOR_ZERO;
+        t->blend = 0;
     }
     memcpy(p->layout, d->layout, sizeof(p->layout));
 

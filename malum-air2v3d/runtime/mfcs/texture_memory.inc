@@ -240,6 +240,44 @@ static nir_def *fetch_at(nir_builder *b, const struct lower_ctx *lc, const struc
         r = nir_vec(b, c, 4);
         break;
     }
+    case F_RG11B10F: {
+        /* halves without a sign and with fewer mantissa bits */
+        nir_def *half[3] = {nir_ishl_imm(b, nir_iand_imm(b, w, 0x7ff), 4),
+                            nir_iand_imm(b, nir_ushr_imm(b, w, 7), 0x7ff0),
+                            nir_iand_imm(b, nir_ushr_imm(b, w, 17), 0x7fe0)};
+        nir_def *c[4] = {NULL, NULL, NULL, one};
+        for (unsigned i = 0; i < 3; i++)
+            c[i] = nir_channel(b, nir_unpack_half_2x16(b, half[i]), 0);
+        r = nir_vec(b, c, 4);
+        break;
+    }
+    case F_RGB9E5: { /* mantissa / 2^9 * 2^(exponent - 15) */
+        nir_def *scale = nir_ishl_imm(b, nir_iadd_imm(b, nir_ushr_imm(b, w, 27), 127 - 15 - 9), 23);
+        nir_def *c[4] = {NULL, NULL, NULL, one};
+        for (unsigned i = 0; i < 3; i++)
+            c[i] = nir_fmul(b, nir_u2f32(b, nir_ubitfield_extract_imm(b, w, i * 9, 9)), scale);
+        r = nir_vec(b, c, 4);
+        break;
+    }
+    case F_SNORM: { /* the least value is -1 too */
+        nir_def *c[4] = {zero, zero, zero, one};
+        for (unsigned i = 0; i < f->nc; i++) {
+            nir_def *word = v2 ? nir_channel(b, v2, i * f->bits / 32) : w;
+            nir_def *v =
+                nir_ibitfield_extract(b, word, nir_imm_int(b, i * f->bits % 32), nir_imm_int(b, f->bits));
+            c[i] = nir_fmax(b, nir_fmul_imm(b, nir_i2f32(b, v), 1.0 / ((1 << (f->bits - 1)) - 1)),
+                            nir_imm_float(b, -1.0f));
+        }
+        r = nir_vec(b, c, 4);
+        break;
+    }
+    case F_RGB10A2UI: {
+        nir_def *c[4];
+        for (unsigned i = 0; i < 4; i++)
+            c[i] = nir_ubitfield_extract_imm(b, w, i * 10, i < 3 ? 10 : 2);
+        r = nir_vec(b, c, 4);
+        break;
+    }
     default:
         r = nir_imm_vec4(b, 0, 0, 0, 0);
         break;
@@ -775,6 +813,35 @@ static void store_texel_at(nir_builder *b, const struct fmt_desc *f, nir_def *id
         nir_def *wv = nir_ior(b, nir_ior(b, q[0], nir_ishl_imm(b, q[1], 10)),
                               nir_ior(b, nir_ishl_imm(b, q[2], 20), nir_ishl_imm(b, q[3], 30)));
         nir_store_ssbo(b, wv, idx, addr, .align_mul = 4, .write_mask = 1);
+        break;
+    }
+    case F_RG11B10F:
+        nir_store_ssbo(b, nir_format_pack_11f11f10f(b, nir_trim_vector(b, val, 3)), idx, addr, .align_mul = 4,
+                       .write_mask = 1);
+        break;
+    case F_SNORM: {
+        nir_def *wd[2] = {NULL, NULL};
+        const int hi = (1 << (f->bits - 1)) - 1;
+        for (unsigned i = 0; i < f->nc; i++) {
+            nir_def *v = nir_fmax(b, nir_fmin(b, c[i], nir_imm_float(b, 1.0f)), nir_imm_float(b, -1.0f));
+            nir_def *q = nir_f2i32(b, nir_fround_even(b, nir_fmul_imm(b, v, hi)));
+            q = nir_ishl_imm(b, nir_iand_imm(b, q, (1u << f->bits) - 1), i * f->bits % 32);
+            nir_def **d = &wd[i * f->bits / 32];
+            *d = *d ? nir_ior(b, *d, q) : q;
+        }
+        nir_def *v = nir_vec(b, wd, f->bpp == 8 ? 2 : 1);
+        nir_store_ssbo(b,
+                       f->bpp == 1   ? nir_u2u8(b, v)
+                       : f->bpp == 2 ? nir_u2u16(b, v)
+                                     : v,
+                       idx, addr, .align_mul = f->bpp, .write_mask = f->bpp == 8 ? 3 : 1);
+        break;
+    }
+    case F_RGB10A2UI: {
+        nir_def *v = nir_umin(b, c[0], nir_imm_int(b, 1023));
+        for (unsigned i = 1; i < 4; i++)
+            v = nir_ior(b, v, nir_ishl_imm(b, nir_umin(b, c[i], nir_imm_int(b, i < 3 ? 1023 : 3)), i * 10));
+        nir_store_ssbo(b, v, idx, addr, .align_mul = 4, .write_mask = 1);
         break;
     }
     default:

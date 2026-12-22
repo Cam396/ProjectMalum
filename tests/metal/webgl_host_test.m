@@ -884,6 +884,55 @@ static void polygon_lines(void) {
     GL(void, DrawArrays, U, int, int)(4, 0, 3);
     GL(void, Finish, void)();
 }
+/* formats that are only read: uploaded and sampled with a filter */
+static void sampled_formats(void) {
+    static const U f[][3] = {{0x8C3D, 0x1907, 0x8C3E}, /* RGB9_E5 */
+                             {0x8F94, 0x1903, 0x1400}, /* R8_SNORM */
+                             {0x8F95, 0x8227, 0x1400},
+                             {0x8F96, 0x1907, 0x1400},
+                             {0x8F97, 0x1908, 0x1400}};
+    program(kFull,
+            "#version 300 es\nprecision highp float; uniform sampler2D s; out vec4 o; void main() { o = "
+            "texture(s, gl_FragCoord.xy / 64.); }");
+    for (size_t i = 0; i < sizeof(f) / sizeof(*f); ++i) {
+        U t;
+        GL(void, GenTextures, int, U *)(1, &t);
+        GL(void, BindTexture, U, U)(0x0DE1, t);
+        GL(void, TexParameteri, U, U, int)(0x0DE1, 0x2801, 0x2601);
+        GL(void, TexStorage2D, U, int, U, int, int)(0x0DE1, 1, f[i][0], 16, 16);
+        GL(void, TexSubImage2D, U, int, int, int, int, int, U, U, const void *)
+        (0x0DE1, 0, 0, 0, 16, 16, f[i][1], f[i][2], (uint8_t[1024]){0});
+        STEP();
+        GL(void, DrawArrays, U, int, int)(4, 0, 3);
+        STEP();
+    }
+    GL(void, Finish, void)();
+}
+/* EXT_float_blend, with a blend colour, and a target without alpha */
+static void float_blending(void) {
+    U tex, fbo;
+    program(kFull, "#version 300 es\nprecision highp float; out vec4 o; void main() { o = vec4(.5); }");
+    on(0x0BE2, YES);
+    GL(void, BlendColor, float, float, float, float)(.1, .2, .3, .4);
+    for (int i = 0; i < 2; ++i) {
+        GL(void, GenTextures, int, U *)(1, &tex);
+        GL(void, BindTexture, U, U)(0x0DE1, tex);
+        GL(void, TexStorage2D, U, int, U, int, int)(0x0DE1, 1, i ? 0x822E : 0x8814, 32, 32);
+        GL(void, GenFramebuffers, int, U *)(1, &fbo);
+        GL(void, BindFramebuffer, U, U)(0x8D40, fbo);
+        GL(void, FramebufferTexture2D, U, U, U, U, int)(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+        GL(void, BlendFunc, U, U)(1, 1);
+        GL(void, DrawArrays, U, int, int)(4, 0, 3);
+        STEP();
+        GL(void, BlendFunc, U, U)(0x8001, 0x0304);
+        GL(void, DrawArrays, U, int, int)(4, 0, 3);
+        STEP();
+        GL(void, BlendEquation, U)(0x8008);
+        GL(void, DrawArrays, U, int, int)(4, 0, 3);
+        STEP();
+    }
+    GL(void, Finish, void)();
+}
 static void marks_and_winding(void) {
     program(kFull, "#version 300 es\nprecision highp float; out vec4 o; void main() { o = vec4(.5); }");
     on(0x0B44, YES);
@@ -926,26 +975,29 @@ static const struct format {
                 {0x822E, "R32F", 0, true},
                 {0x8230, "RG32F", 0, true},
                 {0x8814, "RGBA32F", 0, true},
-                {0x8C3A, "R11F_G11F_B10F", 0, true},
-                {0x8231, "R8I", 1, true},
+                {0x8C3A, "R11F_G11F_B10F"},
+                {0x8231, "R8I", 1},
                 {0x8232, "R8UI", 2},
-                {0x8233, "R16I", 1, true},
-                {0x8234, "R16UI", 2, true},
-                {0x8235, "R32I", 1, true},
+                {0x8233, "R16I", 1},
+                {0x8234, "R16UI", 2},
+                {0x8235, "R32I", 1},
                 {0x8236, "R32UI", 2},
-                {0x8237, "RG8I", 1, true},
-                {0x8238, "RG8UI", 2, true},
-                {0x8239, "RG16I", 1, true},
+                {0x8237, "RG8I", 1},
+                {0x8238, "RG8UI", 2},
+                {0x8239, "RG16I", 1},
                 {0x823A, "RG16UI", 2},
-                {0x823B, "RG32I", 1, true},
-                {0x823C, "RG32UI", 2, true},
-                {0x8D8E, "RGBA8I", 1, true},
-                {0x8D7C, "RGBA8UI", 2, true},
-                {0x8D88, "RGBA16I", 1, true},
-                {0x8D76, "RGBA16UI", 2, true},
-                {0x8D82, "RGBA32I", 1, true},
-                {0x8D70, "RGBA32UI", 2, true},
-                {0x906F, "RGB10_A2UI", 2, true},
+                {0x823B, "RG32I", 1},
+                {0x823C, "RG32UI", 2},
+                {0x8D8E, "RGBA8I", 1},
+                {0x8D7C, "RGBA8UI", 2},
+                {0x8D88, "RGBA16I", 1},
+                {0x8D76, "RGBA16UI", 2},
+                {0x8D82, "RGBA32I", 1},
+                {0x8D70, "RGBA32UI", 2},
+                {0x906F, "RGB10_A2UI", 2},
+                {0x822A, "R16"}, /* EXT_texture_norm16 */
+                {0x822C, "RG16"},
+                {0x805B, "RGBA16"},
                 {0x81A5, "DEPTH16"},
                 {0x81A6, "DEPTH24"},
                 {0x8CAC, "DEPTH32F"},
@@ -1074,7 +1126,7 @@ static void scene(const char *name, int version, void (*draw)(void), bool gap) {
 }
 static char **gArgv;
 static int gChild = -1;
-enum { FORMATS = sizeof(kFormats) / sizeof(*kFormats), CHILDREN = FORMATS + 4 };
+enum { FORMATS = sizeof(kFormats) / sizeof(*kFormats), CHILDREN = FORMATS + 6 };
 static BOOL run_angle(void) {
     gl_ = dlopen("/System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks/WebCore.framework/"
                  "Versions/A/Frameworks/libANGLE-shared.dylib",
@@ -1107,9 +1159,13 @@ static BOOL run_angle(void) {
     } else if (gChild == FORMATS)
         scene("occlusion query", 2, occlusion_query, true);
     else if (gChild == FORMATS + 1)
-        scene("transform feedback", 2, transform_feedback, true);
+        scene("transform feedback", 2, transform_feedback, false);
     else if (gChild == FORMATS + 2)
-        scene("polygon mode lines", 2, polygon_lines, true);
+        scene("polygon mode lines", 2, polygon_lines, false);
+    else if (gChild == FORMATS + 3)
+        scene("formats that are only sampled", 2, sampled_formats, false);
+    else if (gChild == FORMATS + 4)
+        scene("blending of 32-bit float targets", 2, float_blending, false);
     else {
         gFormat = &kFormats[FORMATS - 1];
         gStencilToo = true;

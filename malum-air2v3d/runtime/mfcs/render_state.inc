@@ -102,6 +102,58 @@ static enum mf_format rp_rt_format(uint32_t mtl, bool *ok) {
         return MF_FORMAT_R32_UINT;
     case 13:
         return MF_FORMAT_R8_UINT;
+    case 92:
+        return MF_FORMAT_R11G11B10F;
+    case 20:
+        return MF_FORMAT_R16_UNORM;
+    case 60:
+        return MF_FORMAT_RG16_UNORM;
+    case 110:
+        return MF_FORMAT_RGBA16_UNORM;
+    case 22:
+        return MF_FORMAT_R16_SNORM;
+    case 62:
+        return MF_FORMAT_RG16_SNORM;
+    case 112:
+        return MF_FORMAT_RGBA16_SNORM;
+    case 12:
+        return MF_FORMAT_R8_SNORM;
+    case 32:
+        return MF_FORMAT_RG8_SNORM;
+    case 72:
+        return MF_FORMAT_RGBA8_SNORM;
+    case 14:
+        return MF_FORMAT_R8_SINT;
+    case 23:
+        return MF_FORMAT_R16_UINT;
+    case 24:
+        return MF_FORMAT_R16_SINT;
+    case 33:
+        return MF_FORMAT_RG8_UINT;
+    case 34:
+        return MF_FORMAT_RG8_SINT;
+    case 54:
+        return MF_FORMAT_R32_SINT;
+    case 64:
+        return MF_FORMAT_RG16_SINT;
+    case 73:
+        return MF_FORMAT_RGBA8_UINT;
+    case 74:
+        return MF_FORMAT_RGBA8_SINT;
+    case 91:
+        return MF_FORMAT_RGB10A2_UINT;
+    case 103:
+        return MF_FORMAT_RG32_UINT;
+    case 104:
+        return MF_FORMAT_RG32_SINT;
+    case 113:
+        return MF_FORMAT_RGBA16_UINT;
+    case 114:
+        return MF_FORMAT_RGBA16_SINT;
+    case 123:
+        return MF_FORMAT_RGBA32_UINT;
+    case 124:
+        return MF_FORMAT_RGBA32_SINT;
     default:
         *ok = false;
         return MF_FORMAT_RGBA8_UNORM;
@@ -238,6 +290,41 @@ static uint8_t rp_blend_factor(uint8_t f) {
         13,
     };
     return f < 15 ? map[f] : 0xff;
+}
+
+/* MTLBlendFactor -> Gallium, for blending in the shader (mf_fs_ms.soft_blend) */
+static uint8_t rp_pipe_factor(uint8_t f) {
+    static const uint8_t map[15] = {
+        PIPE_BLENDFACTOR_ZERO,
+        PIPE_BLENDFACTOR_ONE,
+        PIPE_BLENDFACTOR_SRC_COLOR,
+        PIPE_BLENDFACTOR_INV_SRC_COLOR,
+        PIPE_BLENDFACTOR_SRC_ALPHA,
+        PIPE_BLENDFACTOR_INV_SRC_ALPHA,
+        PIPE_BLENDFACTOR_DST_COLOR,
+        PIPE_BLENDFACTOR_INV_DST_COLOR,
+        PIPE_BLENDFACTOR_DST_ALPHA,
+        PIPE_BLENDFACTOR_INV_DST_ALPHA,
+        PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE,
+        PIPE_BLENDFACTOR_CONST_COLOR,
+        PIPE_BLENDFACTOR_INV_CONST_COLOR,
+        PIPE_BLENDFACTOR_CONST_ALPHA,
+        PIPE_BLENDFACTOR_INV_CONST_ALPHA,
+    };
+    return map[f < 15 ? f : 0];
+}
+
+/* The tile buffer keeps an alpha channel for formats that have none, with whatever the shader wrote.
+ * Their destination alpha is 1. */
+static uint8_t rp_opaque_factor(uint8_t f) {
+    return f == 8 ? 1 : f == 9 || f == 10 ? 0 : f;
+}
+
+static bool rp_format_has_alpha(enum mf_format f) {
+    return f != MF_FORMAT_R8_UNORM && f != MF_FORMAT_RG8_UNORM && f != MF_FORMAT_R16F &&
+           f != MF_FORMAT_RG16F && f != MF_FORMAT_R32F && f != MF_FORMAT_RG32F && f != MF_FORMAT_R11G11B10F &&
+           f != MF_FORMAT_R16_UNORM && f != MF_FORMAT_RG16_UNORM && f != MF_FORMAT_R16_SNORM &&
+           f != MF_FORMAT_RG16_SNORM;
 }
 
 /* MTLStencilOperation -> V3D (Keep and Zero are swapped) */

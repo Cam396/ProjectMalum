@@ -4,7 +4,8 @@
  * 32-bit return (no filtering of 32-bit floats on V3D). 0 = memory path. */
 static int tmu_format(const struct fmt_desc *f, enum mf_format *mf, uint8_t sw[4], bool *is32) {
     enum { Z = 0, O = 1, R = 2, G = 3, B = 4, A = 5 };
-    const uint8_t rgba[4] = {R, G, B, A}, rg[4] = {R, G, Z, O}, r[4] = {R, Z, Z, O}, a8[4] = {Z, Z, Z, R};
+    const uint8_t rgba[4] = {R, G, B, A}, rgb[4] = {R, G, B, O}, rg[4] = {R, G, Z, O}, r[4] = {R, Z, Z, O},
+                  a8[4] = {Z, Z, Z, R};
     const uint8_t *s = rgba;
     *is32 = false;
     switch (f->id) {
@@ -44,6 +45,19 @@ static int tmu_format(const struct fmt_desc *f, enum mf_format *mf, uint8_t sw[4
         break;
     case F_RGB10A2:
         *mf = f->mtl == 94 ? MF_FORMAT_BGR10A2_UNORM : MF_FORMAT_RGB10A2_UNORM;
+        break;
+    case F_RG11B10F:
+        *mf = MF_FORMAT_R11G11B10F;
+        s = rgb;
+        break;
+    case F_RGB9E5:
+        *mf = MF_FORMAT_RGB9E5;
+        s = rgb;
+        break;
+    case F_SNORM:
+        if (f->bits != 8) return 0;
+        *mf = f->nc == 1 ? MF_FORMAT_R8_SNORM : f->nc == 2 ? MF_FORMAT_RG8_SNORM : MF_FORMAT_RGBA8_SNORM;
+        s = f->nc == 1 ? r : f->nc == 2 ? rg : rgba;
         break;
     case F_RGBA32F:
         *mf = MF_FORMAT_RGBA32F;

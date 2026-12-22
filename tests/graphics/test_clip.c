@@ -182,14 +182,17 @@ int main(void)
    printf("PASS pipelines without a fragment function through the AIR disk cache and deferred "
           "translation (%u variants)\n", variants);
 
+   /* rasterization off: a vertex function that stores (transform feedback) or does nothing */
    d.rasterization_enabled = 0;
-   if (mfrp_pipeline_create(&d, err, sizeof(err)) || !strstr(err, "rasterization disabled")) {
-      fprintf(stderr, "vertex-only pipeline was not refused: %s\n", err);
-      return 1;
+   p = mfrp_pipeline_create(&d, err, sizeof(err));
+   if (!p || !rp_get_variant(p, &key, err, sizeof(err))) {
+       fprintf(stderr, "vertex-only pipeline failed: %s\n", err);
+       return 1;
    }
+   mfrp_pipeline_destroy(p);
    d.rasterization_enabled = 1;
    d.fs_size = 16;
    if (mfrp_pipeline_create(&d, err, sizeof(err))) return 1;
-   puts("PASS vertex-only pipelines and fragment sizes without a function refused");
+   puts("PASS vertex-only pipelines, and fragment sizes without a function refused");
    return 0;
 }
