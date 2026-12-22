@@ -67,6 +67,10 @@ struct XhciController {
     uint32_t cmd_enq;
     uint8_t cmd_pcs;
     uint8_t slot_parent[kMaxSlotsPerHc + 1u], slot_live[kMaxSlotsPerHc + 1u];
+    uint8_t slot_hub_port[kMaxSlotsPerHc + 1u];
+    struct {
+        uint8_t ports;
+    } hub[kMaxSlotsPerHc + 1u];
     DmaPage dcbaa, cmd_ring, ctrl_buf;
     DmaPage dev_ctx[kMaxSlotsPerHc + 1u], ep0_ring[kMaxSlotsPerHc + 1u];
     uint32_t ep0_enq[kMaxSlotsPerHc + 1u];

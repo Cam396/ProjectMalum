@@ -35,6 +35,7 @@ inline constexpr uint16_t kHubFeatPortPower = 8u;
 inline constexpr uint16_t kHubFeatCPortConn = 16u;
 inline constexpr uint16_t kHubFeatCPortReset = 20u;
 
+inline constexpr uint16_t kHubPortChangeConn = (1u << 0); /* wPortChange */
 inline constexpr uint16_t kHubPortStatConn = (1u << 0);
 inline constexpr uint16_t kHubPortStatEnable = (1u << 1);
 inline constexpr uint16_t kHubPortStatReset = (1u << 4);

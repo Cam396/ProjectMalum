@@ -31,6 +31,7 @@ inline constexpr uint64_t kRp1DmaHiMask = 0x1000000000ULL; /* RC_BAR4 64 GiB @ 0
 inline constexpr uint32_t kNumControllers = 2u;
 inline constexpr uint32_t kMaxSlotsPerHc = 16u;
 inline constexpr uint32_t kMaxPortResetTries = 5u; /* per connect, one per ~250 ms hot-plug scan */
+inline constexpr uint32_t kHubSilentLimit = 3u;    /* each unanswered request blocks the bus for 300 ms */
 inline constexpr uint32_t kMaxHidDevs = 16u;
 inline constexpr uint32_t kRingTrbs = 64u;
 inline constexpr uint32_t kHidInstanceSz = 0x400u;
@@ -147,6 +148,16 @@ struct HidDeviceCtx {
     uint8_t report_desc[512];
 };
 
+/* What the hot-plug scan knows about the hub in a slot. */
+struct HubState {
+    uint8_t ports; /* 0: not a hub, or one that is no longer asked */
+    uint8_t speed;
+    uint8_t root_port;
+    uint8_t silent;    /* scans in a row it did not answer */
+    uint8_t up[16];    /* by port number: reset, enabled and handed to enumeration */
+    uint8_t tries[16]; /* resets that left the port disabled since the last connect */
+};
+
 struct XhciController {
     bool online;
     uint8_t idx;
@@ -167,6 +178,8 @@ struct XhciController {
     uint8_t port_slot[16];
     uint8_t slot_parent[kMaxSlotsPerHc + 1u]; /* hub slot a device hangs off (0 = root port) */
     uint8_t slot_live[kMaxSlotsPerHc + 1u];
+    uint8_t slot_hub_port[kMaxSlotsPerHc + 1u]; /* the hub's port number, with slot_parent */
+    HubState hub[kMaxSlotsPerHc + 1u];
 
     DmaPage dcbaa;
     DmaPage cmd_ring;
@@ -1111,6 +1124,8 @@ bool xhci_bot_reset_recovery(const usb_stor::BulkDeviceConfig &port) noexcept {
 void enumerate_device_locked(XhciController &hc, uint32_t root_port_idx, uint32_t speed, uint32_t route_str,
                              uint8_t parent_hub_slot, uint8_t parent_hub_port) noexcept;
 
+void scan_hub_locked(XhciController &hc, uint8_t hub_slot, bool powered_up) noexcept;
+
 void configure_and_scan_hub_locked(XhciController &hc, uint8_t hub_slot, uint32_t root_port_idx,
                                    uint32_t speed, uint32_t parent_route) noexcept {
     uint8_t hd[16]{};
@@ -1143,35 +1158,19 @@ void configure_and_scan_hub_locked(XhciController &hc, uint8_t hub_slot, uint32_
     }
     udelay(pwr_ms * 1000u);
 
-    uint32_t enumerated = 0u;
-    for (uint8_t p = 1u; p <= nports; ++p) {
-        uint8_t pst[4]{};
-        if (!usb_control_xfer(hc, hub_slot, 0xA3u, 0u, 0u, p, 4u, pst, &got) || got < 4u) continue;
-        uint16_t st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
-        if ((st & usb::kHubPortStatConn) == 0u) continue;
-
-        /* Reset downstream hub port and enumerate attached device (tier 1 behind root hub) */
-        (void)usb_control_xfer(hc, hub_slot, 0x23u, 3u, usb::kHubFeatPortReset, p, 0u, nullptr, nullptr);
-        udelay(60000u);
-        (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortReset, p, 0u, nullptr, nullptr);
-        (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortConn, p, 0u, nullptr, nullptr);
-        if (!usb_control_xfer(hc, hub_slot, 0xA3u, 0u, 0u, p, 4u, pst, &got) || got < 4u) continue;
-        st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
-        if ((st & usb::kHubPortStatEnable) == 0u) continue;
-
-        uint32_t dev_speed = 1u; /* Full Speed */
-        if (speed >= 4u) {
-            dev_speed = 4u; /* SuperSpeed */
-        } else if (st & usb::kHubPortStatLowSpeed) {
-            dev_speed = 2u; /* Low Speed */
-        } else if (st & usb::kHubPortStatHighSpeed) {
-            dev_speed = 3u; /* High Speed */
-        }
-        if (parent_route == 0u && p <= 15u) {
-            enumerate_device_locked(hc, root_port_idx, dev_speed, static_cast<uint32_t>(p), hub_slot, p);
-            ++enumerated;
-        }
+    if (parent_route != 0u) {
+        klog("[RAVYN-USB] Hub xHCI%u slot=%u: behind another hub, its %u port(s) are not used\n", hc.idx,
+             hub_slot, nports);
+        return;
     }
+    hc.hub[hub_slot] = {};
+    hc.hub[hub_slot].ports = nports;
+    hc.hub[hub_slot].speed = static_cast<uint8_t>(speed);
+    hc.hub[hub_slot].root_port = static_cast<uint8_t>(root_port_idx);
+    scan_hub_locked(hc, hub_slot, true);
+    uint32_t enumerated = 0u;
+    for (uint8_t p = 1u; p <= nports; ++p)
+        enumerated += hc.hub[hub_slot].up[p];
     klog("[RAVYN-USB] Hub xHCI%u slot=%u: %u downstream port(s), %u device(s) enumerated\n", hc.idx, hub_slot,
          nports, enumerated);
 }
@@ -1188,6 +1187,8 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
         }
     }
     hc.slot_parent[slot_id] = 0u;
+    hc.slot_hub_port[slot_id] = 0u;
+    hc.hub[slot_id] = {};
 
     /* Stop the controller using this slot's rings before any of them is freed: until Disable Slot completes it
      * may still DMA into the endpoint rings and report buffers. */
@@ -1235,6 +1236,76 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
     }
     retire_page(hc.dev_ctx[slot_id]);
     retire_page(hc.ep0_ring[slot_id]);
+}
+
+bool hub_port_status_locked(XhciController &hc, uint8_t hub_slot, uint8_t port, uint16_t &status,
+                            uint16_t &change) noexcept {
+    uint8_t reply[4]{};
+    uint32_t got = 0u;
+    if (!usb_control_xfer(hc, hub_slot, 0xA3u, 0u, 0u, port, 4u, reply, &got) || got < 4u) return false;
+    status = static_cast<uint16_t>(reply[0] | (reply[1] << 8));
+    change = static_cast<uint16_t>(reply[2] | (reply[3] << 8));
+    return true;
+}
+
+/* Resets a hub's port and hands the device to enumeration. False leaves the port for the next scan. */
+bool enumerate_hub_port_locked(XhciController &hc, uint8_t hub_slot, uint8_t port) noexcept {
+    (void)usb_control_xfer(hc, hub_slot, 0x23u, 3u, usb::kHubFeatPortReset, port, 0u, nullptr, nullptr);
+    udelay(60000u);
+    (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortReset, port, 0u, nullptr, nullptr);
+    (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortConn, port, 0u, nullptr, nullptr);
+    uint16_t st = 0u, change = 0u;
+    if (!hub_port_status_locked(hc, hub_slot, port, st, change)) return false;
+    if ((st & usb::kHubPortStatConn) == 0u || (st & usb::kHubPortStatEnable) == 0u) return false;
+
+    const HubState &hub = hc.hub[hub_slot];
+    uint32_t dev_speed = 1u; /* Full Speed */
+    if (hub.speed >= 4u) {
+        dev_speed = 4u; /* SuperSpeed */
+    } else if (st & usb::kHubPortStatLowSpeed) {
+        dev_speed = 2u; /* Low Speed */
+    } else if (st & usb::kHubPortStatHighSpeed) {
+        dev_speed = 3u; /* High Speed */
+    }
+    enumerate_device_locked(hc, hub.root_port, dev_speed, port, hub_slot, port);
+    return true;
+}
+
+/* Looks for devices that came or went on a hub's ports: the root port shows only the hub itself. A device that
+ * just came waits for the next scan, so that its contacts have settled before the reset. powered_up: the
+ * hub's ports were switched on by us and the wait is over. */
+void scan_hub_locked(XhciController &hc, uint8_t hub_slot, bool powered_up) noexcept {
+    HubState &hub = hc.hub[hub_slot];
+    for (uint8_t port = 1u; port <= hub.ports; ++port) {
+        uint16_t st = 0u, change = 0u;
+        if (!hub_port_status_locked(hc, hub_slot, port, st, change)) {
+            if (++hub.silent >= kHubSilentLimit) {
+                klog("[RAVYN-USB] Hub xHCI%u slot=%u does not answer, no longer watching its ports\n", hc.idx,
+                     hub_slot);
+                hub.ports = 0u;
+            }
+            return;
+        }
+        hub.silent = 0u;
+        const bool conn = (st & usb::kHubPortStatConn) != 0u;
+        const bool changed = (change & usb::kHubPortChangeConn) != 0u;
+        if (changed)
+            (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortConn, port, 0u, nullptr,
+                                   nullptr);
+        if (hub.up[port] && (!conn || changed || (st & usb::kHubPortStatEnable) == 0u)) {
+            klog("[RAVYN-USB] Hub xHCI%u slot=%u port %u: %s\n", hc.idx, hub_slot, port,
+                 conn ? "connect changed" : "unplugged");
+            hub.up[port] = 0u;
+            for (uint32_t s = 1u; s <= kMaxSlotsPerHc; ++s)
+                if (hc.slot_live[s] && hc.slot_parent[s] == hub_slot && hc.slot_hub_port[s] == port)
+                    teardown_slot_locked(hc, static_cast<uint8_t>(s));
+        }
+        if (!conn || changed) hub.tries[port] = 0u;
+        if (!conn || (changed && !powered_up) || hub.up[port] || hub.tries[port] >= kMaxPortResetTries)
+            continue;
+        ++hub.tries[port];
+        if (enumerate_hub_port_locked(hc, hub_slot, port)) hub.up[port] = 1u;
+    }
 }
 
 void teardown_port_slot_locked(XhciController &hc, uint32_t port_idx) noexcept {
@@ -1289,6 +1360,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
      * enumeration fails part-way. */
     hc.slot_live[slot_id] = 1u;
     hc.slot_parent[slot_id] = parent_hub_slot;
+    hc.slot_hub_port[slot_id] = parent_hub_port;
     if (route_str == 0u) hc.port_slot[port_idx] = slot_id;
     const uint32_t tt_word =
         (parent_hub_slot != 0u && speed < 3u)
@@ -1705,6 +1777,10 @@ void xhci_worker_thread(void *) {
                         }
                     }
                 }
+                /* the ports behind hubs, half as often: several requests each */
+                if ((tick & 127u) == 0u)
+                    for (uint8_t s = 1u; s <= kMaxSlotsPerHc; ++s)
+                        if (hc.slot_live[s] && hc.hub[s].ports != 0u) scan_hub_locked(hc, s, false);
                 hid_watchdog_locked(hc);
             }
         }
