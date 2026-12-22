@@ -157,6 +157,37 @@ bool rw_chunk_locked(UsbDiskCtx &d, bool is_write, uint64_t lba, uint32_t blks) 
     return false;
 }
 
+/* Have the disk write its cache to the medium. The answer matters: the file system takes success to mean that
+ * its journal is safe. A disk that does not know the command has no cache to write. */
+bool flush_locked(UsbDiskCtx &d) noexcept {
+    for (uint32_t attempt = 0u; attempt < kBlockIoAttempts; ++attempt) {
+        const auto result = command_locked(d, bot::flush, false);
+        if (result.ok()) return true;
+        bot::Sense why{};
+        bool in_sync = result.failure == bot::Failure::device && result.status == 1u;
+        if (in_sync) {
+            uint8_t bytes[18]{};
+            const auto reply = command_locked(d, bot::sense, true, bytes, sizeof(bytes));
+            in_sync = reply.ok();
+            if (in_sync) why = bot::Sense::current(bytes, reply.transferred);
+            constexpr uint8_t kRecovered = 1u, kIllegalRequest = 5u;
+            if (why.key == kIllegalRequest || why.key == kRecovered) return true;
+        }
+        ++d.fail_count;
+        if (d.fail_count <= 48u || (d.fail_count & 0xFFu) == 0u)
+            klog("[RAVYN-USB] FLUSH failed try=%u phase=%u csw=%u key=0x%x asc=0x%02x ascq=0x%02x\n", attempt,
+                 static_cast<uint32_t>(result.failure), static_cast<uint32_t>(result.status),
+                 static_cast<uint32_t>(why.key), static_cast<uint32_t>(why.asc),
+                 static_cast<uint32_t>(why.ascq));
+        if (!in_sync && d.cfg.reset_recovery) {
+            const bool reset_ok = d.cfg.reset_recovery(d.cfg);
+            udelay(kResetSettleUs);
+            if (!reset_ok) return false;
+        }
+    }
+    return false;
+}
+
 bool identify_locked(UsbDiskCtx &d) noexcept {
     uint8_t inq[36]{};
     if (!command_locked(d, bot::inquiry, true, inq, sizeof(inq)).ok()) return false;
@@ -231,8 +262,7 @@ IOReturn usb_blk_doSynchronizeCache(void *self) noexcept {
     if (!d) return kIOReturnNotReady;
     platform::ScopedIoLock guard(d->lock);
     if (disk_from_self(self) != d) return kIOReturnNotReady;
-    (void)command_locked(*d, bot::flush, false);
-    return kIOReturnSuccess;
+    return flush_locked(*d) ? kIOReturnSuccess : kIOReturnIOError;
 }
 
 IOReturn usb_blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks,
