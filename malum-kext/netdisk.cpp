@@ -145,6 +145,7 @@ storage::Media describe(void *) noexcept {
 
 IOReturn blk_flush(void *) noexcept {
     platform::ScopedIoLock guard(g->lock);
+    if (!g->c.unsaved) return kIOReturnSuccess; /* also when the server is away: do not hold up a shutdown */
     Slot &s = take_or_wait();
     const uint8_t status = simple(nd::kFlush, 0u, 0u, s);
     release(s);
@@ -209,12 +210,12 @@ void attach_thread(void *) noexcept {
     {
         platform::ScopedIoLock guard(g->lock);
         const uint64_t t0 = now_usec();
-        uint64_t told = t0;
+        uint64_t tell = t0 + 10000000u; /* then once a minute */
         while (!g->c.attached && !g->c.dead) {
             const uint64_t now = now_usec();
             const uint64_t due = g->c.service(now);
-            if (now > told + 10000000u) {
-                told = now;
+            if (now >= tell) {
+                tell = now + 60000000u;
                 klog("[MALUM-NETDISK] looking for the server (%s, %s)\n",
                      eth::link_is_up() ? "link up" : "link down",
                      g->c.have_mac ? "the PC answers, the server program does not" : "no ARP answer");
@@ -318,7 +319,8 @@ void root_device_resolved() noexcept {
 void quiesce() noexcept {
     if (!enabled() || !g->c.attached) return;
     Slot *bye = nullptr;
-    const bool ok = platform::wait_us_until(8000000u, 50u, [&]() noexcept {
+    const uint64_t limit = g->root || g->c.unsaved ? 8000000u : 2000000u;
+    const bool ok = platform::wait_us_until(limit, 50u, [&]() noexcept {
         platform::ScopedIoLock guard(g->lock);
         g->c.service(now_usec());
         if (bye) return bye->state == Slot::Done;
@@ -330,8 +332,10 @@ void quiesce() noexcept {
         return false;
     });
     klog("[MALUM-NETDISK] shutdown: %s (repeats=%u damaged=%u)\n",
-         ok && !bye->status ? "everything is written" : "NOT CONFIRMED by the server", g->c.resent,
-         g->c.bad_frames);
+         ok && !bye->status ? "everything is written"
+         : g->c.unsaved     ? "NOT CONFIRMED by the server"
+                            : "no answer, but nothing was left to write",
+         g->c.resent, g->c.bad_frames);
 }
 
 } // namespace ravyn::netdisk

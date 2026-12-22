@@ -468,11 +468,12 @@ int frames() {
     c.epoch = 5;
     Slot *s = c.take();
     c.start(*s, kRead, 0, 4096, 10);
-    auto reply = [&](uint8_t status, uint16_t frag, uint32_t n, uint32_t id, uint32_t epoch) {
+    auto reply = [&](uint8_t status, uint16_t frag, uint32_t n, uint32_t id, uint32_t epoch,
+                     uint8_t op = kRead) {
         std::vector<uint8_t> d(kHeader + n, 0x5A);
         Header h{};
         h.magic = kMagic;
-        h.op = kRead | kReply;
+        h.op = op | kReply;
         h.status = status;
         h.frag = frag;
         h.session = c.session;
@@ -507,7 +508,60 @@ int frames() {
     s->state = Slot::Owned;
     c.start(*s, kRead, 0, 4096, 30);
     c.service(2000);
-    CHECK(s->state == Slot::Done && s->status == kGone);
+    CHECK(s->state == Slot::Done && s->status == kGone && c.gone);
+
+    /* Server away: the first request waits the full time, the next ones only kGoneUs each. */
+    c.give_up_us = 60000000;
+    c.gone = false;
+    uint64_t t = 1000000;
+    auto wait_from = [&](Op op) {
+        const uint64_t from = t;
+        c.start(*s, op, 0, op == kRead ? 4096 : 0, t);
+        while (s->state == Slot::Active)
+            t = std::max(c.service(t), t + 1);
+        CHECK(s->status == kGone);
+        return t - from;
+    };
+    const uint64_t first = wait_from(kRead);
+    CHECK(first >= 60000000 && first < 62000000 && !c.up);
+    for (int i = 0; i < 20; ++i)
+        CHECK(wait_from(i & 1 ? kFlush : kRead) < 2500000);
+    c.start(*s, kRead, 0, 4096, t);
+    Frame late = reply(kOk, 0, 1428, s->id, 5); /* any sign of life: full patience again */
+    c.receive(late.data(), uint32_t(late.size()), t);
+    CHECK(!c.gone);
+    c.service(t + 5000000);
+    CHECK(s->state == Slot::Active);
+
+    /* What still needs a flush. */
+    c.up = true;
+    c.give_up_us = 0;
+    s->state = Slot::Free;
+    CHECK(!c.unsaved);
+    Slot *w1 = c.take(), *f = c.take(), *w2 = c.take();
+    auto done = [&](Slot *x, uint8_t status) {
+        CHECK(give(reply(status, 0, 0, x->id, 5, x->op)) == x && x->status == status);
+    };
+    c.start(*w1, kWrite, 0, 512, 20);
+    done(w1, kOk);
+    CHECK(c.unsaved);
+    c.start(*w2, kWrite, 8, 512, 20);
+    c.start(*f, kFlush, 0, 0, 20);
+    done(w2, kOk); /* finished after the flush started: not covered by it */
+    done(f, kOk);
+    CHECK(c.unsaved);
+    c.start(*f, kFlush, 0, 0, 20);
+    done(f, kIoError);
+    CHECK(c.unsaved);
+    c.start(*f, kFlush, 0, 0, 20);
+    done(f, kOk);
+    CHECK(!c.unsaved);
+    c.start(*w1, kWrite, 0, 512, 20);
+    done(w1, kIoError); /* may have changed the file */
+    CHECK(c.unsaved);
+    c.start(*f, kBye, 0, 0, 20);
+    done(f, kOk);
+    CHECK(!c.unsaved);
     std::puts("FRAMES OK");
     return 0;
 }

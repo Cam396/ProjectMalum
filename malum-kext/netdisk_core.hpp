@@ -36,6 +36,7 @@ inline constexpr uint32_t kSector = 512u;
 inline constexpr uint32_t kChunk = 32768u; /* largest request on the wire */
 inline constexpr uint32_t kSlots = 16u;    /* requests in flight: 368 frames, the RX ring has 512 */
 inline constexpr uint16_t kPort = 7750u;
+inline constexpr uint64_t kGoneUs = 1000000u; /* time for four HELLOs */
 
 enum Op : uint8_t { kHello = 1, kRead, kWrite, kFlush, kBye, kReply = 0x80 };
 enum Status : uint8_t { kOk = 0, kBadRange, kIoError, kReadOnly, kNoSession, kRefused, kGone = 0xFF };
@@ -122,7 +123,9 @@ template <class Port> struct Client {
     uint64_t give_up_us; /* 0: wait for the server for ever */
     Hello disk;
     bool have_mac, up, attached;
-    uint8_t dead; /* status that ended the session for good */
+    bool gone;        /* a request was given up and nothing was heard since: the next ones fail soon */
+    uint8_t dead;     /* status that ended the session for good */
+    uint32_t unsaved; /* 0: every finished write is on the PC's disk; else newest id at the last write */
     uint32_t resent, bad_frames;
     Slot slot[kSlots];
 
@@ -175,7 +178,8 @@ template <class Port> struct Client {
         for (Slot &s : slot) {
             if (s.state != Slot::Active) continue;
             const uint64_t since = s.first_us > heard_us ? s.first_us : heard_us;
-            if (dead || (give_up_us && now > since + give_up_us)) {
+            if (dead || (give_up_us && now > since + (gone ? kGoneUs : give_up_us))) {
+                gone = true;
                 finish(s, dead ? dead : kGone);
                 continue;
             }
@@ -221,6 +225,7 @@ template <class Port> struct Client {
         }
         learn(f + 6);
         heard_us = now;
+        gone = false;
         if (h.op == (kHello | kReply)) {
             if (!up && h.id == hello_id) welcome(h, body, n, now);
             return nullptr;
@@ -252,7 +257,11 @@ template <class Port> struct Client {
     }
 
   private:
-    static void finish(Slot &s, uint8_t status) noexcept {
+    void finish(Slot &s, uint8_t status) noexcept {
+        /* A flush covers the writes that were finished before it started. A failed write counts too:
+         * it may have reached the file. */
+        if (s.op == kWrite) unsaved = last_id;
+        if (s.op >= kFlush && status == kOk && unsaved < s.id) unsaved = 0u;
         s.status = status;
         s.state = Slot::Done;
     }
