@@ -16,6 +16,7 @@ struct LinkCounters {
     uint64_t scans, scans_stopped, longest_scan_ms;
     uint64_t stale_replies, longest_query_us;
     uint64_t restarts, links_lost;
+    uint64_t short_tries, long_tries; // The retry limits, as read back. 0: no answer.
 };
 
 // One step of the search for a network to join. No channels means all of them. Passive listens for beacons,

@@ -453,13 +453,12 @@ bool ControlLink::read_channel_info(uint16_t chanspec, uint32_t &info) noexcept 
     if (fast_ & kFastNoSleep) (void)exchange(set_power_save, true, nullptr, value, sizeof(value), false);
     constexpr uint32_t get_short_retries = 31, set_short_retries = 32, get_long_retries = 33,
                        set_long_retries = 34;
-    if (diagnostics_ & kDiagRetries) {
+    if (!(diagnostics_ & kDiagFewTries)) {
         constexpr uint32_t commands[]{set_short_retries, set_long_retries};
         for (const auto command : commands) {
-            store_le32(value, 15);
+            store_le32(value, kFrameTries);
             (void)exchange(command, true, nullptr, value, sizeof(value), false);
         }
-        (void)station_iovar("ampdu_retry_limit", 15);
     }
     if (diagnostics_ & kDiagNoCoex) (void)station_iovar("btc_mode", 0);
     if (diagnostics_ & kDiagSlowRate) {
@@ -475,9 +474,10 @@ bool ControlLink::read_channel_info(uint16_t chanspec, uint32_t &info) noexcept 
          coexistence);
     const int brief = show(exchange(get_short_retries, false, nullptr, value, sizeof(value), false));
     const int extended = show(exchange(get_long_retries, false, nullptr, value, sizeof(value), false));
-    const int grouped = diagnostics_ ? show(iovar(kGetIovar, "ampdu_retry_limit", value, sizeof(value))) : -1;
-    klog("[RAVYN-WIFI-NATIVE] radio retries: short=%d long=%d ampdu=%d (malum_wifi_diag=%u)\n", brief,
-         extended, grouped, diagnostics_);
+    counters_->short_tries = brief > 0 ? static_cast<uint64_t>(brief) : 0;
+    counters_->long_tries = extended > 0 ? static_cast<uint64_t>(extended) : 0;
+    klog("[RAVYN-WIFI-NATIVE] radio retries: short=%d long=%d (malum_wifi_diag=%u)\n", brief, extended,
+         diagnostics_);
 }
 
 // "word:change" for each total that moved. The words are numbered from the start of the block.

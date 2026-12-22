@@ -1067,6 +1067,8 @@ void publish_link_counters(const LinkCounters &counters, uint32_t in_use) noexce
     show("MalumWifiLongestQueryUs", counters.longest_query_us);
     show("MalumWifiRestarts", counters.restarts);
     show("MalumWifiLinksLost", counters.links_lost);
+    show("MalumWifiShortTries", counters.short_tries);
+    show("MalumWifiLongTries", counters.long_tries);
 }
 
 bool start_mac80211_service(StationEndpoint &station) noexcept {

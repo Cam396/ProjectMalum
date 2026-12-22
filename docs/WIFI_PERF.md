@@ -55,6 +55,23 @@ Already in the driver: receive aggregation on the SDIO bus (glomming, up to 32 K
 waiting for transmit credits. Not there: transmit glomming. The frame format is not in any public document we
 have, so it is not implemented.
 
+## Lost frames
+
+The firmware gives up on a frame after 7 tries (6 for long ones). On a Pi 5 in a busy home
+that lost 1 to 3% of all pings: 8 to 21 of 800 in six runs. Every lost ping was one frame
+in the firmware's own count of frames given up, and none was lost inside the Pi. Leaving out scans, Bluetooth,
+coexistence and the noise query changed nothing. Sending at 24 Mbit/s lost 2 of 800, and 15 tries lost none.
+
+So the driver asks for 15 tries for both limits. The limits in use are in the I/O registry as `MalumWifiShortTries`
+and `MalumWifiLongTries`. `malum_wifi_diag=4` leaves the firmware's values, for comparison. The firmware has no
+separate limit for aggregated frames (`ampdu_retry_limit` is refused).
+
+The cost shows only when nothing gets through. The random wait doubles with each try up to 1023 slots of 9 us, so a
+hopeless frame holds the queue for about 50 ms instead of about 10 (calculated). In the test the slowest ping took
+60 ms with either limit and the mean stayed at 4 ms. TCP slows down after a lost frame but hardly notices a late one,
+so the higher limit helps on a weak link too. An access point that is gone is noticed by its missing beacons, which
+does not depend on the limits.
+
 ## Delay
 
 One thread owns the SDIO bus. Anything that keeps it waiting delays every packet.

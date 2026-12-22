@@ -65,6 +65,7 @@ struct Firmware {
     Bytes counters; // The answer to "counters". Empty: refused.
     Bytes ies{kRsn, kRsn + sizeof(kRsn)};
     std::map<std::string, uint32_t> values;
+    uint32_t tries[2]{7, 6}; // The firmware's retry limits, short and long.
     // WPA3: the other end of the exchange, and what goes wrong.
     SaeExchange sae;
     bool asks = true, bare_frames = false;
@@ -227,6 +228,10 @@ struct Firmware {
             }
             if (set.back() == "mgmt_frame") station_frame(value);
             if (set.back() == "auth_status") verdict.assign(value, value + 60);
+        } else if (command == 32 || command == 34) {
+            tries[command == 34] = load_le32(c + 16);
+        } else if (command == 31 || command == 33) {
+            store_le32(reply.data() + 16, tries[command == 33]);
         } else if (command == kGetIovar && !std::strcmp(name, "extsae_pwe")) {
             store_le32(reply.data() + 16, values["extsae_pwe"]);
         } else if (command == kGetIovar && !std::strcmp(name, "assoc_info")) {
@@ -734,11 +739,18 @@ int main() {
     radio.set_counters(counters);
     CHECK(radio.ready(0x18002000));
     static SaeJoin sae;
+    // The firmware's own retry limits for comparison, then ours.
+    radio.set_diagnostics(kDiagFewTries);
+    CHECK(radio.prepare_station([](void *, ByteView) {}, nullptr, nullptr, nullptr));
+    CHECK(chip.tries[0] == 7 && chip.tries[1] == 6 && counters.short_tries == 7 && counters.long_tries == 6);
+    radio.set_diagnostics(0);
     CHECK(radio.prepare_station([](void *, ByteView) {},
                                 [](void *context, unsigned what, ByteView frame) {
                                     static_cast<SaeJoin *>(context)->event(what, frame);
                                 },
                                 nullptr, &sae));
+    CHECK(chip.tries[0] == 15 && chip.tries[1] == 15 && counters.short_tries == 15 &&
+          counters.long_tries == 15);
     test_joins(radio);
     connect_open(radio);
     test_scan_keeps_sending(radio, counters);

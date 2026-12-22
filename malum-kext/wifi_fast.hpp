@@ -27,11 +27,16 @@ inline constexpr uint32_t kFastDefault = 0u;
 enum : uint32_t {
     kDiagCounters = 1u << 0, // log every firmware total that changed since the last link report
     kDiagNoNoise = 1u << 1,  // do not ask for the noise level once a second
-    kDiagRetries = 1u << 2,  // 15 tries for each frame instead of the firmware's default
+    kDiagFewTries = 1u << 2, // leave the retry limits at the firmware's own values, see kFrameTries
     kDiagNoCoex = 1u << 3,   // no Bluetooth coexistence in the Wi-Fi firmware
     kDiagSlowRate = 1u << 4, // send everything at 24 Mbit/s, which needs far less signal than the fast rates
     kDiagNoScans = 1u << 5,  // answer scans with nothing while connected, so the radio stays on its channel
 };
+
+/* How often the radio sends a frame before it gives up. The firmware starts with 7 (short) and 6 (long), and on a
+ * Pi 5 in a busy home 1 to 3% of the pings were lost that way.
+ * With 15 none of 800 was. A frame nobody answers now holds the queue for about 50 ms instead of 10. */
+inline constexpr uint32_t kFrameTries = 15;
 
 constexpr uint32_t fast_options(bool present, uint32_t value) noexcept {
     return (present ? value : kFastDefault) & kFastAll;
