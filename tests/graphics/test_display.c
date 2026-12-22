@@ -163,6 +163,20 @@ int main(void) {
     for (unsigned i = 0; i < 3; ++i)
         change_mode(&screen);
 
+    // Another owner of the display holds up single frames; any other refusal lasts until the mode changes.
+    const kern_return_t busy = (kern_return_t)0xe00002d5, unsupported = (kern_return_t)0xe00002c7;
+    assert(!screen.flipState && !screen.held);
+    assert(malum_scanout_result(&screen, busy, false) == MalumScanoutHeld && screen.held &&
+           !screen.flipState);
+    assert(malum_scanout_result(&screen, busy, true) == MalumScanoutHeld && !screen.flipState);
+    assert(malum_scanout_result(&screen, 0, true) == MalumScanoutFlip && !screen.held);
+    assert(malum_scanout_result(&screen, busy, false) == MalumScanoutHeld && screen.flipState == 1);
+    assert(malum_scanout_result(&screen, 0, true) == MalumScanoutFlip && screen.flipState == 1);
+    assert(malum_scanout_result(&screen, unsupported, false) == MalumScanoutSingle && screen.flipState == -1);
+    change_mode(&screen);
+    assert(!screen.flipState);
+    assert(malum_scanout_result(&screen, 0, false) == MalumScanoutSingle && screen.flipState == -1);
+
     // The second display has its own mode, buffers and memory types.
     MalumDisplay second = {.index = 1};
     expected = 1;

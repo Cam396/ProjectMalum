@@ -926,7 +926,9 @@ static MalumV3DTexture *malum_scanout_texture(MalumV3DMTLDevice *dev, int idx, u
  * 17 SCANOUT_FLIP). A present renders the whole frame into a buffer that is not scanned out and
  * then flips to it; SCANOUT_ACQUIRE hands out a buffer the display does not read (with two buffers it
  * waits for the previous flip to be taken over), so the buffer being written is never on screen. Without the kernel support (or with
- * /private/tmp/malum_off containing "flip") the single framebuffer is written in place as before. */
+ * /private/tmp/malum_off containing "flip") the single framebuffer is written in place as before.
+ * MALUM_SCANOUT_HELD: another client owns the display, so this frame is not shown. */
+enum { MALUM_SCANOUT_HELD = -2 };
 static int malum_scanout_acquire(uint32_t *outVa, uint8_t **outCpu, uint32_t *outHandle) {
     if (outHandle) *outHandle = 0u;
     if (gDisplay.flipState < 0 || !gDev.conn || !gDisplay.gpuVa) return -1;
@@ -943,21 +945,27 @@ static int malum_scanout_acquire(uint32_t *outVa, uint8_t **outCpu, uint32_t *ou
         oc = 5;
         kr = IOConnectCallScalarMethod(gDev.conn, MALUM_ACQUIRE_SCANOUT, in, inputs, out, &oc);
     }
-    if (kr != KERN_SUCCESS || oc < 4 || out[0] >= MALUM_DISPLAY_BUFFERS || !out[1] ||
-        out[2] < (uint64_t)gDisplay.mode.pitch * gDisplay.mode.height) {
+    const int before = gDisplay.flipState;
+    const bool wasHeld = gDisplay.held;
+    const MalumScanout answer =
+        malum_scanout_result(&gDisplay, kr,
+                             oc >= 4 && out[0] < MALUM_DISPLAY_BUFFERS && out[1] &&
+                                 out[2] >= (uint64_t)gDisplay.mode.pitch * gDisplay.mode.height);
+    if (gDisplay.held != wasHeld)
+        MALUM_PRESENT_LOG("display %s", wasHeld ? "given back" : "held by another client: frames wait");
+    if (answer == MalumScanoutHeld) return MALUM_SCANOUT_HELD;
+    if (answer == MalumScanoutSingle) {
         MALUM_PRESENT_LOG("two-buffer scanout %s (kr=0x%x idx=%llu va=0x%llx size=%llu): single framebuffer",
-                          gDisplay.flipState == 1 ? "stopped" : "not available", (unsigned)kr,
-                          (unsigned long long)out[0], (unsigned long long)out[1], (unsigned long long)out[2]);
-        gDisplay.flipState = -1;
+                          before == 1 ? "stopped" : "not available", (unsigned)kr, (unsigned long long)out[0],
+                          (unsigned long long)out[1], (unsigned long long)out[2]);
         return -1;
     }
     malum_display_plane(&gDisplay, gDev.conn, (unsigned)out[0]);
     const uint32_t handle = (oc >= 5 && out[4]) ? (uint32_t)out[4] : (out[0] == 0u ? gDisplay.handle : 0u);
-    if (gDisplay.flipState == 0)
+    if (before == 0)
         MALUM_PRESENT_LOG("two-buffer scanout on: back=%llu front=%llu va=0x%llx h=%u cpu1=%p",
                           (unsigned long long)out[0], (unsigned long long)out[3], (unsigned long long)out[1],
                           handle, gDisplay.cpu[1]);
-    gDisplay.flipState = 1;
     *outVa = (uint32_t)out[1];
     *outCpu = gDisplay.cpu[out[0]];
     if (outHandle) *outHandle = handle;
@@ -1127,6 +1135,9 @@ static int malum_present_timing_fd(void) {
     const int scanIdx =
         (doPresent && gIsWindowServer) ? malum_scanout_acquire(&scanVa, &scanCpu, &scanHandle) : -1;
     const double timingAcquired = timingFd >= 0 ? rv_host_seconds() : 0.0;
+    /* not shown: the next commit brings a newer picture and asks again */
+    const BOOL held = scanIdx == MALUM_SCANOUT_HELD;
+    if (held) doPresent = NO;
     int directPresented = 0;
     MalumV3DTexture *gpuStage = nil;
     if (doPresent && gDisplay.gpuVa && mfws_enabled() && (gDisplay.mode.pitch & 3u) == 0) {
@@ -1200,6 +1211,9 @@ static int malum_present_timing_fd(void) {
             mfcs_perf_take(NULL);
             rv_ws_wait_frame();
         }
+    } else if (held) {
+        mfcs_perf_take(NULL);
+        rv_ws_wait_frame();
     }
     const double timingFlushed = timingFd >= 0 ? rv_host_seconds() : 0.0;
     [self retain];
