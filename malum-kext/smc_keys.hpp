@@ -26,6 +26,8 @@ inline constexpr uint8_t kSmcResultKeyNotFound = 0x84u;
 inline constexpr uint8_t kSmcResultNotWritable = 0x86u;
 inline constexpr uint8_t kSmcResultKeySizeMismatch = 0x87u;
 inline constexpr uint8_t kSmcResultBadParameter = 0x88u;
+/* GetKeyFromIndex past the last key. libSMC's SMCGetKeyFromIndex() reports the end of the list for this value only. */
+inline constexpr uint8_t kSmcResultIndexPastEnd = 0xb8u;
 
 inline constexpr uint8_t kSmcAttrReadable = 0x80u;
 
