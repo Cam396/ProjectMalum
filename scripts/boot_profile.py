@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Generate boot-time waterfall, top stalls, and 3-boot median tables for Project Malum.
 
-Builds on scripts/boot_timeline.py to produce Round 3 Phase 1.E (Boot < 200 s)
-profiles from Raspberry Pi 5 UART logs and paired bench metadata.
+Builds on scripts/boot_timeline.py: profiles from Raspberry Pi 5 UART logs and paired bench metadata.
 
 Usage:
   python3 scripts/boot_profile.py desk-uart-20261216-141649.log
@@ -45,111 +44,85 @@ def _parse_hook_line(line: str | None) -> dict[str, Any]:
     return out
 
 
+def _stage(stage: str, label: str, duration_s: float, source: str) -> dict[str, Any]:
+    return {"stage": stage, "label": label, "duration_s": duration_s, "source": source}
+
+
+def _firmware_stages(fw: dict[str, Any]) -> list[dict[str, Any]]:
+    first, tftp, last = fw.get("first_s"), fw.get("tftp_kernel_s"), fw.get("last_s")
+    stages = []
+    if first is not None:
+        label = "Pi 5 EEPROM + DHCP/TFTP discovery"
+        stages.append(_stage("firmware_eeprom_dhcp", label, round(first, 2), "uart_fw_ts"))
+    if tftp is not None:
+        stages.append(_stage("firmware_tftp_kernel", "TFTP kernel image transfer", round(tftp, 2), "uart_fw_ts"))
+    if last is not None and first is not None:
+        rest = max(0.0, round(last - first - (tftp or 0.0), 2))
+        stages.append(_stage("firmware_dtb_teardown", "Firmware config/DTB/EDID + net teardown", rest, "uart_fw_ts"))
+    return stages
+
+
+def _kext_seconds(kx: dict[str, Any]) -> tuple[float, str]:
+    """Time in early XNU and the kext, and where the number comes from.
+
+    Logs without the kext's own "Boot timings" line get a rough estimate: a fixed base plus the known waits.
+    """
+    total_ms = kx.get("timings_ms", {}).get("total")
+    if total_ms is not None:
+        return round(total_ms / 1000.0, 3), "kext_timings_ms"
+    est_ms = 1200.0
+    if kx.get("eth_autoneg_timeout"):
+        est_ms += 1000.0
+    if kx.get("pcie1_no_link"):
+        est_ms += 200.0
+    if (kx.get("sd_bench_mbps") or 0) > 0:
+        est_ms += 96.0
+    return round(est_ms / 1000.0, 2), "estimated_from_uart"
+
+
 def build_waterfall(report: dict[str, Any]) -> list[dict[str, Any]]:
     """Compute phase-by-phase boot waterfall from a boot_timeline report."""
     fw = report["firmware"]
-    kx = report["kext"]
-    us = report["userspace"]
     bn = report.get("bench", {})
-
-    fw_first = fw.get("first_s")
-    tftp_s = fw.get("tftp_kernel_s")
     fw_last = fw.get("last_s")
-    kext_total_ms = kx.get("timings_ms", {}).get("total")
-    start_meta = _parse_hook_line(bn.get("hook_start_line"))
-    end_meta = _parse_hook_line(bn.get("hook_end_line"))
-
     boot2_s = bn.get("boot2_s")
     hook_s = bn.get("hook_duration_s")
-    up_start = start_meta.get("up_sec")
-    vpks_first = us.get("vpks_first_uptime_s")
 
-    stages: list[dict[str, Any]] = []
+    stages = _firmware_stages(fw)
+    kext_s, kext_src = _kext_seconds(report["kext"])
+    stages.append(_stage("early_xnu_and_kext", "Relocator + EL2 + early XNU + malum-kext", kext_s, kext_src))
 
-    if fw_first is not None:
+    # Uptime at which the desktop starts: the first AppleVPKeyStore time, or else the uptime the bench hook saw.
+    desktop_up, desktop_src = report["userspace"].get("vpks_first_uptime_s"), "vpks_uptime"
+    if desktop_up is None:
+        desktop_up, desktop_src = _parse_hook_line(bn.get("hook_start_line")).get("up_sec"), "m0_up_sec"
+    if desktop_up is not None:
         stages.append(
-            {
-                "stage": "firmware_eeprom_dhcp",
-                "label": "Pi 5 EEPROM + DHCP/TFTP discovery",
-                "duration_s": round(fw_first, 2),
-                "source": "uart_fw_ts",
-            }
-        )
-    if tftp_s is not None:
-        stages.append(
-            {
-                "stage": "firmware_tftp_kernel",
-                "label": "TFTP kernel image transfer",
-                "duration_s": round(tftp_s, 2),
-                "source": "uart_fw_ts",
-            }
-        )
-    if fw_last is not None and fw_first is not None:
-        tftp_part = tftp_s or 0.0
-        fw_other = max(0.0, round(fw_last - fw_first - tftp_part, 2))
-        stages.append(
-            {
-                "stage": "firmware_dtb_teardown",
-                "label": "Firmware config/DTB/EDID + net teardown",
-                "duration_s": fw_other,
-                "source": "uart_fw_ts",
-            }
-        )
-
-    if kext_total_ms is not None:
-        kext_s = round(kext_total_ms / 1000.0, 3)
-        kext_src = "kext_timings_ms"
-    else:
-        est_ms = 1200.0
-        if kx.get("eth_autoneg_timeout"):
-            est_ms += 1000.0
-        if kx.get("pcie1_no_link"):
-            est_ms += 200.0
-        if (kx.get("sd_bench_mbps") or 0) > 0:
-            est_ms += 96.0
-        kext_s = round(est_ms / 1000.0, 2)
-        kext_src = "estimated_from_uart"
-
-    stages.append(
-        {
-            "stage": "early_xnu_and_kext",
-            "label": "Relocator + EL2 + early XNU + malum-kext",
-            "duration_s": kext_s,
-            "source": kext_src,
-        }
-    )
-
-    kernel_to_desktop_anchor = vpks_first if vpks_first is not None else up_start
-    if kernel_to_desktop_anchor is not None:
-        userspace_boot_s = max(0.0, round(float(kernel_to_desktop_anchor) - kext_s, 2))
-        stages.append(
-            {
-                "stage": "apfs_launchd_loginwindow",
-                "label": "IOFindBSDRoot + APFS + launchd -> loginwindow/WindowServer",
-                "duration_s": userspace_boot_s,
-                "source": "vpks_uptime" if vpks_first is not None else "m0_up_sec",
-            }
+            _stage(
+                "apfs_launchd_loginwindow",
+                "IOFindBSDRoot + APFS + launchd -> loginwindow/WindowServer",
+                max(0.0, round(float(desktop_up) - kext_s, 2)),
+                desktop_src,
+            )
         )
 
     if hook_s is not None:
-        stages.append(
-            {
-                "stage": "desktop_settle_and_hook",
-                "label": "Desktop startup + daemon contention + bench hook",
-                "duration_s": round(float(hook_s), 2),
-                "source": "m0_m1_delta",
-                "load_1m_end": end_meta.get("load_1m"),
-            }
+        settle = _stage(
+            "desktop_settle_and_hook",
+            "Desktop startup + daemon contention + bench hook",
+            round(float(hook_s), 2),
+            "m0_m1_delta",
         )
-    elif boot2_s is not None and fw_last is not None and kernel_to_desktop_anchor is not None:
-        rem = max(0.0, round(float(boot2_s) - fw_last - float(kernel_to_desktop_anchor), 2))
+        settle["load_1m_end"] = _parse_hook_line(bn.get("hook_end_line")).get("load_1m")
+        stages.append(settle)
+    elif boot2_s is not None and fw_last is not None and desktop_up is not None:
         stages.append(
-            {
-                "stage": "desktop_settle_and_hook",
-                "label": "Post-loginwindow desktop settle -> boot2 completion",
-                "duration_s": rem,
-                "source": "boot2_residual",
-            }
+            _stage(
+                "desktop_settle_and_hook",
+                "Post-loginwindow desktop settle -> boot2 completion",
+                max(0.0, round(float(boot2_s) - fw_last - float(desktop_up), 2)),
+                "boot2_residual",
+            )
         )
 
     total_ref = float(boot2_s) if boot2_s else sum(s["duration_s"] for s in stages)
@@ -158,122 +131,86 @@ def build_waterfall(report: dict[str, Any]) -> list[dict[str, Any]]:
     return stages
 
 
-def extract_stalls(report: dict[str, Any]) -> list[dict[str, Any]]:
-    """Identify and rank measurable stalls from a single boot timeline report."""
-    fw = report["firmware"]
-    kx = report["kext"]
-    ap = report["apfs"]
-    us = report["userspace"]
-    bn = report.get("bench", {})
-    end_meta = _parse_hook_line(bn.get("hook_end_line"))
+def _stall(name: str, duration_s: float, phase: str, evidence: str) -> dict[str, Any]:
+    return {"name": name, "duration_s": duration_s, "phase": phase, "evidence": evidence}
 
-    stalls: list[dict[str, Any]] = []
 
-    if bn.get("hook_duration_s") is not None:
-        load_note = f" (load_1m={end_meta['load_1m']})" if "load_1m" in end_meta else ""
-        stalls.append(
-            {
-                "name": "Userspace desktop/daemon contention & bench hook window",
-                "duration_s": round(float(bn["hook_duration_s"]), 2),
-                "phase": "desktop",
-                "evidence": f"m0_start->m1_end={bn['hook_duration_s']}s{load_note}",
-            }
-        )
-
-    if fw.get("first_s") is not None:
-        stalls.append(
-            {
-                "name": "Pi 5 EEPROM + DHCP/TFTP discovery",
-                "duration_s": round(float(fw["first_s"]), 2),
-                "phase": "firmware",
-                "evidence": f"first firmware timestamp={fw['first_s']}s",
-            }
-        )
-
-    if fw.get("tftp_kernel_s") is not None:
-        stalls.append(
-            {
-                "name": "TFTP 24 MiB kernel transfer",
-                "duration_s": round(float(fw["tftp_kernel_s"]), 2),
-                "phase": "firmware",
-                "evidence": f"{fw['tftp_kernel_s']}s @ {fw.get('tftp_mbps')} MiB/s",
-            }
-        )
-
-    if fw.get("last_s") is not None and fw.get("tftp_kernel_end_s") is not None:
-        teardown = round(float(fw["last_s"]) - float(fw["tftp_kernel_end_s"]), 2)
+def _firmware_stalls(fw: dict[str, Any]) -> list[dict[str, Any]]:
+    first, tftp, tftp_end, last = (fw.get(k) for k in ("first_s", "tftp_kernel_s", "tftp_kernel_end_s", "last_s"))
+    stalls = []
+    if first is not None:
+        evidence = f"first firmware timestamp={first}s"
+        stalls.append(_stall("Pi 5 EEPROM + DHCP/TFTP discovery", round(float(first), 2), "firmware", evidence))
+    if tftp is not None:
+        evidence = f"{tftp}s @ {fw.get('tftp_mbps')} MiB/s"
+        stalls.append(_stall("TFTP 24 MiB kernel transfer", round(float(tftp), 2), "firmware", evidence))
+    if last is not None and tftp_end is not None:
+        teardown = round(float(last) - float(tftp_end), 2)
         if teardown > 0:
-            stalls.append(
-                {
-                    "name": "Firmware post-TFTP network teardown & handoff",
-                    "duration_s": teardown,
-                    "phase": "firmware",
-                    "evidence": f"tftp_end={fw['tftp_kernel_end_s']}s -> last={fw['last_s']}s",
-                }
-            )
+            evidence = f"tftp_end={tftp_end}s -> last={last}s"
+            stalls.append(_stall("Firmware post-TFTP network teardown & handoff", teardown, "firmware", evidence))
+    return stalls
 
+
+def _kext_stalls(kx: dict[str, Any]) -> list[dict[str, Any]]:
+    stalls = []
     if kx.get("eth_autoneg_timeout"):
-        stalls.append(
-            {
-                "name": "Ethernet PHY synchronous auto-negotiation timeout spin",
-                "duration_s": 1.00,
-                "phase": "kext",
-                "evidence": "PHY no link after auto-negotiation wait",
-            }
-        )
-
+        evidence = "PHY no link after auto-negotiation wait"
+        stalls.append(_stall("Ethernet PHY synchronous auto-negotiation timeout spin", 1.00, "kext", evidence))
     if kx.get("pcie1_no_link"):
         nvme_ms = kx.get("timings_ms", {}).get("nvme")
         dur = round(nvme_ms / 1000.0, 3) if nvme_ms is not None else 0.20
+        stalls.append(_stall("PCIe1 empty-slot link training wait", dur, "kext", "PCIe1 Link did not train"))
+    bench = kx.get("sd_bench_mbps") or 0
+    if bench > 0:
+        dur = round(8.0 / float(bench), 3)
+        stalls.append(_stall("SDHCI 8 MiB boot read self-benchmark", dur, "kext", f"bench={bench}MB/s"))
+    tfu_us, csd_us = kx.get("v3d_tfu_us"), kx.get("v3d_csd_us")
+    if tfu_us or csd_us:
+        dur = round(((tfu_us or 0) + (csd_us or 0)) / 1_000_000.0, 4)
+        stalls.append(_stall("V3D TFU + CSD boot self-tests", dur, "kext", f"tfu={tfu_us}us csd={csd_us}us"))
+    return stalls
+
+
+def extract_stalls(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Identify and rank measurable stalls from a single boot timeline report.
+
+    The APFS and log-churn durations are estimates: a fixed cost per event times the number of events.
+    """
+    us = report["userspace"]
+    bn = report.get("bench", {})
+    stalls: list[dict[str, Any]] = []
+
+    hook_s = bn.get("hook_duration_s")
+    if hook_s is not None:
+        end_meta = _parse_hook_line(bn.get("hook_end_line"))
+        load_note = f" (load_1m={end_meta['load_1m']})" if "load_1m" in end_meta else ""
         stalls.append(
-            {
-                "name": "PCIe1 empty-slot link training wait",
-                "duration_s": dur,
-                "phase": "kext",
-                "evidence": "PCIe1 Link did not train",
-            }
+            _stall(
+                "Userspace desktop/daemon contention & bench hook window",
+                round(float(hook_s), 2),
+                "desktop",
+                f"m0_start->m1_end={hook_s}s{load_note}",
+            )
         )
 
-    if (kx.get("sd_bench_mbps") or 0) > 0:
-        dur = round(8.0 / float(kx["sd_bench_mbps"]), 3)
-        stalls.append(
-            {
-                "name": "SDHCI 8 MiB boot read self-benchmark",
-                "duration_s": dur,
-                "phase": "kext",
-                "evidence": f"bench={kx['sd_bench_mbps']}MB/s",
-            }
-        )
+    stalls += _firmware_stalls(report["firmware"])
+    stalls += _kext_stalls(report["kext"])
 
-    if ap.get("unclean_reloads", 0) > 0:
-        stalls.append(
-            {
-                "name": "APFS unclean-unmount journal replays",
-                "duration_s": round(ap["unclean_reloads"] * 0.5, 2),
-                "phase": "apfs",
-                "evidence": f"{ap['unclean_reloads']} unclean reloads across containers",
-            }
-        )
+    reloads = report["apfs"].get("unclean_reloads", 0)
+    if reloads > 0:
+        evidence = f"{reloads} unclean reloads across containers"
+        stalls.append(_stall("APFS unclean-unmount journal replays", round(reloads * 0.5, 2), "apfs", evidence))
 
-    if kx.get("v3d_tfu_us") or kx.get("v3d_csd_us"):
-        v3d_s = round(((kx.get("v3d_tfu_us") or 0) + (kx.get("v3d_csd_us") or 0)) / 1_000_000.0, 4)
+    lcv, vpks_fail = us.get("amfi_lcv_count", 0), us.get("vpks_fail_count", 0)
+    if lcv > 0 or vpks_fail > 0:
         stalls.append(
-            {
-                "name": "V3D TFU + CSD boot self-tests",
-                "duration_s": v3d_s,
-                "phase": "kext",
-                "evidence": f"tfu={kx.get('v3d_tfu_us')}us csd={kx.get('v3d_csd_us')}us",
-            }
-        )
-
-    if us.get("amfi_lcv_count", 0) > 0 or us.get("vpks_fail_count", 0) > 0:
-        stalls.append(
-            {
-                "name": "Serial UART log churn (AMFI LCV + VPKS unsupported)",
-                "duration_s": round((us.get("amfi_lcv_count", 0) + us.get("vpks_fail_count", 0)) * 0.002, 2),
-                "phase": "userspace",
-                "evidence": f"amfi_lcv={us.get('amfi_lcv_count', 0)} vpks_fail={us.get('vpks_fail_count', 0)}",
-            }
+            _stall(
+                "Serial UART log churn (AMFI LCV + VPKS unsupported)",
+                round((lcv + vpks_fail) * 0.002, 2),
+                "userspace",
+                f"amfi_lcv={lcv} vpks_fail={vpks_fail}",
+            )
         )
 
     stalls.sort(key=lambda item: item["duration_s"], reverse=True)
