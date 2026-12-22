@@ -1281,6 +1281,8 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
                 if (b->_iosurface) sb->buffers[i].surface_id = IOSurfaceGetID(b->_iosurface);
                 sb->buffers[i].offset = (uint32_t)off;
                 sb->buffers[i].size = off < b->_length ? (uint32_t)(b->_length - off) : 0;
+                if (s && b->_contents && off < b->_length)
+                    sb->buffers[i].contents = (const uint8_t *)b->_contents + off;
             }
             MalumV3DTexture *t = s ? e->_textures.fragment[i] : e->_textures.vertex[i];
             if (t) {
@@ -1328,6 +1330,8 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
     }
     st.cull_mode = e->_cullBack ? 2 : 0; /* MTLCullModeBack, Metal's default (clockwise) winding */
     st.depth_compare = 7;                /* no depth attachment */
+    /* "values" in malum_off: large shaders read every value from their buffers again */
+    st.fs_values = !rv_off_word("values");
     struct mfrp_draw dr;
     memset(&dr, 0, sizeof(dr));
     dr.primitive = (uint8_t)pt;

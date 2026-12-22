@@ -459,7 +459,8 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     }
 
     int ret = 0;
-    struct rp_variant *v = rp_get_variant(p, &key, err, err_size);
+    struct rp_variant *v = rp_values_variant(p, st, &key);
+    if (!v) v = rp_get_variant(p, &key, err, err_size);
     pthread_mutex_lock(&g_lock);
     if (!v) goto out;
 

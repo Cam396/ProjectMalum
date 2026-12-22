@@ -1,5 +1,6 @@
 /* A fragment function that is told by a configuration buffer what to draw: each draw's configuration
  * is compiled in, and the program is the one its code would give without the choice. */
+#define RP_LARGE_VALUES 0
 #include "mfcs.c"
 #include "mfv3d_offline.h"
 #include "broadcom/compiler/v3d_compiler.h"
@@ -66,6 +67,127 @@ static struct rp_variant *draw(struct mfrp_pipeline *p, const void *config, uint
         }                                                                                                    \
     } while (0)
 
+/* A fragment function gets a version for the zeros and ones in its buffer, and draws the same with it. */
+struct values {
+    float on;
+    uint8_t gap[12];
+    uint16_t half;
+    uint8_t gap2[2], byte, gap3[11];
+    float v[4];
+};
+_Static_assert(sizeof(struct values) == 48, "layout of the function's buffer");
+
+static bool wait_done(struct mfrp_pipeline *p) {
+    for (unsigned i = 0; i < 5000; i++) {
+        bool busy = false;
+        pthread_mutex_lock(&p->lock);
+        for (const struct rp_variant *v = p->variants; v; v = v->next)
+            busy |= v->state != RP_V_DONE;
+        pthread_mutex_unlock(&p->lock);
+        if (!busy) return true;
+        usleep(1000);
+    }
+    return false;
+}
+
+static int check_values(void) {
+    const struct mfrp_pipeline_desc d = {.vs_bitcode = bytes,
+                                         .vs_size = size,
+                                         .vs_name = "config_vertex",
+                                         .fs_bitcode = bytes,
+                                         .fs_size = size,
+                                         .fs_name = "values_fragment",
+                                         .color[0] = {.pixel_format = 115, .write_mask = 15},
+                                         .rasterization_enabled = 1,
+                                         .sample_count = 1,
+                                         .has_vertex_desc = 1,
+                                         .layout[0] = {.stride = 16, .step_function = 1, .step_rate = 1},
+                                         .attr[0] = {.format = 31},
+                                         .defer_translation = 1};
+    struct mfrp_pipeline *p = mfrp_pipeline_create(&d, err, sizeof(err));
+    struct rp_key general;
+    CHECK(p && rp_ensure_translated(p, err, sizeof(err)) && rp_predict_key(p, &general));
+    CHECK(p->nfields == 7);
+    struct values off = {.on = 0, .half = 0x3c00, .byte = 1, .v = {5, 5, 5, 5}};
+    struct values on = {.on = 1, .half = 0x4000, .byte = 0, .v = {5, 5, 0, 5}};
+    struct mfrp_draw_state st = {.pipeline = p, .fs_values = 1};
+    struct mfcs_buffer *b = &st.fs.buffers[2];
+
+    /* what is left of the function */
+    const struct {
+        const struct values *u;
+        bool inline_bytes;
+        uint32_t size;
+        unsigned loads;
+        float red;
+    } cases[] = {
+        {&off, true, sizeof(off), 0, 0.5f},
+        {&off, false, sizeof(off), 0, 0.5f},
+        {&on, false, sizeof(on), 1, -1}, /* the half is 2 */
+        {&off, false, 17, 2, -1},        /* the buffer ends within the half */
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        *b = (struct mfcs_buffer){.size = cases[i].size, .contents = cases[i].u};
+        if (cases[i].inline_bytes) *b = (struct mfcs_buffer){.bytes = cases[i].u, .bytes_len = cases[i].size};
+        struct rp_key key = general;
+        CHECK(rp_values_key(p, &st, &key));
+        nir_shader *s = rp_clone_template(&p->fs);
+        NIR_PASS(_, s, nir_lower_returns);
+        rp_fold(s, NULL, &(struct rp_values){p, key.fs_values});
+        nir_validate_shader(s, "values");
+        unsigned loads = 0;
+        float red = -1;
+        nir_foreach_function_impl(impl, s) {
+            nir_foreach_block(block, impl) {
+                nir_foreach_instr(instr, block) {
+                    if (instr->type != nir_instr_type_intrinsic) continue;
+                    nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+                    loads += in->intrinsic == nir_intrinsic_load_ubo;
+                    if (in->intrinsic != nir_intrinsic_store_deref) continue;
+                    const nir_scalar x = nir_scalar_resolved(in->src[1].ssa, 0);
+                    red = nir_scalar_is_const(x) ? nir_scalar_as_float(x) : -1;
+                }
+            }
+        }
+        ralloc_free(s);
+        if (loads != cases[i].loads || red != cases[i].red)
+            fprintf(stderr, "case %u: %u loads, red %g\n", i, loads, red);
+        CHECK(loads == cases[i].loads && red == cases[i].red);
+    }
+
+    /* two kinds of draws in turn: each gets its version after some draws, and no draw waits for one */
+    unsigned made = 0;
+    for (unsigned i = 0; i < 40; i++) {
+        *b = (struct mfcs_buffer){.size = sizeof(on), .contents = i & 1 ? &on : &off};
+        const struct rp_variant *v = rp_values_variant(p, &st, &general);
+        CHECK(i >= 14 || !v);
+        CHECK(i < 16 || v);
+        made += v != NULL;
+        CHECK(i < 13 || wait_done(p));
+    }
+    CHECK(p->nvalue_variants == 2 && made >= 24);
+    st.fs_values = 0;
+    CHECK(!rp_values_variant(p, &st, &general));
+    /* values that change all the time */
+    st.fs_values = 1;
+    for (unsigned i = 0; i < 400; i++) {
+        off.half = (uint16_t)(0x3c01 + i % 50);
+        off.v[0] = i % 3 == 0;
+        off.v[1] = i % 5 == 0;
+        off.v[2] = i % 7 == 0;
+        off.v[3] = i % 11 == 0;
+        off.on = i % 13 == 0;
+        off.byte = i % 2;
+        *b = (struct mfcs_buffer){.size = sizeof(off), .contents = &off};
+        rp_values_variant(p, &st, &general);
+    }
+    CHECK(p->nvalue_variants <= 16 && wait_done(p));
+    mfrp_pipeline_destroy(p);
+    puts(
+        "PASS a large shader gets a version for the zeros and ones in its buffers, and no draw waits for it");
+    return 0;
+}
+
 int main(void) {
     FILE *file = fopen("config.bc", "rb");
     if (!file) return 1;
@@ -113,6 +235,8 @@ int main(void) {
 
     /* another type's buffer is never compiled in, whatever the draw offers */
     CHECK(draw(other, NULL, 0, rt, vb) && !draw(other, single, 16, rt, vb) && other->nvariants == 1);
+
+    CHECK(!check_values());
 
     /* the same pipeline out of the AIR disk cache */
     char dir[] = "/tmp/malum-config-XXXXXX";

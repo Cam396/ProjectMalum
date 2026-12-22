@@ -585,6 +585,17 @@ struct vertex_bindings {
 #define RP_MAX_CONFIG 64
 /* NIR instructions from which an application's fragment shader is compiled at pipeline creation */
 #define RP_LARGE_FS 8000
+/* LLVM instructions from which a fragment function gets versions for its buffers' values */
+#ifndef RP_LARGE_VALUES
+#define RP_LARGE_VALUES 250
+#endif
+/* what is known of a value that a fragment function reads from a buffer */
+enum rp_value { RP_ANY, RP_ZERO, RP_ONE_FLOAT, RP_ONE_INT };
+#define RP_MAX_FIELDS 128
+struct rp_field {
+    uint16_t offset;
+    uint8_t buffer, bytes;
+};
 struct rp_key {
     /* a vertex function writing [[render_target_array_index]]: 1 + the MF_GS_PRIM_* class of
     * the draw's primitives, which the layer geometry shader takes in; 0: no geometry shader */
@@ -601,4 +612,5 @@ struct rp_key {
     /* the draw's configuration, compiled in (mfrp_pipeline_config); 0 bytes: read from the buffer */
     uint32_t config_size;
     uint8_t config[RP_MAX_CONFIG];
+    uint8_t fs_values[RP_MAX_FIELDS / 4]; /* two bits for each mfrp_pipeline.field: enum rp_value */
 };

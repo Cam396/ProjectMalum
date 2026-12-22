@@ -62,6 +62,8 @@ struct mfcs_buffer {
     uint32_t surface_id; /* nonzero for IOSurface-backed storage */
     uint32_t alias;      /* its IOSurface in any process, 0: none. Textures of one can have several handles */
     uint8_t owned_bo;    /* direct allocation with one handle, no heap, mirror or import */
+    /* what the CPU has written at 'offset' ('size' bytes), NULL: it may not be read. See fs_values */
+    const void *contents;
 };
 
 struct mfcs_texture {
@@ -407,6 +409,10 @@ struct mfrp_draw_state {
      * readable, or none), config_size of them */
     const void *config;
     uint32_t config_size;
+    /* 1: a large fragment function may use a version of itself with the values that are 0 or 1 in this
+     * draw's buffers compiled in. It draws the same. Until that version is ready the draw uses the
+     * general one. Deferred pipelines only. */
+    uint8_t fs_values;
     /* 1: the buffers the pipeline's argument buffers point to are bound (mfrp_pipeline_indirect) */
     uint8_t indirect_bound;
 };

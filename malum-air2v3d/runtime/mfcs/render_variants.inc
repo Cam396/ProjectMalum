@@ -234,11 +234,15 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
     if (key->config_size) {
         const struct rp_config cfg = {
             .slot = p->fs.info.config_buffer - 1u, .size = key->config_size, .bytes = key->config};
-        rp_fold(fs, &cfg);
+        rp_fold(fs, &cfg, NULL);
         logf_("mfrp: %s variant #%u: configuration of %u bytes compiled in, %llu us", p->name, v->serial,
               key->config_size, (unsigned long long)(rp_now_us() - t0));
     }
     NIR_PASS(_, fs, nir_lower_returns);
+    bool valued = false;
+    for (unsigned i = 0; i < sizeof(key->fs_values); i++)
+        valued |= key->fs_values[i] != 0;
+    if (valued) rp_fold(fs, NULL, &(struct rp_values){p, key->fs_values});
     if (p->fs.info.writes_stencil) {
         bool bits = key->stencil_bit;
         NIR_PASS(_, fs, nir_shader_intrinsics_pass, rp_lower_stencil, nir_metadata_control_flow, &bits);

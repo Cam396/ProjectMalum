@@ -46,6 +46,15 @@ struct mfrp_pipeline {
     pthread_cond_t cond; /* a variant's compile finished */
     struct rp_variant *variants;
     uint32_t nvariants;
+    /* mfrp_draw_state.fs_values: the places a large fragment function reads (written before
+     * RP_X_DONE). Under lock: how many versions were made for their values, and how often draws had
+     * values without a version */
+    struct rp_field field[RP_MAX_FIELDS];
+    uint32_t nfields, nvalue_variants;
+    struct {
+        uint8_t values[RP_MAX_FIELDS / 4];
+        uint32_t draws;
+    } wanted[8];
     uint32_t refs;  /* the application's + one per queued compile */
     bool destroyed; /* the application released it */
     /* 2z5, defer_translation: the AIR is translated on a compile thread (xlate under lock; the
@@ -546,17 +555,66 @@ static bool rp_config_instr(nir_builder *b, nir_intrinsic_instr *in, void *arg) 
     return true;
 }
 
+static int rp_find_field(const struct mfrp_pipeline *p, uint64_t buffer, uint64_t offset, unsigned bytes) {
+    for (uint32_t i = 0; i < p->nfields; i++)
+        if (p->field[i].buffer == buffer && p->field[i].offset == offset && p->field[i].bytes == bytes)
+            return (int)i;
+    return -1;
+}
+
+struct rp_values {
+    const struct mfrp_pipeline *p;
+    const uint8_t *known; /* rp_key.fs_values */
+};
+
+static enum rp_value rp_known_value(const struct rp_values *k, const nir_intrinsic_instr *in, unsigned c) {
+    const unsigned bytes = in->def.bit_size / 8;
+    const int i =
+        rp_find_field(k->p, nir_src_as_uint(in->src[0]), nir_src_as_uint(in->src[1]) + c * bytes, bytes);
+    return i < 0 ? RP_ANY : (enum rp_value)(k->known[i / 4] >> i % 4 * 2 & 3);
+}
+
+/* Loads of known values become these values. */
+static bool rp_values_instr(nir_builder *b, nir_intrinsic_instr *in, void *arg) {
+    const struct rp_values *k = arg;
+    if (in->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(in->src[0]) ||
+        !nir_src_is_const(in->src[1]))
+        return false;
+    const unsigned n = in->def.num_components, bits = in->def.bit_size;
+    unsigned known = 0;
+    for (unsigned c = 0; c < n; c++)
+        known += rp_known_value(k, in, c) != RP_ANY;
+    if (!known) return false;
+    b->cursor = nir_before_instr(&in->instr);
+    nir_def *v[NIR_MAX_VEC_COMPONENTS];
+    for (unsigned c = 0; c < n; c++) {
+        const enum rp_value x = rp_known_value(k, in, c);
+        if (x == RP_ANY)
+            v[c] = nir_load_ubo(b, 1, bits, in->src[0].ssa, nir_iadd_imm(b, in->src[1].ssa, c * (bits / 8)),
+                                .access = nir_intrinsic_access(in), .align_mul = bits / 8, .align_offset = 0,
+                                .range_base = nir_intrinsic_range_base(in), .range = nir_intrinsic_range(in));
+        else
+            v[c] =
+                x == RP_ONE_FLOAT ? nir_imm_floatN_t(b, 1.0, bits) : nir_imm_intN_t(b, x == RP_ONE_INT, bits);
+    }
+    nir_def_replace(&in->def, nir_vec(b, v, n));
+    return true;
+}
+
 /* Folds constants and drops what they do not select. With cfg, the loads of the configuration are
  * constants too: done to a pipeline's template once without it (the translated offsets are sums until
  * they are folded), then to each variant's copy with it, before the passes that would otherwise walk
  * everything the shader can do. */
-static void rp_fold(nir_shader *s, const struct rp_config *cfg) {
+static void rp_fold(nir_shader *s, const struct rp_config *cfg, const struct rp_values *values) {
     bool progress = true;
     while (progress) {
         progress = false;
         if (cfg)
             NIR_PASS(progress, s, nir_shader_intrinsics_pass, rp_config_instr, nir_metadata_control_flow,
                      (void *)cfg);
+        if (values)
+            NIR_PASS(progress, s, nir_shader_intrinsics_pass, rp_values_instr, nir_metadata_control_flow,
+                     (void *)values);
         NIR_PASS(progress, s, nir_opt_constant_folding);
         NIR_PASS(progress, s, nir_opt_dead_cf);
         NIR_PASS(progress, s, nir_lower_vars_to_ssa);
@@ -566,6 +624,35 @@ static void rp_fold(nir_shader *s, const struct rp_config *cfg) {
     }
     NIR_PASS(_, s, nir_remove_dead_variables, nir_var_function_temp, NULL);
     nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+}
+
+/* Notes the places in its buffers that a large fragment function reads at fixed addresses. */
+static void rp_find_fields(struct mfrp_pipeline *p) {
+    if (p->fs.info.instructions < RP_LARGE_VALUES || p->fs.info.config_buffer) return;
+    nir_shader *s = rp_clone_template(&p->fs);
+    NIR_PASS(_, s, nir_lower_returns);
+    rp_fold(s, NULL, NULL);
+    nir_foreach_function_impl(impl, s) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                const nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+                if (in->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(in->src[0]) ||
+                    !nir_src_is_const(in->src[1]))
+                    continue;
+                const uint64_t buffer = nir_src_as_uint(in->src[0]), at = nir_src_as_uint(in->src[1]);
+                const unsigned bytes = in->def.bit_size / 8;
+                for (unsigned c = 0; c < in->def.num_components; c++) {
+                    const uint64_t offset = at + c * bytes;
+                    if (buffer < MFCS_MAX_BUFFERS && offset < 4096 && bytes && bytes <= 4 &&
+                        p->nfields < RP_MAX_FIELDS && rp_find_field(p, buffer, offset, bytes) < 0)
+                        p->field[p->nfields++] =
+                            (struct rp_field){(uint16_t)offset, (uint8_t)buffer, (uint8_t)bytes};
+                }
+            }
+        }
+    }
+    ralloc_free(s);
 }
 
 static unsigned rp_count_instrs(nir_shader *s) {
@@ -761,7 +848,7 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
         p->vs.tmpl = p->fs.tmpl = NULL;
         return true;
     }
-    if (p->fs.info.config_buffer) rp_fold(p->fs.tmpl, NULL);
+    if (p->fs.info.config_buffer) rp_fold(p->fs.tmpl, NULL, NULL);
     if (!rp_pack_template(&p->vs) || !rp_pack_template(&p->fs)) {
         snprintf(err, err_size, "out of memory storing translated shader");
         return false;

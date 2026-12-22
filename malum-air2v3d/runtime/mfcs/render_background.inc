@@ -107,6 +107,71 @@ static void rp_queue_compile(struct mfrp_pipeline *p, const struct rp_key *key) 
     if (no_thread) logf_("mfrp: %s: no compile thread, compiled at its first draw", p->name);
 }
 
+/* ---- versions for the values in a draw's buffers --------------------------- */
+
+/* Which of the values that the fragment function reads are 0 or 1 in this draw. */
+static bool rp_values_key(const struct mfrp_pipeline *p, const struct mfrp_draw_state *st,
+                          struct rp_key *key) {
+    bool any = false;
+    for (uint32_t i = 0; i < p->nfields; i++) {
+        const struct rp_field *f = &p->field[i];
+        const struct mfcs_buffer *b = &st->fs.buffers[f->buffer];
+        const uint8_t *data = b->bytes ? b->bytes : b->contents;
+        if (!data || (uint32_t)f->offset + f->bytes > (b->bytes ? b->bytes_len : b->size)) continue;
+        uint32_t v = 0;
+        memcpy(&v, data + f->offset, f->bytes);
+        enum rp_value x = RP_ANY;
+        if (!v)
+            x = RP_ZERO;
+        else if ((f->bytes == 4 && v == 0x3f800000) || (f->bytes == 2 && v == 0x3c00))
+            x = RP_ONE_FLOAT;
+        else if (v == 1)
+            x = RP_ONE_INT;
+        key->fs_values[i / 4] |= (uint8_t)(x << i % 4 * 2);
+        any |= x != RP_ANY;
+    }
+    return any;
+}
+
+/* Whether to make a version for these values: not for ones that appear once and are gone. */
+static bool rp_want_values_locked(struct mfrp_pipeline *p, const uint8_t values[RP_MAX_FIELDS / 4]) {
+    enum { ENOUGH_DRAWS = 8, MAX_VERSIONS = 16 };
+    if (p->nvalue_variants >= MAX_VERSIONS) return false;
+    unsigned at = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(p->wanted); i++) {
+        if (p->wanted[i].draws && !memcmp(p->wanted[i].values, values, sizeof(p->wanted[i].values))) {
+            if (++p->wanted[i].draws < ENOUGH_DRAWS) return false;
+            p->wanted[i].draws = 0;
+            p->nvalue_variants++;
+            return true;
+        }
+        if (p->wanted[i].draws < p->wanted[at].draws) at = i;
+    }
+    memcpy(p->wanted[at].values, values, sizeof(p->wanted[at].values));
+    p->wanted[at].draws = 1;
+    return false;
+}
+
+/* The version of the fragment function for the values of this draw, if it is compiled. 'key' is the
+ * general one's. */
+static struct rp_variant *rp_values_variant(struct mfrp_pipeline *p, const struct mfrp_draw_state *st,
+                                            const struct rp_key *key) {
+    struct rp_key k = *key;
+    if (!st->fs_values || !p->nfields || !rp_values_key(p, st, &k)) return NULL;
+    pthread_mutex_lock(&p->lock);
+    struct rp_variant *v = p->variants;
+    while (v && memcmp(&v->key, &k, sizeof(k)))
+        v = v->next;
+    const bool order = !v && rp_want_values_locked(p, k.fs_values);
+    if (v && (v->state != RP_V_DONE || !v->ok)) v = NULL;
+    pthread_mutex_unlock(&p->lock);
+    if (order) {
+        logf_("mfrp: %s: version %u for the values of its draws", p->name, p->nvalue_variants);
+        rp_queue_compile(p, &k);
+    }
+    return v;
+}
+
 /* ---- deferred translation ------------------------------------------------ */
 
 /* Queues the translation of deferred pipeline p (RP_X_PENDING) on the compile threads. */
@@ -152,6 +217,8 @@ static void rp_run_translate(struct mfrp_pipeline *p) {
         ralloc_free(p->vs.tmpl);
         ralloc_free(p->fs.tmpl);
         p->vs.tmpl = p->fs.tmpl = NULL;
+    } else {
+        rp_find_fields(p);
     }
     pthread_mutex_lock(&p->lock);
     p->xlate = ok ? RP_X_DONE : RP_X_FAILED;
