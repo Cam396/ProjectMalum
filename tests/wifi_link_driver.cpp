@@ -869,6 +869,16 @@ void test_key_order(ControlLink &radio) {
     CHECK(!service_pending_eapol(p, key, radio, 5000000).done);
     group.action = Wpa2Supplicant::Action::InstallPtkGtkAndSendM4;
     CHECK(stage_pending_eapol(p, group) && !p.sent_us);
+
+    // A join, roam or lost link erases the record with the radio's keys: the same group key goes in again.
+    key = {};
+    p = g1;
+    p.action = Wpa2Supplicant::Action::InstallPtkGtkAndSendM4;
+    p.gtk_index = 1;
+    const auto before = count("wsec_key");
+    CHECK(!service_pending_eapol(p, key, radio, 6000000).done);
+    CHECK(service_pending_eapol(p, key, radio, 6000000 + kKeyDelayUs).installed &&
+          count("wsec_key") == before + 2);
     CHECK(radio.disconnect());
 }
 
