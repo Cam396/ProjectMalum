@@ -17,6 +17,7 @@ static struct mf_offline gpu;
 static const enum mf_format fmt = MF_FORMAT_RGBA8_UNORM;
 static uint64_t seq, completed;
 static unsigned retired, waits, queued_tfus;
+static bool gpu_ok = true;
 
 uint64_t submit_for_test(struct mf_iokit *io, const struct mf_submit_cl *cl, bool *post)
 {
@@ -29,7 +30,7 @@ bool finish_for_test(struct mf_iokit *io, const struct mf_submit_cl *cl, uint64_
    CHECK(io == &g_kio && s && s <= seq);
    if (s > completed) completed = s;
    retired++;
-   return true;
+   return gpu_ok;
 }
 uint64_t tfu_for_test(struct mf_iokit *io, const struct mf_submit_tfu *t)
 {
@@ -54,6 +55,7 @@ static struct mfrp_pass *writer(struct mfrp_ticket *ticket, uint32_t handle, uin
    mfrp_enqueue(p, ticket);
    ticket->outstanding++;
    p->receipt = ++seq;
+   p->writes_memory = true;
    in_flight[in_flight_count++] = p;
    g_kio_used->render_pending++;
    return p;
@@ -138,9 +140,9 @@ static void submits(void)
 static uint64_t job_open, job_done;
 static unsigned finishes, flushes, befores;
 static bool job_ok = true;
-static void fold_before(const struct mfws_use *target, const struct mfws_use *uses, unsigned n, int folds) {
+static void fold_before(const struct mfws_use *target, const struct mfws_use *uses, unsigned n, int how) {
     CHECK(target->handle && (n == 0 || uses));
-    (void)folds;
+    (void)how;
     befores++;
 }
 static uint64_t fold_into(const struct mf_job *job, const struct mfws_use *uses, unsigned n) {
@@ -233,6 +235,33 @@ static void folds(void) {
     const unsigned before = retired;
     writer(&other, 64, 64 * 16384);
     CHECK(rp_fold_locked(display_pass(&ticket, 60, 64)) && retired == before + 1);
+    /* "foldqueue": the kernel runs that pass first, so it is left alone, unless the CPU cleans the memory
+     * before the job or a vertex stage reads it */
+    mfrp_set_async(2);
+    writer(&other, 64, 64 * 16384);
+    CHECK(rp_fold_locked(display_pass(&ticket, 60, 64)) && in_flight_count == 1);
+    struct mfrp_pass *next = display_pass(&ticket, 60, 65);
+    rp_wrap_ex(next, 64, 64 * 16384, 4096, true, true, true)->binning = true;
+    CHECK(rp_fold_locked(next) && !in_flight_count && retired == before + 2);
+    writer(&other, 64, 64 * 16384);
+    next = display_pass(&ticket, 60, 65);
+    CHECK(rp_wrap_ex(next, 64, 64 * 16384, 4096, false, true, true));
+    CHECK(rp_fold_locked(next) && !in_flight_count && retired == before + 3);
+    /* two reads never wait for each other */
+    writer(&other, 66, 66 * 16384);
+    CHECK(rp_wrap_ex(in_flight[0], 64, 64 * 16384, 4096, false, true, true));
+    in_flight[0]->writes_memory = false;
+    next = display_pass(&ticket, 60, 65);
+    CHECK(rp_wrap_ex(next, 64, 64 * 16384, 4096, false, true, true));
+    CHECK(rp_fold_locked(next) && in_flight_count == 1);
+    mfrp_draw_barrier();
+    /* declined: the compositor has submitted its work, and the pass follows it without a flush */
+    job_open = 0;
+    flushes = 0;
+    CHECK(!rp_fold_locked(display_pass(&ticket, 60, 61)) && !flushes);
+    mfrp_set_async(1);
+    CHECK(!rp_fold_locked(display_pass(&ticket, 60, 61)) && flushes == 1);
+    job_open = 1;
     mfrp_set_fold(NULL);
     CHECK(!held_count && !ticket.held && mfrp_finish(&ticket));
     mfrp_set_async(0);
@@ -284,6 +313,102 @@ static void held_order(void) {
     CHECK(!held_count && mfrp_finish(&ticket));
 }
 
+/* csasync: a dispatch that is not waited for keeps its memory, and counts as a pass. */
+static struct mfcs_pipeline *kernel(void) {
+    struct mfcs_pipeline *k = calloc(1, sizeof(*k));
+    CHECK(k);
+    k->tex_read_mask = 1;
+    k->tex_write_mask = 2;
+    return k;
+}
+static void dispatch(const struct mfcs_pipeline *k, struct mfrp_ticket *ticket, uint32_t in, uint32_t out,
+                     struct mf_bo **scratch) {
+    struct mfcs_bindings b = {.ticket = ticket};
+    struct mf_bo *mem = NULL, *unif = NULL;
+    for (unsigned i = 0; i < 2; i++)
+        b.textures[i] = (struct mfcs_texture){.handle = i ? out : in,
+                                              .va = (i ? out : in) * 16384,
+                                              .width = 64,
+                                              .height = 32,
+                                              .pitch = 256,
+                                              .pixel_format = 70,
+                                              .levels = 1,
+                                              .gpu_clean = 1};
+    pthread_mutex_lock(&g_lock);
+    cs_wait_uses_locked(k, &b);
+    struct mfrp_pass *p = cs_pass_new_locked(4096, &mem, &unif);
+    CHECK(p && mem != unif && mem->size >= SCRATCH_SIZE && unif->size >= 4096);
+    /* the memory of a job that is still queued is never handed out again */
+    for (unsigned i = 0; i < in_flight_count; i++)
+        for (unsigned a = 0; a < in_flight[i]->narena; a++)
+            CHECK(in_flight[i]->arena[a] != mem && in_flight[i]->arena[a] != unif);
+    memset(mem->map, 0xa5, SCRATCH_SIZE);
+    memset(unif->map, 0x5a, 4096);
+    CHECK(cs_pass_queued_locked(p, k, &b, NULL, 0, ++seq));
+    pthread_mutex_unlock(&g_lock);
+    if (scratch) *scratch = mem;
+}
+static void computes(void) {
+    static const struct mfrp_fold_ops ops = {fold_before, fold_into, fold_finish, fold_flush};
+    struct mfrp_ticket ticket = {0}, other = {0};
+    struct mfcs_pipeline *k = kernel();
+    struct mf_bo *first, *second;
+    mfrp_set_async(2);
+    mfrp_set_depth(9);
+    unsigned before = retired;
+    dispatch(k, &ticket, 70, 71, &first);
+    dispatch(k, &other, 71, 72, &second); /* reads what the first one writes: the kernel keeps the order */
+    CHECK(first != second && in_flight_count == 2 && retired == before);
+    CHECK(ticket.outstanding == 1 && ticket.queued == 1 && mfrp_resource_busy(70) && mfrp_resource_busy(72));
+    /* the CPU wants the first one's output: the second one stays */
+    mfrp_wait_resource(70);
+    CHECK(in_flight_count == 1 && retired == before + 1 && !ticket.outstanding && mfrp_finish(&ticket));
+    CHECK(mfrp_finish(&other) && !in_flight_count && !g_kio.render_pending && !mfrp_resource_busy(72));
+
+    /* a folded pass that samples the output waits only when a vertex stage reads it */
+    job_open = 1;
+    mfrp_set_fold(&ops);
+    before = retired;
+    dispatch(k, &ticket, 70, 71, NULL);
+    struct mfrp_pass *p = display_pass(&other, 60, 65);
+    CHECK(rp_wrap_ex(p, 71, 71 * 16384, 4096, true, true, true) && rp_fold_locked(p));
+    CHECK(in_flight_count == 1 && retired == before);
+    p = display_pass(&other, 60, 65);
+    rp_wrap_ex(p, 71, 71 * 16384, 4096, true, true, true)->binning = true;
+    CHECK(rp_fold_locked(p) && !in_flight_count && retired == before + 1);
+    /* reading the same input is no reason either way */
+    dispatch(k, &ticket, 70, 71, NULL);
+    p = display_pass(&other, 60, 65);
+    rp_wrap_ex(p, 70, 70 * 16384, 4096, true, true, true)->binning = true;
+    CHECK(rp_fold_locked(p) && in_flight_count == 1);
+    mfrp_desktop_barrier();
+    mfrp_set_fold(NULL);
+    CHECK(!in_flight_count && !held_count);
+
+    /* the queue has a limit, which may shrink while it is full */
+    for (unsigned i = 0; i < 12; i++) {
+        dispatch(k, &ticket, 70 + i % 3, 80 + i, NULL);
+        CHECK(in_flight_count == (i < 9 ? i + 1 : 9));
+    }
+    mfrp_set_depth(3);
+    dispatch(k, &ticket, 70, 71, NULL);
+    CHECK(in_flight_count == 3 && ticket.outstanding == 3);
+    /* the kernel's code goes away: its jobs are done first */
+    mfcs_pipeline_destroy(k);
+    CHECK(!in_flight_count && !ticket.outstanding && mfrp_finish(&ticket));
+
+    /* a job that failed: its command buffer hears of it, and dispatches are waited for from then on */
+    memset(&ticket, 0, sizeof(ticket));
+    k = kernel();
+    gpu_ok = false;
+    dispatch(k, &ticket, 70, 71, NULL);
+    CHECK(!mfrp_finish(&ticket) && g_cs_async_failed && !in_flight_count);
+    gpu_ok = true;
+    g_cs_async_failed = false;
+    mfcs_pipeline_destroy(k);
+    mfrp_set_async(0);
+}
+
 /* The compositor's thread folds and waits while others release resources and run out of memory. */
 static _Atomic bool threads_done;
 static void *other_thread(void *arg) {
@@ -314,7 +439,10 @@ static void threads(void) {
     static const struct mfrp_fold_ops ops = {fold_before, fold_into, fold_finish, fold_flush};
     struct mfrp_ticket ticket = {0};
     pthread_t t[3];
+    struct mfcs_pipeline *k = kernel();
     job_open = 1;
+    mfrp_set_async(2);
+    mfrp_set_depth(9);
     mfrp_set_fold(&ops);
     for (uintptr_t i = 0; i < 3; i++)
         CHECK(!pthread_create(&t[i], NULL, other_thread, (void *)(i + 1)));
@@ -323,6 +451,7 @@ static void threads(void) {
         pthread_mutex_lock(&g_lock);
         CHECK(rp_fold_locked(p));
         pthread_mutex_unlock(&g_lock);
+        if (step % 3 == 0) dispatch(k, &ticket, 100 + step % 8, 100 + step * 3 % 8, NULL);
         if (step % 7 == 0) mfrp_wait_resource(100 + step % 8);
         if (step % 61 == 0) CHECK(mfrp_finish(&ticket) && !__atomic_load_n(&ticket.held, __ATOMIC_ACQUIRE));
     }
@@ -330,7 +459,10 @@ static void threads(void) {
     for (int i = 0; i < 3; i++)
         CHECK(!pthread_join(t[i], NULL));
     mfrp_set_fold(NULL);
-    CHECK(!held_count && mfrp_finish(&ticket));
+    mfcs_pipeline_destroy(k);
+    CHECK(!held_count && !in_flight_count && mfrp_finish(&ticket));
+    mfrp_set_depth(3);
+    mfrp_set_async(0);
 }
 
 int main(int argc, char **argv) {
@@ -348,6 +480,7 @@ int main(int argc, char **argv) {
     submits();
     folds();
     held_order();
+    computes();
     threads();
     g_kio.queued_compute = false;
     g_kio_used = NULL;

@@ -31,7 +31,11 @@
 #define MAX_PIPES 1024
 #define CENSUS_KINDS 12
 #define MAX_FOLD_USES 128
-#define NSUB 4 /* quad-buffered submission slots for uAPI v2 cross-encoder async pipelining */
+/* submission slots for uAPI v2 cross-encoder async pipelining: the jobs of a frame, about ten on the desktop.
+ * "deepqueue" in malum_off: 4 of them, so a frame waits for its own first jobs */
+#define NSUB 12
+#define NSUB_SHALLOW 4
+#define MAX_UPLOAD_LG 4 /* slots with a large upload buffer; the next one takes over the oldest */
 
 /* ---- state ------------------------------------------------------------------ */
 
@@ -1184,12 +1188,12 @@ static nir_def *stage_input(nir_builder *b, uint64_t key, unsigned s, nir_def *u
     nir_def *one = nir_imm_float(b, 1.0f), *zero = nir_imm_float(b, 0.0f);
     if (mfws_in_textured((int)in)) {
         nir_def *t = color_program(b, key, s, sample(b, s, KEY_FMT(key, s), KEY_LIN(key, s), uv));
+        /* fetch() returns RG8 as (r, r, r, g) */
+        const unsigned second = KEY_FMT(key, s) == MFWS_FMT_RG8 ? 3 : 1;
         switch (in) {
         case MFWS_IN_XRG:
             return nir_vec4(b, nir_channel(b, t, 0), nir_channel(b, t, 1), nir_channel(b, t, 2), one);
         case MFWS_IN_SXR:
-            /* fetch() returns RG8 as (r, r, r, g) */
-            const unsigned second = KEY_FMT(key, s) == MFWS_FMT_RG8 ? 3 : 1;
             return nir_vec4(b, nir_channel(b, t, second), nir_channel(b, t, 0), nir_channel(b, t, 3), one);
         case MFWS_IN_AAAA:
             return splat(b, nir_channel(b, t, 3));
@@ -2666,6 +2670,10 @@ static void remember_large(const struct mfws_surface *dst) {
     g_large[next++ % (sizeof(g_large) / sizeof(g_large[0]))] = *dst;
 }
 
+static int ring_size(void) {
+    return mfws_off("deepqueue") ? NSUB_SHALLOW : NSUB;
+}
+
 static bool begin_locked(const struct mfws_surface *dst, enum mf_load_action load,
                          const float clear_rgba[4]) {
     remember_large(dst);
@@ -2682,9 +2690,10 @@ static bool begin_locked(const struct mfws_surface *dst, enum mf_load_action loa
     } else if (g_pclear.active && dst->handle == g_pclear.dst.handle) {
         pclear_submit_locked();
     }
-    g_batch.slot = g_next_slot;
+    const int ring = ring_size();
+    g_batch.slot = g_next_slot % ring;
     while (g_slots[g_batch.slot].open)
-        g_batch.slot = (g_batch.slot + 1) % NSUB;
+        g_batch.slot = (g_batch.slot + 1) % ring;
     {
         MF_WAIT_SCOPE(MF_WAIT_WS_RING);
         wait_slot_locked(g_batch.slot);
@@ -3014,6 +3023,25 @@ static struct mf_bo *stage_big_cache(const struct mfws_surface *s, int fmt, bool
     return g_big_cache.bo;
 }
 
+/* The large upload buffer for a slot that has none, once as many exist as before there were more slots. */
+static struct mf_bo *take_upload_lg(void) {
+    unsigned n = 0;
+    for (int k = 0; k < NSUB; k++)
+        n += g_slots[k].upload_lg != NULL;
+    if (n < MAX_UPLOAD_LG) return NULL;
+    for (int k = 0; k < NSUB; k++) {
+        const int idx = (g_next_slot + k) % NSUB; /* oldest first */
+        struct sub_slot *sl = &g_slots[idx];
+        if (sl->open || !sl->upload_lg) continue;
+        wait_slot_locked(idx);
+        struct mf_bo *bo = sl->upload_lg;
+        sl->upload_lg = NULL;
+        sl->upload_lg_tried = false;
+        return bo;
+    }
+    return NULL;
+}
+
 static const struct upload_ent *find_upload(const struct mfws_surface *s, int fmt) {
     for (uint32_t i = g_batch.nuploads; i; --i) {
         const struct upload_ent *e = &g_batch.uploads[i - 1];
@@ -3027,7 +3055,8 @@ static struct mf_bo *ensure_upload_bo(int slot, bool large) {
     if (large) {
         if (!sl->upload_lg_tried) {
             sl->upload_lg_tried = true;
-            sl->upload_lg = mf_bo_create(&g_dev, UPLOAD_LG_SIZE, "mfws_upload_lg");
+            sl->upload_lg = take_upload_lg();
+            if (!sl->upload_lg) sl->upload_lg = mf_bo_create(&g_dev, UPLOAD_LG_SIZE, "mfws_upload_lg");
             if (!sl->upload_lg) logf_("mfws: large upload BO (%u bytes) alloc failed", UPLOAD_LG_SIZE);
         }
         return sl->upload_lg;
@@ -4280,8 +4309,9 @@ void mfws_flush_for(const struct mfws_use *uses, unsigned n) {
  * QuartzCore draws the window shadows with its own shaders (mfrp passes), several times a frame between
  * the draws handled here and on the same target. As jobs of their own each loaded and stored the tiles
  * the jobs around it had just stored. Their draws now go into the open job, in order. */
-void mfws_flush_air(const struct mfws_use *dst, const struct mfws_use *reads, unsigned n, int folds) {
+void mfws_flush_air(const struct mfws_use *dst, const struct mfws_use *reads, unsigned n, int how) {
     if (!g_inited) return;
+    const bool folds = how & MFWS_AIR_FOLDS, queued = how & MFWS_AIR_QUEUED;
     if (!merging("airfold")) {
         mfws_flush_before_pass();
         return;
@@ -4301,20 +4331,28 @@ void mfws_flush_air(const struct mfws_use *dst, const struct mfws_use *reads, un
         g_submit_why = 'A';
         had_work |= submit_batch_locked(false);
     }
-    if (g_pclear.active) {
+    bool clear = g_pclear.active;
+    if (clear && queued) {
+        clear = same_memory(g_pclear.dst.handle, g_pclear.dst.surface_id, dst->handle, dst->surface_id);
+        for (unsigned i = 0; i < n && !clear; i++)
+            clear = same_memory(g_pclear.dst.handle, g_pclear.dst.surface_id, reads[i].handle,
+                                reads[i].surface_id);
+    }
+    if (clear) {
         pclear_submit_locked();
         had_work = true;
     }
     /* airqueue: a pass that will be folded runs in a later job of the same queue. Only what its texture copies
-     * read has to be finished now, because a copy overtakes the queue. */
-    const bool queue = folds && merging("airqueue");
+     * read has to be finished now, because a copy overtakes the queue. Queued copies do not. */
+    const bool queue = queued || (folds && merging("airqueue"));
     for (int k = 0; k < NSUB; k++) {
         const int idx = (g_next_slot + k) % NSUB; /* oldest first */
         const struct sub_slot *sl = &g_slots[idx];
         if (!sl->pending) continue;
         bool need = !queue;
         for (unsigned i = 0; i < n && !need; i++)
-            need = same_memory(sl->dst_bo.handle, sl->surface_id, reads[i].handle, reads[i].surface_id);
+            need = (!queued || reads[i].done) &&
+                   same_memory(sl->dst_bo.handle, sl->surface_id, reads[i].handle, reads[i].surface_id);
         if (!need) continue;
         had_work = true;
         wait_slot_locked(idx);
@@ -4389,7 +4427,7 @@ uint64_t mfws_fold(const struct mf_job *src, const struct mfws_use *reads, unsig
     if (!g_inited) return 0;
     pthread_mutex_lock(&g_lock);
     const uint64_t id = fold_locked(src, reads, n);
-    if (!id) flush_locked(); /* the pass runs on its own, after everything drawn before it */
+    if (!id) submit_all_locked('F'); /* the pass runs on its own, after everything drawn before it */
     pthread_mutex_unlock(&g_lock);
     return id;
 }

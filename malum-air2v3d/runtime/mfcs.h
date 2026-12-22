@@ -12,8 +12,8 @@
  * imported into the GPU address space as-is (no copies, no tiling), so the
  * result is in the IOSurface when the job completes.
  *
- * Dispatches are synchronous: mfcs_dispatch returns after the job finished
- * and the BO caches were synchronised. */
+ * mfcs_dispatch returns after the job finished and the BO caches were
+ * synchronised, unless the caller lets it queue the job (see mfcs_bindings). */
 #ifndef MFCS_H
 #define MFCS_H
 
@@ -122,6 +122,7 @@ struct mfcs_sampler {
     float lod_min, lod_max;
 };
 
+struct mfrp_ticket;
 struct mfcs_bindings {
     struct mfcs_buffer buffers[MFCS_MAX_BUFFERS];
     struct mfcs_texture textures[MFCS_MAX_TEXTURES];
@@ -132,6 +133,11 @@ struct mfcs_bindings {
      * behind them and every earlier job (CSD2), so the caller needs no barrier before it. The
      * dispatch still returns once its job is done. Ignored when passes are not ordered. */
     uint8_t queue_behind;
+    /* With queue_behind: a dispatch that writes no buffers, and whose time is known to be short, may return
+     * while its job is queued ('queued' is set then). It counts as a pass of this command buffer
+     * (mfrp_finish), and mfrp_wait_resource and the others wait for it like for a pass. NULL: never. */
+    struct mfrp_ticket *ticket;
+    uint8_t queued;
 };
 
 struct mfcs_pipeline;
@@ -186,7 +192,7 @@ void mfcs_pipeline_set_exact_sampling(struct mfcs_pipeline *p, uint32_t tex_mask
 /* dispatchThreadgroups (grid = NULL) or dispatchThreads (grid = thread
  * count; threads past it do not run). Returns 0 and a message on failure. */
 void mfcs_log_failure(const char *what); /* to the MFCS_LOG file */
-int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, const uint32_t threadgroups[3],
+int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uint32_t threadgroups[3],
                   const uint32_t threads_per_group[3], const uint32_t *grid, char *err, size_t err_size);
 
 /* ------------------------------------------------------------------------ *
@@ -493,21 +499,24 @@ int mfrp_resource_busy(uint32_t handle);
  * behind the jobs that write their sources instead of running at once after a
  * wait, and a pass is queued behind earlier passes on the same resources
  * without a wait when the kernel does its cache maintenance. CPU access
- * (mfrp_wait_resource, mfrp_finish) still waits. */
+ * (mfrp_wait_resource, mfrp_finish) still waits. 2: so are the passes that become
+ * part of the compositor's jobs (mfrp_set_fold). */
 void mfrp_set_async(int on);
+/* How many submitted passes may wait to be retired (3 by default, at most RP_MAX_QUEUED). */
+void mfrp_set_depth(unsigned n);
 /* Cross from tracked desktop passes to an engine without resource bindings. */
 void mfrp_desktop_barrier(void);
 /* airfold: the desktop compositor (mfws.h) takes a pass on its target into its own open job. The pass
  * then keeps its memory until that job has run, and stays in order with the compositor's draws:
- *   before  ahead of a pass's texture copies: what the pass uses is written (mfws_flush_air)
- *   fold    the pass's draws go into the open job (mfws_fold); 0: it runs as its own job
+ *   before  ahead of a pass's texture copies: what the pass uses is written or queued (mfws_flush_air)
+ *   fold    the pass's draws go into the open job (mfws_fold); 0: it runs as its own job, behind it
  *   finish  runs that job if it has not run yet; 0 if it failed (mfws_fold_finish)
  *   flush   runs everything the compositor has queued
  * They are called with the back end locked and must not call it. */
 struct mfws_use;
 struct mf_job;
 struct mfrp_fold_ops {
-    void (*before)(const struct mfws_use *target, const struct mfws_use *uses, unsigned n, int folds);
+    void (*before)(const struct mfws_use *target, const struct mfws_use *uses, unsigned n, int how);
     uint64_t (*fold)(const struct mf_job *job, const struct mfws_use *uses, unsigned n);
     int (*finish)(uint64_t id);
     void (*flush)(void);

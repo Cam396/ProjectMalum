@@ -2709,6 +2709,32 @@ static void csd_add_bo(struct mf_submit_csd *sub, struct mf_bo *bo, bool writabl
     }
 }
 
+#define CSD_STATE_BYTES 2048u /* texture and sampler states, after the uniforms */
+static uint32_t csd_uniform_stream_bytes(const struct mf_compute_pipeline *p) {
+    return ALIGN_U(p->cs.prog_data->uniforms.count * 4u, 256u);
+}
+uint32_t mf_compute_uniform_bytes(const struct mf_compute_pipeline *p) {
+    return csd_uniform_stream_bytes(p) + CSD_STATE_BYTES;
+}
+uint32_t mf_compute_shared_bytes(const struct mf_compute_pipeline *p, uint32_t num_wgs) {
+    const struct v3d_compute_prog_data *cpd = (const void *)p->cs.prog_data;
+    const uint32_t wg_size = cpd->local_size[0] * cpd->local_size[1] * cpd->local_size[2];
+    if (!cpd->shared_size) return 0;
+    /* V3D 7.1 ISA (Mesa nir_to_vir.c): wg_in_mem is masked to (16 - local_bits)
+     * bits when wg_size > 1 (local_bits = log2_ceil(max(wg_size, 64)) in 6..8,
+     * so at most 1024/512/256 concurrent slots), or 16 bits for wg_size == 1. */
+    uint32_t max_slots;
+    if (wg_size == 1u) {
+        max_slots = 1u << 16;
+    } else {
+        uint32_t pow2 = 64u;
+        while (pow2 < wg_size && pow2 < 256u)
+            pow2 <<= 1;
+        max_slots = 1u << (16u - (uint32_t)__builtin_ctz(pow2));
+    }
+    return ALIGN_U(cpd->shared_size * (num_wgs < max_slots ? num_wgs : max_slots), 4096u);
+}
+
 bool mf_compute_run(struct mf_device *dev, const struct mf_compute_dispatch *disp) {
     if (!dev || !dev->ops->submit_csd || !disp || !disp->pipeline || !disp->pipeline->cs.bo) return false;
     if (disp->wg_x == 0 || disp->wg_y == 0 || disp->wg_z == 0) return true;
@@ -2722,10 +2748,12 @@ bool mf_compute_run(struct mf_device *dev, const struct mf_compute_dispatch *dis
     /* uniform stream, then the texture / sampler states: sized for the program (long kernels -
     * CoreImage's 13-tap blurs with their weights inline - need more than 2 KiB of uniforms).
     * Reuse grow-only scratch BOs on dev to avoid per-dispatch kernel BO alloc/civac/MMU-map churn. */
-    const uint32_t unif_bytes = ALIGN_U(p->cs.prog_data->uniforms.count * 4u, 256u);
-    const uint32_t state_bytes = 2048;
+    const uint32_t unif_bytes = csd_uniform_stream_bytes(p);
+    const uint32_t state_bytes = CSD_STATE_BYTES;
     const uint32_t unif_need = unif_bytes + state_bytes;
-    if (!dev->csd_unif_bo || dev->csd_unif_bo->size < unif_need) {
+    if (disp->unif_bo && (!disp->unif_bo->map || disp->unif_bo->size < unif_need)) return false;
+    if (disp->unif_bo) {
+    } else if (!dev->csd_unif_bo || dev->csd_unif_bo->size < unif_need) {
         struct mf_bo *nb = mf_bo_create(dev, unif_need, "csd_unif");
         if (!nb) {
             fprintf(stderr, "mfv3d csd: no uniform buffer (%u bytes)\n", unif_need);
@@ -2734,32 +2762,17 @@ bool mf_compute_run(struct mf_device *dev, const struct mf_compute_dispatch *dis
         if (dev->csd_unif_bo) mf_bo_destroy(dev, dev->csd_unif_bo);
         dev->csd_unif_bo = nb;
     }
-    struct mf_bo *unif_bo = dev->csd_unif_bo;
+    struct mf_bo *unif_bo = disp->unif_bo ? disp->unif_bo : dev->csd_unif_bo;
     if (unif_bo && unif_bo->map) memset(unif_bo->map, 0, unif_need);
 
     struct mf_bo *shared_bo = NULL;
     if (cpd->shared_size > 0) {
-        /* V3D 7.1 ISA (Mesa nir_to_vir.c): wg_in_mem is masked to (16 - local_bits)
-       * bits when wg_size > 1 (local_bits = log2_ceil(max(wg_size, 64)) in 6..8,
-       * so at most 1024/512/256 concurrent slots), or 16 bits for wg_size == 1.
-       * GPU-side zero-init runs at shader entry, so shared_bo stays unmapped. */
-        uint32_t max_slots;
-        if (wg_size == 1u) {
-            max_slots = 1u << 16;
-        } else {
-            uint32_t pow2 = 64u;
-            while (pow2 < wg_size && pow2 < 256u)
-                pow2 <<= 1;
-            const uint32_t local_bits = (uint32_t)__builtin_ctz(pow2);
-            max_slots = 1u << (16u - local_bits);
-        }
-        const uint32_t sh_wgs = num_wgs < max_slots ? num_wgs : max_slots;
-        const uint32_t sh_sz = ALIGN_U(cpd->shared_size * sh_wgs, 4096u);
+        /* GPU-side zero-init runs at shader entry, so shared_bo stays unmapped. */
+        const uint32_t sh_sz = mf_compute_shared_bytes(p, num_wgs);
         if (!dev->csd_shared_bo || dev->csd_shared_bo->size < sh_sz) {
             struct mf_bo *nb = mf_bo_create_ex(dev, sh_sz, "csd_shared", false);
             if (!nb) {
-                fprintf(stderr, "mfv3d csd: no threadgroup memory buffer (%u bytes x %u workgroups)\n",
-                        cpd->shared_size, sh_wgs);
+                fprintf(stderr, "mfv3d csd: no threadgroup memory buffer (%u bytes)\n", sh_sz);
                 return false;
             }
             if (dev->csd_shared_bo) mf_bo_destroy(dev, dev->csd_shared_bo);

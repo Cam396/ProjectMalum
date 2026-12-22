@@ -1086,7 +1086,7 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
         for (NSUInteger i = e->_airMir->uploaded; i < e->_airMir->n; ++i) {
             MalumV3DBuffer *b = e->_airMir->b[i];
             if (b->_iosurface) mfrp_desktop_barrier();
-            mfrp_wait_draw(b->_mirHandle);
+            if (!rv_ws_mirror_queue()) mfrp_wait_draw(b->_mirHandle);
         }
         rv_ws_air_upload(e->_airMir, gIsWindowServer && !rv_off_word("mirrange"));
     }
@@ -1101,7 +1101,8 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
     if (root && e->_cb && !root->_parentBuf &&
         (trackedSurface || (!root->_iosurface && (gIsWindowServer || !e->_airMir || !e->_airMir->n))))
         mfrp_enqueue(pass, &e->_cb->_renderTicket);
-    if (gIsWindowServer) mfrp_set_async(rv_ws_ordered()); /* the copies made at its end (rp_copy_shadows) */
+    if (gIsWindowServer)
+        mfrp_set_async(rv_ws_pass_order()); /* the copies made at its end (rp_copy_shadows) */
     const int ok = rv_end_color_pass(pass, root, &stored, &us, err, sizeof(err));
     if (e->_airMir) {
         if (ok && !gIsWindowServer) rv_mirror_writeback(e->_airMir);
@@ -1316,7 +1317,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
         rv_ws_air_compiling(pso);
         return NO;
     }
-    if (gIsWindowServer) mfrp_set_async(rv_ws_ordered());
+    if (gIsWindowServer) mfrp_set_async(rv_ws_pass_order());
     /* hostmirror: a texture in host memory (only the CPU writes those) whose mirror is up to date is an input like
      * any other. The barrier below, for an upload, would end the display's open job and wait for it. */
     if (gIsWindowServer && !rv_off_word("hostmirror"))
@@ -1339,14 +1340,15 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
             const struct mfrp_stage_bindings *sb = sg ? &st.fs : &st.vs;
             for (unsigned i = 0; i < MFCS_MAX_BUFFERS; ++i)
                 if (sb->buffers[i].handle)
-                    uses[n++] = (struct mfws_use){sb->buffers[i].handle, sb->buffers[i].surface_id};
+                    uses[n++] = (struct mfws_use){sb->buffers[i].handle, sb->buffers[i].surface_id, true};
             for (unsigned i = 0; i < MFCS_MAX_TEXTURES; ++i)
                 if (sb->textures[i].handle)
-                    uses[n++] = (struct mfws_use){sb->textures[i].handle, sb->textures[i].surface_id};
+                    uses[n++] = (struct mfws_use){sb->textures[i].handle, sb->textures[i].surface_id,
+                                                  !sg || !sb->textures[i].gpu_clean};
         }
-        if (dr.indexed) uses[n++] = (struct mfws_use){dr.index.handle, dr.index.surface_id};
+        if (dr.indexed) uses[n++] = (struct mfws_use){dr.index.handle, dr.index.surface_id, true};
         const struct mfws_use target = {mt.handle, mt.surface_id};
-        mfws_flush_air(&target, uses, n, 1);
+        mfws_flush_air(&target, uses, n, MFWS_AIR_FOLDS | (rv_ws_fold_queue() ? MFWS_AIR_QUEUED : 0));
     }
     /* The AIR render pass samples these textures without writing to them. Upload after
      * flushing so the mirror sees the results of any earlier compositor work. */

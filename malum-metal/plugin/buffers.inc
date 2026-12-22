@@ -593,7 +593,7 @@ static void rv_mirror_note(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
 }
 static void rv_mirror_upload(struct rv_mirror_set *ms) {
     /* a queued render pass may still read one of the mirrors (asyncpass) */
-    const int ordered = rv_async_passes();
+    const int ordered = rv_async_passes() && !rv_ws_mirror_queue();
     for (NSUInteger i = 0; i < ms->n; ++i) {
         if (ordered)
             rv_buf_upload_ordered(ms->b[i]);

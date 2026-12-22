@@ -194,15 +194,13 @@ dump_v3d(const char *sec, const char *name, const char *what, const void *p, siz
    }
 }
 
-static bool
-run(struct mfcs_pipeline *p, const char *what, const struct mfcs_bindings *b, uint32_t gx, uint32_t gy,
-    uint32_t tx, uint32_t ty, const uint32_t *grid)
-{
-   char err[512];
-   const uint32_t tgs[3] = { gx, gy, 1 }, tpg[3] = { tx, ty, 1 };
-   int ok = mfcs_dispatch(p, b, tgs, tpg, grid, err, sizeof(err));
-   CHECK(ok, "%s: %s", what, err);
-   return ok;
+static bool run(struct mfcs_pipeline *p, const char *what, struct mfcs_bindings *b, uint32_t gx, uint32_t gy,
+                uint32_t tx, uint32_t ty, const uint32_t *grid) {
+    char err[512];
+    const uint32_t tgs[3] = {gx, gy, 1}, tpg[3] = {tx, ty, 1};
+    int ok = mfcs_dispatch(p, b, tgs, tpg, grid, err, sizeof(err));
+    CHECK(ok, "%s: %s", what, err);
+    return ok;
 }
 
 static uint32_t g_seed = 12345;

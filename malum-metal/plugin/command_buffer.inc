@@ -1027,8 +1027,11 @@ static int malum_present_timing_fd(void) {
 - (void)commit {
     /* The scanout converter may read another import of the same IOSurface. It joins the compositor's open
      * job, so the passes folded into that job are finished after it is queued. */
-    const BOOL folded = gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE);
-    if (folded) {
+    const BOOL queue = rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent;
+    const BOOL folded = queue || (gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE));
+    if (queue) {
+        /* rv_render_barrier: below, or once the display's job has run (rv_overlap_finish) */
+    } else if (folded) {
         mfrp_draw_barrier();
     } else {
         if (gIsWindowServer) mfrp_desktop_barrier();

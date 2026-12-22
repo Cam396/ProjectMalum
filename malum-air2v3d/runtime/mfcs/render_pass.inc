@@ -19,6 +19,7 @@ struct mfrp_pass {
     bool post_sync;
     uint64_t fold;      /* the compositor's job it was folded into */
     bool writes_memory; /* a draw's shader stores */
+    bool compute;       /* a queued dispatch (csasync): only 'wraps', 'arena', 'shadow' and the receipt */
     bool reads_target;  /* a draw binds the target's memory */
     struct mf_job job;
     struct mf_job_pool *pool;
@@ -79,10 +80,16 @@ struct mfrp_pass {
  * threads at once; with only RP_MAX_POOLS slots its open passes used up
  * every pool and new passes were refused and dropped (missing or stale
  * content in the iOS Simulator). The in-flight queue keeps its own limit. */
-#define RP_POOL_SLOTS 16
+#define RP_POOL_SLOTS 24
 /* Keep one pool available for building the next pass. Submitted passes
- * retain their job, tile memory, uploads, pinned images and BO wrappers. */
-static struct mfrp_pass *in_flight[RP_MAX_POOLS - 1];
+ * retain their job, tile memory, uploads, pinned images and BO wrappers.
+ * WindowServer lets more of them wait (mfrp_set_depth): a frame of the desktop has about eight. */
+#define RP_MAX_QUEUED 9
+static struct mfrp_pass *in_flight[RP_MAX_QUEUED];
+static unsigned g_rp_depth = RP_MAX_POOLS - 1;
+void mfrp_set_depth(unsigned n) {
+    __atomic_store_n(&g_rp_depth, n < 1 ? 1 : n > RP_MAX_QUEUED ? RP_MAX_QUEUED : n, __ATOMIC_RELAXED);
+}
 static _Atomic unsigned in_flight_count;
 static void rp_retire_locked(void);
 /* Passes folded into a job of the compositor (mfrp_set_fold), oldest first. They leave enough
@@ -148,7 +155,7 @@ static void rp_pool_put(struct mf_job_pool *pool) {
 /* Reusable BO pool for mfrp transient buffers (mfrp_tex shadows, mfrp_upload arenas, mfrp_zs)
  * to eliminate per-pass kernel BO alloc / zero-fill / dc civac / V3D MMU map+unmap churn.
  * Always called with g_lock held. */
-#define RP_BO_POOL_MAX 24u
+#define RP_BO_POOL_MAX 48u
 #define RP_BO_POOL_MAX_BYTES (64u * 1024u * 1024u)
 static struct mf_bo *g_rp_bo_pool[RP_BO_POOL_MAX];
 static uint32_t g_rp_bo_pool_n = 0;

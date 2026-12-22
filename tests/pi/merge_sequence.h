@@ -32,6 +32,7 @@ enum { MS_SEPARATE, MS_ALL, MS_AIRFOLD, MS_OFFREORDER, MS_COPYSTORE, MS_BIGBATCH
 #define MS_MAX_PASSES 8
 
 struct ms_scene {
+    uint32_t held; /* the take of the damage record that MS_TWIN holds */
     struct mf_device *dev;
     uint32_t conn;
     struct mf_bo *bo[MS_SURFACES];
@@ -243,7 +244,8 @@ static void ms_air(struct ms_scene *sc) {
     const int tex = kind < 2 ? -1 : kind < 4 ? MS_OFF1 : MS_MAIN;
     const int n = 1 + (int)ms_rnd(sc, 3);
     const struct mfws_surface *t = &sc->s[MS_MAIN];
-    const struct mfws_use target = {t->handle, 0}, use = {tex < 0 ? 0 : sc->s[tex].handle, 0};
+    /* done: the copy below overtakes the queue */
+    const struct mfws_use target = {t->handle, 0, false}, use = {tex < 0 ? 0 : sc->s[tex].handle, 0, true};
     struct mf_rt_target rt = {.load = MF_LOAD_LOAD, .store = true};
     struct mf_bo dst = *sc->bo[MS_MAIN], src = *sc->bo[tex < 0 ? MS_OFF1 : tex];
     static struct mf_bo wrap[MS_MAX_PASSES]; /* must outlive the job, like mfrp's wrappers */
@@ -310,7 +312,8 @@ static void ms_air(struct ms_scene *sc) {
         rv_sd_region(sc->sid, t->width, t->height, (uint32_t)drawn.x0, (uint32_t)drawn.y0, (uint32_t)drawn.x1,
                      (uint32_t)drawn.y1);
     const bool alone = ms_rnd(sc, 4) == 0; /* a job of its own, binned for its part of the picture (airwin) */
-    mfws_flush_air(&target, &use, tex >= 0, !alone);
+    const bool queued = ms_rnd(sc, 4) != 0;
+    mfws_flush_air(&target, &use, tex >= 0, (alone ? 0 : MFWS_AIR_FOLDS) | (queued ? MFWS_AIR_QUEUED : 0));
     if (sc->step) sc->step(sc);
     sc->before = sc->nop - (unsigned)n;
     if (tex >= 0) {
@@ -359,7 +362,7 @@ static bool ms_convert(struct ms_scene *sc, const struct mfws_surface *to, int (
 static void ms_onepass(struct ms_scene *sc) {
     int rects[RV_SD_MAX_RECTS + 2][4];
     const int fresh = ms_rnd(sc, 8) == 0; /* like a display buffer that last held something else */
-    int n = rv_sd_take(sc->sid, 1920, 1080, 0, fresh, rects);
+    int n = rv_sd_take(sc->sid, 1920, 1080, 0, fresh ? 0 : sc->held, RV_SD_AGES, rects, &sc->held);
     if (n < 0) {
         n = 1;
         rects[0][0] = rects[0][1] = 0;
@@ -430,7 +433,7 @@ static void ms_run(struct ms_scene *sc, uint32_t seed, int merge) {
         } else if (r < 90) {
             mfws_flush();
         } else if (r < 96) {
-            const struct mfws_use use = {sc->s[off].handle, 0};
+            const struct mfws_use use = {sc->s[off].handle, 0, true};
             mfws_flush_for(&use, 1);
             if (sc->step) sc->step(sc);
             sc->wrote(sc, off);

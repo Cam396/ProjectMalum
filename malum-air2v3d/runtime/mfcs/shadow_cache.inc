@@ -229,6 +229,7 @@ void mfrp_reclaim_stats(uint64_t *reclaims, uint64_t *bytes) {
 static bool tfu_submit_locked(const struct mf_submit_tfu *tfu, uint64_t *queued) {
     if (!queued) {
         rp_foreign_wait(NULL); /* a v1 copy does not queue: queued writers of its source go first */
+        if (rp_fold_ordered()) rp_drain_queued_locked();
         return g_dev.ops->submit_tfu(g_dev.backend, tfu);
     }
     const uint64_t seq = mf_iokit_submit_tfu_async(g_kio_used, tfu);

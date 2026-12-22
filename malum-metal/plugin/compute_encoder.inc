@@ -362,7 +362,11 @@ MALUM_COMMAND_ERRORS("compute command encoder")
     }
     /* WindowServer: what the compositor's batched GPU work (mfws) still has to write lands
      * before the kernel reads it */
-    if (gIsWindowServer) b->queue_behind = [self rvFlushForDispatch] ? 1 : 0;
+    if (gIsWindowServer) {
+        mfrp_set_async(rv_ws_pass_order());
+        b->queue_behind = [self rvFlushForDispatch] ? 1 : 0;
+        if (b->queue_behind && _cb && rv_ws_cs_async()) b->ticket = &_cb->_renderTicket;
+    }
     for (int i = 0; i < 31; ++i) {
         if (_csBytesLen[i]) {
             b->buffers[i].bytes = _csBytes[i];
@@ -472,7 +476,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             if (!gIsWindowServer && tgs[0] && tgs[1] && tgs[2] &&
                 !__atomic_exchange_n(&firstCompute, 1, __ATOMIC_RELAXED))
                 malum_public_log("V3D app compute dispatch completed");
-            rv_mirror_writeback(&mir);
+            if (!b->queued) rv_mirror_writeback(&mir); /* (a queued one writes no buffers) */
             rv_mirror_free(&mir);
             const uint32_t wmask = mfcs_pipeline_tex_write_mask((struct mfcs_pipeline *)_pso->_mfcs);
             for (int i = 0; i < 16; ++i) {

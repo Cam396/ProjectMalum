@@ -48,6 +48,7 @@ static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, co
        * Any CPU-dirty alias still overrides no_sync in rp_wrap_ex. */
         ubos[tex_base + t] = rp_wrap_ex(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true,
                                         bt->owned_bo && st->read_only);
+        if (ubos[tex_base + t] && tex_base == RP_UBO_VS_TEX) ubos[tex_base + t]->binning = true;
         if (ubos[tex_base + t] && bt->surface_id) ubos[tex_base + t]->surface_id = bt->surface_id;
         offs[tex_base + t] = bt->offset;
         if (!ubos[tex_base + t]) {

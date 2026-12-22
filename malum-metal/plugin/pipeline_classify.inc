@@ -59,6 +59,7 @@ static int rv_on_word(const char *word) {
 extern void mfws_submit_pending(void);
 extern void mfws_flush_before_pass(void);
 extern void mfws_wait_queued(const struct mf_submit_cl *next);
+extern bool mf_iokit_seq_cache, mf_iokit_wait_room; /* mfv3d_iokit.h */
 extern void mfws_set_pre_flush(void (*fn)(void));
 extern void mf_waitstat_frame(const char *path); /* mfv3d.h: wait statistics, written once a second */
 /* WindowServer's GPU work all goes through the kernel's one in-order queue (uAPI v2): the
@@ -78,6 +79,21 @@ static inline int rv_ws_ordered(void) {
 static inline int rv_ws_air_queue(void) {
     return rv_ws_ordered() && !rv_off_word("airflush");
 }
+/* foldqueue: the passes drawn in the compositor's job (airfold) are ordered like the queued ones. What they
+ * use is waited for only where the CPU cleans its cache or a vertex stage reads it. "foldqueue" in
+ * malum_off: they wait for every queued job that writes what they read. */
+static inline int rv_ws_fold_queue(void) {
+    return rv_ws_air_queue() && !rv_off_word("foldqueue");
+}
+static inline int rv_ws_pass_order(void) {
+    return !rv_ws_ordered() ? 0 : rv_ws_fold_queue() ? 2 : 1;
+}
+/* mirqueue: the mirror of an application buffer is filled while queued jobs may still read it. The bytes in
+ * use stay the same until their command buffer completes (Metal's rule for the application), so the upload
+ * writes what is there already. "mirqueue" in malum_off: the queued passes that use it are waited for. */
+static inline int rv_ws_mirror_queue(void) {
+    return rv_ws_ordered() && !rv_off_word("mirqueue");
+}
 static inline int rv_ws_hand_queue(void) {
     return rv_ws_ordered() && !rv_off_word("wsbarrier") && !rv_off_word("blurtfu");
 }
@@ -88,6 +104,23 @@ static inline int rv_ws_hand_queue(void) {
 static inline int rv_ws_cs_queue(void) {
     return rv_ws_hand_queue() && !rv_off_word("csqueue");
 }
+/* csasync: that kernel is not waited for either, if it is known to be short and writes textures only
+ * (mfcs_bindings.ticket). "csasync" in malum_off: it is, and so is every pass on what it uses. */
+static inline int rv_ws_cs_async(void) {
+    return rv_ws_cs_queue() && rv_ws_fold_queue() && !rv_off_word("csasync");
+}
+/* commitqueue: the commit that shows a picture drawn by the GPU does not wait for the queued passes. The
+ * conversion is queued behind them. "commitqueue" in malum_off: it waits before the conversion. */
+static inline int rv_ws_commit_queue(void) {
+    return rv_ws_hand_queue() && rv_ws_fold_queue() && !rv_off_word("commitqueue");
+}
+/* deepqueue: jobs and passes of a whole frame may wait to be retired. "deepqueue" in malum_off: 4 and 3 as
+ * before (mfws.c checks the word itself). */
+static void rv_ws_queue_depth(void) {
+    mfrp_set_depth(rv_off_word("deepqueue") ? 3 : 9);
+    mf_iokit_seq_cache = !rv_off_word("seqcache");
+    mf_iokit_wait_room = !rv_off_word("queueroom");
+}
 /* mfws_set_pre_flush: once hand-drawn work stops draining the AIR passes, every compositor flush
  * (they all precede CPU access or untracked GPU work) drains them instead. Adapted from Jeff
  * Geerling's Pectin pre-flush hook (MIT). */
@@ -95,6 +128,7 @@ static void rv_ws_pre_flush(void) {
     if (rv_ws_hand_queue()) mfrp_desktop_barrier();
 }
 static void rv_ws_wait_frame(void) {
+    rv_ws_queue_depth();
     mf_waitstat_frame("/private/tmp/malum_waits");
 }
 extern void mf_waitstat_set_extra(int (*fn)(char *buf, size_t cap, double seconds, uint64_t frames));

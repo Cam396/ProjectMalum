@@ -13,6 +13,17 @@ static struct mf_iokit g_kio;
  * touches, so a failed submit in test_mfcs --hw read "kr 0x0"). */
 static struct mf_iokit *g_kio_used;
 static void rp_drain_locked(void);
+struct mfrp_pass;
+static void cs_wait_uses_locked(const struct mfcs_pipeline *p, const struct mfcs_bindings *b);
+static struct mfrp_pass *cs_pass_new_locked(uint32_t unif_bytes, struct mf_bo **scratch, struct mf_bo **unif);
+struct cs_shadow_ref;
+static bool cs_pass_queued_locked(struct mfrp_pass *ps, const struct mfcs_pipeline *p,
+                                  const struct mfcs_bindings *b, struct cs_shadow_ref *refs, uint32_t nrefs,
+                                  uint64_t seq);
+static void rp_pass_free_locked(struct mfrp_pass *ps);
+static void rp_drain_queued_locked(void);
+static void cs_shared_grows_locked(uint32_t bytes);
+static bool g_cs_async_failed; /* a queued dispatch failed: they are waited for from then on */
 static void rp_wait_handle_locked(uint32_t handle);
 static void rp_wait_access_locked(uint32_t handle, uint32_t va, bool shared_read);
 static inline uint32_t rp_last_kr(void) {
@@ -34,10 +45,14 @@ static inline uint64_t rp_last_job_us(void) {
  * their results. Off unless a caller turns it on. */
 static int g_rp_async;
 void mfrp_set_async(int on) {
-    __atomic_store_n(&g_rp_async, on ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rp_async, on, __ATOMIC_RELAXED);
 }
 static inline bool rp_ordered(void) {
     return __atomic_load_n(&g_rp_async, __ATOMIC_RELAXED) && g_kio_used && g_kio_used->queued_compute;
+}
+/* mfrp_set_async(2): the passes the compositor takes into its jobs are ordered with the queued ones as well. */
+static inline bool rp_fold_ordered(void) {
+    return __atomic_load_n(&g_rp_async, __ATOMIC_RELAXED) > 1 && rp_ordered();
 }
 /* mfrp_set_foreign_wait: another user of the kernel queue (WindowServer's compositor) that can
  * still have jobs queued when a pass is submitted. */

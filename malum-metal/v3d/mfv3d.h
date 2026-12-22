@@ -43,6 +43,8 @@ struct mf_bo {
     bool no_post_sync;  /* skip post-job cache sync (GPU->GPU handoff; pre-sync still runs if !no_sync) */
     bool client_mapped; /* wrapped client BO that is CPU-mapped in the kernel (for prefer_userspace_sync) */
     bool shared_read;   /* render wrapper only, all bindings proven read-only on an owned BO */
+    bool binning;    /* render wrapper only: a vertex stage reads it, while the job before may still render */
+    bool gpu_writes; /* wrapper of a queued compute job only: the job stores to it */
     char name[32];
     uint32_t surface_id; /* IOSurface aliases can have distinct GPU handles. */
 };
@@ -807,7 +809,14 @@ struct mf_compute_dispatch {
     * application's buffers need no cache maintenance because an earlier / later slice does it */
     uint32_t all_x, all_y, all_z;
     bool not_first, not_last;
+    /* mapped memory of at least mf_compute_uniform_bytes for the uniforms and texture states, which stays
+     * until the job is done; NULL: the device's own, which the next dispatch overwrites */
+    struct mf_bo *unif_bo;
 };
+
+uint32_t mf_compute_uniform_bytes(const struct mf_compute_pipeline *p);
+/* threadgroup memory for num_wgs workgroups, in dev->csd_shared_bo (0: none) */
+uint32_t mf_compute_shared_bytes(const struct mf_compute_pipeline *p, uint32_t num_wgs);
 
 /* Encode uniforms/state/shared memory and submit a V3D 7.1 CSD dispatch. */
 bool mf_compute_run(struct mf_device *dev, const struct mf_compute_dispatch *disp);

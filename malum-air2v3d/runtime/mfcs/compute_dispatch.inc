@@ -449,7 +449,23 @@ void mfcs_log_failure(const char *what) {
     logf_("mfcs: FAILED: %s", what);
 }
 
-int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, const uint32_t tgs[3],
+/* csasync: can the dispatch return before its job is done? One slice, and nothing for the CPU to do after it. */
+static bool cs_queues(const struct mfcs_pipeline *p, const struct variant *v,
+                      const struct mfcs_bindings *bind, const uint32_t wg[3]) {
+    const uint64_t all = (uint64_t)wg[0] * wg[1] * wg[2];
+    if (!bind->ticket || g_cs_async_failed || p->buf_write_mask || v->uneven || mf_perf_tracing() ||
+        wg[0] > 65535 || wg[1] > 65535 || wg[2] > 65535 || !(v->us_per_wg > 0) ||
+        (float)all * v->us_per_wg > (float)CS_SLICE_US)
+        return false;
+    for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++)
+        if ((p->tex_write_mask & (1u << t)) && !bind->textures[t].gpu_clean &&
+            !bind->textures[t].no_post_sync)
+            return false;
+    const uint32_t shared = mf_compute_shared_bytes(&v->cp, (uint32_t)all);
+    return !shared || (g_dev.csd_shared_bo && g_dev.csd_shared_bo->size >= shared);
+}
+
+int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uint32_t tgs[3],
                   const uint32_t tpg[3], const uint32_t *grid, char *err, size_t err_size) {
     err[0] = 0;
     if (!p || !g_ok) {
@@ -597,10 +613,16 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
         decode_inline_sampler(p->info.inline_sampler_bits[i], &key.smp[MFCS_MAX_SAMPLERS + i]);
 
     pthread_mutex_lock(&g_lock);
+    /* queued copies (bind->queue_behind): the job runs after them; until it has, the copies'
+     * memory stays where it is (the last one's seqno) */
+    const bool cs_queued = bind->queue_behind && rp_ordered();
+    bind->queued = 0;
     // Check before pre-syncing inputs, copying textures or updating scratch.
     // Shared reads can queue without a CPU wait. The kernel still restricts
     // joint render/compute dispatch to disjoint sets of pinned allocations.
-    if (g_kio_used && g_kio_used->render_pending) {
+    if (cs_queued && bind->ticket) {
+        cs_wait_uses_locked(p, bind);
+    } else if (g_kio_used && g_kio_used->render_pending) {
         if (!g_kio_used->queued_compute) rp_drain_locked();
         for (unsigned i = 0; i < MFCS_MAX_BUFFERS; ++i) {
             const struct mfcs_buffer *b = &bind->buffers[i];
@@ -620,8 +642,17 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
         return 0;
     }
 
+    uint32_t wg[3];
+    for (unsigned i = 0; i < 3; i++)
+        wg[i] = tgs[i] * (key.coarsened ? 1 : tpg[i] / key.local[i]);
+    /* a job that is not waited for has its own scratch and uniform memory */
+    struct mf_bo *scratch = g_scratch, *unif = NULL;
+    struct mfrp_pass *later = cs_queued && cs_queues(p, v, bind, wg)
+                                  ? cs_pass_new_locked(mf_compute_uniform_bytes(&v->cp), &scratch, &unif)
+                                  : NULL;
+
     /* parameter block + setBytes data in the scratch BO */
-    uint8_t *sc = g_scratch->map;
+    uint8_t *sc = scratch->map;
     memset(sc, 0, CS_PARAM_BYTES);
     uint32_t *pw = (uint32_t *)sc;
     if (grid) {
@@ -661,7 +692,8 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
     struct mf_compute_dispatch d;
     memset(&d, 0, sizeof(d));
     d.pipeline = &v->cp;
-    d.ubo_bo[MFCS_PARAM_UBO] = g_scratch;
+    d.unif_bo = unif;
+    d.ubo_bo[MFCS_PARAM_UBO] = scratch;
     d.ubo_offset[MFCS_PARAM_UBO] = 0;
     d.ubo_size[MFCS_PARAM_UBO] = CS_PARAM_BYTES;
     uint32_t zero_off = 0; /* (0 is the parameter block) */
@@ -678,7 +710,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
                 break;
             }
             memcpy(sc + sc_off, bb->bytes, bb->bytes_len);
-            bo = g_scratch;
+            bo = scratch;
             off = sc_off;
             sz = bb->bytes_len;
             sc_off = (sc_off + bb->bytes_len + 255u) & ~255u;
@@ -695,7 +727,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
                 zero_off = sc_off;
                 sc_off += CS_ZERO_BYTES;
             }
-            bo = g_scratch;
+            bo = scratch;
             off = zero_off;
             sz = CS_ZERO_BYTES;
         } else {
@@ -710,7 +742,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
         d.ssbo_bo[i] = bo;
         d.ssbo_offset[i] = off;
         d.ssbo_size[i] = sz;
-        if (bo == g_scratch && i < 64) d.ssbo_readonly_mask |= 1ull << i;
+        if ((bo == scratch || later) && i < 64) d.ssbo_readonly_mask |= 1ull << i;
     }
     for (unsigned t = 0; t < MFCS_MAX_TEXTURES && ok; t++) {
         if (!((p->tex_read_mask | p->tex_write_mask) & (1u << t))) continue;
@@ -726,9 +758,6 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
     struct cs_shadow_ref cs_sh[MF_CS_MAX_TEXTURES];
     uint32_t ncs_sh = 0;
     memset(cs_sh, 0, sizeof(cs_sh));
-    /* queued copies (bind->queue_behind): the job runs after them; until it has, the copies'
-     * memory stays where it is (the last one's seqno) */
-    const bool cs_queued = bind->queue_behind && rp_ordered();
     uint64_t copy_receipt = 0;
     for (uint32_t u = 0; u < v->nunits && ok; u++) {
         const struct rp_unit *un = &v->units[u];
@@ -774,15 +803,9 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
     }
     d.num_textures = ok ? v->nunits : 0;
     if (ok) {
-        if (key.coarsened) {
-            d.wg_x = tgs[0];
-            d.wg_y = tgs[1];
-            d.wg_z = tgs[2];
-        } else {
-            d.wg_x = tgs[0] * (tpg[0] / key.local[0]);
-            d.wg_y = tgs[1] * (tpg[1] / key.local[1]);
-            d.wg_z = tgs[2] * (tpg[2] / key.local[2]);
-        }
+        d.wg_x = d.all_x = wg[0];
+        d.wg_y = d.all_y = wg[1];
+        d.wg_z = d.all_z = wg[2];
     }
     uint64_t job_us = 0;
     unsigned slices = 0;
@@ -790,7 +813,25 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
         const uint64_t t0 = mf_perf_now_ns();
         /* CSD2 even without retained passes: a queued copy or job ahead of it is in the queue */
         if (cs_queued) g_kio_used->csd_queue = true;
-        const bool ran = cs_run_sliced(v, &d, &job_us, &slices);
+        bool ran;
+        if (later) {
+            g_kio_used->csd_async = true;
+            slices = 1;
+            ran = mf_compute_run(&g_dev, &d);
+            g_kio_used->csd_async = false;
+            if (ran && g_kio_used->csd_seqno &&
+                cs_pass_queued_locked(later, p, bind, cs_sh, ncs_sh, g_kio_used->csd_seqno)) {
+                bind->queued = 1;
+                later = NULL;
+                ncs_sh = 0;
+            } else if (g_cs_async_failed) {
+                ran = false; /* it could not be kept, so it was waited for */
+            }
+        } else {
+            const uint64_t all = (uint64_t)wg[0] * wg[1] * wg[2];
+            cs_shared_grows_locked(mf_compute_shared_bytes(&v->cp, all < 65536 ? (uint32_t)all : 65536));
+            ran = cs_run_sliced(v, &d, &job_us, &slices);
+        }
         if (cs_queued) g_kio_used->csd_queue = false;
         if (!ran) {
             char why[300];
@@ -811,6 +852,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
     if (copy_receipt && !ok) (void)mf_iokit_wait_seqno(g_kio_used, copy_receipt);
     for (uint32_t k = 0; k < ncs_sh; k++)
         shadow_ref_release_locked(&cs_sh[k]);
+    if (later) rp_pass_free_locked(later); /* not queued: it has run or failed */
     if (ok && p->tex_write_mask) {
         for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++)
             if ((p->tex_write_mask & (1u << t)) && bind->textures[t].handle)

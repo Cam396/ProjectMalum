@@ -73,8 +73,18 @@ static void rp_mark_store(const struct mfrp_pass *ps, bool ok) {
 static void rp_retire_locked(void) {
     struct mfrp_pass *ps = in_flight[0];
     bool ok = mf_iokit_finish_cl(g_kio_used, &ps->submitted, ps->receipt, ps->post_sync);
-    rp_mark_store(ps, ok);
+    /* Ordered, what converted the picture since then was queued behind the pass and has its result. */
+    if (!ok || !rp_fold_ordered()) rp_mark_store(ps, ok);
     if (!ok) {
+        if (ps->compute) {
+            g_cs_async_failed = true;
+            logf_("mfcs: queued dispatch %llu failed (kr 0x%x)", (unsigned long long)ps->receipt,
+                  rp_last_kr());
+            for (const struct rp_chunk *c = ps->wraps; c; c = c->next)
+                for (uint32_t b = 0; b < c->used; ++b)
+                    if (c->bo[b].gpu_writes)
+                        shadow_cache_invalidate_locked(c->bo[b].handle, c->bo[b].surface_id);
+        }
         for (uint32_t i = 0; i < ps->nrt; i++)
             if (ps->rts[i].surf.bo)
                 shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle, ps->output.sid);
@@ -85,6 +95,21 @@ static void rp_retire_locked(void) {
     --g_kio_used->render_pending;
     __atomic_sub_fetch(&ps->ticket->outstanding, 1u, __ATOMIC_RELEASE);
     rp_pass_free_locked(ps);
+}
+
+/* Makes room for one more queued pass, and takes one in (its receipt is set). */
+static void rp_room_locked(void) {
+    while (in_flight_count >= __atomic_load_n(&g_rp_depth, __ATOMIC_RELAXED)) {
+        MF_WAIT_SCOPE(MF_WAIT_RP_POOL);
+        rp_retire_locked();
+    }
+}
+static void rp_queued_locked(struct mfrp_pass *ps) {
+    __atomic_add_fetch(&ps->ticket->outstanding, 1u, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&ps->ticket->queued, 1u, __ATOMIC_RELAXED);
+    in_flight[in_flight_count] = ps;
+    ++in_flight_count;
+    ++g_kio_used->render_pending;
 }
 
 /* The oldest n folded passes: their jobs run, then their memory goes back. The compositor's jobs finish
@@ -444,7 +469,8 @@ static unsigned rp_uses(const struct mfrp_pass *ps, struct mfws_use uses[RP_FOLD
         for (uint32_t b = 0; b < c->used; ++b) {
             if (&c->bo[b] == ps->rts[0].surf.bo && !ps->reads_target) continue;
             if (n == RP_FOLD_USES) return n + 1;
-            uses[n++] = (struct mfws_use){c->bo[b].handle, c->bo[b].surface_id};
+            uses[n++] = (struct mfws_use){c->bo[b].handle, c->bo[b].surface_id,
+                                          !c->bo[b].no_sync || c->bo[b].binning};
         }
     return n;
 }
@@ -460,7 +486,118 @@ static void rp_before_compositor(const struct mfrp_pass *ps, bool folds) {
         return;
     }
     target = (struct mfws_use){bo->handle, bo->surface_id};
-    g_fold.before(&target, uses, n, folds);
+    g_fold.before(&target, uses, n, (folds ? MFWS_AIR_FOLDS : 0) | (rp_fold_ordered() ? MFWS_AIR_QUEUED : 0));
+}
+
+static bool rp_writes(const struct mfrp_pass *ps, const struct mf_bo *bo) {
+    if (ps->compute) return bo->gpu_writes;
+    if (ps->writes_memory || ps->zs_on) return true;
+    for (uint32_t i = 0; i < ps->nrt; i++)
+        if (bo == ps->rts[i].surf.bo || bo == ps->rts[i].resolve.bo) return true;
+    return false;
+}
+
+/* A job that will be queued uses 'bo' ('written': it stores to it). The kernel keeps the order. The queued passes that
+ * write the memory have to be done only if the CPU cleans it before the job, a vertex stage reads it, or
+ * the CPU cleans it after them. */
+static void rp_wait_queued_use_locked(const struct mf_bo *bo, bool written) {
+    const bool done = !bo->no_sync || bo->binning;
+    for (unsigned i = in_flight_count; i; --i) {
+        const struct mfrp_pass *ps = in_flight[i - 1];
+        for (const struct rp_chunk *c = ps->wraps; c; c = c->next)
+            for (uint32_t b = 0; b < c->used; ++b) {
+                const struct mf_bo *prior = &c->bo[b];
+                if (prior->handle != bo->handle && !(bo->surface_id && prior->surface_id == bo->surface_id))
+                    continue;
+                const bool cleaned = ps->post_sync && !prior->no_sync;
+                if (!(rp_writes(ps, prior) ? done || cleaned : written && cleaned)) continue;
+                MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
+                while (i--)
+                    rp_retire_locked();
+                return;
+            }
+    }
+}
+
+/* ---- csasync: a compute job that is not waited for is kept like a queued pass ---- */
+static void cs_wait_uses_locked(const struct mfcs_pipeline *p, const struct mfcs_bindings *b) {
+    for (unsigned i = 0; i < MFCS_MAX_BUFFERS && in_flight_count; ++i) {
+        const struct mfcs_buffer *u = &b->buffers[i];
+        const struct mf_bo bo = {.handle = u->handle, .offset = u->va, .surface_id = u->surface_id};
+        if (u->handle && !u->bytes) rp_wait_queued_use_locked(&bo, p->buf_write_mask & (1u << i));
+    }
+    for (unsigned i = 0; i < MFCS_MAX_TEXTURES && in_flight_count; ++i) {
+        const struct mfcs_texture *u = &b->textures[i];
+        const struct mf_bo bo = {
+            .handle = u->handle, .offset = u->va, .no_sync = u->gpu_clean != 0, .surface_id = u->surface_id};
+        if (u->handle) rp_wait_queued_use_locked(&bo, p->tex_write_mask & (1u << i));
+    }
+}
+
+static struct mfrp_pass *cs_pass_new_locked(uint32_t unif_bytes, struct mf_bo **scratch,
+                                            struct mf_bo **unif) {
+    struct mfrp_pass *ps = calloc(1, sizeof(*ps));
+    if (!ps) return NULL;
+    ps->compute = true;
+    struct mf_bo *mem[2];
+    for (unsigned i = 0; i < 2; i++) {
+        mem[i] = rp_bo_take_locked(i ? unif_bytes : SCRATCH_SIZE, true, i ? "csd_unif" : "mfcs_scratch");
+        if (mem[i]) ps->arena[ps->narena++] = mem[i];
+        if (!mem[i] || !mem[i]->map) {
+            rp_pass_free_locked(ps);
+            return NULL;
+        }
+    }
+    *scratch = mem[0];
+    *unif = mem[1];
+    return ps;
+}
+
+/* The job is queued: 'ps' owns the memory it uses until it is retired, the texture copies included.
+ * false: out of memory, and the job has run instead. */
+static bool cs_pass_queued_locked(struct mfrp_pass *ps, const struct mfcs_pipeline *p,
+                                  const struct mfcs_bindings *b, struct cs_shadow_ref *refs, uint32_t nrefs,
+                                  uint64_t seq) {
+    bool ok = nrefs <= RP_MAX_SHADOWS;
+    const uint32_t used_tex = p->tex_read_mask | p->tex_write_mask;
+    for (unsigned i = 0; i < MFCS_MAX_BUFFERS && ok; ++i) {
+        const struct mfcs_buffer *u = &b->buffers[i];
+        if (!(p->info.buffer_mask & (1u << i)) || !u->handle || (u->bytes && u->bytes_len)) continue;
+        struct mf_bo *bo = rp_wrap_ex(ps, u->handle, u->va, ~0u, false, true, u->owned_bo);
+        ok = bo != NULL;
+        if (ok && u->surface_id) bo->surface_id = u->surface_id;
+    }
+    for (unsigned i = 0; i < MFCS_MAX_TEXTURES && ok; ++i) {
+        const struct mfcs_texture *u = &b->textures[i];
+        if (!(used_tex & (1u << i))) continue;
+        const bool writes = p->tex_write_mask & (1u << i);
+        struct mf_bo *bo = rp_wrap_ex(ps, u->handle, u->va, tex_byte_span(u), u->gpu_clean != 0, true,
+                                      u->owned_bo && !writes);
+        ok = bo != NULL;
+        if (ok && u->surface_id) bo->surface_id = u->surface_id;
+        if (ok && writes) bo->gpu_writes = true;
+    }
+    if (!ok) {
+        if (!mf_iokit_wait_seqno(g_kio_used, seq)) g_cs_async_failed = true;
+        return false;
+    }
+    for (uint32_t i = 0; i < nrefs; ++i) {
+        struct rp_shadow *sh = &ps->shadow[ps->nshadow++];
+        sh->cache_ent = refs[i].cache_ent;
+        sh->dst = refs[i].dst;
+        if (!sh->cache_ent) sh->dst.bo = refs[i].uncached_bo;
+    }
+    rp_room_locked();
+    ps->receipt = seq;
+    ps->ticket = b->ticket;
+    rp_queued_locked(ps);
+    return true;
+}
+
+/* The threadgroup memory of all dispatches is one allocation. The jobs run one after the other, but it must
+ * not be replaced by a larger one under a queued job. */
+static void cs_shared_grows_locked(uint32_t bytes) {
+    if (g_dev.csd_shared_bo && bytes > g_dev.csd_shared_bo->size) rp_drain_queued_locked();
 }
 
 /* The pass's draws go into the compositor's open job, which runs later. */
@@ -471,11 +608,17 @@ static bool rp_fold_locked(struct mfrp_pass *ps) {
     /* passes that run as their own jobs and write or read the same memory */
     for (const struct rp_chunk *c = ps->wraps; c && in_flight_count; c = c->next)
         for (uint32_t b = 0; b < c->used; ++b)
-            rp_wait_storage_locked(c->bo[b].handle, c->bo[b].offset, c->bo[b].shared_read,
-                                   c->bo[b].surface_id);
+            if (rp_fold_ordered())
+                rp_wait_queued_use_locked(&c->bo[b], rp_writes(ps, &c->bo[b]));
+            else
+                rp_wait_storage_locked(c->bo[b].handle, c->bo[b].offset, c->bo[b].shared_read,
+                                       c->bo[b].surface_id);
     if (held_count == RP_MAX_HELD) rp_finish_held_locked(1);
     ps->fold = g_fold.fold(&ps->job, uses, n);
-    if (!ps->fold) return false;
+    if (!ps->fold) {
+        if (!rp_fold_ordered()) g_fold.flush();
+        return false;
+    }
     ps->job.store_bounds = mf_job_touched(&ps->job);
     rp_mark_store(ps, true);
     __atomic_add_fetch(&ps->ticket->held, 1u, __ATOMIC_RELEASE);
@@ -515,10 +658,7 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
     rp_mark_store(ps, true);
     if (ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->nrt == 1 && !ps->zs_on &&
         ps->samples == 1 && ps->layers == 1 && ps->njobs == 1) {
-        if (in_flight_count == RP_MAX_POOLS - 1) {
-            MF_WAIT_SCOPE(MF_WAIT_RP_POOL);
-            rp_retire_locked();
-        }
+        rp_room_locked();
         ps->receipt = mf_iokit_submit_cl_async(g_kio_used, sub, &ps->post_sync);
         if (!ps->receipt) {
             rp_mark_store(ps, false);
@@ -526,14 +666,10 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
         }
         ps->submitted = *sub;
         ps->copy_receipt = 0; /* the receipt retires after the copies */
-        __atomic_add_fetch(&ps->ticket->outstanding, 1u, __ATOMIC_RELEASE);
-        __atomic_add_fetch(&ps->ticket->queued, 1u, __ATOMIC_RELAXED);
-        in_flight[in_flight_count] = ps;
-        ++in_flight_count;
+        rp_queued_locked(ps);
 #if MALUM_GRAPHICS_DIAGNOSTICS
         if (g_log) logf_("mfrp: submitted with %u pending renders", (unsigned)in_flight_count);
 #endif
-        ++g_kio_used->render_pending;
         return true;
     }
     bool ok = g_dev.ops->submit_cl(g_dev.backend, sub);
