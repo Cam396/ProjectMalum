@@ -1,6 +1,7 @@
 /* bcm2712-rpi-5-b.dts: ACT is gio_aon 9, active-low with the mmc0 trigger.
  * Leave the separate RP1 power LED alone. */
 #include "led_bcm2712.hpp"
+#include "radio_pins.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
@@ -20,10 +21,10 @@ MmioRegion gio;
 bool idle_high;
 uint32_t pulse_count;
 
-/* SDHCI finishes its rail setup before init(). From then on only this
- * poller writes bank 0. Preserve the SD rails and every other pin. */
+/* SDHCI switches the card's supply and 1.8 V rail in the same register whenever
+ * a card comes or goes, from its own thread. */
 void drive(bool dark) noexcept {
-    gio.wr32(kData, level(gio.rd32(kData), idle_high != dark));
+    (void)radio::update_pins(gio, kData, kAct, level(0u, idle_high != dark));
 }
 
 void poll(void *) noexcept {

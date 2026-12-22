@@ -15,6 +15,7 @@
 #include "board_info.hpp"
 #include "boot_device.hpp"
 #include "led_bcm2712.hpp"
+#include "radio_pins.hpp"
 #include "netdisk.hpp"
 #include "partition_map.hpp"
 #include "sd_cid.hpp"
@@ -219,14 +220,10 @@ inline bool card_physically_absent() noexcept {
 void gio_set_sd_rails(bool vcc_on, bool io_1v8) noexcept {
     if (!g_ctl.gio_aon.valid()) return;
     /* Configure pins 3 and 4 as outputs (IODIR bit = 0 means output on brcmstb-gpio) */
-    uint32_t dir = g_ctl.gio_aon.rd32(kGioIoDir);
-    dir &= ~(kPinIo1v8 | kPinVccEn);
-    g_ctl.gio_aon.wr32(kGioIoDir, dir);
-
-    uint32_t data = g_ctl.gio_aon.rd32(kGioData);
-    if (io_1v8) data |= kPinIo1v8; else data &= ~kPinIo1v8;
-    if (vcc_on) data |= kPinVccEn; else data &= ~kPinVccEn;
-    g_ctl.gio_aon.wr32(kGioData, data);
+    (void)radio::update_pins(g_ctl.gio_aon, kGioIoDir, kPinIo1v8 | kPinVccEn, 0u);
+    /* The activity LED's thread writes this register too. */
+    (void)radio::update_pins(g_ctl.gio_aon, kGioData, kPinIo1v8 | kPinVccEn,
+                             (io_1v8 ? kPinIo1v8 : 0u) | (vcc_on ? kPinVccEn : 0u));
 }
 
 void cfg_init_2712(uint32_t base_mhz) noexcept {

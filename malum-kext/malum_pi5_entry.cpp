@@ -154,6 +154,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
 
             t0 = ravyn::now_usec();
             ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
+            ravyn::radio::init_pins(); /* before the first driver with a thread that writes a shared pin */
             stages.sd = ravyn::sdhci::register_service();
             stages.led = ravyn::led::init();
             const uint32_t ms_sd = elapsed_ms(t0);
@@ -201,7 +202,6 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             const uint32_t ms_usb = elapsed_ms(t0);
 
             t0 = ravyn::now_usec();
-            ravyn::radio::init_pins();
             const auto wifi_mode = ravyn::wifi_native::requested_mode();
             if (wifi_mode == ravyn::radio::WifiMode::Legacy) {
                 ravyn::klog(

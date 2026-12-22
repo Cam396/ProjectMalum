@@ -3,7 +3,8 @@
  *
  * WL_ON (bit 28), BT_ON (bit 29) and the power button sit in the same brcmstb-gpio bank and the same pinctrl
  * registers, and Bluetooth starts on its own thread. An unlocked read-modify-write in one driver can undo the
- * other's: a Wi-Fi restart could switch the Bluetooth half of the chip off. */
+ * other's: a Wi-Fi restart could switch the Bluetooth half of the chip off. The always-on bank has the same
+ * problem with the activity LED and the SD card's supply. */
 
 #include "vma2_kpi.hpp"
 
