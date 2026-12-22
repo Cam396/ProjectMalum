@@ -350,7 +350,7 @@ static int gMalumCommitLog = 0;
 - (void)addCompletedHandler:(void (^)(id))block {
     MALUM_TRACE("cb addDone blk=%p st=%lu", block, (unsigned long)_status);
     if (!block) return;
-    while (__atomic_load_n(&_rvOverlap, __ATOMIC_ACQUIRE))
+    while (rv_overlap_job_runs(&_rvOverlap))
         usleep(100u); /* committed, its GPU job still runs */
     if (_status >= 4) {
         malum_invoke_block1((id)block, self);
@@ -655,6 +655,13 @@ struct rv_overlap {
     uint64_t seq;
     struct rv_handlers done;
 };
+static _Thread_local const void *t_rvOverlapHandlers; /* whose completed handlers this thread runs */
+static void rv_overlap_handlers(void *ctx) {
+    struct rv_overlap *o = ctx;
+    t_rvOverlapHandlers = o->cb;
+    rv_handlers_run(o->done, o->cb, malum_invoke_block1);
+    t_rvOverlapHandlers = NULL;
+}
 static void rv_overlap_finish(void *ctx) {
     struct rv_overlap *o = ctx;
     const int ok = mfws_wait_job(o->seq);
@@ -673,8 +680,7 @@ static void rv_overlap_finish(void *ctx) {
             }
         }
         __atomic_store_n(&cb->_status, (NSUInteger)(cb->_rvErr[0] ? 5 : 4), __ATOMIC_RELEASE);
-        __atomic_store_n(&cb->_rvOverlap, 0, __ATOMIC_RELEASE);
-        rv_handlers_run(o->done, cb, malum_invoke_block1);
+        rv_overlap_complete(&cb->_rvOverlap, rv_overlap_handlers, o);
         [cb release];
     }
     free(o);
@@ -1467,7 +1473,7 @@ static int malum_present_timing_fd(void) {
             o->cb = [self retain];
             o->seq = overlapJob;
             o->done = completed;
-            __atomic_store_n(&_rvOverlap, 1, __ATOMIC_RELEASE);
+            rv_overlap_begin(&_rvOverlap);
             dispatch_async_f(rv_overlap_queue(), o, rv_overlap_finish);
             [self release];
             return;
@@ -1508,7 +1514,7 @@ static int malum_present_timing_fd(void) {
         dispatch_group_wait(_rvCompletedGroup, ~(uint64_t)0);
         return;
     }
-    while (__atomic_load_n(&_rvOverlap, __ATOMIC_ACQUIRE))
+    while (rv_overlap_waits(&_rvOverlap, t_rvOverlapHandlers == self))
         usleep(100u);
     while (_rvDefer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 2 &&
            __atomic_load_n(&_status, __ATOMIC_ACQUIRE) < 4)
