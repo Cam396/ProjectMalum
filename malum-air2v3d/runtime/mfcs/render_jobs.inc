@@ -310,8 +310,10 @@ uint32_t mfrp_s8_pitch(uint32_t width, uint32_t height) {
 
 void mfcs_bind_depth_plane(struct mfcs_texture *tex) {
     /* Each mip starts with D32F. Preserve its offset past all preceding
-    * planes. Array slices need a separate image stride to skip stencil. */
-    if (tex->pixel_format != 260 || !tex->owned_bo || tex->kind != MFCS_TEX_2D || tex->layers > 1 ||
+    * planes. Array slices need a separate image stride to skip stencil. A 4x
+    * image is one plane of depth samples, then one of stencil, too (rp_zs_attachment). */
+    if (tex->pixel_format != 260 || !tex->owned_bo ||
+        (tex->kind != MFCS_TEX_2D && tex->kind != MFCS_TEX_2D_MS) || tex->layers > 1 ||
         tex->levels > MFCS_MAX_LEVELS)
         return;
     tex->pixel_format = 252;

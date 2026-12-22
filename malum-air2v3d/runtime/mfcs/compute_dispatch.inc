@@ -161,6 +161,7 @@ static struct variant *get_variant(struct mfcs_pipeline *p, const struct variant
         .ib_w = key->ib_w,
         .ib_h = key->ib_h,
         .local = {key->local[0], key->local[1], key->local[2]},
+        .unbound_zero = true,
         .err = err,
         .err_size = err_size,
     };
@@ -535,10 +536,13 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
     for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
         if (!(used_tex & (1u << t))) continue;
         const struct mfcs_texture *bt = &bind->textures[t];
-        if (!bt->handle) {
-            snprintf(err, err_size, "%s: texture %u is not bound or has no GPU memory", p->name, t);
+        if (!bt->handle && bt->width) {
+            snprintf(err, err_size, "%s: texture %u has no GPU memory", p->name, t);
             return 0;
         }
+        /* nothing bound: reads are zero, writes are dropped, sizes are zero, as on Apple GPUs. ANGLE's mipmap
+         * kernels declare four levels and bind those the texture has. */
+        if (!bt->handle) continue;
         const struct fmt_desc *f = fmt_lookup(bt->pixel_format);
         if (!f && ((p->tex_read_mask | p->tex_write_mask) & (1u << t))) {
             snprintf(err, err_size, "%s: texture %u pixel format %u is not supported", p->name, t,
@@ -747,6 +751,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
     for (unsigned t = 0; t < MFCS_MAX_TEXTURES && ok; t++) {
         if (!((p->tex_read_mask | p->tex_write_mask) & (1u << t))) continue;
         const struct mfcs_texture *bt = &bind->textures[t];
+        if (!bt->handle) continue; /* the variant has no access to it */
         uint32_t span = tex_byte_span(bt);
         d.ssbo_bo[MFCS_TEX_SSBO_BASE + t] = wrap_bo_ex(&bos[MFCS_MAX_BUFFERS + t], bt->handle, bt->va, span,
                                                        bt->gpu_clean != 0, bt->no_post_sync != 0);

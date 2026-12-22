@@ -16,7 +16,7 @@ struct lower_ctx {
     * and find their sizes at parameter slot tex_param_base + t; compute
     * kernels use SSBOs MFCS_TEX_SSBO_BASE + t (they may also write) */
     bool ubo;
-    /* render stages: a texture slot without a texture reads as zero (Metal leaves reads of
+    /* a texture slot without a texture reads as zero (Metal leaves reads of
     * unbound textures undefined; uber shaders declare textures they only use on some paths) */
     bool unbound_zero;
     /* fragment / compute functions: read-only sampling goes to the TMU where the format allows;

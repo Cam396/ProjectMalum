@@ -484,11 +484,9 @@ static bool lower_instr(nir_builder *b, nir_instr *instr, void *data) {
     }
     const unsigned slot = nir_src_as_uint(in->src[0]);
     const struct fmt_desc *f = slot_fmt(lc, slot);
-    if (!f) {
-        snprintf(lc->err, lc->err_size, "texture %u (write): no texture bound or unsupported pixel format",
-                 slot);
-        lc->failed = true;
-        return false;
+    if (!f) { /* no texture bound (the dispatch refuses unsupported formats) */
+        nir_instr_remove(instr);
+        return true;
     }
     b->cursor = nir_before_instr(instr);
     nir_def *coord = in->src[1].ssa, *val = in->src[3].ssa, *lod = in->src[4].ssa;

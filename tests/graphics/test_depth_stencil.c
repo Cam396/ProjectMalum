@@ -125,6 +125,13 @@ int main(void)
    CHECK(view.level_pitch[0] == view.pitch && view.level_pitch[1] * 2 == image.level_pitch[1]);
    CHECK(view.level_offset[1] == image.level_offset[1]);
    CHECK(tex_byte_span(&view) == 47 * image.pitch + 23 * view.level_pitch[1]);
+   view = image; /* 4x: twice the rows, the same two planes */
+   view.kind = MFCS_TEX_2D_MS;
+   view.levels = 1;
+   view.pitch = mfrp_zs_pitch(130, 94);
+   mfcs_bind_depth_plane(&view);
+   CHECK(view.pixel_format == 252 && view.offset == image.offset && view.pitch * 2 == mfrp_zs_pitch(130, 94));
+   CHECK(tex_byte_span(&view) == 94 * view.pitch);
    view = image;
    view.owned_bo = 0;
    mfcs_bind_depth_plane(&view);
