@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -183,6 +184,18 @@ class TestCompose(Base):
         roles = apfs_xart.volume_roles(out, isc["first_lba"] * 512, (isc["last_lba"] - isc["first_lba"] + 1) * 512)
         self.assertEqual(roles["xART"], [apfs_xart.XART_ROLE])
         self.assertLess(os.stat(out).st_blocks * 512, 70 * MIB)  # sparse
+
+    def test_short_writes_leave_no_holes(self) -> None:
+        real = os.pwrite
+
+        def short(fd, data, offset):
+            return real(fd, data[: max(1, len(data) // 2)], offset)
+
+        with mock.patch.object(compose.os, "pwrite", short):
+            out = self.compose()[0]
+        with out.open("rb") as f:
+            f.seek(self.info["payload_at"])
+            self.assertEqual(f.read(len(self.info["payload"])), self.info["payload"])
 
     def test_two_drives_get_different_guids_unless_kept(self) -> None:
         a = self.compose(96 * MIB)[1]

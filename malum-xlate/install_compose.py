@@ -230,7 +230,12 @@ def _copy_extents(src_fd: int, dst_fd: int, start: int, length: int, dst_start: 
             if len(data) != count:
                 raise ComposeError(f"short read from the base image at {at}")
             if data != ZERO[:count]:
-                os.pwrite(dst_fd, data, dst_start + (at - start))
+                left, to = memoryview(data), dst_start + (at - start)
+                while left:  # a write can be short, e.g. as the disk fills up
+                    done = os.pwrite(dst_fd, left, to)
+                    if not done:
+                        raise ComposeError(f"short write at {to}")
+                    left, to = left[done:], to + done
             copied += count
             meter.add(count)
             at += count
