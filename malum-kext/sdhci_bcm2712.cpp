@@ -19,6 +19,7 @@
 #include "radio_pins.hpp"
 #include "netdisk.hpp"
 #include "partition_map.hpp"
+#include "request_memory.hpp"
 #include "sd_cid.hpp"
 #include "sd_reader_info.hpp"
 #include "sd_retune.hpp"
@@ -1422,6 +1423,7 @@ struct DirectBuffer {
 
     DirectBuffer(IOMemoryDescriptor *buffer, bool is_read) noexcept {
         if (!g_ctl.use_adma2 || !(is_read ? g_ctl.direct_read : g_ctl.direct_write)) return;
+        if (!request_memory::has_segments(buffer)) return;
         if (!(map = kpi_IOMemoryDescriptor_map(buffer, 0u))) return;
         md = buffer;
         va = reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(map));
@@ -1444,7 +1446,7 @@ struct DirectBuffer {
         uint32_t n = 0u;
         while (bytes > 0u) {
             IOByteCount len = 0u;
-            const uint64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, off, &len, 0u);
+            const uint64_t pa = request_memory::segment(md, off, &len);
             if (len > bytes) len = bytes;
             if (!pa || !len || n == kMaxDirectSegs || ((pa | len) & (kCacheLine - 1u)) != 0u) return 0u;
             out[n++] = {pa, static_cast<uint32_t>(len)};
