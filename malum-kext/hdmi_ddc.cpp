@@ -28,6 +28,7 @@ inline constexpr uint32_t kBscCtlHiData4B = 0x40u;
 inline constexpr uint32_t kBscIicEnable = 0x01u;
 inline constexpr uint32_t kBscIicIntrp = 0x02u;
 inline constexpr uint32_t kBscIicNoAck = 0x04u;
+inline constexpr uint32_t kBscIicNoStop = 0x10u;
 inline constexpr uint32_t kBscIicRestart = 0x40u;
 
 MmioRegion g_ddc[2]{};
@@ -58,23 +59,40 @@ uint32_t bsc_clock_locked(const MmioRegion &bsc) noexcept {
     return (ctl & 0x80u) ? (ctl & 0xB0u) : kBscCtl93k;
 }
 
-/* Leaves the bus idle, whether it worked or not. */
-bool bsc_ddc_read_32(const MmioRegion &bsc, uint8_t reg_off, uint8_t out[32], uint32_t *out_st) noexcept {
+/* Reads at an offset in the whole EDID. Leaves the bus idle, whether it worked or not. */
+bool bsc_ddc_read_32(const MmioRegion &bsc, uint32_t offset, uint8_t out[32], uint32_t *out_st) noexcept {
     platform::ScopedIoLock bus(g_ddc_lock);
     const uint32_t clk_bits = bsc_clock_locked(bsc);
     bsc.wr32(kBscRegIicEn, 0u);
     bsc.wr32(kBscRegCtlHi, kBscCtlHiData4B);
 
+    /* A display has 256 bytes per segment, and goes back to segment 0 at every STOP. Restart alone still
+     * lets a STOP out. The display keeps its offset across one, but not the segment. */
+    const uint32_t segment = offset / 256u;
+    const uint32_t hold = segment ? kBscIicRestart | kBscIicNoStop : kBscIicRestart;
+    if (segment) {
+        bsc.wr32(kBscRegChipAddr, 0x30u << 1);
+        bsc.wr32(kBscRegDataIn0, segment);
+        bsc.wr32(kBscRegCnt, 1u);
+        bsc.wr32(kBscRegCtl, clk_bits | kBscCtlDtfWr);
+        bsc.wr32(kBscRegIicEn, hold | kBscIicEnable);
+        if (!bsc_wait_intrp(bsc, out_st)) {
+            bsc.wr32(kBscRegIicEn, 0u);
+            return false;
+        }
+        bsc.wr32(kBscRegIicEn, hold);
+    }
+
     bsc.wr32(kBscRegChipAddr, 0x50u << 1);
-    bsc.wr32(kBscRegDataIn0, static_cast<uint32_t>(reg_off));
+    bsc.wr32(kBscRegDataIn0, offset % 256u);
     bsc.wr32(kBscRegCnt, 1u);
     bsc.wr32(kBscRegCtl, clk_bits | kBscCtlDtfWr);
-    bsc.wr32(kBscRegIicEn, kBscIicRestart | kBscIicEnable);
+    bsc.wr32(kBscRegIicEn, hold | kBscIicEnable);
     if (!bsc_wait_intrp(bsc, out_st)) {
         bsc.wr32(kBscRegIicEn, 0u);
         return false;
     }
-    bsc.wr32(kBscRegIicEn, kBscIicRestart);
+    bsc.wr32(kBscRegIicEn, hold);
 
     bsc.wr32(kBscRegChipAddr, (0x50u << 1) | 1u);
     bsc.wr32(kBscRegCnt, 32u);
@@ -98,19 +116,39 @@ bool bsc_ddc_read_32(const MmioRegion &bsc, uint8_t reg_off, uint8_t out[32], ui
 bool bsc_ddc_read_block(const MmioRegion &bsc, uint32_t base_off, uint8_t block[128],
                         uint32_t *out_st) noexcept {
     for (uint32_t off = 0u; off < 128u; off += 32u) {
-        if (!bsc_ddc_read_32(bsc, static_cast<uint8_t>(base_off + off), block + off, out_st)) {
+        if (!bsc_ddc_read_32(bsc, base_off + off, block + off, out_st)) {
             return false;
         }
     }
     return true;
 }
 
-bool read_ddc_edid_mask(uint32_t port_mask, uint8_t out_edid[256], uint32_t *out_len, uint32_t *out_port,
-                        uint32_t *out_attempts) noexcept {
+/* Reads the blocks after the first two, as far as they are good. Returns the length of the whole. */
+[[gnu::cold]] uint32_t read_more_blocks(const MmioRegion &bsc, uint32_t port, uint8_t *edid) noexcept {
+    const uint32_t count = ::edid::block_count(edid, edid + 128u);
+    for (uint32_t n = 2u; n < count; ++n) {
+        uint8_t *const block = edid + n * 128u;
+        uint32_t st = 0u;
+        bool ok = false;
+        /* Type 0 is the first block again, from a display that ignored the segment. */
+        for (uint32_t attempt = 0u; !ok && attempt < 2u; ++attempt)
+            ok = bsc_ddc_read_block(bsc, n * 128u, block, &st) && block[0] && edid_sum_ok(block);
+        klog("[malum:disp] DDC%u EDID block %u: %s type 0x%x st=0x%x\n", port, n, ok ? "ok" : "unreadable",
+             ok ? block[0] : 0u, st);
+        if (!ok) {
+            mem_zero(block, 128u);
+            return n * 128u;
+        }
+    }
+    return (count > 2u ? count : 2u) * 128u;
+}
+
+bool read_ddc_edid_mask(uint32_t port_mask, uint8_t out_edid[kEdidMaxBytes], uint32_t *out_len,
+                        uint32_t *out_port, uint32_t *out_attempts) noexcept {
     if (!out_edid || !out_len) return false;
     *out_len = 0u;
     if (out_attempts) *out_attempts = 0u;
-    mem_zero(out_edid, 256u);
+    mem_zero(out_edid, kEdidMaxBytes);
 
     constexpr uint32_t kDdcMaxAttempts = 3u;
     constexpr uint32_t kDdcRetryDelayMs = 150u;
@@ -140,7 +178,7 @@ bool read_ddc_edid_mask(uint32_t port_mask, uint8_t out_edid[256], uint32_t *out
                     uint32_t st1 = 0u;
                     if (bsc_ddc_read_block(bsc[port], 128u, out_edid + 128u, &st1) &&
                         edid_sum_ok(out_edid + 128u)) {
-                        len = 256u;
+                        len = read_more_blocks(bsc[port], port, out_edid);
                         break;
                     }
                     mem_zero(out_edid + 128u, 128u);
@@ -183,12 +221,12 @@ DdcProbe probe_ddc(uint32_t port, uint8_t out_head[32], uint32_t *out_st) noexce
     return DdcProbe::kEdid;
 }
 
-bool read_ddc_edid(uint8_t out_edid[256], uint32_t *out_len, uint32_t *out_port,
+bool read_ddc_edid(uint8_t out_edid[kEdidMaxBytes], uint32_t *out_len, uint32_t *out_port,
                    uint32_t *out_attempts) noexcept {
     return read_ddc_edid_mask(3u, out_edid, out_len, out_port, out_attempts);
 }
 
-bool read_ddc_edid_on_port(uint32_t port, uint8_t out_edid[256], uint32_t *out_len,
+bool read_ddc_edid_on_port(uint32_t port, uint8_t out_edid[kEdidMaxBytes], uint32_t *out_len,
                            uint32_t *out_attempts) noexcept {
     if (port >= 2u) return false;
     return read_ddc_edid_mask(1u << port, out_edid, out_len, nullptr, out_attempts);

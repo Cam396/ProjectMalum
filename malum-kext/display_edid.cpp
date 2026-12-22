@@ -308,6 +308,34 @@ bool parse_edid_dtd(const uint8_t dtd[18], EdidTiming &out, bool &interlaced, ui
     }
 }
 
+/* The size of the panel, and its timings. edid_add_timing_full() drops what the port cannot send. */
+[[gnu::cold, clang::minsize]] void edid_parse_display_id(const uint8_t blk[128], EdidMode &out) noexcept {
+    if (!edid_block_checksum_ok(blk)) return;
+    ::edid::NativeSize native{out.native_w, out.native_h};
+    ::edid::read_display_id(blk, native, [&](const ::edid::ExtensionTiming &t) {
+        if (t.preferred && !native.width) native = {t.width, t.height};
+        if (t.clock_khz > 600000u) return; /* also keeps the clock in Hz below 32 bits */
+        EdidTiming e{};
+        e.width = t.width;
+        e.height = t.height;
+        e.h_blank = t.h_blank;
+        e.h_fp = t.h_front;
+        e.h_sw = t.h_sync;
+        e.v_blank = t.v_blank;
+        e.v_fp = t.v_front;
+        e.v_sw = t.v_sync;
+        e.pclk_hz = t.clock_khz * 1000u;
+        e.refresh_mhz = static_cast<uint32_t>(
+            uint64_t{e.pclk_hz} * 1000u /
+            (uint64_t{uint32_t{t.width} + t.h_blank} * (uint32_t{t.height} + t.v_blank)));
+        e.flags = static_cast<uint8_t>(kEdidFlagHasDtd | (t.h_positive ? kEdidFlagHPos : 0u) |
+                                       (t.v_positive ? kEdidFlagVPos : 0u));
+        edid_add_timing_full(out, e);
+    });
+    out.native_w = native.width;
+    out.native_h = native.height;
+}
+
 bool aspect_consistent(uint32_t aw, uint32_t ah, uint32_t bw, uint32_t bh) noexcept {
     if (!aw || !ah || !bw || !bh) return false;
     const uint64_t lhs = static_cast<uint64_t>(aw) * bh;
@@ -400,9 +428,10 @@ bool parse_edid_full(const uint8_t *edid, uint32_t edid_len, EdidMode &out) noex
         }
     }
 
-    /* Optional Block-1 CEA-861 extension (Video Data Block VICs + HDMI 4K VSDB + HF-VSDB + DTDs) */
-    if (edid[126] && edid_len >= 256u) {
-        edid_parse_cea_block(edid + 128u, out);
+    /* Optional extensions: CEA-861 (Video Data Block VICs + HDMI 4K VSDB + HF-VSDB + DTDs) and DisplayID */
+    for (uint32_t n = 1u; edid[126] && n < ::edid::max_blocks && (n + 1u) * 128u <= edid_len; ++n) {
+        edid_parse_cea_block(edid + n * 128u, out);
+        edid_parse_display_id(edid + n * 128u, out);
     }
 
     /* High-refresh CVT-RB synthesis for >60 Hz monitors (e.g. 120 Hz / 100 Hz / 75 Hz panels

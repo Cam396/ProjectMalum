@@ -77,7 +77,7 @@ struct DisplayState {
     uint64_t vsync_flips = 0ULL;
     uint64_t last_flip_us = 0ULL;
     uint64_t frame_dt_accum_us = 0ULL;
-    uint8_t edid_raw[256]{};
+    uint8_t edid_raw[mbox::kEdidMaxBytes]{};
     uint32_t edid_len = 0u;
     bool has_edid = false;
     mbox::EdidMode edid_mode{};
@@ -1218,8 +1218,13 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
                                                                     IOService *mfb) noexcept {
     if (!mfb) return;
 
-    const uint32_t nat_w = (d.has_edid && d.edid_mode.width >= 640u) ? d.edid_mode.width : d.fb.width;
-    const uint32_t nat_h = (d.has_edid && d.edid_mode.height >= 480u) ? d.edid_mode.height : d.fb.height;
+    /* The panel's size, also if no mode of that size fits through the port. */
+    const auto &m = d.edid_mode;
+    const bool panel = d.has_edid && m.native_w >= 640u && m.native_h >= 480u;
+    const uint32_t mode_w = (d.has_edid && m.width >= 640u) ? m.width : d.fb.width;
+    const uint32_t mode_h = (d.has_edid && m.height >= 480u) ? m.height : d.fb.height;
+    const uint32_t nat_w = panel ? m.native_w : mode_w;
+    const uint32_t nat_h = panel ? m.native_h : mode_h;
     const uint32_t w_cm = (d.has_edid && d.edid_mode.width_cm > 0u) ? d.edid_mode.width_cm : 53u;
     const uint32_t h_cm = (d.has_edid && d.edid_mode.height_cm > 0u) ? d.edid_mode.height_cm : 30u;
 
@@ -1400,8 +1405,7 @@ void publish_mode_properties(DisplayState &d, IOService *mfb) noexcept {
         kpi_IORegistryEntry_setPropU64(mfb, "DisplayNativeWidth", d.edid_mode.width, 32u);
         kpi_IORegistryEntry_setPropU64(mfb, "DisplayNativeHeight", d.edid_mode.height, 32u);
         kpi_IORegistryEntry_setPropU64(mfb, "DisplayRefreshMHz", d.edid_mode.refresh_mhz, 32u);
-        const uint32_t edid_bytes = (d.edid_len >= 256u) ? 256u : 128u;
-        if (OSData *edid_data = kpi_OSData_withBytes(d.edid_raw, edid_bytes)) {
+        if (OSData *edid_data = kpi_OSData_withBytes(d.edid_raw, d.edid_len)) {
             kpi_IORegistryEntry_setPropObj(mfb, "IODisplayEDID", reinterpret_cast<OSObject *>(edid_data));
             kpi_OSObject_release(reinterpret_cast<const OSObject *>(edid_data));
         }
@@ -2409,7 +2413,7 @@ bool boot_hdmi_scanout(uint32_t port, BootHdmiScanout &out) noexcept {
     if (!kpi_PE_parse_boot_argn("pi5_hdmi_probe", &enabled, sizeof(enabled)) || enabled != 1u) return;
 
     for (uint32_t port = 0; port < 2u; ++port) {
-        uint8_t raw[256];
+        uint8_t raw[mbox::kEdidMaxBytes];
         uint32_t status = 0u;
         uint32_t len = 0u;
         mbox::EdidMode mode;
@@ -4171,7 +4175,7 @@ enum class ConnectKind : uint8_t { kFresh, kSwap, kFirstEdid };
 /* Reads the EDID and (re)configures scanout for it. Returns false if the monitor cannot be
  * driven yet (no EDID, or the firmware gave no framebuffer): macOS stays at "no display". */
 bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexcept {
-    uint8_t raw[256];
+    uint8_t raw[mbox::kEdidMaxBytes];
     uint32_t len = 0u;
     static mbox::EdidMode mode; /* hot-plug thread only; parse_edid_full clears it */
     if (!mbox::read_ddc_edid_on_port(port, raw, &len) || !mbox::parse_edid_full(raw, len, mode)) {
@@ -4354,7 +4358,7 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
         if (event == hotplug::Event::kDisconnect) return;
     }
 
-    uint8_t raw[256];
+    uint8_t raw[mbox::kEdidMaxBytes];
     uint32_t len = 0u;
     mbox::EdidMode mode;
     if (!mbox::read_ddc_edid_on_port(d.port, raw, &len) || !mbox::parse_edid_full(raw, len, mode)) {
