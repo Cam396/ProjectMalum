@@ -3,8 +3,10 @@
 #include "wifi_io80211_26b131.hpp"
 #include "wifi_native_sae_join.hpp"
 #include "wifi_native_wcl_join.hpp"
+#include "wifi_native_wpa2.hpp"
 #include "wifi_native_wcl_scan.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -192,6 +194,7 @@ struct Firmware {
         last_write = size;
         host_sequence = f[4] + 1;
         if ((f[5] & 15) == kSdpcmDataChannel) {
+            if (size > 30 && f[28] == 0x88 && f[29] == 0x8e) set.emplace_back("EAPOL");
             // Transmit credit comes back in the header of whatever the chip sends next.
             if (++data_frames % 8 == 0) {
                 Bytes incoming(4 + 60);
@@ -679,6 +682,50 @@ void test_wpa3(ControlLink &radio, SaeJoin &sae) {
 
 } // namespace
 
+// Message 4 leaves before its keys are used, a repeated message 3 is answered the same way, and a key in use is never
+// installed again.
+void test_key_order(ControlLink &radio) {
+    StationBss bss{};
+    CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kOwn, 6, false));
+    chip.event(kSetSsidEvent, kEventSuccess, {}, 0);
+    CHECK(radio.service() && radio.station() == ControlLink::Station::Associated);
+
+    InstalledKey key{};
+    PendingEapolReply m4{};
+    m4.active = m4.have_gtk = true;
+    m4.action = Wpa2Supplicant::Action::InstallPtkGtkAndSendM4;
+    m4.frame_len = 113;
+    m4.frame[12] = 0x88, m4.frame[13] = 0x8e;
+    m4.gtk_index = 2;
+    m4.tk[0] = 7;
+    const auto count = [](const char *what) { return std::count(chip.set.begin(), chip.set.end(), what); };
+    chip.set.clear();
+    auto p = m4;
+    CHECK(!service_pending_eapol(p, key, radio, 1000).done && count("EAPOL") == 1);
+    CHECK(!service_pending_eapol(p, key, radio, 1000 + kKeyDelayUs - 1).done && !count("wsec_key"));
+    // Message 3 comes again: another unencrypted answer, and the wait starts over.
+    p = m4;
+    CHECK(!service_pending_eapol(p, key, radio, 101000).done && count("EAPOL") == 2);
+    CHECK(!service_pending_eapol(p, key, radio, 1000 + kKeyDelayUs).done && !count("wsec_key"));
+    auto step = service_pending_eapol(p, key, radio, 101000 + kKeyDelayUs);
+    CHECK(step.done && step.sent && step.keys && step.installed && count("EAPOL") == 2 &&
+          count("wsec_key") == 2);
+    CHECK(radio.station() == ControlLink::Station::Connected);
+    // Once more, now with the key in use.
+    p = m4;
+    step = service_pending_eapol(p, key, radio, 900000);
+    CHECK(step.done && step.sent && !step.keys && count("wsec_key") == 2);
+    // The access point changes the group key only, then all of them.
+    p = m4;
+    p.action = Wpa2Supplicant::Action::InstallGtkAndSendG2;
+    CHECK(service_pending_eapol(p, key, radio, 910000).installed && count("wsec_key") == 3);
+    p = m4;
+    p.tk[0] = 8;
+    CHECK(!service_pending_eapol(p, key, radio, 920000).done);
+    CHECK(service_pending_eapol(p, key, radio, 920000 + kKeyDelayUs).installed && count("wsec_key") == 5);
+    CHECK(radio.disconnect());
+}
+
 int main() {
     alignas(sdio::Bcm2712Host) static uint8_t memory[sizeof(sdio::Bcm2712Host)];
     Backplane bus(*reinterpret_cast<sdio::Bcm2712Host *>(memory));
@@ -699,7 +746,9 @@ int main() {
     test_send_size(radio);
     test_link_reports(radio);
     test_join_retries(radio);
+    test_key_order(radio);
     test_wpa3(radio, sae);
     std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late "
-              "replies, link reports, join retries, WPA3");
+              "replies, link reports, join retries, "
+              "key order, WPA3");
 }

@@ -110,6 +110,7 @@ struct PendingEapolReply {
     uint8_t igtk_index;
     bool have_igtk;
     unsigned attempts;
+    uint64_t sent_us; // Message 4 is with the radio and its keys are not in use yet.
 };
 
 static_assert(sizeof(PendingEapolReply::tk) == sizeof(Wpa2Supplicant::Result::tk));
@@ -140,6 +141,58 @@ inline bool stage_pending_eapol(PendingEapolReply &p, const Wpa2Supplicant::Resu
     p.have_igtk = res.have_igtk;
     p.attempts = 0;
     return true;
+}
+
+// The pairwise key the radio is using.
+struct InstalledKey {
+    bool valid;
+    uint8_t tk[16];
+};
+
+// The radio encrypts a frame when it leaves, not when it is handed over, and the access point can only read message 4
+// unencrypted. So the keys wait. The wait also covers the first repeat of message 3, usually after 100 ms, in case
+// message 4 was lost: it is then answered unencrypted as well.
+inline constexpr uint64_t kKeyDelayUs = 150000;
+
+// One step of the pending reply. `done`: nothing is left to do and `p` can be erased.
+struct EapolStep {
+    bool done, sent, keys, installed;
+};
+
+// A repeated message 3 is answered, but a key already in use is not installed again: that would restart its packet
+// numbers.
+template <typename Link>
+EapolStep service_pending_eapol(PendingEapolReply &p, InstalledKey &key, Link &link,
+                                uint64_t now_us) noexcept {
+    using Action = Wpa2Supplicant::Action;
+    EapolStep step{};
+    if (p.sent_us) {
+        if (now_us - p.sent_us < kKeyDelayUs) return step;
+        step.sent = true;
+    } else {
+        const auto tx = link.send_data({p.frame, p.frame_len});
+        if (tx == Link::Tx::Blocked && ++p.attempts < 100u) return step;
+        step.sent = tx == Link::Tx::Sent;
+        const bool known = key.valid && same_bytes(key.tk, p.tk, sizeof(key.tk));
+        if (step.sent && p.action == Action::InstallPtkGtkAndSendM4 && !known) {
+            p.sent_us = now_us ? now_us : 1;
+            return step;
+        }
+    }
+    step.done = true;
+    const bool pairwise = p.sent_us != 0;
+    if (!step.sent || !(pairwise || p.action == Action::InstallGtkAndSendG2)) return step;
+    step.keys = true;
+    bool ok = !pairwise || link.set_ccmp_key(true, 0, p.tk, nullptr);
+    if (ok && pairwise) {
+        for (size_t i = 0; i < sizeof(key.tk); ++i)
+            key.tk[i] = p.tk[i];
+        key.valid = true;
+    }
+    ok = ok && (!p.have_gtk || link.set_ccmp_key(false, p.gtk_index, p.gtk, p.rsc)) &&
+         (!p.have_igtk || link.set_ccmp_key(false, p.igtk_index, p.igtk, p.ipn));
+    step.installed = ok && (!pairwise || link.authorize());
+    return step;
 }
 
 bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept;

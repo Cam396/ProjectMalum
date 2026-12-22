@@ -39,6 +39,7 @@ struct NativeStation {
     ControlLink radio{bus};
     Wpa2Supplicant wpa2;
     PendingEapolReply pending_eapol{};
+    InstalledKey pairwise_key{};
     SaeJoin sae;
     bool sae_link{};     // The current join uses SAE.
     bool sae_accepted{}; // It ended well and sae.pmk() is valid.
@@ -72,6 +73,7 @@ struct ScanDelivery {
 void forget_handshake(NativeStation &station) noexcept {
     station.wpa2.reset();
     erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
+    erase_secret(&station.pairwise_key, sizeof(station.pairwise_key));
     station.sae.reset();
     station.sae_link = station.sae_accepted = false;
     station.early_bytes = 0;
@@ -210,30 +212,18 @@ bool matches_scan(const ScanDelivery &delivery, const ScanBss &bss) noexcept {
 void flush_pending_eapol(NativeStation &station) noexcept {
     auto &p = station.pending_eapol;
     if (!p.active) return;
-    const auto tx = station.radio.send_data({p.frame, p.frame_len});
-    if (tx == ControlLink::Tx::Blocked && ++p.attempts < 100u) return;
-
-    if (p.action == Wpa2Supplicant::Action::SendM2) {
-        klog("[RAVYN-WIFI-NATIVE] native WPA2 M1->M2 tx=%u bytes=%zu attempts=%u\n",
-             static_cast<unsigned>(tx), p.frame_len, p.attempts);
-    } else if (p.action == Wpa2Supplicant::Action::InstallPtkGtkAndSendM4) {
-        bool auth_ok = false;
-        if (tx == ControlLink::Tx::Sent) {
-            const bool ptk_ok = station.radio.set_ccmp_key(true, 0, p.tk, nullptr);
-            const bool gtk_ok =
-                (!p.have_gtk || station.radio.set_ccmp_key(false, p.gtk_index, p.gtk, p.rsc)) &&
-                (!p.have_igtk || station.radio.set_ccmp_key(false, p.igtk_index, p.igtk, p.ipn));
-            auth_ok = ptk_ok && gtk_ok && station.radio.authorize();
-            klog("[RAVYN-WIFI-NATIVE] native WPA2 M3->M4 tx=%u ptk=%u gtk=%u(idx=%u) auth=%u\n",
-                 static_cast<unsigned>(tx), ptk_ok, gtk_ok, p.gtk_index, auth_ok);
-        }
-    } else if (p.action == Wpa2Supplicant::Action::InstallGtkAndSendG2) {
-        const bool gtk_ok = (tx == ControlLink::Tx::Sent) &&
-                            station.radio.set_ccmp_key(false, p.gtk_index, p.gtk, p.rsc) &&
-                            (!p.have_igtk || station.radio.set_ccmp_key(false, p.igtk_index, p.igtk, p.ipn));
-        klog("[RAVYN-WIFI-NATIVE] native WPA2 G1->G2 tx=%u gtk=%u(idx=%u)\n", static_cast<unsigned>(tx),
-             gtk_ok, p.gtk_index);
+    const auto st = station.radio.station();
+    if (p.sent_us && (st == ControlLink::Station::Idle || st == ControlLink::Station::Failed)) {
+        erase_secret(&p, sizeof(p)); // The link ended while its keys were waiting.
+        return;
     }
+    const auto step = service_pending_eapol(p, station.pairwise_key, station.radio, now_usec());
+    if (!step.done) return;
+    const char *what = p.action == Wpa2Supplicant::Action::SendM2                   ? "M1->M2"
+                       : p.action == Wpa2Supplicant::Action::InstallPtkGtkAndSendM4 ? "M3->M4"
+                                                                                    : "G1->G2";
+    klog("[RAVYN-WIFI-NATIVE] native WPA2 %s sent=%u bytes=%zu attempts=%u new_keys=%u installed=%u\n", what,
+         step.sent, p.frame_len, p.attempts, step.keys, step.installed);
     erase_secret(&p, sizeof(p));
 }
 
@@ -268,6 +258,10 @@ void receive_frame(void *context, ByteView frame) noexcept {
             (void)stage_pending_eapol(p, res);
         } else if (res.action == Wpa2Supplicant::Action::MicMismatch) {
             klog("[RAVYN-WIFI-NATIVE] native WPA2 EAPOL MIC mismatch (wrong password?)\n");
+        } else {
+            klog("[RAVYN-WIFI-NATIVE] native WPA2 EAPOL ignored (info=%02x%02x bytes=%zu)\n",
+                 frame.count > 20 ? frame.bytes[19] : 0u, frame.count > 20 ? frame.bytes[20] : 0u,
+                 frame.count);
         }
         erase_secret(&res, sizeof(res));
         return;
