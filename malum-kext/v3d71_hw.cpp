@@ -2627,6 +2627,11 @@ bool run_pair(const ClJobReq &cl, const CsdJobReq &csd, uint64_t &render_us, Fai
     return true;
 }
 
+// GPU time so far. Every job adds to it under hw_lock, so what one job added is its own.
+uint64_t busy_locked() noexcept {
+    return g.busy_cl_us + g.busy_csd_us + g.busy_tfu_us;
+}
+
 void worker_thread(void *) noexcept {
     QueuedJob job;
     QueuedJob pref;
@@ -2728,6 +2733,7 @@ void worker_thread(void *) noexcept {
         if (ok) {
             kpi_IOLockLock(g.hw_lock);
             const uint64_t resets_before = recovery_count();
+            const uint64_t busy = busy_locked();
             /* faults of a binning run ahead count against the job it overlaps */
             g.soft.begin(job.seqno);
             if (job.type == kJobTfu || job.type == kJobCsd) {
@@ -3007,6 +3013,7 @@ void worker_thread(void *) noexcept {
             if (recovery_count() != resets_before) reset_flags |= MALUM_FAILF_RESET;
             if (g.recovery.blocked()) reset_flags |= MALUM_FAILF_BLOCKED;
             soft_faults = g.soft.reported();
+            v3d_svc::charge_client(job.owner, busy_locked() - busy);
             kpi_IOLockUnlock(g.hw_lock);
         } else {
             retire_tiles(cur_bcl, true);
