@@ -7,6 +7,10 @@
 //
 // Build (on the Mac): clang -O2 -I.. fpcheck.c fprun.s -o fpcheck
 // Usage: fpcheck [CASES]   (random inputs per form and FPCR setting, default 200000)
+//
+// Apple cores do not all agree on one case: FJCVTZS of a positive subnormal with FPCR.FZ set. An M1 sets
+// NZCV.Z (every one of 4.9M random inputs), an M4 leaves it clear (reported from darwin-pi5, elkir0). Wd = 0
+// and FPSR.IDC are the same on both. The shim follows the M1, so on an M4 this program reports that case.
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
 #include <setjmp.h>
