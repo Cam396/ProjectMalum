@@ -238,6 +238,13 @@ static void keep_half_roundings(nir_shader *nir) {
     NIR_PASS(_, nir, nir_shader_instructions_pass, keep_compared_half_rounding, nir_metadata_all, NULL);
 }
 
+/* air2nir claims no more than an element's alignment for buffers. Where the optimised offset proves a multiple
+ * of 16, a float4 stays one access. */
+static void optimize_nir(nir_shader *nir) {
+    v3d_optimize_nir(NULL, nir);
+    NIR_PASS(_, nir, nir_opt_load_store_update_alignments);
+}
+
 static void prepare_nir(nir_shader *nir) {
     nir->info.separate_shader = true;
     /* gl_FragCoord / point coord are FS inputs on V3D, not system values
@@ -279,7 +286,7 @@ static void prepare_nir(nir_shader *nir) {
     keep_half_roundings(nir);
     /* as v3dv's preprocess_nir: run the optimisation loop (nir_opt_algebraic
     * lowers unsupported ALU operations) before v3d_compile */
-    v3d_optimize_nir(NULL, nir);
+    optimize_nir(nir);
     nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 }
 
@@ -1604,7 +1611,7 @@ static nir_shader *layer_gs_build(struct mf_device *dev, nir_shader *vs, uint8_t
     NIR_PASS(_, gs, nir_lower_vars_to_ssa);
     NIR_PASS(_, gs, nir_lower_system_values);
     NIR_PASS(_, gs, nir_lower_alu_to_scalar, NULL, NULL);
-    v3d_optimize_nir(NULL, gs);
+    optimize_nir(gs);
     nir_shader_gather_info(gs, nir_shader_get_entrypoint(gs));
     return gs;
 }
@@ -1850,7 +1857,7 @@ bool mf_compute_compile(struct mf_device *dev, struct nir_shader *cs, uint32_t t
     NIR_PASS(_, cs, nir_lower_system_values);
     NIR_PASS(_, cs, nir_lower_alu_to_scalar, NULL, NULL);
     keep_half_roundings(cs);
-    v3d_optimize_nir(NULL, cs);
+    optimize_nir(cs);
     nir_shader_gather_info(cs, nir_shader_get_entrypoint(cs));
 
     struct v3d_key key;

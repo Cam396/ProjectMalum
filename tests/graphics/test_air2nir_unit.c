@@ -78,7 +78,7 @@ static const struct unit_case cases[] = {
     /* a thread array over 16 KiB: indexed by the turns of short loops, and with any value */
     {"thread_memory", "big_loop", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
     {"thread_memory", "big_runtime", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL, "of 32768 bytes"},
-    /* threadgroup memory: see check_threadgroup_alignment */
+    /* threadgroup memory: see check_alignment */
     {"thread_memory", "tg_apart_20", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
     {"thread_memory", "tg_apart_16", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
 };
@@ -155,33 +155,44 @@ run_case(struct mf_device *dev, const char *dir, const struct unit_case *c, char
 
 /* A float4 may be one access only where the address is known to be a multiple of 16: V3D's vector
  * accesses wrap at 16 bytes (Mesa, nir_to_vir.c), and MetalPerformanceShaders calls float4s that are
- * 20 bytes apart 16-byte aligned. 'want': the alignment every threadgroup access must have. */
-static void check_threadgroup_alignment(struct mf_device *dev, const char *dir, const char *name,
-                                        unsigned want) {
+ * 20 bytes apart 16-byte aligned. 'want': the alignment each of the two accesses must have. Returns the
+ * number of QPU instructions. */
+static unsigned check_alignment(struct mf_device *dev, const char *dir, const char *file, const char *name,
+                                unsigned want) {
     struct mf_air_varyings v = {0};
     struct mf_air_info info;
     char err[256] = "";
-    nir_shader *s = translate_case(dev, dir, "thread_memory", name, &v, &info, err, sizeof(err));
+    nir_shader *s = translate_case(dev, dir, file, name, &v, &info, err, sizeof(err));
     CHECK(s, "%s: %s", name, err);
-    if (!s) return;
-    nir_opt_load_store_update_alignments(s); /* as mfcs does for every variant */
+    if (!s) return 0;
+    nir_opt_load_store_update_alignments(s); /* as mfcs and mfv3d do */
     unsigned seen = 0;
     nir_foreach_block(block, nir_shader_get_entrypoint(s)) {
         nir_foreach_instr(instr, block) {
             if (instr->type != nir_instr_type_intrinsic) continue;
             nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
-            if (in->intrinsic != nir_intrinsic_load_shared && in->intrinsic != nir_intrinsic_store_shared)
-                continue;
+            const bool shared =
+                in->intrinsic == nir_intrinsic_load_shared || in->intrinsic == nir_intrinsic_store_shared;
+            const bool buffer = in->intrinsic == nir_intrinsic_load_ssbo ||
+                                in->intrinsic == nir_intrinsic_store_ssbo ||
+                                in->intrinsic == nir_intrinsic_load_ubo;
+            if (strcmp(file, "thread_memory") ? !buffer : !shared) continue;
             const unsigned align =
                 nir_combined_align(nir_intrinsic_align_mul(in), nir_intrinsic_align_offset(in));
-            CHECK(want == 16 ? align >= 16 : align == want,
-                  "%s: a threadgroup access has alignment %u, want %u", name, align, want);
+            CHECK(want == 16 ? align >= 16 : align == want, "%s: %s has alignment %u, want %u", name,
+                  nir_intrinsic_infos[in->intrinsic].name, align, want);
             seen++;
         }
     }
-    CHECK(seen == 2, "%s: %u threadgroup accesses, want 2", name, seen);
-    printf("%s: %u threadgroup accesses looked at, alignment %u wanted\n", name, seen, want);
-    ralloc_free(s);
+    CHECK(seen == 2, "%s: %u accesses, want 2", name, seen);
+    struct mf_render_pipeline p;
+    struct mf_compute_pipeline cp;
+    const bool ok = compile_check(dev, s, &info, &p, &cp); /* takes s */
+    CHECK(ok, "%s: QPU compile failed", name);
+    const unsigned count = ok ? cp.cs.qpu_count : 0;
+    if (ok) mf_compute_destroy(dev, &cp);
+    printf("%s: %u accesses looked at, alignment %u wanted, %u QPU instructions\n", name, seen, want, count);
+    return count;
 }
 
 /* run_case in a child process: true if it passed; 'msg' holds its message or how it died */
@@ -256,8 +267,12 @@ main(int argc, char **argv)
          printf("%s %s: %s\n", ok ? "OK   " : "FAIL ", c->name, msg);
       }
    }
-   check_threadgroup_alignment(&dev, argv[1], "tg_apart_20", 4);
-   check_threadgroup_alignment(&dev, argv[1], "tg_apart_16", 16);
+   check_alignment(&dev, argv[1], "thread_memory", "tg_apart_20", 4);
+   check_alignment(&dev, argv[1], "thread_memory", "tg_apart_16", 16);
+   const unsigned apart = check_alignment(&dev, argv[1], "buffer_alignment", "device_apart_20", 4);
+   check_alignment(&dev, argv[1], "buffer_alignment", "constant_apart_20", 4);
+   const unsigned aligned = check_alignment(&dev, argv[1], "buffer_alignment", "device_apart_16", 16);
+   CHECK(aligned < apart, "float4s known to be aligned take %u instructions, unaligned ones %u", aligned, apart);
    if (failures)
       printf("FAILED: %d failure(s)\n", failures);
    else
