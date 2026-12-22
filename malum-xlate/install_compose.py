@@ -375,6 +375,7 @@ def boot_partition_files(boot_files: dict, root_guid: str, receipt: dict | None)
         raise ComposeError("the staged BOOT files need kernel_2712.img and config.txt", events.PREFLIGHT)
     files = dict(boot_files)
     files["cmdline.txt"] = builder.boot_command(builder.CMDLINE_TEMPLATE.read_text(), root_guid).encode()
+    files[builder.NO_INDEX] = b""
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())}
     if receipt is not None:
         receipt["boot_files"] = hashes

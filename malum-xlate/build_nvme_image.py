@@ -40,6 +40,7 @@ APFS_TYPE = "7C3457EF-0000-11AA-AA11-00306543ECAC"
 EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
 RECEIPT_NAME = "malum-install.json"
+NO_INDEX = ".metadata_never_index"  # an empty file with this name keeps Spotlight from indexing a volume
 # Where the kext keeps NVRAM variables (malum-kext/nvram_store.hpp); zeros are an empty store.
 NVRAM_STORE = "PI5NVRAM.BIN"
 # Where the Metal bundle goes on the System volume. Metal looks in /Library/GPUBundles first and then here,
@@ -231,7 +232,8 @@ def fill_boot(boot_dev: str, boot_dir: Path, root_guid: str, receipt: dict | Non
             for name in names:
                 run("cp", "-X", str(boot_dir / name), str(mnt / name))
             (mnt / "cmdline.txt").write_text(boot_command(CMDLINE_TEMPLATE.read_text(), root_guid))
-            files = {name: sha256(mnt / name) for name in names + ["cmdline.txt"]}
+            (mnt / NO_INDEX).touch()
+            files = {name: sha256(mnt / name) for name in {*names, "cmdline.txt", NO_INDEX}}
             if receipt is not None:
                 receipt["boot_files"] = files
                 (mnt / RECEIPT_NAME).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
