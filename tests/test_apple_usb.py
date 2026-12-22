@@ -93,6 +93,30 @@ class TestAppleUsbDt(unittest.TestCase):
                          dt.u32s(0x02000000) + dt.u64s(0x40000000, 0x0C_0020_0000, 0x200000))
         self.assertIn(b"-v x malum_usb=apple\0", ba)
 
+    def test_refuses_image_with_radio_slot(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "--apple-usb-layout"):
+            dt.patch_image(sample_image(sample_tree()) + bytes(64), VIRT_BASE + 0x200000)
+
+    def test_pack_adds_bridge_and_reindexes(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+        import malum_pack
+        from appledt import DeviceTree
+        tree = sample_tree()
+        tree.child("chosen").props.append(dt.prop("firmware-fdt", b"F" * 16))
+        before = DeviceTree(dt.serialize(tree))
+        with tempfile.TemporaryDirectory() as tmp:
+            layout = Path(tmp) / "apple_usb.json"
+            layout.write_text('{"msi_frame_va": "%#x"}' % (malum_pack.VIRT_BASE + 0x200000))
+            after = malum_pack.add_apple_usb(before, layout)
+        blob, offs = after.serialize_indexed()
+        off, size = offs["/device-tree/chosen/firmware-fdt"]
+        self.assertGreater(off, before.serialize_indexed()[1]["/device-tree/chosen/firmware-fdt"][0])
+        self.assertEqual(blob[off:off + size], b"F" * 16)
+        root, _ = dt.parse(blob)
+        self.assertIsNotNone(root.child("arm-io").child("pcie"))
+        frame = dt.RAM_ALIAS + malum_pack.PHYS_BASE + 0x200000
+        self.assertEqual(root.child("arm-io").child("gic").get("reg").value[32:], dt.u64s(frame, 0x1000))
+
     def test_refuses_second_run(self) -> None:
         once = dt.patch_image(sample_image(sample_tree()), VIRT_BASE + 0x200000)
         with self.assertRaises(SystemExit):

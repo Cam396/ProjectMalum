@@ -90,6 +90,15 @@ def add_bt_uart_node(dt: DeviceTree) -> None:
     dt.children[path] = []
 
 
+def add_apple_usb(dt: DeviceTree, layout: Path) -> DeviceTree:
+    """The tree with the /arm-io/pcie bridge of an --apple-usb kernelcache (docs/APPLE-USB-STACK.md)."""
+    sys.path.insert(0, str(SRC.parent / "malum-kext"))
+    import apple_usb_dt
+
+    frame_pa = apple_usb_dt.frame_phys(apple_usb_dt.layout_frame_va(layout), VIRT_BASE, PHYS_BASE)
+    return DeviceTree(apple_usb_dt.add_usb_to_blob(dt.serialize(), frame_pa))
+
+
 def set_pi5_timebase(dt: DeviceTree) -> None:
     # The paired EL3 armstub measures the rate. EL2 checks CNTFRQ on each core.
     cpus = [f"/device-tree/cpus/cpu{i}" for i in range(4)]
@@ -278,6 +287,9 @@ def build_parser():
     ap.add_argument("--allow-unpinned-wifi-firmware", action="store_true",
                     help="stage a CYW43455 set from --wifi-firmware-dir that does not match the pinned SHA-256s")
     ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
+    ap.add_argument("--apple-usb-layout", type=Path, default=None,
+                    help="apple_usb.json of a build_malum_kext.py --apple-usb kernelcache: add its PCIe bridge to the "
+                         "device tree, and malum_usb=apple unless --extra-args sets malum_usb")
     ap.add_argument("--bt-hcd", type=Path, default=None,
                     help="put this BCM4345C0.hcd in the image; without it malum-install adds one")
     return ap
@@ -574,6 +586,8 @@ def main():
     # Stage-1 records the firmware FDT passed in x0 here: <u64 pa, u64 totalsize>, both 0 if
     # x0 held no valid FDT. Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo.
     dt.put("/device-tree/chosen", "firmware-fdt", bytes(16))
+    if args.apple_usb_layout:
+        dt = add_apple_usb(dt, args.apple_usb_layout)  # before the offsets below are taken
     dt_blob, dt_offs = dt.serialize_indexed()
     off_fdt, fdt_len = dt_offs["/device-tree/chosen/firmware-fdt"]
     if off_fdt % 4 or fdt_len != 16 or dt_blob[off_fdt : off_fdt + fdt_len] != bytes(16):
@@ -601,6 +615,8 @@ def main():
         parts.append(f"cpus={args.cpus}")
     if args.extra_args:
         parts.append(args.extra_args.strip())
+    if args.apple_usb_layout and "malum_usb=" not in (args.extra_args or ""):
+        parts.append("malum_usb=apple")
     if "malum_native_irq=" not in (args.extra_args or ""):
         parts.append(NATIVE_IRQ_ARG.decode())  # EL2 reads it; BOOT/cmdline.txt can turn it into 0
     if args.root_dev and args.root_dev != "system":

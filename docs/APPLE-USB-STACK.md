@@ -37,17 +37,18 @@ comes from the stock kernelcache and system volume, unmodified:
 
 ```
 build_malum_kext.py --apple-usb --kc-ref <vma2_arm64.img> --kc-in <shim kc> --kc-out kc.img --build-dir B
-make_image.py ...                                   # as usual
-apple_usb_dt.py in.raw out.raw --layout B/apple_usb.json [--usb-mode apple|apple-poll]
+malum_pack.py ... --apple-usb-layout B/apple_usb.json [--extra-args "... malum_usb=apple-poll"]
 ```
 
 `--apple-usb` applies the kernelcache patches and writes the MSI frame address to `apple_usb.json`.
-`apple_usb_dt.py` adds the DT state and sets the boot-arg `malum_usb`:
+`--apple-usb-layout` adds the DT state with `apple_usb_dt.py` and sets the boot-arg `malum_usb`. (Running
+`apple_usb_dt.py in.raw out.raw` on a finished image only works for older images without a radio firmware slot. It
+also doesn't move the offset Stage-1 uses to fill `/chosen/firmware-fdt`.)
 
 | `malum_usb` | Controllers driven by | Interrupts |
 |---|---|---|
 | unset (default) | Malum's `xhci_rp1` | its own 1-4 ms worker |
-| `apple` (`apple_usb_dt.py` default) | `AppleUSBXHCIPCI` | RP1 MSI-X -> MIP0, edge; a controller whose MSI-X setup fails falls back to polling |
+| `apple` (`--apple-usb-layout` default) | `AppleUSBXHCIPCI` | RP1 MSI-X -> MIP0, edge; a controller whose MSI-X setup fails falls back to polling |
 | `apple-poll` | `AppleUSBXHCIPCI` | 1 ms polled `GICD_ISPENDR` (phase 1, the path tested on Malum hardware) |
 
 Either `apple` value keeps `xhci_rp1` off the controllers. Without the DT node, `AppleVirtualPlatformPCIE`

@@ -9,7 +9,8 @@ Pair it with a kernelcache built by build_malum_kext.py --apple-usb. It makes th
   - adds a GIC reg[2] pointing at the kext's fake MSI frame (bridge msi-frame-index 2);
   - sets malum_usb=apple (or apple-poll, --usb-mode) in the boot-args.
 The image layout is stage1 | ... | DT | boot_args | kernelcache. The DT may grow, so the later regions and
-their stage1 copy literals move with it.
+their stage1 copy literals move with it. Images with a radio firmware slot hold more offsets that would have to
+move; malum_pack.py --apple-usb-layout makes the same changes while it packs those.
 """
 
 from __future__ import annotations
@@ -148,6 +149,25 @@ def add_usb_nodes(root: Node, frame_pa: int) -> None:
     arm_io.children.append(pcie)
 
 
+def frame_phys(frame_va: int, virt_base: int, phys_base: int) -> int:
+    pa = frame_va - virt_base + phys_base
+    if pa % FRAME_SIZE or not 0 < pa < RAM_ALIAS_SIZE:
+        raise SystemExit(f"bad MSI frame PA {pa:#x}")
+    return pa
+
+
+def layout_frame_va(layout: Path) -> int:
+    return int(json.loads(layout.read_text())["msi_frame_va"], 0)
+
+
+def add_usb_to_blob(blob: bytes, frame_pa: int) -> bytes:
+    root, end = parse(blob)
+    if root.name() != "device-tree":
+        raise SystemExit("no device tree")
+    add_usb_nodes(root, frame_pa)
+    return serialize(root) + blob[end:]  # keep the trailing bytes boot_args counts
+
+
 def literal_addr(img: bytes, pc: int) -> int:
     w = struct.unpack_from("<I", img, pc)[0]
     if (w & 0xFF000000) != 0x58000000:
@@ -186,21 +206,14 @@ def patch_image(img: bytes, frame_va: int, mode: str = "apple") -> bytes:
     ba_src, ba_len = rd(copies[BA_PA][0]), rd(copies[BA_PA][1])
     kc_src, kc_len = rd(copies[KC_PA][0]), rd(copies[KC_PA][1])
     if ba_src != dt_src + dt_slot or kc_src != ba_src + ba_len or kc_src + kc_len != len(img):
-        raise SystemExit("image is not laid out as DT | boot_args | kernelcache")
+        raise SystemExit("image is not laid out as DT | boot_args | kernelcache; for an image with a radio firmware "
+                         "slot use malum_pack.py --apple-usb-layout")
 
     ba = bytearray(img[ba_src:ba_src + ba_len])
     virt_base, phys_base = struct.unpack_from("<QQ", ba, BA_VIRT_BASE)
     dt_len = struct.unpack_from("<I", ba, BA_DT_LEN)[0]
-    frame_pa = frame_va - virt_base + phys_base
-    if frame_pa % FRAME_SIZE or not 0 < frame_pa < RAM_ALIAS_SIZE:
-        raise SystemExit(f"bad MSI frame PA {frame_pa:#x}")
-
-    dt = img[dt_src:dt_src + dt_len]
-    root, end = parse(dt)
-    if root.name() != "device-tree":
-        raise SystemExit("no device tree at the stage1 DT source")
-    add_usb_nodes(root, frame_pa)
-    new_dt = serialize(root) + dt[end:]  # keep the trailing bytes boot_args counts
+    frame_pa = frame_phys(frame_va, virt_base, phys_base)
+    new_dt = add_usb_to_blob(img[dt_src:dt_src + dt_len], frame_pa)
     new_slot = (len(new_dt) + 63) & ~63
     if DT_PA + new_slot > BA_PA:
         raise SystemExit("device tree no longer fits below boot_args")
@@ -230,7 +243,7 @@ def main() -> None:
     ap.add_argument("--usb-mode", choices=USB_MODES, default="apple",
                     help="malum_usb boot-arg value (default: apple, MSI-X interrupts)")
     args = ap.parse_args()
-    frame_va = int(json.loads(args.layout.read_text())["msi_frame_va"], 0)
+    frame_va = layout_frame_va(args.layout)
     args.image_out.write_bytes(patch_image(args.image_in.read_bytes(), frame_va, args.usb_mode))
 
 
