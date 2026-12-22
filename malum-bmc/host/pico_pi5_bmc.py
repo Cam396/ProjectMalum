@@ -9,9 +9,9 @@ Examples:
   python pico_pi5_bmc.py --usb COM5 status
   python pico_pi5_bmc.py --usb COM5 power cycle
   python pico_pi5_bmc.py --usb COM5 uart tail --follow
-  python pico_pi5_bmc.py --usb COM5 uart wait "root#" --timeout 30
+  python pico_pi5_bmc.py --usb COM5 uart wait "root#" --wait-timeout 30
   python pico_pi5_bmc.py --usb COM5 uart send "uname -a\n"
-  python pico_pi5_bmc.py --usb COM5 boot-test --wait "RAVYN-" --timeout 60
+  python pico_pi5_bmc.py --usb COM5 --timeout 60 boot-test --wait "RAVYN-"
   python pico_pi5_bmc.py --usb COM5 morse "OK"
 """
 
@@ -202,6 +202,7 @@ def main():
                 text = args.text.encode("utf-8").decode("unicode_escape")
                 print(json.dumps(client.rpc({"cmd": "uart_write", "data": text}), indent=2))
             elif args.uop == "wait":
+                client.timeout = max(client.timeout, args.wait_timeout + 5)  # outlast the BMC's own wait
                 st = client.rpc({"cmd": "status"})
                 res = client.rpc({
                     "cmd": "uart_wait",
