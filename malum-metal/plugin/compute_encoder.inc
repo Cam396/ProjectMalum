@@ -72,6 +72,19 @@ static BOOL rv_cs_tex_mirror(struct mfcs_texture *mt, MalumV3DTexture *t) {
     mt->offset = 0;
     return YES;
 }
+/* Its mirror already holds the texture's bytes: nothing to upload, and nothing to wait for. */
+static BOOL rv_cs_tex_mirrored(struct mfcs_texture *mt, MalumV3DTexture *t) {
+    if (!t || !t->_contents || t->_parentBuf || t->_boHandle || !t->_csMirH || !t->_csMirMap ||
+        rv_tex_imgs(t, 0) > 1)
+        return NO;
+    const NSUInteger len = t->_pitch * malum_blocks(t->_height, malum_block_side(t->_pixelFormat));
+    if (!len || len > t->_bytesLen || len != t->_csMirLen || memcmp(t->_csMirMap, t->_contents, len))
+        return NO;
+    mt->handle = t->_csMirH;
+    mt->va = t->_csMirVa;
+    mt->offset = 0;
+    return YES;
+}
 static void rv_cs_tex_writeback(MalumV3DTexture *t) {
     if (!t || !t->_csMirMap || !t->_contents) return;
     memcpy(t->_contents, t->_csMirMap, t->_csMirLen);

@@ -120,6 +120,7 @@ struct sub_slot {
     uint64_t seqno;
     bool need_post_sync;
     struct mf_bo dst_bo;
+    uint32_t surface_id; /* the IOSurface behind dst_bo */
     bool used_big_cache;
     uint32_t draws, w, h, ops, ntex;
     uint64_t submit_ns; /* perf: when SUBMIT_CL2 returned */
@@ -2552,6 +2553,7 @@ static bool submit_batch_locked(bool wait_all) {
                             g_submitted_seq = seq;
                             sl->need_post_sync = need_post;
                             sl->dst_bo = g_batch.dst_bo;
+                            sl->surface_id = g_batch.dst.surface_id;
                             sl->used_big_cache = used_big;
                             sl->draws = g_batch.draws;
                             sl->w = g_batch.dst.width;
@@ -4180,9 +4182,20 @@ void mfws_flush_air(const struct mfws_use *dst, const struct mfws_use *reads, un
         pclear_submit_locked();
         had_work = true;
     }
-    for (int k = 0; k < NSUB; k++)
-        had_work = had_work || g_slots[k].pending;
-    wait_all_locked();
+    /* airqueue: a pass that will be folded runs in a later job of the same queue. Only what its texture copies
+     * read has to be finished now, because a copy overtakes the queue. */
+    const bool queue = folds && merging("airqueue");
+    for (int k = 0; k < NSUB; k++) {
+        const int idx = (g_next_slot + k) % NSUB; /* oldest first */
+        const struct sub_slot *sl = &g_slots[idx];
+        if (!sl->pending) continue;
+        bool need = !queue;
+        for (unsigned i = 0; i < n && !need; i++)
+            need = same_memory(sl->dst_bo.handle, sl->surface_id, reads[i].handle, reads[i].surface_id);
+        if (!need) continue;
+        had_work = true;
+        wait_slot_locked(idx);
+    }
     pthread_mutex_unlock(&g_lock);
     mf_perf_record_flush((uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)),
                          mf_perf_now_ns() - t0, had_work);

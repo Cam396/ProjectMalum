@@ -1314,6 +1314,16 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
         rv_ws_air_compiling(pso);
         return NO;
     }
+    /* hostmirror: a texture in host memory (only the CPU writes those) whose mirror is up to date is an input like
+     * any other. The barrier below, for an upload, would end the display's open job and wait for it. */
+    if (gIsWindowServer && !rv_off_word("hostmirror"))
+        for (int i = 0; i < 32; ++i) {
+            const int s = i / 16, k = i % 16;
+            if ((texMirrors & (1u << i)) &&
+                rv_cs_tex_mirrored(s ? &st.fs.textures[k] : &st.vs.textures[k],
+                                   s ? e->_textures.fragment[k] : e->_textures.vertex[k]))
+                texMirrors &= ~(1u << i);
+        }
     /* Pending GPU work (this target, the textures it samples) lands first. With airfold the display's open
      * job may stay open: the pass joins it, or mfrp ends it before the pass runs. */
     if (texMirrors || !gIsWindowServer) {
