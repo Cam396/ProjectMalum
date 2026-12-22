@@ -1,7 +1,8 @@
 ; Values of AIR intrinsics, read back by test_air_values.c: each kernel reads x from buffer 0 and writes
 ; its results one after another into buffer 1.
 ;  @bits_*: ctz(x), clz(x), popcount(x), each of x's own type. Metal: ctz(0) and clz(0) are the width.
-;  @round_*: round(x), halves away from zero, and the result keeps x's sign, also when it is zero.
+;  @round_*: round(x), halves away from zero; a zero result is +0.0, also for a negative x.
+; Apple's GPU gives the values the test expects of both (measured on an M1 with macOS 27).
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 target triple = "air64_v29-apple-macosx27.2.0"
 
