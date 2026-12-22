@@ -37,6 +37,8 @@ CACHE_SLOT = 0x400  # a76_cache.S, at the top of the shim region so --reinject n
 CACHE_VA = SHIM_VA + SHIM_REGION - CACHE_SLOT
 FLAGM_FAST_SLOT = 0x1000  # flagm_fast.S, right below the cache slot, for the same reason
 FLAGM_FAST_VA = CACHE_VA - FLAGM_FAST_SLOT
+IMAGE4_GATE_SLOT = 0x80  # image4_gate.S, right below the FlagM slot, for the same reason
+IMAGE4_GATE_VA = FLAGM_FAST_VA - IMAGE4_GATE_SLOT
 
 # arm_saved_state64 offsets (flavor/count header + x[29], fp, lr, sp, pc, cpsr, aspsr, far, esr)
 SS_FAR_OFF = 0x118
@@ -194,9 +196,9 @@ SECTIONS {{
     subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binf)], check=True)
     shim = binf.read_bytes()
     tramp_end = ((SHIM_VA + len(shim) + 63) & ~63) + TRAMP_COUNT * TRAMP_STRIDE
-    if not shim or tramp_end > FLAGM_FAST_VA:
+    if not shim or tramp_end > IMAGE4_GATE_VA:
         raise RuntimeError(
-            f"shim ({len(shim)} B) plus trampolines does not fit below the FlagM slot at {FLAGM_FAST_VA:#x}"
+            f"shim ({len(shim)} B) plus trampolines does not fit below the AppleImage4 gate at {IMAGE4_GATE_VA:#x}"
         )
     return shim, syms
 
@@ -753,6 +755,47 @@ def ensure_lse2(kc: bytearray, syms: dict[str, int], *, allow_already_patched: b
     return fresh
 
 
+# AppleImage4::start -> kmod_expert_finalize waits forever for IOAESAccelerator. The driver then never finishes
+# starting, so IOKit never goes quiet, and InterfaceNamer (configd) times out after 240 s. The call goes to
+# image4_gate.S instead, which leaves the function out unless the boot-arg malum_image4_wait=1 asks for it.
+# Left out with it: Image4's boot UUID and nonces, which were never set behind the endless wait either.
+IMAGE4_FINALIZE_CALL_VA = 0xFFFFFE000844379C
+PE_PARSE_BOOT_ARGN_VA = 0xFFFFFE000A7F6874
+IMAGE4_GATE_CALLEES: dict[str, tuple[int, tuple[int, ...]]] = {  # symbol in image4_gate.S: (VA, first words)
+    "image4_finalize": (0xFFFFFE0008450BC0, (0xD503245F, 0xD503237F)),  # bti c; pacibsp
+    "image4_parse_boot_argn": (PE_PARSE_BOOT_ARGN_VA, (0xAA0203E3, 0xAA0103E2)),  # mov x3, x2; mov x2, x1
+}
+
+
+def link_image4_gate(work: Path) -> tuple[bytes, dict[str, int]]:
+    """Assemble and link image4_gate.S at IMAGE4_GATE_VA; return its code and its global symbols."""
+    return link_slot(work, "image4_gate", IMAGE4_GATE_VA, IMAGE4_GATE_SLOT,
+                     {name: va for name, (va, _) in IMAGE4_GATE_CALLEES.items()})
+
+
+def ensure_image4_gate(
+    kc: bytearray, code: bytes, syms: dict[str, int], *, allow_already_patched: bool = False
+) -> bool:
+    """Install image4_gate.S at IMAGE4_GATE_VA and point AppleImage4::start's call at it.
+
+    Returns True if the call was newly patched. With allow_already_patched (--reinject) a call into the slot is
+    re-pointed, and the NOP that older injections left there is replaced."""
+    va = IMAGE4_FINALIZE_CALL_VA
+    for name, (fn, words) in IMAGE4_GATE_CALLEES.items():
+        if struct.unpack_from(f"<{len(words)}I", kc, off(fn)) != words:
+            raise RuntimeError(f"{name} @ {fn:#x} is not the 26B131 function")
+    got = rd32(kc, va)
+    tgt = branch_target(va, got)
+    ours = tgt is not None and IMAGE4_GATE_VA <= tgt < FLAGM_FAST_VA and got >> 26 == 0x25
+    if got != enc_bl(va, IMAGE4_GATE_CALLEES["image4_finalize"][0]) and not (
+        allow_already_patched and (ours or got == NOP_INSN)
+    ):
+        raise RuntimeError(f"unexpected instruction at {va:#x}: {got:#010x}")
+    kc[off(IMAGE4_GATE_VA):off(FLAGM_FAST_VA)] = code + b"\0" * (IMAGE4_GATE_SLOT - len(code))
+    wr32(kc, va, enc_bl(va, syms["image4_gate"]))
+    return not ours
+
+
 def parse_csr_config(spec: str, *, allow_kernel_debugger: bool = False) -> int:
     """Parse a CSR value from a preset name, integer literal, or flag list."""
     raw = spec.strip()
@@ -886,9 +929,6 @@ def one_time_patches(
     for va, expect in ((0xFFFFFE0008AAE410, 0x97FFFC78), (0xFFFFFE0008AAE428, 0x97FFFCD0),
                        (0xFFFFFE0008AAE4C8, 0x97FFFD7D)):
         patch(va, expect, (0xD503201F,))
-    # AppleImage4::start: skip kmod_expert_finalize, which waits forever for IOAESAccelerator under the expert
-    # lock, so AppleImage4 registers and IOKit can go quiet (InterfaceNamer otherwise times out after 240 s)
-    patch(0xFFFFFE000844379C, 0x94003509, (0xD503201F,))
     # SECURITY: AppleVPKeyStore _hw_crypt waits forever for IOAESAccelerator; replace it with software
     # AES keyed by a fixed UID baked into hw_crypt.S, so keybag protection is not device-unique
     patch(HW_CRYPT_VA, 0xD503245F, struct.unpack(f"<{len(hw_crypt) // 4}I", hw_crypt))
@@ -940,6 +980,7 @@ def main(argv: list[str] | None = None) -> None:
     shim, syms = compile_shim(args.work_dir)
     cache_code, cache_syms = link_cache_support(args.work_dir)
     flagm_code, flagm_syms = link_flagm_fast(args.work_dir, syms)
+    gate_code, gate_syms = link_image4_gate(args.work_dir)
     kc = bytearray(args.kc_in.read_bytes())
     if args.reinject:
         old_end = check_injected(kc)
@@ -978,6 +1019,10 @@ def main(argv: list[str] | None = None) -> None:
     lse2_new = ensure_lse2(kc, syms, allow_already_patched=args.reinject)
     print(f"[EL1-SHIM] unaligned atomics inside 16 bytes: alignment faults @ {LSE2_CALL_VA:#x} "
           f"{'newly patched' if lse2_new else 'already patched'}")
+    gate_new = ensure_image4_gate(kc, gate_code, gate_syms, allow_already_patched=args.reinject)
+    print(f"[EL1-SHIM] AppleImage4 start: {len(gate_code)} B @ {IMAGE4_GATE_VA:#x}, call "
+          f"{'newly patched' if gate_new else 'already patched'}, no wait for IOAESAccelerator "
+          "(malum_image4_wait=1 brings it back)")
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
     tmp.write_bytes(kc)
