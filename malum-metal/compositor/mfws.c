@@ -13,6 +13,7 @@
 
 #include "mfv3d.h"
 #include "mfv3d_iokit.h"
+#include "mip_level.h"
 
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
@@ -319,7 +320,8 @@ int mfws_init_backend(const struct mf_backend_ops *ops, void *backend, const cha
  *   bigbatch   a job ends after 148 draws again
  *   tilesnap   an offscreen copy of a part of the display's picture ends the picture's open job again
  *   blurtfu    the tiled blur copies its source with a synchronous v1 TFU again, after waiting for
- *              the source's producer, instead of queueing the copy (TFU2) */
+ *              the source's producer, instead of queueing the copy (TFU2)
+ *   iconmips   an image drawn smaller than it is reads level 0 again, whatever its filter */
 static bool mfws_off(const char *word) {
     if (!MALUM_GRAPHICS_DIAGNOSTICS) return false;
     static char s_buf[256];
@@ -466,7 +468,13 @@ struct draw_params {
     int32_t glass_cm_ok, pad_gcm;
     float ycc[2]
              [12]; /* MFWS_FMT_YCC422* / YCC_2P: per texture 3x4 map (Y', Cb, Cr, 1) -> RGB, rows R, G, B */
-    float ycc2p[2][4]; /* MFWS_FMT_YCC_2P: c_width / width, c_height / height, c_width - 1, c_height - 1 */
+    union {
+        float ycc2p[2]
+                   [4];  /* MFWS_FMT_YCC_2P: c_width / width, c_height / height, c_width - 1, c_height - 1 */
+        float mip[2][4]; /* KEY_MIP_BIT, never Y'CbCr: weight of the next level, its width / this width, the
+                            * same for height; or the spacing of the four samples in texels, u and v */
+    };
+    int32_t mip_next[2][4]; /* the next level's byte offset from this one, width, height, pitch */
 };
 #define POFF(f) ((int)offsetof(struct draw_params, f))
 /* The colour program of texture t: one more block of PARAM_STRIDE bytes per textured stage that has one */
@@ -500,6 +508,8 @@ enum { SB_HW = 0, SB_REPLACE, SB_SOVER, SB_STATE, SB_PLUSD, SB_VCM, SB_CDG, SB_S
 /* unbounded-range RGBA16F target (QuartzCore "Xhfcu"): no [0, 1] clamp of the destination read / output */
 #define KEY_UNB(k) ((unsigned)(((k) >> 44) & 1u))
 #define KEY_BLUR_TMU(k) ((unsigned)(((k) >> 46) & 1u))
+/* bits 43 and 45, 61 and 62: texture 0, 1 blends two levels; takes four samples */
+#define KEY_MIP_BIT(s, four) (1ull << ((s) ? ((four) ? 62 : 61) : ((four) ? 45 : 43)))
 /* bits 47-51, 52-56: colour program of texture 0, 1 (index + 1 into g_cprogs); 57, 58: saturate after it */
 #define KEY_CPROG(k, s) ((unsigned)(((k) >> ((s) ? 52 : 47)) & 31u))
 #define KEY_CCLAMP(k, s) ((unsigned)(((k) >> ((s) ? 58 : 57)) & 1u))
@@ -765,11 +775,13 @@ static nir_def *sample_ycc2p(nir_builder *b, unsigned t, bool ten, nir_def *s, n
 }
 
 /* One texel of texture t at integer (x, y), clamped to the edge, as RGBA. */
+static nir_def *g_fetch_base; /* byte offset of the level fetch() reads (NULL: the bound one); under g_lock */
 static nir_def *fetch(nir_builder *b, unsigned t, unsigned fmt, nir_def *x, nir_def *y, nir_def *w,
                       nir_def *h, nir_def *pitch) {
     x = nir_imin(b, nir_imax(b, x, nir_imm_int(b, 0)), nir_iadd_imm(b, w, -1));
     y = nir_imin(b, nir_imax(b, y, nir_imm_int(b, 0)), nir_iadd_imm(b, h, -1));
     nir_def *row = nir_imul(b, y, pitch);
+    if (g_fetch_base) row = nir_iadd(b, row, g_fetch_base);
     if (mfws_fmt_ycc_planes(fmt)) return fetch_ycc2p(b, t, fmt == MFWS_FMT_X420, x, y, row);
     if (mfws_fmt_is_ycc((int)fmt)) return fetch_ycc(b, t, fmt, x, row, w);
     if (fmt == MFWS_FMT_BGRA8 || fmt == MFWS_FMT_RGBA8) {
@@ -843,18 +855,13 @@ static nir_def *fetch(nir_builder *b, unsigned t, unsigned fmt, nir_def *x, nir_
 
 #define KEY_ONEPASS (1ull << 60) /* the whole key of the pipeline that copies RT0 to RT1 */
 static bool g_ycc_texels;        /* KEY_YCC_TEXELS of the shader being built (build_fs, under g_lock) */
-static nir_def *sample(nir_builder *b, unsigned t, unsigned fmt, bool linear, nir_def *uv) {
-    nir_def *pf = ubo_load(b, 4, 1, nir_imm_int(b, (int)(t * 32)));
-    nir_def *pi = ubo_load(b, 4, 1, nir_imm_int(b, (int)(t * 32 + 16)));
-    nir_def *w = nir_channel(b, pi, 0), *h = nir_channel(b, pi, 1), *pitch = nir_channel(b, pi, 2);
-    nir_def *s = nir_fmul(b, nir_channel(b, uv, 0), nir_channel(b, pf, 0));
-    nir_def *tt = nir_fmul(b, nir_channel(b, uv, 1), nir_channel(b, pf, 1));
-    if (!linear)
-        return fetch(b, t, fmt, nir_f2i32(b, nir_ffloor(b, s)), nir_f2i32(b, nir_ffloor(b, tt)), w, h, pitch);
+static uint64_t g_mip_key;       /* the KEY_MIP_BITs of the shader being built */
+
+/* bilinear, clamped to the edge, at texel coordinates (s, tt) */
+static nir_def *bilinear(nir_builder *b, unsigned t, unsigned fmt, nir_def *s, nir_def *tt, nir_def *w,
+                         nir_def *h, nir_def *pitch) {
     s = nir_fadd_imm(b, s, -0.5);
     tt = nir_fadd_imm(b, tt, -0.5);
-    if (mfws_fmt_ycc_planes(fmt) && !g_ycc_texels)
-        return sample_ycc2p(b, t, fmt == MFWS_FMT_X420, s, tt, pf, pi);
     nir_def *fs0 = nir_ffloor(b, s), *ft0 = nir_ffloor(b, tt);
     nir_def *fx = nir_fsub(b, s, fs0), *fy = nir_fsub(b, tt, ft0);
     nir_def *x0 = nir_f2i32(b, fs0), *y0 = nir_f2i32(b, ft0);
@@ -866,6 +873,46 @@ static nir_def *sample(nir_builder *b, unsigned t, unsigned fmt, bool linear, ni
     nir_def *top = nir_flrp(b, c00, c10, fx);
     nir_def *bot = nir_flrp(b, c01, c11, fx);
     return nir_flrp(b, top, bot, fy);
+}
+
+/* iconmips: the filters of mip_level.h. (s, tt) are texels of the bound level. */
+static nir_def *sample_mip(nir_builder *b, unsigned t, unsigned fmt, nir_def *s, nir_def *tt, nir_def *w,
+                           nir_def *h, nir_def *pitch) {
+    nir_def *m = ubo_load(b, 4, 1, nir_imm_int(b, POFF(mip) + (int)t * 16));
+    if (g_mip_key & KEY_MIP_BIT(t, 1)) {
+        static const float at[4][2] = {{-1.5f, 0.5f}, {-0.5f, -1.5f}, {0.5f, 1.5f}, {1.5f, -0.5f}};
+        nir_def *sum = NULL;
+        for (int k = 0; k < 4; k++) {
+            nir_def *c =
+                bilinear(b, t, fmt, nir_fadd(b, s, nir_fmul_imm(b, nir_channel(b, m, 0), at[k][0])),
+                         nir_fadd(b, tt, nir_fmul_imm(b, nir_channel(b, m, 1), at[k][1])), w, h, pitch);
+            sum = sum ? nir_fadd(b, sum, c) : c;
+        }
+        return nir_fmul_imm(b, sum, 0.25);
+    }
+    nir_def *n = ubo_load(b, 4, 1, nir_imm_int(b, POFF(mip_next) + (int)t * 16));
+    nir_def *c0 = bilinear(b, t, fmt, s, tt, w, h, pitch);
+    g_fetch_base = nir_channel(b, n, 0);
+    nir_def *c1 =
+        bilinear(b, t, fmt, nir_fmul(b, s, nir_channel(b, m, 1)), nir_fmul(b, tt, nir_channel(b, m, 2)),
+                 nir_channel(b, n, 1), nir_channel(b, n, 2), nir_channel(b, n, 3));
+    g_fetch_base = NULL;
+    return nir_flrp(b, c0, c1, nir_channel(b, m, 0));
+}
+
+static nir_def *sample(nir_builder *b, unsigned t, unsigned fmt, bool linear, nir_def *uv) {
+    nir_def *pf = ubo_load(b, 4, 1, nir_imm_int(b, (int)(t * 32)));
+    nir_def *pi = ubo_load(b, 4, 1, nir_imm_int(b, (int)(t * 32 + 16)));
+    nir_def *w = nir_channel(b, pi, 0), *h = nir_channel(b, pi, 1), *pitch = nir_channel(b, pi, 2);
+    nir_def *s = nir_fmul(b, nir_channel(b, uv, 0), nir_channel(b, pf, 0));
+    nir_def *tt = nir_fmul(b, nir_channel(b, uv, 1), nir_channel(b, pf, 1));
+    if (!linear)
+        return fetch(b, t, fmt, nir_f2i32(b, nir_ffloor(b, s)), nir_f2i32(b, nir_ffloor(b, tt)), w, h, pitch);
+    if (g_mip_key & (KEY_MIP_BIT(t, 0) | KEY_MIP_BIT(t, 1))) return sample_mip(b, t, fmt, s, tt, w, h, pitch);
+    if (mfws_fmt_ycc_planes(fmt) && !g_ycc_texels)
+        return sample_ycc2p(b, t, fmt == MFWS_FMT_X420, nir_fadd_imm(b, s, -0.5), nir_fadd_imm(b, tt, -0.5),
+                            pf, pi);
+    return bilinear(b, t, fmt, s, tt, w, h, pitch);
 }
 
 /* V3D samples tiled 2D textures. Convert coordinates to the copied
@@ -1608,6 +1655,7 @@ static nir_shader *build_fs(uint64_t key) {
         return b.shader;
     }
     g_ycc_texels = KEY_YCC_TEXELS(key);
+    g_mip_key = key;
     const bool xr = KEY_XR10(key);
     const bool xr2p = KEY_XR2P(key);
     const bool xr1p = KEY_XR1P(key);
@@ -3577,7 +3625,60 @@ static struct snap snapshot_locked(const struct mfws_draw *d, const struct stage
     return use;
 }
 
+/* The ops that read their textures only through sample() (the QuartzCore stage inputs) */
+static bool stage_op(int op) {
+    return op == MFWS_OP_IMG || op == MFWS_OP_MUA || op == MFWS_OP_M1A || op == MFWS_OP_SHADOW ||
+           op == MFWS_OP_PNC || op == MFWS_OP_BDS || op == MFWS_OP_BVC || op == MFWS_OP_VCM ||
+           op == MFWS_OP_LRP || op == MFWS_OP_ADD || op == MFWS_OP_SPL || op == MFWS_OP_S1A;
+}
+
+/* iconmips: point the textures of a draw at the levels it should read. Returns 'd', or 'e' when a level other
+ * than 0 or another filter is needed; 'pick' then says how to filter. */
+static const struct mfws_draw *pick_levels(const struct mfws_draw *d, struct mfws_draw *e,
+                                           struct mip_pick pick[2]) {
+    const struct mfws_draw *r = d;
+    memset(pick, 0, 2 * sizeof(*pick));
+    if (d->fs || !stage_op(d->op) || !d->verts) return d;
+    for (int t = 0; t < 2; t++) {
+        const struct mfws_surface *s = &d->tex[t];
+        float fu, fv;
+        if (s->mip == MFWS_MIP_NONE || s->levels < 2 || s->levels > MFWS_MAX_LEVELS || !s->handle ||
+            !s->normalized || !s->linear ||
+            !(s->fmt == MFWS_FMT_RGBA8 || s->fmt == MFWS_FMT_RGBA16F || s->fmt == MFWS_FMT_RGBA16F_RAW ||
+              (s->fmt == MFWS_FMT_BGRA8 && s->bpp == 4)))
+            continue;
+        if (mfws_off("iconmips") || !mip_footprint(d, t, &fu, &fv)) continue;
+        const struct mip_pick p = mip_pick(s->mip, s->levels, fu, fv);
+        bool ok = true;
+        for (unsigned l = p.level; l <= p.level + (p.frac > 0.0f); l++) {
+            const uint32_t h = s->height >> l ? s->height >> l : 1, w = s->width >> l ? s->width >> l : 1;
+            const uint64_t end = (uint64_t)s->bo_offset + (l ? s->level[l].offset : 0) +
+                                 (uint64_t)(l ? s->level[l].pitch : s->pitch) * h;
+            ok = ok && end <= s->len &&
+                 (!l || (!(s->level[l].offset & 3u) && s->level[l].pitch >= w * s->bpp));
+        }
+        if (!ok || (!p.level && p.frac == 0.0f && p.gu == 0.0f && p.gv == 0.0f)) continue;
+        if (r == d) {
+            *e = *d;
+            r = e;
+        }
+        pick[t] = p;
+        if (p.level) {
+            struct mfws_surface *o = &e->tex[t];
+            o->bo_offset += s->level[p.level].offset;
+            o->pitch = s->level[p.level].pitch;
+            o->width = s->width >> p.level ? s->width >> p.level : 1;
+            o->height = s->height >> p.level ? s->height >> p.level : 1;
+        }
+    }
+    return r;
+}
+
 static int draw_locked(const struct mfws_draw *d) {
+    struct mfws_draw at_level;
+    struct mip_pick pick[2];
+    const struct mfws_surface *level0 = d->tex;
+    d = pick_levels(d, &at_level, pick);
     struct stage_draw n;
     if (!normalise(d, &n) || d->blend < MFWS_BLEND_NONE || d->blend > MFWS_BLEND_ADC)
         return decline("normalise/blend", d);
@@ -3634,12 +3735,7 @@ static int draw_locked(const struct mfws_draw *d) {
                 return decline("tex-fmt", d);
             /* Y'CbCr textures are converted only by sample() (the QuartzCore stage inputs); the blur, copy,
           * SDF and glass passes fetch raw texels and must not see them */
-            if (mfws_fmt_is_ycc(n.fmt[t]) &&
-                !(n.op == MFWS_OP_IMG || n.op == MFWS_OP_MUA || n.op == MFWS_OP_M1A ||
-                  n.op == MFWS_OP_SHADOW || n.op == MFWS_OP_PNC || n.op == MFWS_OP_BDS ||
-                  n.op == MFWS_OP_BVC || n.op == MFWS_OP_VCM || n.op == MFWS_OP_LRP || n.op == MFWS_OP_ADD ||
-                  n.op == MFWS_OP_SPL || n.op == MFWS_OP_S1A))
-                return decline("ycc-op", d);
+            if (mfws_fmt_is_ycc(n.fmt[t]) && !stage_op(n.op)) return decline("ycc-op", d);
         }
         if (!ts->width || !ts->height || ts->pitch < ts->width * fmt_bpp(n.fmt[t]))
             return decline("tex-dims", d);
@@ -3802,6 +3898,9 @@ static int draw_locked(const struct mfws_draw *d) {
              (s->pitch & 3u) || mfws_off("videofilter")))
             cp_key |= 1ull << 59;
     }
+    for (int t = 0; t < ntex; t++)
+        if (n.used[t] && (pick[t].frac > 0.0f || pick[t].gu > 0.0f || pick[t].gv > 0.0f))
+            cp_key |= KEY_MIP_BIT(t, pick[t].frac == 0.0f);
     const uint32_t param_need = PARAM_STRIDE * (1 + cp_blocks);
     const struct mf_render_pipeline *p =
         get_pipe(key | cp_key | (uint64_t)((f16 && d->unbounded) ? 1u : 0u) << 44 | (uint64_t)tiled << 46);
@@ -3936,6 +4035,20 @@ static int draw_locked(const struct mfws_draw *d) {
         tp->w = (int32_t)tw;
         tp->h = (int32_t)th;
         tp->pitch = (int32_t)tex_pitch[t];
+        if (pick[t].frac > 0.0f) {
+            const unsigned l = pick[t].level + 1;
+            const struct mfws_surface *s0 = &level0[t];
+            const uint32_t nw = s0->width >> l ? s0->width >> l : 1,
+                           nh = s0->height >> l ? s0->height >> l : 1;
+            const float m[4] = {pick[t].frac, (float)nw / (float)tw, (float)nh / (float)th, 0.0f};
+            const int32_t next[4] = {(int32_t)(s0->level[l].offset - (l > 1 ? s0->level[l - 1].offset : 0)),
+                                     (int32_t)nw, (int32_t)nh, (int32_t)s0->level[l].pitch};
+            memcpy(dp->mip[t], m, sizeof(m));
+            memcpy(dp->mip_next[t], next, sizeof(next));
+        } else if (pick[t].gu > 0.0f || pick[t].gv > 0.0f) {
+            dp->mip[t][0] = pick[t].gu;
+            dp->mip[t][1] = pick[t].gv;
+        }
         dp->alpha_off[t] = (int32_t)tex_aoff[t];
         dp->alpha_pitch[t] = (int32_t)tex_apitch[t];
         if (mfws_fmt_is_ycc(n.fmt[t])) memcpy(dp->ycc[t], s->ycc, sizeof(dp->ycc[t]));

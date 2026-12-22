@@ -562,6 +562,8 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                     }
                     if (code == RV_IN_NONE) bad = 1;
                     if (nIn < 2) ins[nIn] = code;
+                    if (nIn < 2 && k >= 6 && malum_has_prefix(r + 3, "Fmb"))
+                        pso->_rvMipFour |= (uint8_t)(1u << nIn);
                     ++nIn;
                 }
             }
@@ -870,5 +872,6 @@ static int rv_tex_from(RvTex *t, MalumV3DTexture *tex, MalumV3DSamplerState *sam
     t->alphaLen = tex->_alphaLen;
     t->normalized = (samp && samp->_rvValid) ? samp->_rvNormalized : -1; /* -1: decide from texcoord range */
     t->linear = samp ? samp->_rvLinear : 1;
+    t->mip = samp && samp->_rvValid && samp->_rvMip <= 2 ? samp->_rvMip : 0;
     return 1;
 }

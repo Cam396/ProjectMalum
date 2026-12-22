@@ -133,6 +133,7 @@ typedef struct {
     int normalized; /* texcoords are 0..1 (else texels) */
     int linear;     /* bilinear filtering */
     int alphaOnly;  /* use only .a, broadcast */
+    int mip;        /* MFWS_MIP_*: how smaller levels are used (GPU path only) */
 } RvTex;
 
 typedef struct {

@@ -185,6 +185,15 @@ enum {
     MFWS_BLEND_ADC = 8 /* peak-limited addition ("Badc", blend_function 61) */
 };
 
+/* How a texture's smaller levels are used (mfws_surface.mip) */
+enum {
+    MFWS_MIP_NONE = 0,    /* level 0 only */
+    MFWS_MIP_NEAREST = 1, /* MTLSamplerMipFilterNearest */
+    MFWS_MIP_LINEAR = 2,  /* MTLSamplerMipFilterLinear */
+    MFWS_MIP_FOUR = 3 /* one level, four samples: CoreAnimation's Lanczos setting ("Fmb"), see mip_level.h */
+};
+#define MFWS_MAX_LEVELS 15
+
 /* Same layout as the stand-in's RvVert. */
 struct mfws_vertex {
     float x, y; /* window pixels, y down */
@@ -220,6 +229,11 @@ struct mfws_surface {
                                * 2z22b: once a submit has cache-synced the BO at this generation, later jobs
                                * treat it as GPU-clean until the generation changes */
     uint32_t surface_id;  /* IOSurface behind it, which can have several handles; 0: none */
+    /* textures in a BO: levels 1 .. levels - 1, raster like level 0; byte offsets are from level 0 */
+    uint8_t mip, levels; /* MFWS_MIP_*, number of levels (0 and 1: level 0 only) */
+    struct {
+        uint32_t offset, pitch;
+    } level[MFWS_MAX_LEVELS];
 };
 
 /* Blend factors/operations use Metal's MTLBlendFactor / MTLBlendOperation values */

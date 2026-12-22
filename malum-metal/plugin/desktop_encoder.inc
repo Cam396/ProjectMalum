@@ -1270,10 +1270,12 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         int need1 = (R.qcOp != RV_OP_IMG || R.texFn == RV_TF_MIX) && RV_IN_TEXTURED(R.qcIn1);
         if (need0) {
             R.hasT0 = rv_tex_from(&R.t0, tex0, _fragSamp[s0Slot]);
+            if (R.t0.mip && (pso->_rvMipFour & 1u)) R.t0.mip = MFWS_MIP_FOUR;
             if (R.hasT0 && R.t0.normalized < 0) R.t0.normalized = (tcMax <= 1.5f) ? 1 : 0;
         }
         if (need1) {
             R.hasT1 = rv_tex_from(&R.t1, tex1, _fragSamp[s1Slot]);
+            if (R.t1.mip && (pso->_rvMipFour & 2u)) R.t1.mip = MFWS_MIP_FOUR;
             if (R.hasT1 && R.t1.normalized < 0) R.t1.normalized = 1;
         }
         if ((need0 && !R.hasT0) || (need1 && !R.hasT1)) {

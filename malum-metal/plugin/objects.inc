@@ -471,6 +471,7 @@ struct RvFcVal {
     NSUInteger _rvColorPf;
     int _rvTexMatrix; /* QuartzCore texture matrix at vertex buffer 3 */
     int _rvQcOp, _rvQcIn0, _rvQcIn1;
+    uint8_t _rvMipFour; /* bit s: stage image s has the filter "Fmb" (MFWS_MIP_FOUR) */
     int _rvGlassTint;   /* 1 fixed tint, 2 analytic shape, 3 texture-backed shape */
     int _rvPlusD;       /* "Bpld" in the fragment name: plus-darker blend done in the shader */
     int _rvTexFn;       /* RV_TF_*: extra texture-stage function ("Tmpc" luminance curve, ...) */
