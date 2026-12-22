@@ -9,6 +9,8 @@ namespace malum {
 struct IOMemoryDescriptor;
 }
 
+struct addon_scanout;
+
 namespace malum::display {
 
 struct FramebufferDesc {
@@ -149,5 +151,13 @@ void direct_job_done(uint64_t seqno, bool ok) noexcept;
 // physical span must still belong to the plane acquired before the mode change.
 IOMemoryDescriptor *retain_scanout_memory(uint32_t display, uint32_t index, bool &dram, uint64_t base = 0,
                                           size_t bytes = 0) noexcept;
+
+/* For add-ons (addon_slot.h), the first display only. The newest picture and the cursor on it; false when there is
+ * none to describe. */
+bool addon_view(addon_scanout &out) noexcept;
+/* The hidden one of buffers 0 and 1, shown with scanout_flip() and given up with scanout_release(). Never waits for
+ * the display. kUnavailable: no monitor; kBadState: the last flip is still pending; kBusy: there is no second buffer,
+ * or WindowServer or another client uses it. */
+ScanoutResult addon_target(uintptr_t owner, addon_scanout &out) noexcept;
 
 } // namespace malum::display
