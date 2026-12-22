@@ -179,7 +179,7 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
     case kSmcCmdGetKeyFromIndex: {
         const KeyDef *def = find_key_by_index(in.data32, has_nvme, ft);
         if (!def) {
-            out.result = kSmcResultKeyNotFound;
+            out.result = kSmcResultIndexPastEnd;
         } else {
             out.key = def->key;
             out.result = kSmcResultSuccess;
