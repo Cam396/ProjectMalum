@@ -153,7 +153,7 @@ struct Controller {
     bool sdhc;
     bool uhs_1v8;
     bool use_adma2;
-    bool direct; /* malum_sd_direct: DMA into the caller's buffer */
+    bool direct_read, direct_write; /* malum_sd_direct: DMA into the caller's buffer */
     bool has_cmd23;
     bool read_only;
     bool online;
@@ -1390,7 +1390,7 @@ IOReturn blk_setWriteCacheState(void *, bool) noexcept { return kIOReturnUnsuppo
 
 /* A request's own buffer as an ADMA2 target, so large transfers skip the copy through the bounce buffer.
  * After Pectin (github.com/Cosmo/pectin, 65ff4fa) by Cosmo; the segment checks and the per-chunk
- * fallback to the bounce buffer are ours. malum_sd_direct=0 always bounces. */
+ * fallback to the bounce buffer are ours. malum_sd_direct=0 always bounces, 2 bounces writes. */
 inline constexpr uint32_t kMaxDirectSegs = kDmaBufBytes / kHostPageSize + 1u;
 inline constexpr uint64_t kCacheLine = 64ULL;
 
@@ -1399,8 +1399,9 @@ struct DirectBuffer {
     IOMemoryMap *map = nullptr;
     uint8_t *va = nullptr;
 
-    explicit DirectBuffer(IOMemoryDescriptor *buffer) noexcept {
-        if (!g_ctl.use_adma2 || !g_ctl.direct || !(map = kpi_IOMemoryDescriptor_map(buffer, 0u))) return;
+    DirectBuffer(IOMemoryDescriptor *buffer, bool is_read) noexcept {
+        if (!g_ctl.use_adma2 || !(is_read ? g_ctl.direct_read : g_ctl.direct_write)) return;
+        if (!(map = kpi_IOMemoryDescriptor_map(buffer, 0u))) return;
         md = buffer;
         va = reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(map));
     }
@@ -1477,7 +1478,7 @@ IOReturn blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t b
     led::activity();
     uint64_t cur_lba = block;
     uint64_t rem = count;
-    DirectBuffer direct(buffer);
+    DirectBuffer direct(buffer, dir == kIODirectionIn);
     IOByteCount buf_off = 0;
     bool ok = true;
 
@@ -1607,9 +1608,10 @@ bool setup_dma_buffers() noexcept {
                 g_ctl.use_adma2 = true;
                 int direct = 1;
                 kpi_PE_parse_boot_argn("malum_sd_direct", &direct, sizeof(direct));
-                g_ctl.direct = direct != 0;
-                klog("[RAVYN-SDHCI] ADMA2-64 DMA ready: 512KiB (%u phys segs), desc_pa=0x%llx\n",
-                     g_ctl.dma_seg_count, static_cast<unsigned long long>(g_ctl.desc_pa));
+                g_ctl.direct_read = direct != 0;
+                g_ctl.direct_write = direct != 0 && direct != 2;
+                klog("[RAVYN-SDHCI] ADMA2-64 DMA ready: 512KiB (%u phys segs), desc_pa=0x%llx direct=%d\n",
+                     g_ctl.dma_seg_count, static_cast<unsigned long long>(g_ctl.desc_pa), direct);
                 return true;
             }
         }

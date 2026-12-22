@@ -115,7 +115,7 @@ struct PhysSeg {
 struct {
     IOLock *lock;
     uint64_t block_count;
-    bool online, read_only, use_adma2, direct;
+    bool online, read_only, use_adma2, direct_read, direct_write;
     uint8_t *bounce;
 } g_ctl;
 
@@ -155,13 +155,15 @@ bool transfer(uint64_t, uint32_t, bool, uint8_t *, const PhysSeg * = nullptr, ui
 void run() {
     static IOLock lock;
     static uint8_t bounce[64];
-    g_ctl = {&lock, 1u << 20, true, false, true, true, bounce};
+    g_ctl = {&lock, 1u << 20, true, false, true, true, true, bounce};
     IOStorageCompletion done{nullptr, on_complete, nullptr};
     constexpr uint64_t kBlocks = 2048u; /* two chunks */
     for (const IODirection dir : {kIODirectionIn, kIODirectionOut}) {
         for (const bool direct : {true, false}) {
             for (const bool io_ok : {true, false}) {
-                g_ctl.direct = direct;
+                /* The other direction is set the other way round: each switch must only affect its own. */
+                g_ctl.direct_read = (dir == kIODirectionIn) == direct;
+                g_ctl.direct_write = (dir == kIODirectionOut) == direct;
                 IOMemoryDescriptor md{dir, kBlocks * kBlockSize};
                 reset(direct ? "sd direct" : "sd bounce", io_ok);
                 CHECK(blk_doAsyncReadWrite(nullptr, &md, 8u, kBlocks, nullptr, &done) == kIOReturnSuccess);
