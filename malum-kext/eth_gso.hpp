@@ -8,7 +8,8 @@
 
 namespace malum::eth_gso {
 
-inline constexpr uint32_t kMaxHeader = 128u; /* Ethernet, VLAN tag, IPv6 and 60 bytes of TCP fit */
+/* Ethernet, a VLAN tag, and IPv4 and TCP with all their options are 138 bytes. Whole cache lines. */
+inline constexpr uint32_t kMaxHeader = 192u;
 inline constexpr uint8_t kFin = 0x01u, kSyn = 0x02u, kRst = 0x04u, kPsh = 0x08u, kUrg = 0x20u, kCwr = 0x80u;
 
 constexpr uint32_t get16(const uint8_t *p) noexcept {

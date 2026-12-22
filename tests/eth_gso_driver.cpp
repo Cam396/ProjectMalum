@@ -244,11 +244,12 @@ struct Frame {
     bool v6;
 };
 
-Frame make_frame(bool v6, bool vlan, uint32_t options, uint32_t payload, uint8_t flags, uint32_t seq) {
+Frame make_frame(bool v6, bool vlan, uint32_t options, uint32_t payload, uint8_t flags, uint32_t seq,
+                 uint32_t ip_options = 0) {
     Frame f;
     f.v6 = v6;
     f.l3 = vlan ? 18 : 14;
-    f.l4 = f.l3 + (v6 ? 40 : 20);
+    f.l4 = f.l3 + (v6 ? 40 : 20 + ip_options);
     f.header = f.l4 + 20 + options;
     f.bytes.resize(f.header + payload);
     auto *b = f.bytes.data();
@@ -261,7 +262,7 @@ Frame make_frame(bool v6, bool vlan, uint32_t options, uint32_t payload, uint8_t
         ip[0] = 0x60;
         ip[6] = 6;
     } else {
-        ip[0] = 0x45;
+        ip[0] = uint8_t(0x45 + ip_options / 4);
         ip[9] = 6;
         ip[6] = 0x40;
         ip[7] = 0;
@@ -373,6 +374,23 @@ void all_shapes() {
     g_all.clear();
 }
 
+/* The longest headers there are: 60 bytes each for IPv4 and TCP. */
+void long_headers() {
+    reset("long headers", -1);
+    for (uint32_t n = 0; n < 2 * 11 * 11; ++n) {
+        const uint32_t ip_options = n / 2 % 11 * 4, options = n / 22 * 4;
+        const uint32_t mss = 1500 - 40 - ip_options - options;
+        const auto f = make_frame(false, n & 1, options, 20000, 0x18, n, ip_options);
+        CHECK(output_large(&g_if, make_chain(f.bytes, f.header, 2048, 4096), uint32_t(f.bytes.size()), false,
+                           mss) == 0);
+        check_wire(f, mss);
+        g_gem.wire.clear();
+    }
+    finish();
+    CHECK(!g_out_errors);
+    g_all.clear();
+}
+
 /* The wire is slower than the sender: it has to sleep, nothing is lost, and the queue stays short. */
 void slow_wire() {
     reset("slow wire", 41); /* 500 us at 1 Gbit/s */
@@ -480,6 +498,7 @@ void refused() {
 
 int main() {
     all_shapes();
+    long_headers();
     slow_wire();
     stuck();
     down_while_waiting();
