@@ -67,7 +67,15 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
           "render target writes reach only the requested mip");
     [enc endEncoding];
   }
-  CHECK(![dev supportsFamily:MTLGPUFamilyApple1], "Apple1 unavailable");
+  /* WindowServer alone is told Apple1..Apple4, because QuartzCore picks its renderer by them: Apple1 the
+   * half-precision shader variants the plug-in's paths match, Apple4 compute backdrop capture and blur, which
+   * takes about half the render passes (-supportsFamily: in plugin/device.inc). */
+  const BOOL ws = !strcmp(prog, "WindowServer");
+  for (NSInteger family = MTLGPUFamilyApple1; family <= MTLGPUFamilyApple4; family++) {
+      CHECK(!![dev supportsFamily:(MTLGPUFamily)family] == ws, "%s: Apple%ld %s", prog, (long)family - 1000,
+            ws ? "reported" : "unavailable");
+  }
+  CHECK(![dev supportsFamily:MTLGPUFamilyApple5], "Apple5 unavailable");
   CHECK(![dev supportsFamily:MTLGPUFamilyMac2] && ![dev supportsFamily:MTLGPUFamilyCommon3] &&
         [dev supportsFamily:MTLGPUFamilyCommon1], "Common1 only");
   CHECK(![dev supportsFeatureSet:10000], "macOS_GPUFamily1_v1 unavailable");
