@@ -105,9 +105,9 @@ boot-arg names and translates them. The first start after the update is slower, 
 
 ## Verification
 
-Run these after building. The AIR and Metal tests need access to the Metal compiler service. The last suite
-also needs a Core Image stitchable shader fixture you have to provide yourself,
-`$MALUM_GRAPHICS_INPUTS/tests/fisheye_coreimage.ci.metal`. Keep it out of the repo.
+Run these after building. The AIR and Metal tests need access to the Metal compiler service. The last suite's
+`stitch` test also needs a Core Image stitchable shader fixture you have to provide yourself,
+`$MALUM_GRAPHICS_INPUTS/tests/fisheye_coreimage.ci.metal`, and is skipped without it. Keep it out of the repo.
 
 ```bash
 python3 -m unittest discover -s tests -p test_graphics_drivers.py

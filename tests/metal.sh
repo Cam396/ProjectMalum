@@ -51,5 +51,10 @@ run caps_isa ./caps/iconservicesagent "$B"
 run sim_metal_host "./$SIMHOST" "$B"
 run webgl ./webgl_host_test "$B"
 run minecraft ./minecraft_host_test "$B"
-run stitch ./stitch_refl_test "$B" "$INPUTS/tests/fisheye_coreimage.ci.metal"
+stitch_input="$INPUTS/tests/fisheye_coreimage.ci.metal"
+if [[ -f "$stitch_input" ]]; then
+    run stitch ./stitch_refl_test "$B" "$stitch_input"
+else
+    echo "SKIP stitch: no $stitch_input. It is a Core Image stitchable shader you provide (malum-metal/README.md)"
+fi
 exit "$failed"
