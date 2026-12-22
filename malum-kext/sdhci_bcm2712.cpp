@@ -848,6 +848,20 @@ bool recover_bus(uint32_t err) noexcept {
     return true;
 }
 
+/* The data line does not come out of its reset, so the DMA engine could still write into memory. Reset the
+ * whole controller. If that does not answer either, cut the card's power: then no more data arrives. The card
+ * stays offline until the restart. */
+void stop_card() noexcept {
+    const bool reset = reset_lines(0x01u);
+    if (!reset) {
+        gio_set_sd_rails(false, false);
+        udelay(25000u);
+    }
+    g_ctl.online = false;
+    klog("[RAVYN-SDHCI] ERROR: the data line does not reset; card offline (%s)\n",
+         reset ? "controller reset" : "power off");
+}
+
 /* buf is the bounce buffer, any CPU buffer (programmed I/O only), or, with segs, the kernel mapping of a
  * caller's buffer that ADMA2 reaches directly. Every retry path works on all three. */
 bool transfer(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf, const PhysSeg *segs = nullptr,
@@ -884,6 +898,8 @@ bool transfer(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf, const Ph
     klog("[RAVYN-SDHCI] transfer failed after %u attempts (lba=%llu cnt=%u rd=%d adma=%d mode=%s)\n",
          max_attempts, static_cast<unsigned long long>(lba), count, is_read ? 1 : 0, can_adma ? 1 : 0,
          g_ctl.mode_name);
+    /* The caller gives its pages back once the request has completed. */
+    if (can_adma && segs != g_ctl.dma_segs && !reset_lines(0x06u)) stop_card();
     return false;
 }
 
