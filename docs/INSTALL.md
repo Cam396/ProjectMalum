@@ -240,7 +240,10 @@ checks that the disk is still the same one (size and a fingerprint of model, ser
 before and after unmounting and again after opening it. On Linux it also opens the disk with
 `O_EXCL`, which fails if anything has it mounted, and checks that `/dev/<disk>` is the device
 `lsblk` described. It writes only the parts of the image that hold data, plus both partition tables,
-the whole BOOT partition and the APFS checkpoint areas. It writes the primary partition table last,
+the whole BOOT partition and the APFS checkpoint areas. A block that APFS uses may be all zeros and
+so a hole in the image; the installer reads APFS's free-space bitmaps and writes those blocks too, so
+that old data doesn't show up inside a file. If it can't read a container's bitmaps, it says so and
+writes that whole partition. It writes the primary partition table last,
 so a drive whose write was interrupted has no valid primary table and won't boot. On Linux it
 drops the page cache before reading back, so the check reads the drive. If the read-back fails, both
 partition tables are cleared again. `--skip-verify` skips the

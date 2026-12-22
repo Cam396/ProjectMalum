@@ -190,7 +190,8 @@ class TestPlan(unittest.TestCase):
             f.write(nx)
             f.seek(200 << 20)
             f.write(b"x" * 4096)
-        ranges = drv.plan(self.image)
+        with mock.patch.object(drv.apfs_space, "allocated", return_value=[]):  # no space manager here
+            ranges = drv.plan(self.image)
         covered = lambda a, b: any(s <= a and b <= e for s, e in ranges)  # noqa: E731
         self.assertEqual(ranges[0][0], 0)
         self.assertTrue(covered(0, 8 << 20), ranges)  # tables and the whole EFI partition

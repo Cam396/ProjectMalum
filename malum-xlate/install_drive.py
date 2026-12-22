@@ -29,6 +29,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import apfs_space
 import apfs_xart
 import gpt
 import install_events as events
@@ -410,13 +411,14 @@ def merge(ranges: list, size: int, gap: int = GAP) -> list:
 
 
 def plan(image: Path) -> list:
-    """Byte ranges to copy: allocated data plus regions that must not keep old drive contents."""
+    """Byte ranges to copy: the image's data, the blocks APFS uses (some are holes: they are all zeros) and other
+    regions that must not keep old drive contents."""
     size = image.stat().st_size
     if size % SECTOR:
         raise DriveError(f"{image} is not a whole number of sectors")
     with image.open("rb") as f:
         parts = gpt.partitions(f)
-        forced = [(0, HEAD), (size - TAIL, size)]
+        forced, used = [(0, HEAD), (size - TAIL, size)], []
         for p in parts:
             start, end = p["first_lba"] * SECTOR, (p["last_lba"] + 1) * SECTOR
             if p["type"] == EFI_TYPE:
@@ -429,7 +431,29 @@ def plan(image: Path) -> list:
                     areas = [(0, min(64 * MIB, end - start))]  # unknown layout: cover the usual area
                 forced.append((start, start + MIB))
                 forced += [(start + off, start + off + length) for off, length in areas]
-    return merge(data_extents(image) + forced, size)
+                used += _apfs_used(f, start, end)
+    data = data_extents(image) + forced
+    extra = _total(merge(data + used, size, 0)) - _total(merge(data, size, 0))
+    events.CURRENT.info("write", f"{extra / 1e6:.1f} MB that APFS uses are holes in the image; writing them too")
+    return merge(data + used, size)
+
+
+def _total(ranges: list) -> int:
+    return sum(end - start for start, end in ranges)
+
+
+def _apfs_used(f, start: int, end: int) -> list:
+    """The ranges of the partition [start, end) that its APFS container uses; all of it if that can't be told."""
+    def read(offset: int, length: int) -> bytes:
+        f.seek(start + offset)
+        return f.read(length)
+
+    try:
+        return [(start + a, start + b) for a, b in apfs_space.allocated(read, end - start)]
+    except ValueError as error:
+        events.CURRENT.warning("write", f"Can't read which blocks the APFS container at byte {start} uses ({error}). "
+                                        "Writing the whole partition, holes as zeros")
+        return [(start, end)]
 
 
 # ---- transfer --------------------------------------------------------------------------------
