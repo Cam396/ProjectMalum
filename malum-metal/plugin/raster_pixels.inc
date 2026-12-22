@@ -56,37 +56,6 @@ enum {
     RV_OP_LRP = 8,
     RV_OP_ADD = 9
 };
-enum {
-    RV_IN_NONE = 0,
-    RV_IN_SRC = 1,
-    RV_IN_XRG = 2,
-    RV_IN_ALP = 3,
-    RV_IN_RED = 4,
-    RV_IN_CIR = 5,
-    RV_IN_SQR = 6,
-    RV_IN_BLK = 7,
-    RV_IN_WHT = 8,
-    RV_IN_SXR = 9 /* (.gra, 1) (image function 3) */,
-    RV_IN_DST = 10 /* current destination pixel ("_Idst", image function 42) */,
-    RV_IN_AAAA = 11 /* texture .aaaa (image function 25) */,
-    RV_IN_RRRG = 12 /* .rrrg (35) */,
-    RV_IN_ZERO = 13 /* transparent (23, "_Iclr") */,
-    RV_IN_RRG = 14 /* rr_gaussian_image: analytic rounded-rect shadow coverage (image function 14) */,
-    RV_IN_RSD = 15 /* rect_sdf_image (image function 20): float (distance, normal.xy, 1) */,
-    RV_IN_REF = 18 /* rect_field_image (19): max(|x|,|y|) - 1, broadcast */,
-    RV_IN_DFR =
-        19 /* sdf_rgba_image (46): texture-encoded SDF -> (A.x r + A.y, A.z g + A.w, A.z b + A.w, 1) */,
-    RV_IN_DFA = 20 /* (47): (A.x a + A.y, g, b, 1) */,
-    RV_IN_GRN = 21 /* texture .gggg (image function 38, "_Igrn") */,
-    RV_IN_BLU = 22 /* texture .bbbb (image function 39, "_Iblu") */,
-    RV_IN_INV = 23 /* 1 - texture (image function 32) */,
-    RV_IN_AAA1 = 24 /* (.aaa, 1) (image function 33) */,
-    RV_IN_RRR1 = 25 /* (.rrr, 1) (image function 34) */
-};
-#define RV_IN_TEXTURED(x)                                                                                    \
-    ((x) == RV_IN_SRC || (x) == RV_IN_XRG || (x) == RV_IN_SXR || (x) == RV_IN_ALP || (x) == RV_IN_RED ||     \
-     (x) == RV_IN_AAAA || (x) == RV_IN_RRRG || (x) == RV_IN_DFR || (x) == RV_IN_DFA || (x) == RV_IN_GRN ||   \
-     (x) == RV_IN_BLU || (x) == RV_IN_INV || (x) == RV_IN_AAA1 || (x) == RV_IN_RRR1)
 /* UberShader texture functions beyond img/cim/mua/m1a (generic codes: 57, 20, 104) */
 enum {
     RV_TF_NONE = 0,
@@ -107,6 +76,7 @@ enum {
 };
 #include "fragment_blend.h"
 #include "fragment_inputs.h"
+#include "image_inputs.h"
 /* QuartzCore blur/downsample fragment shaders (DownsampleBlurUniforms {float2 off[8]; half4 w[2]} /
  * NarrowBlurUniforms {float2 off[8]; half4 w[2]; half divide_alpha}), tap layouts read from their AIR:
  *   DS4    sum_k w[k] S(uv + off[k]), k < 4

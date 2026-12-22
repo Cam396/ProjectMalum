@@ -224,8 +224,21 @@ static int rv_gpu_input(int in, int hasT) {
     switch (in) {
         case RV_IN_SRC: m = MFWS_IN_TEX; break;
         case RV_IN_XRG: m = MFWS_IN_XRG; break;
-        case RV_IN_SXR: m = MFWS_IN_SXR; break;
-        case RV_IN_ALP: case RV_IN_AAAA: m = MFWS_IN_AAAA; break;
+        case RV_IN_SAR:
+            m = MFWS_IN_SAR;
+            break;
+        case RV_IN_SXR:
+            m = MFWS_IN_SXR;
+            break;
+        case RV_IN_ARA:
+            m = MFWS_IN_ARA;
+            break;
+        case RV_IN_ARX:
+            m = MFWS_IN_ARX;
+            break;
+        case RV_IN_ALP:
+            m = MFWS_IN_AAAA;
+            break;
         case RV_IN_RED: m = MFWS_IN_RRRR; break;
         case RV_IN_GRN: m = MFWS_IN_GGGG; break;
         case RV_IN_BLU: m = MFWS_IN_BBBB; break;
