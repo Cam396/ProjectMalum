@@ -367,6 +367,7 @@ bool parse_edid_full(const uint8_t *edid, uint32_t edid_len, EdidMode &out) noex
     out.year_of_manufacture = static_cast<uint16_t>(1990u + edid[17]);
     out.width_cm = edid[21];
     out.height_cm = edid[22];
+    out.features = edid[24];
 
     /* 10-bit CIE 1931 chromaticity (edid[25..34]) -> 16.16 fixed point (<< 6) */
     const uint32_t rg_lo = edid[25];

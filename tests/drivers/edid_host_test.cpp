@@ -1,6 +1,7 @@
 #include "display_edid.hpp"
 #include <cassert>
 #include <cstring>
+#include <utility>
 
 static void checksum(uint8_t *block) {
     block[127] = 0;
@@ -22,6 +23,52 @@ static void identity() {
     checksum(data);
     assert(parse_edid_full(data, sizeof data, mode));
     assert(!std::strcmp(mode.serial_text, "SN 0042") && !std::strcmp(mode.monitor_name, "Thirteen char"));
+}
+
+static bool is_srgb(const malum::mbox::PublishedColors &c) {
+    // What main has always published: red, green, blue, white.
+    static constexpr uint32_t kSrgb[8] = {41943, 21627, 19661, 39322, 9830, 3932, 20493, 21561};
+    return c.srgb && !std::memcmp(c.xy, kSrgb, sizeof kSrgb);
+}
+
+// The colours macOS is told, with malum_edid_colors off and on.
+static void colors() {
+    using namespace malum::mbox;
+    EdidMode mode{};
+    uint8_t data[128] = {0, 255, 255, 255, 255, 255, 255, 0};
+    data[35] = 0x20;
+    checksum(data);
+    assert(parse_edid_full(data, sizeof data, mode)); // no colours at all
+    assert(is_srgb(published_colors(&mode, false)) && is_srgb(published_colors(&mode, true)));
+    assert(is_srgb(published_colors(nullptr, false)) && is_srgb(published_colors(nullptr, true)));
+
+    // Display P3: red .680 .320, green .265 .690, blue .150 .060, white .3127 .3290.
+    const uint8_t p3[10] = {0x0f, 0x91, 0xae, 0x52, 0x43, 0xb0, 0x26, 0x0f, 0x50, 0x54};
+    std::memcpy(data + 25, p3, sizeof p3);
+    data[24] = 0x02;
+    checksum(data);
+    assert(parse_edid_full(data, sizeof data, mode) && edid_colors_ok(mode));
+    assert(is_srgb(published_colors(&mode, false)));
+    const PublishedColors own = published_colors(&mode, true);
+    const uint32_t want[8] = {680, 320, 265, 690, 150, 60, 313, 329};
+    for (unsigned i = 0; i < 8; ++i)
+        assert((own.xy[i] * 1000 + 32768) / 65536 == want[i]);
+    assert(!own.srgb);
+    data[24] = 0x06;
+    checksum(data);
+    assert(parse_edid_full(data, sizeof data, mode) && published_colors(&mode, true).srgb);
+
+    for (unsigned at = 27; at < 35; ++at) { // one coordinate missing
+        uint8_t other[128];
+        std::memcpy(other, data, sizeof other);
+        other[at] = 0;
+        other[25] = other[26] = 0;
+        checksum(other);
+        assert(parse_edid_full(other, sizeof other, mode) && is_srgb(published_colors(&mode, true)));
+    }
+    std::swap(data[27], data[29]); // red and green the wrong way round
+    checksum(data);
+    assert(parse_edid_full(data, sizeof data, mode) && is_srgb(published_colors(&mode, true)));
 }
 
 // A third block with the size of the panel and two timings: one fits through the port.
@@ -68,6 +115,7 @@ static void display_id() {
 
 int main() {
     identity();
+    colors();
     display_id();
     using namespace malum::mbox;
     EdidMode mode{};
