@@ -3705,12 +3705,10 @@ void release_dual_presentation(uintptr_t owner) noexcept {
 /* =========================================================================
  * HDMI hot-plug.
  *
- * The display used to be decided once, in register_display(): if the monitor did not answer at
- * that moment (off, asleep, still starting, or an LT6911UXC receiver restarting on a
- * warm reboot), the firmware brought up no HDMI output, the kext fell back to the 1024x768 RAM
- * framebuffer that nothing scans out, told WindowServer a display was connected, and stayed so
- * until the next reboot. Now a thread watches the DDC bus (display_hotplug.hpp). When a monitor
- * answers it reads the EDID, asks the firmware for a framebuffer in the monitor's preferred
+ * register_display() runs once. If the monitor does not answer then (off, asleep, still starting,
+ * or an LT6911UXC receiver restarting on a warm reboot), the firmware brings up no HDMI output and
+ * the kext falls back to the 1024x768 RAM framebuffer that nothing scans out. So a thread watches
+ * the DDC bus (display_hotplug.hpp). When a monitor answers it reads the EDID, asks the firmware for a framebuffer in the monitor's preferred
  * mode, moves the IOMFB, the hardware cursor and the two-buffer scanout onto it, republishes the
  * EDID and the mode list, and sends the IOMobileFramebuffer hot-plug callout (state 1). When the
  * monitor goes away it sends state 0. Without a monitor, GetDigitalOutState is 0 (as on a Mac

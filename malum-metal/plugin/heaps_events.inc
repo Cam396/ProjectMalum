@@ -1,9 +1,10 @@
 /* MTLHeap, MTLFence, MTLEvent and MTLSharedEvent.
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
-/* a heap is one BO and its buffers are ranges of it, as on Apple's GPUs. Before, every buffer of a
- * heap had memory of its own: MetalPerformanceShaders places all of a graph's intermediate results in a few
- * heaps, again for every run, so a running network used up the kernel's BO table. WindowServer keeps
- * separate buffers (its compositor reads them on the CPU). A buffer that does not fit gets memory of its own. */
+/* a heap is one BO and its buffers are ranges of it, as on Apple's GPUs.
+ * MetalPerformanceShaders places all of a graph's intermediate results in a few heaps, again for every
+ * run: with memory of its own for every buffer, a running network uses up the kernel's BO table.
+ * WindowServer keeps separate buffers (its compositor reads them on the CPU). A buffer that does not fit
+ * gets memory of its own. */
 #define RV_HEAP_ALIGN 256u
 static MalumV3DBuffer *rv_heap_back(MalumV3DHeap *h) { /* locked */
     if (!h->_backTried) {

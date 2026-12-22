@@ -518,7 +518,7 @@ struct RvFcVal {
     uint8_t _rvMinLinear, _rvMagLinear, _rvAddrS, _rvAddrT, _rvBorder, _rvMip;
     /* MTLSamplerAddressMode of r (3D textures), MTLCompareFunction (sample_compare) */
     uint8_t _rvAddrR, _rvCompare;
-    /* lodMinClamp, lodMaxClamp, maxAnisotropy (were not read) */
+    /* lodMinClamp, lodMaxClamp, maxAnisotropy */
     float _rvLodMin, _rvLodMax;
     uint8_t _rvAniso;
 }

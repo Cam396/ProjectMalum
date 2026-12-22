@@ -41,9 +41,8 @@ static uint64_t rv_le64(const uint8_t *p) {
  *      in /private/tmp/malum_off caps it at 1 for A/B comparisons.
  * Both files are read again every half second and a change applies from the next draw: pipelines
  * a lower level does not run fall back to the hand paths, and the AIR translations and compiles
- * still queued are cancelled (mfrp_cancel_background). Live 2z4 (2m on by default) compiled 85
- * QuartzCore pipelines at boot on WindowServer's own thread and four compile threads, and the
- * malum_off switches did not stop it. */
+ * still queued are cancelled (mfrp_cancel_background). With 2m on
+ * by default, WindowServer compiled 85 QuartzCore pipelines at boot. */
 #define RV_WS_AIR_OPTIN "/Users/Shared/Malum/ws_air"
 static int rv_ws_air_mode(void) {
     static int sEnv = -1, sOpt = 0, sLast = -1;
@@ -308,9 +307,9 @@ static id rv_ws_air_cs_make(RavynV3DMTLDevice *dev, MalumV3DFunction *fn) {
     /* the library function's AIR (a specialised function: the one it was made from) */
     const char *name = [(fn->_airName ? fn->_airName : fn->_name) UTF8String];
     if (!name) return nil;
-    /* A5/A4: the kernels on the list above were verified live; every other QuartzCore kernel
-     * without a hand path is run from its AIR as well (it used to get the placeholder pipeline,
-     * whose dispatch only marks the outputs unusable, so draws that sample them were skipped).
+    /* The kernels on the list above were verified live; every other QuartzCore kernel without a
+     * hand path is run from its AIR as well. The placeholder pipeline would only mark the outputs
+     * unusable, and draws that sample them would be skipped.
      * A kernel QuartzCore renames or adds in an update is then translated, not silently lost. */
     const int listed = rv_ws_air_cs(name);
     if (!listed && rv_ws_cs_hand(name)) return nil;
@@ -371,9 +370,8 @@ static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
         snprintf(w->why, sizeof(w->why), "V3D back end unavailable");
         pso->_rvAirState = -1;
     } else {
-        /* the AIR is translated on the compile thread, not here (fixed_frag_lph_cpf takes
-         * seconds per specialisation on the Pi; 2z4 did it on WindowServer's thread at pipeline
-         * creation). Pipelines with the same description are one mfrp pipeline. */
+        /* the AIR is translated on the compile thread, not here on WindowServer's thread:
+         * fixed_frag_lph_cpf takes seconds per specialisation on the Pi. Pipelines with the same description are one mfrp pipeline. */
         w->d.defer_translation = 1;
         struct mfrp_pipeline *mp = mfrp_pipeline_create(&w->d, err, sizeof(err));
         if (mp) {
@@ -424,7 +422,7 @@ static int rv_ws_fn_constants(id f, const void *bc, size_t size, struct mfcs_con
     if (!f || !malum_is_cls(f, "MalumV3DFunction")) return 1;
     return rv_ws_air_fc((MalumV3DFunction *)f, bc, size, c->set, c->bytes, why, whyLen);
 }
-/* 2m (METAL-GAPS A5, render side): every WindowServer render pipeline runs from its AIR - the
+/* 2m: every WindowServer render pipeline runs from its AIR - the
  * QuartzCore or SkyLight library function, specialised with WindowServer's constants - through
  * mfrp, not from a hand-written approximation chosen by name. The hand paths stay only where the
  * AIR path cannot run a pipeline or a draw, each case logged in /private/tmp/malum_ws_air.log

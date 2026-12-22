@@ -698,7 +698,7 @@ inline constexpr bool build_cb(const cb_geometry &g, cb_words &out) noexcept {
     return true;
 }
 
-/* Joining a running timeline (round 9): the cyclic block always starts at frame 0, so a stream that has to
+/* Joining a running timeline: the cyclic block always starts at frame 0, so a stream that has to
  * continue at another frame starts with a one-shot block covering [frame, ring end) that links to the
  * cyclic block. The start is rounded up to 8 frames, whole 64-byte bursts for any even number of channels, which
  * keeps the 128-bit reads aligned. */

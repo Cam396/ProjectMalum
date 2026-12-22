@@ -5,14 +5,14 @@ extern uint64_t mach_absolute_time(void);
 /* struct MalumTimebase, mach_timebase_info: declared with rv_host_seconds() */
 static int gRvLogFd = -1;
 static int gRvLogLines = 0;
-/* Tracing: env MALUM_COMPOSITE_TRACE, or the file /private/tmp/malum_trace (re-checked every 64 calls,
+/* Tracing: env MALUM_COMPOSITE_TRACE, or the file /private/tmp/malum_trace (looked for every 512 calls,
  * so it can be toggled while WindowServer runs). */
 /* Live A/B switches in diagnostic builds, read from /private/tmp/malum_off.
- * Each named feature falls back to its old behaviour (skip the draw / do not run the kernel). */
+ * Each word turns one feature off: its draws are skipped or its kernels do not run. */
 extern long read(int, void *, unsigned long);
 static int rv_contains(const char *s, const char *sub);
-/* a switch file's words, read again at most every half second (it used to be every 4096
- * calls, which on a quiet system could take minutes to notice a change) */
+/* a switch file's words, read again at most every half second: counting calls instead
+ * could take minutes to notice a change on a quiet system */
 static const char *rv_switch_buf(const char *path, char *buf, size_t size, uint64_t *next) {
     const uint64_t now = rv_uptime_ns();
     if (now >= *next) {
@@ -49,8 +49,7 @@ static int rv_off(const char *word) {
     return b[0] && rv_contains(b, word);
 }
 /* 'word' as a whole word (separated by blanks, commas or line ends) in malum_off: for switches
- * whose names prefix one another ("wsair" matched inside "wsairall", so writing "wsairall"
- * turned the whole AIR path off instead of 2m only) */
+ * whose names prefix one another ("wsair" turns the whole AIR path off, "wsairall" only 2m) */
 static int rv_off_word(const char *word) {
     return malum_switch_word(rv_off_buf(), word) ? 1 : 0;
 }

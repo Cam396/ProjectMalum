@@ -185,8 +185,8 @@ struct mf_render_pipeline {
 };
 
 /* MF_GS_PRIM_TRIANGLE_STRIP: triangles of a strip. V3D hands a strip's odd triangle i to the GS
- * as (i + 1, i, i + 2) (GL's order), Apple takes triangle i's layer from vertex i (lay_capture
- * strip; 2z2 hardware run: 425 pixels in other layers), so this GS reads the layer from input
+ * as (i + 1, i, i + 2) (GL's order), Apple takes triangle i's layer from vertex i (measured
+ * with lay_capture strip: 425 pixels in other layers), so this GS reads the layer from input
  * vertex 1 for odd primitive IDs. */
 enum { MF_GS_PRIM_POINTS = 0, MF_GS_PRIM_LINES = 1, MF_GS_PRIM_TRIANGLES = 2, MF_GS_PRIM_TRIANGLE_STRIP = 3 };
 

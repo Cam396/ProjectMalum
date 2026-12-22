@@ -1301,9 +1301,9 @@ static bool fs_stage(struct mf_device *dev, nir_shader *fs, uint32_t num_vattrs,
           * float writes Mesa uses, the TLB converted an fp16 value: 0.1f is 0.09998 in fp16,
           * stored as 25 where Apple's GPUs store 26 (0.1 x 255 = 25.5 rounds up), 0.3f became
           * 77 only by luck. A value within 0.06 of a half step went either way, so on the Pi
-          * (cand-2z9) ms_fs_read, which weighs the 4 samples a fragment function reads, saw
+          * ms_fs_read, which weighs the 4 samples a fragment function reads, saw
           * 1/255 in 3089-3625 of 7680 pixels of 6 cases. With 32-bit writes the TLB converts
-          * the float itself and every covered sample matches Apple's (hw-2z10). Targets that
+          * the float itself and every covered sample matches Apple's (measured). Targets that
           * the tile buffer holds as fp16 (16F, sRGB, 10-bit) keep the 16-bit writes: their
           * values pass through fp16 there anyway. */
             if (f32 || uint_ || rt_formats[i] == MF_FORMAT_RGBA8_UNORM ||

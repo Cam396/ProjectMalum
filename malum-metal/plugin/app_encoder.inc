@@ -858,7 +858,7 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
     for (NSUInteger i = 0; h && i < c; ++i)
         [self rvKeep:h[i]];
 }
-/* Render pass barriers (before, no-ops). What a pass's functions write here is its attachments
+/* Render pass barriers. What a pass's functions write here is its attachments
  * (fragment and tile stages): vertex and fragment functions' buffer stores and texture writes are
  * refused when the pipeline is made. A barrier after the fragment or tile stage over textures or
  * render targets - a later draw reads an attachment as a texture; the deprecated -textureBarrier -
@@ -1338,8 +1338,7 @@ RV_TILE_SETTERS
             for (unsigned i = 0; i < nAttBufs; ++i)
                 rv_buf_writeback((__bridge MalumV3DBuffer *)attBufs[i]);
         } else if (_mir.n && rv_on_word("rpwbdiag")) {
-            /* a diagnostic only: a memcmp of every mirror the pass uploaded, which used to run on
-             * every read-only pass until 48 had stale chunks */
+            /* a diagnostic only, because it costs a memcmp of every mirror the pass uploaded */
             static int sLogs = 0;
             if (sLogs < 48) {
                 NSUInteger stale = 0;

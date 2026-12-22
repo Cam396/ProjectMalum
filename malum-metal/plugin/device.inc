@@ -87,8 +87,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
         gIsWindowServer = 1;
         /* one background compile at a time in WindowServer, set before its first pipeline (a
          * compile uses up to three threads: fragment, coordinate and vertex shader, at utility
-         * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. 2z4 compiled on four
-         * threads at once. */
+         * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. */
         mfrp_set_compile_threads(1);
     } else {
         /* Apps can opt out with MALUM_NO_METAL_APP.
@@ -228,7 +227,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
 - (BOOL)supportsDynamicLibraries { return NO; }
 - (BOOL)supportsRaytracing { return NO; }
 - (BOOL)supportsPrimitiveMotionBlur { return NO; }
-/* (before, the stub left both untouched.) On this Mac both are the same reading of the
+/* On this Mac both are the same reading of the
  * mach_absolute_time clock in nanoseconds (CLOCK_UPTIME_RAW; measured: cpu == gpu). The GPU time
  * this device reports (GPUStartTime / GPUEndTime) is on that clock too, so the GPU timestamp is the
  * same reading. */
@@ -1324,10 +1323,9 @@ static int rv_ws_foreign_stitched(id desc) {
     lib->_device = self;
     return lib;
 }
-/* KNOWN LIMITATION: there is no MSL/metallib compiler in this plugin yet. Every library is
- * the built-in one, whatever source or data the caller passes, and compute pipelines made
- * from it run the built-in kernels selected by function name. WindowServer depends on this
- * returning a library, so it still does, but it says so in the log instead of pretending. */
+/* WindowServer only (applications' libraries go to _MTLDevice, see RV_APP_LIBS): whatever source or
+ * data it passes, it gets the built-in library, whose compute kernels are selected by function
+ * name. It depends on getting a library, so this is logged and not refused. */
 static void malum_warn_stub_library(void) {
     static int warned = 0;
     if (!warned) {
@@ -2039,8 +2037,7 @@ static id rv_new_tile_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **err) {
     if (pso) [pso release];
 }
 /* Mesh render pipelines (object and mesh functions): V3D has no mesh shading - applications get nil
- * and the reason (before, the descriptor went down the vertex path and failed as "function
- * without AIR bitcode"). WindowServer keeps the old route. */
+ * and the reason. WindowServer's descriptors go down the vertex path. */
 - (id)rvMeshRefusal:(id)desc error:(NSError **)err {
     id mf = rv_msg_o(desc, @selector(meshFunction)), of = rv_msg_o(desc, @selector(objectFunction));
     NSString *mn = mf ? rv_msg_o(mf, @selector(name)) : nil, *on = of ? rv_msg_o(of, @selector(name)) : nil;
@@ -2094,7 +2091,7 @@ static const char *rv_desc_dylibs(id desc, SEL which, const char *what, char *wh
 }
 /* What a compute pipeline descriptor asks for beyond its function that V3D does not do: NULL,
  * else the reason (stage input attributes - a kernel's [[stage_in]] fetched through
- * stageInputDescriptor; mfcs has no vertex fetch for compute. 2z2: dynamic libraries.) Read and
+ * stageInputDescriptor; mfcs has no vertex fetch for compute - or dynamic libraries). Read and
  * honoured elsewhere: label, maxTotalThreadsPerThreadgroup, linkedFunctions (rv_new_air_compute_pipeline).
  * Hints that change nothing here: threadGroupSizeIsMultipleOfThreadExecutionWidth,
  * requiredThreadsPerThreadgroup (Apple keeps maxTotalThreadsPerThreadgroup), buffers' mutability,
