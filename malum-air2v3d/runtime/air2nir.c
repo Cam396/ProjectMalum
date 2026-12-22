@@ -1244,6 +1244,10 @@ static void make_outputs(struct ctx *c, LLVMTypeRef ret, LLVMValueRef outs_md, s
             }
             var->data.location = FRAG_RESULT_DEPTH;
             b->shader->info.fs.depth_layout = FRAG_DEPTH_LAYOUT_ANY;
+        } else if (!strcmp(kind, "air.stencil") && b->shader->info.stage == MESA_SHADER_FRAGMENT) {
+            /* V3D cannot write it: mfrp draws once for every bit (rp_lower_stencil) */
+            var->data.location = FRAG_RESULT_STENCIL;
+            c->info->writes_stencil = true;
         } else if (!strcmp(kind, "air.sample_mask") && c->b.shader->info.stage == MESA_SHADER_FRAGMENT) {
             /* [[sample_mask]]: ANDed with the coverage (nir_to_vir.c emit_frag_end: SETMSF) */
             var->data.location = FRAG_RESULT_SAMPLE_MASK;

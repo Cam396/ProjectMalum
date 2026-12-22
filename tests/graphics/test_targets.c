@@ -4,6 +4,8 @@
 #include "mfcs.c"
 #include "mfv3d_offline.h"
 #include "broadcom/cle/v3d_decoder.h"
+#include "broadcom/common/v3d_tiling.h"
+#include "pipe/p_state.h"
 #include "broadcom/compiler/v3d_compiler.h"
 #include "broadcom/qpu/qpu_instr.h"
 
@@ -30,13 +32,17 @@ static struct mf_bo *rt, *vb;
         }                                                                                                    \
     } while (0)
 
+static const uint8_t *memory(uint32_t at) {
+    for (uint32_t i = 0; i < gpu.bo_count; i++)
+        if (at >= gpu.bos[i]->offset && at < gpu.bos[i]->offset + gpu.bos[i]->size)
+            return (const uint8_t *)gpu.bos[i]->map + (at - gpu.bos[i]->offset);
+    return NULL;
+}
+
 /* the first packet with this opcode from 'at' on */
 static const uint8_t *find(uint32_t at, uint32_t end, uint8_t opcode) {
     while (at < end) {
-        const uint8_t *p = NULL;
-        for (uint32_t i = 0; i < gpu.bo_count && !p; i++)
-            if (at >= gpu.bos[i]->offset && at < gpu.bos[i]->offset + gpu.bos[i]->size)
-                p = (const uint8_t *)gpu.bos[i]->map + (at - gpu.bos[i]->offset);
+        const uint8_t *p = memory(at);
         CHECK(p);
         if (*p == opcode) return p;
         struct v3d_group *g = v3d_spec_find_instruction(spec, p);
@@ -262,6 +268,131 @@ static void stores_only(void) {
     puts("PASS vertex functions without rasterization store from the coordinate shader, no face is drawn");
 }
 
+/* the shader's address of a stencil byte against Mesa's tiling of the same image */
+static void stencil_layout(void) {
+    static const uint32_t shapes[][3] = {{65, 47, 1},   {1, 1, 1},     {130, 94, 4},
+                                         {835, 540, 1}, {835, 512, 1}, {900, 700, 4}};
+    unsigned xored = 0, checked = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(shapes); i++) {
+        const uint32_t f = shapes[i][2] == 4 ? 2 : 1, w = shapes[i][0] * f, h = shapes[i][1] * f;
+        const struct mfcs_texture t = {.pixel_format = 261,
+                                       .width = shapes[i][0],
+                                       .height = shapes[i][1],
+                                       .kind = f == 2 ? MFCS_TEX_2D_MS : MFCS_TEX_2D};
+        const uint32_t row = tex_row(&t, 0), bytes_ = mf_surface_uif_size_fmt(w, h, MF_FORMAT_S8);
+        uint8_t *image = malloc(bytes_), *plain = malloc((size_t)w * h);
+        CHECK(image && plain);
+        uint32_t seed = 1;
+        for (uint32_t k = 0; k < bytes_; k++)
+            image[k] = (uint8_t)((seed = seed * 1103515245 + 12345) >> 16);
+        const struct pipe_box box = {.width = (int)w, .height = (int)h, .depth = 1};
+        v3d_load_tiled_image(plain, w, image, 0, row >> 31 ? V3D_TILING_UIF_XOR : V3D_TILING_UIF_NO_XOR, 1,
+                             (row & 0x7fffffff) * 16, &box);
+        xored += row >> 31;
+        for (unsigned k = 0; k < 400; k++) {
+            const uint32_t x = k < 4 ? (k & 1) * (w - 1) : (seed = seed * 1103515245 + 12345) / 65536 % w;
+            const uint32_t y = k < 4 ? (k >> 1) * (h - 1) : (seed = seed * 1103515245 + 12345) / 65536 % h;
+            nir_builder b =
+                nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, mf_nir_options(&g_dev), "address");
+            nir_def *a = stencil_address(&b, nir_imm_int(&b, (int)x), nir_imm_int(&b, (int)y),
+                                         nir_imm_int(&b, (int)row));
+            nir_store_ssbo(&b, a, nir_imm_int(&b, 0), nir_imm_int(&b, 0), .align_mul = 4, .write_mask = 1);
+            while (nir_opt_constant_folding(b.shader))
+                ;
+            nir_foreach_block(block, b.impl)
+                nir_foreach_instr(in, block) if (in->type == nir_instr_type_intrinsic) {
+                const uint32_t at = (uint32_t)nir_src_as_uint(nir_instr_as_intrinsic(in)->src[0]);
+                CHECK(at < bytes_ && image[at] == plain[y * w + x]);
+                checked++;
+            }
+            ralloc_free(b.shader);
+        }
+        free(image), free(plain);
+    }
+    CHECK(xored && xored < ARRAY_SIZE(shapes) && checked == 400 * ARRAY_SIZE(shapes));
+    puts("PASS a shader finds each stencil byte where V3D's tiling puts it");
+}
+
+/* a [[stencil]] output: one draw for the depth, then one for every bit of the write mask */
+static void stencil_output(void) {
+    struct mfrp_pipeline_desc d = describe("stencil_fragment", 81);
+    d.depth_format = d.stencil_format = 260;
+    struct mfrp_pipeline *p = mfrp_pipeline_create(&d, err, sizeof(err));
+    CHECK(p && p->fs.info.writes_stencil);
+    struct mf_bo *zs = mf_bo_create(&g_dev, 1024 * 1024, "depth and stencil");
+    CHECK(zs);
+    for (unsigned mask = 0; mask < 256; mask += 51) {
+        struct mfrp_pass_desc pd = {.width = 64, .height = 64};
+        pd.color[0] = (struct mfrp_attachment){.pixel_format = 81,
+                                               .handle = rt->handle,
+                                               .va = rt->offset,
+                                               .width = 64,
+                                               .height = 64,
+                                               .pitch = 256,
+                                               .load = 2,
+                                               .store = 1};
+        pd.depth = pd.stencil = (struct mfrp_attachment){.pixel_format = 260,
+                                                         .handle = zs->handle,
+                                                         .va = zs->offset,
+                                                         .width = 64,
+                                                         .height = 64,
+                                                         .pitch = mfrp_zs_pitch(64, 64),
+                                                         .load = 1,
+                                                         .store = 1};
+        struct mfrp_draw_state st = {
+            .pipeline = p, .depth_compare = 7, .depth_write = 1, .stencil_enabled = 1};
+        st.stencil_front = st.stencil_back = (struct mfrp_stencil_face){
+            .compare = 7, .pass = 2, .read_mask = 255, .write_mask = (uint8_t)mask};
+        st.vs.buffers[0] = (struct mfcs_buffer){.handle = vb->handle, .va = vb->offset, .size = 48};
+        st.viewport[2] = st.viewport[3] = 64;
+        st.viewport[5] = 1;
+        struct mfrp_draw dr = {.primitive = 3, .vertex_count = 3, .instance_count = 1};
+        struct mfrp_pass *ps = mfrp_pass_begin(&pd, err, sizeof(err));
+        CHECK(ps && mfrp_draw(ps, &st, &dr, err, sizeof(err)));
+        dr.instance_count = 2; /* they could overlap */
+        CHECK(!mfrp_draw(ps, &st, &dr, err, sizeof(err)));
+        dr.instance_count = 1;
+        st.stencil_back.compare = 3;
+        CHECK(!mfrp_draw(ps, &st, &dr, err, sizeof(err)));
+        CHECK(mfrp_pass_end(ps, NULL, err, sizeof(err)));
+        const struct mf_submit_cl *s = &gpu.cl[gpu.cl_count - 1];
+        CHECK(!mf_validate_submit(&g_dev, s, gpu.bos, gpu.bo_count, NULL, stderr));
+        unsigned draws = 0, written = 0;
+        struct V3D71_CFG_BITS cfg = {0};
+        struct V3D71_STENCIL_CFG sc = {0};
+        struct V3D71_COLOR_WRITE_MASKS cw = {0};
+        for (uint32_t at = s->bcl_start; at < s->bcl_end;) {
+            const uint8_t *q = memory(at);
+            CHECK(q);
+            if (*q == V3D71_CFG_BITS_opcode) V3D71_CFG_BITS_unpack(q, &cfg);
+            if (*q == V3D71_STENCIL_CFG_opcode) V3D71_STENCIL_CFG_unpack(q, &sc);
+            if (*q == V3D71_COLOR_WRITE_MASKS_opcode) V3D71_COLOR_WRITE_MASKS_unpack(q, &cw);
+            if (*q == V3D71_VERTEX_ARRAY_PRIMS_opcode) {
+                CHECK(cfg.stencil_enable && cfg.z_updates_enable == !draws);
+                if (!draws)
+                    CHECK(sc.stencil_ref_value == 0 && sc.stencil_write_mask == mask);
+                else {
+                    CHECK(sc.stencil_ref_value == 255 && util_bitcount(sc.stencil_write_mask) == 1);
+                    CHECK((cw.mask & 15) == 15); /* a set bit keeps the channel */
+                    CHECK(!(written & sc.stencil_write_mask));
+                    written |= sc.stencil_write_mask;
+                }
+                draws++;
+            }
+            at += v3d_group_get_length(v3d_spec_find_instruction(spec, q));
+        }
+        CHECK(written == mask && draws == 1 + util_bitcount(mask));
+    }
+    struct rp_key key = {.stencil_bit = 1};
+    struct rp_variant *v = rp_get_variant(p, &key, err, sizeof(err));
+    CHECK(v);
+    const struct v3d_fs_prog_data *fs = (const void *)v->rp.fs.prog_data;
+    CHECK(fs->disable_ez && (!fs->writes_z || fs->writes_z_from_fep));
+    mfrp_pipeline_destroy(p);
+    mf_bo_destroy(&g_dev, zs);
+    puts("PASS a stencil output is drawn once for the depth and once for every bit");
+}
+
 int main(void) {
     FILE *file = fopen("targets.bc", "rb");
     if (!file) return 1;
@@ -277,5 +408,7 @@ int main(void) {
     float_blend();
     faces();
     stores_only();
+    stencil_layout();
+    stencil_output();
     return 0;
 }

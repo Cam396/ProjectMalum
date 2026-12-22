@@ -322,6 +322,25 @@ void mfcs_bind_depth_plane(struct mfcs_texture *tex) {
         tex->level_pitch[l] /= 2;
 }
 
+int mfcs_bind_stencil_plane(struct mfcs_texture *tex) {
+    const bool combined = tex->pixel_format == 260 || tex->pixel_format == 261;
+    if ((!combined && tex->pixel_format != 253) || !tex->owned_bo ||
+        (tex->kind != MFCS_TEX_2D && tex->kind != MFCS_TEX_2D_MS) || tex->layers > 1 ||
+        tex->levels > MFCS_MAX_LEVELS)
+        return 0;
+    tex->pixel_format = 261;
+    if (!combined) return 1;
+    /* the second half of every level (rp_zs_attachment) */
+    const uint32_t f = tex->kind == MFCS_TEX_2D_MS ? 2 : 1;
+    tex->pitch /= 2;
+    tex->offset += tex->pitch * tex->height * f;
+    for (unsigned l = 0; l < tex->levels; ++l) {
+        tex->level_pitch[l] /= 2;
+        tex->level_offset[l] += tex->level_pitch[l] * (tex->height >> l ? tex->height >> l : 1);
+    }
+    return 1;
+}
+
 static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment *a, bool stencil, char *err,
                              size_t err_size) {
     if (!a->pixel_format || (a->load != 1 && !a->store)) return true;

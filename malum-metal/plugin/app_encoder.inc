@@ -92,7 +92,7 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
 /* Attachment setup needs the full image pitch for locating stencil. */
 static void rv_app_shader_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mir) {
     rv_app_tex(mt, obj, mir);
-    if (mt->pixel_format == 260 && rv_tex_root(obj)->_pixelFormat == 260) mfcs_bind_depth_plane(mt);
+    rv_bind_plane(mt, rv_tex_root(obj)->_pixelFormat);
 }
 
 /* Only an owned 2D allocation has a complete write history. Both Metal

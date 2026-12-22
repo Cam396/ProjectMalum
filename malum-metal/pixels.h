@@ -25,7 +25,7 @@ static inline size_t malum_bpp(size_t format) {
         format == 562)
         return 2;
     if ((format >= 103 && format <= 105) || format == 110 || (format >= 112 && format <= 115) ||
-        format == 260 || format == 552 || format == 553)
+        format == 260 || format == 261 || format == 552 || format == 553)
         return 8;
     if (malum_block_side(format) > 1) return 16; // bytes per compressed block
     if (format >= 123 && format <= 125) return 16;

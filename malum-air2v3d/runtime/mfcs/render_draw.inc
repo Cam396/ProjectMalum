@@ -370,8 +370,9 @@ uint32_t mfrp_self_read_mask(const struct mfrp_pass *ps, const struct mfrp_draw_
     return mask;
 }
 
-int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
-              size_t err_size) {
+/* stencil_bit: -1, or the bit of the fragment function's [[stencil]] this draw writes */
+static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr,
+                   int stencil_bit, char *err, size_t err_size) {
     err[0] = 0;
     struct mfrp_pipeline *p = st->pipeline;
     if (!ps || !p) {
@@ -415,6 +416,7 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
                               : prim == MF_PRIM_LINES || prim == MF_PRIM_LINE_STRIP ? MF_GS_PRIM_LINES
                               : prim == MF_PRIM_TRIANGLE_STRIP ? MF_GS_PRIM_TRIANGLE_STRIP
                                                                : MF_GS_PRIM_TRIANGLES);
+    key.stencil_bit = stencil_bit >= 0;
     key.points = prim == MF_PRIM_POINTS && (p->vs.info.writes_point_size || p->fs.info.reads_point_coord);
     /* the draw's own sampler state (TMU units take it from here) */
     struct sampler_key fs_smp_full[RP_NUM_SMP];
@@ -468,15 +470,16 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
         }
         uint32_t *pw = (uint32_t *)pb;
         pw[RP_PARAM_BASE_VERTEX / 4] = (uint32_t)dr->base_vertex;
+        pw[RP_PARAM_STENCIL_BIT / 4] = stencil_bit > 0 ? (uint32_t)stencil_bit : 0;
         for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
             const struct mfcs_texture *vt = &st->vs.textures[t], *ft = &st->fs.textures[t];
             pw[(PARAM_TEX + 16 * t) / 4 + 0] = vt->width;
             pw[(PARAM_TEX + 16 * t) / 4 + 1] = vt->height;
-            pw[(PARAM_TEX + 16 * t) / 4 + 2] = vt->pitch;
+            pw[(PARAM_TEX + 16 * t) / 4 + 2] = tex_row(vt, 0);
             pw[(PARAM_TEX + 16 * t) / 4 + 3] = vt->layers > 1 ? vt->layers : 1;
             pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 0] = ft->width;
             pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 1] = ft->height;
-            pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 2] = ft->pitch;
+            pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 2] = tex_row(ft, 0);
             pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 3] = ft->layers > 1 ? ft->layers : 1;
         }
         for (uint32_t sl = 0; sl < nslots; sl++) {
@@ -491,7 +494,7 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
                 const uint32_t cl = l < lvls ? l : lvls - 1u;
                 mt[l * 4 + 0] = bt->width >> cl ? bt->width >> cl : 1;
                 mt[l * 4 + 1] = bt->height >> cl ? bt->height >> cl : 1;
-                mt[l * 4 + 2] = cl == 0 ? bt->pitch : bt->level_pitch[cl];
+                mt[l * 4 + 2] = tex_row(bt, cl);
                 mt[l * 4 + 3] =
                     cl == 0 ? 0
                             : (bt->level_offset[cl] >= bt->offset ? bt->level_offset[cl] - bt->offset : 0);
@@ -545,6 +548,10 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
         rts[i].write_mask = (uint8_t)(((c->write_mask >> 3) & 1) | ((c->write_mask >> 1) & 2) |
                                       ((c->write_mask << 1) & 4) | ((c->write_mask << 3) & 8));
         if (p->rt_fmt[i] == MF_FORMAT_BGR10_XR) rts[i].write_mask = (c->write_mask & 14u) ? 1 : 0;
+        if (stencil_bit >= 0) {
+            rts[i].write_mask = 0;
+            continue;
+        }
         rts[i].blend = c->blend != 0;
         rts[i].src_rgb = rp_blend_factor(c->src_rgb);
         rts[i].dst_rgb = rp_blend_factor(c->dst_rgb);
@@ -783,6 +790,46 @@ out:
     }
     pthread_mutex_unlock(&g_lock);
     return ret;
+}
+
+/* A fragment function with a [[stencil]] output (WebGL's blit of depth and stencil). What is drawn is
+ * exact when the stencil value replaces what is there and no two triangles of the draw overlap. */
+static int rp_draw_stencil(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr,
+                           char *err, size_t err_size) {
+    struct mfrp_draw_state s = *st;
+    const bool on = ps->has_stencil && st->stencil_enabled;
+    const struct mfrp_stencil_face *f[2] = {&st->stencil_front, &st->stencil_back};
+    for (unsigned i = 0; on && i < 2; i++)
+        if (f[i]->compare != 7 || f[i]->pass != 2 || (ps->has_depth && st->depth_compare != 7) ||
+            st->depth_bounds || dr->primitive < 3 || dr->vertex_count > 6 || dr->instance_count != 1) {
+            snprintf(
+                err, err_size,
+                "%s: a [[stencil]] output is only supported where it replaces the stencil of at most two "
+                "triangles, without depth or stencil tests",
+                st->pipeline->name);
+            return 0;
+        }
+    s.stencil_ref_front = s.stencil_ref_back = 0;
+    if (!rp_draw(ps, &s, dr, -1, err, err_size) || !on) return !err[0];
+    s.stencil_ref_front = s.stencil_ref_back = 0xff;
+    s.depth_write = 0;
+    for (int bit = 0; bit < 8; bit++) {
+        s.stencil_front.write_mask = st->stencil_front.write_mask & (1u << bit);
+        s.stencil_back.write_mask = st->stencil_back.write_mask & (1u << bit);
+        if (!s.stencil_front.write_mask && !s.stencil_back.write_mask) continue;
+        if (!rp_draw(ps, &s, dr, bit, err, err_size)) return 0;
+    }
+    return 1;
+}
+
+int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
+              size_t err_size) {
+    err[0] = 0;
+    if (ps && st->pipeline && dr->vertex_count && dr->instance_count) {
+        if (!rp_ensure_translated(st->pipeline, err, err_size)) return 0;
+        if (st->pipeline->fs.info.writes_stencil) return rp_draw_stencil(ps, st, dr, err, err_size);
+    }
+    return rp_draw(ps, st, dr, -1, err, err_size);
 }
 
 /* Consult exactly the bytes the GPU reads: arena uploads for setBytes,

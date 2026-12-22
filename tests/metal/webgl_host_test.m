@@ -1169,7 +1169,7 @@ static BOOL run_angle(void) {
     else {
         gFormat = &kFormats[FORMATS - 1];
         gStencilToo = true;
-        scene("blit of 4x depth and stencil together", 2, draw_to_format, true);
+        scene("blit of 4x depth and stencil together", 2, draw_to_format, false);
     }
     return !fails;
 }

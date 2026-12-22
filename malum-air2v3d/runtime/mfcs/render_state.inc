@@ -19,6 +19,7 @@
 #define RP_PARAM_BYTES (PARAM_TEX + 16 * 2 * MFCS_MAX_TEXTURES)
 _Static_assert(RP_PARAM_BYTES <= RP_MIP_TABLE, "render mip table overlaps the parameter slots");
 #define RP_PARAM_BASE_VERTEX PARAM_GRID /* render stages have no grid: int baseVertex of the draw */
+#define RP_PARAM_STENCIL_BIT (PARAM_GRID + 4) /* the stencil bit this draw writes (rp_lower_stencil) */
 
 /* V3D has no base-vertex system value: read the draw's baseVertex from the parameter block */
 static bool rp_lower_base_vertex(nir_builder *b, nir_intrinsic_instr *in, void *data) {
@@ -561,6 +562,7 @@ struct rp_key {
     /* a point draw whose vertex function writes [[point_size]] or whose fragment function reads
     * [[point_coord]]: rp_lower_point_size, FS compiled with is_points */
     uint8_t points;
+    uint8_t stencil_bit; /* the draws that write a [[stencil]] output's bits (rp_lower_stencil) */
     uint32_t raster_fragment_mask;
     struct vertex_bindings vertex;
     uint8_t fs_tex[MFCS_MAX_TEXTURES];

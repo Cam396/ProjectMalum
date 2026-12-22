@@ -259,6 +259,13 @@ static inline uint64_t rv_uptime_ns(void) {
 static inline MalumV3DTexture *rv_tex_root(MalumV3DTexture *t) {
     return (t && t->_viewOf) ? t->_viewOf : t;
 }
+/* A shader reads one plane of a depth and stencil texture: which one, the format it is bound with says. */
+static void rv_bind_plane(struct mfcs_texture *t, NSUInteger rootFormat) {
+    if (rootFormat == 260 && t->pixel_format == 260)
+        mfcs_bind_depth_plane(t);
+    else if (t->pixel_format == 253 || (rootFormat == 260 && t->pixel_format == 261))
+        (void)mfcs_bind_stencil_plane(t);
+}
 static inline uint32_t rv_ws_surface_id(MalumV3DTexture *t) {
     if (!gIsWindowServer) return 0;
     MalumV3DTexture *root = rv_tex_root(t);

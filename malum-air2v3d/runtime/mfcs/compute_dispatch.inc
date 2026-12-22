@@ -673,14 +673,14 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
             bt->levels > 1 ? (bt->levels < MFCS_MAX_LEVELS ? bt->levels : MFCS_MAX_LEVELS) : 1;
         pw[(PARAM_TEX + 16 * t) / 4 + 0] = bt->width;
         pw[(PARAM_TEX + 16 * t) / 4 + 1] = bt->height;
-        pw[(PARAM_TEX + 16 * t) / 4 + 2] = bt->pitch;
+        pw[(PARAM_TEX + 16 * t) / 4 + 2] = tex_row(bt, 0);
         pw[(PARAM_TEX + 16 * t) / 4 + 3] = lvls - 1u;
         pw[(CS_PARAM_TEX_LAYERS + 16 * t) / 4] = bt->layers > 1 ? bt->layers : 1;
         for (uint32_t l = 0; l < MFCS_MAX_LEVELS; l++) {
             const uint32_t cl = l < lvls ? l : lvls - 1u;
             const uint32_t lw = bt->width >> cl ? bt->width >> cl : 1;
             const uint32_t lh = bt->height >> cl ? bt->height >> cl : 1;
-            const uint32_t lp = cl == 0 ? bt->pitch : bt->level_pitch[cl];
+            const uint32_t lp = tex_row(bt, cl);
             const uint32_t lo =
                 cl == 0 ? 0 : (bt->level_offset[cl] >= bt->offset ? bt->level_offset[cl] - bt->offset : 0);
             uint32_t *mp = &pw[(CS_PARAM_TEX_MIP + (t * MFCS_MAX_LEVELS + l) * 16) / 4];

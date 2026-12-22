@@ -322,6 +322,9 @@ uint32_t mfrp_zs_pitch(uint32_t width, uint32_t height);
 uint32_t mfrp_s8_pitch(uint32_t width, uint32_t height);
 /* Select the depth plane of a native Depth32Float_Stencil8 shader binding. */
 void mfcs_bind_depth_plane(struct mfcs_texture *tex);
+/* The stencil plane of one, or a Stencil8 texture, for a shader to read: becomes format 261
+ * (X32_Stencil8). False, and nothing changed, for arrays. */
+int mfcs_bind_stencil_plane(struct mfcs_texture *tex);
 
 struct mfrp_attachment {
     uint32_t pixel_format; /* MTLPixelFormat, 0 = no attachment */

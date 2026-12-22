@@ -171,7 +171,8 @@
     else if (malum_block_side(pf) != malum_block_side(root->_pixelFormat) ||
              (malum_block_side(pf) > 1 && vk != RV_TEX_2D))
         why = "incompatible compressed texture view";
-    else if (malum_bpp(pf) != malum_bpp(root->_pixelFormat))
+    else if (pf != 261u ? malum_bpp(pf) != malum_bpp(root->_pixelFormat) /* X32_Stencil8: its stencil */
+                        : root->_pixelFormat != 260u)
         why = "pixel format of another size";
     if (why) {
         static int sLogs = 0;

@@ -203,6 +203,26 @@ static bool rp_xr_instr(nir_builder *b, nir_intrinsic_instr *in, void *arg) {
  * third as soon as those are known (before the FS compile proper), unless
  * an earlier variant whose FS reads the same varyings lends its vertex
  * stage. */
+/* V3D has no stencil output. A pipeline with one draws without it first, setting the stencil to 0, and
+ * then once for every bit: fragments without the bit are discarded, the others set it. Those draws
+ * write nothing else. */
+static bool rp_lower_stencil(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    const bool bits = *(const bool *)data;
+    if (in->intrinsic != nir_intrinsic_store_deref) return false;
+    const nir_variable *var = nir_deref_instr_get_variable(nir_src_as_deref(in->src[0]));
+    if (!var || var->data.mode != nir_var_shader_out) return false;
+    const bool stencil = var->data.location == FRAG_RESULT_STENCIL;
+    if (!stencil && (!bits || var->data.location == FRAG_RESULT_SAMPLE_MASK)) return false;
+    if (stencil && bits) {
+        b->cursor = nir_before_instr(&in->instr);
+        nir_def *v = nir_ushr(b, nir_channel(b, in->src[1].ssa, 0), param(b, RP_PARAM_STENCIL_BIT, 1));
+        nir_demote_if(b, nir_ieq_imm(b, nir_iand_imm(b, v, 1), 0));
+        b->shader->info.fs.uses_discard = true;
+    }
+    nir_instr_remove(&in->instr);
+    return true;
+}
+
 static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
     __atomic_fetch_add(&g_rp_ncompiles, 1, __ATOMIC_RELAXED);
     char *err = v->err;
@@ -219,6 +239,13 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
               key->config_size, (unsigned long long)(rp_now_us() - t0));
     }
     NIR_PASS(_, fs, nir_lower_returns);
+    if (p->fs.info.writes_stencil) {
+        bool bits = key->stencil_bit;
+        NIR_PASS(_, fs, nir_shader_intrinsics_pass, rp_lower_stencil, nir_metadata_control_flow, &bits);
+        NIR_PASS(_, fs, nir_opt_dce);
+        NIR_PASS(_, fs, nir_remove_dead_variables, nir_var_shader_out, NULL);
+        nir_shader_gather_info(fs, nir_shader_get_entrypoint(fs));
+    }
     rp_remap_fs_buffers(fs);
     if (p->nrt && p->rt_fmt[0] == MF_FORMAT_BGR10_XR) {
         struct rp_xr_lower x = {.mask = p->color[0].write_mask};

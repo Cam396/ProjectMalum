@@ -127,10 +127,39 @@ static nir_def *fetch_422(nir_builder *b, const struct lower_ctx *lc, const stru
     return nir_vec4(b, cr, yv, cb, nir_imm_float(b, 1.0f));
 }
 
+/* What a shader gets as a texture's row pitch: for a stencil plane, how its UIF image is laid out
+ * (height in UIF blocks, bit 31: XOR addressing). */
+static uint32_t tex_row(const struct mfcs_texture *t, uint32_t level) {
+    if (t->pixel_format != 261) return level ? t->level_pitch[level] : t->pitch;
+    const uint32_t f = t->kind == MFCS_TEX_2D_MS ? 2 : 1;
+    const uint32_t w = t->width >> level ? t->width >> level : 1,
+                   h = t->height >> level ? t->height >> level : 1;
+    struct mf_surface s;
+    mf_surface_init_uif(&s, NULL, 0, w * f, h * f, MF_FORMAT_S8);
+    return s.padded_height_ub | (s.tiling == MF_TILING_UIF_XOR ? 1u << 31 : 0);
+}
+
+/* Where byte (x, y) of a UIF image of bytes is (v3d_tiling.c v3d_get_uif_pixel_offset): columns four
+ * 256-byte blocks wide, a block 16 x 16 pixels in four 8 x 8 tiles, every other column's rows swapped
+ * in groups of 16 when the image uses XOR addressing. */
+static nir_def *stencil_address(nir_builder *b, nir_def *x, nir_def *y, nir_def *layout) {
+    nir_def *bx = nir_ushr_imm(b, x, 4), *by = nir_ushr_imm(b, y, 4), *column = nir_ushr_imm(b, bx, 2);
+    nir_def *flip = nir_iand(b, nir_ushr_imm(b, layout, 31), column); /* bit 0 */
+    by = nir_ixor(b, by, nir_ishl_imm(b, nir_iand_imm(b, flip, 1), 4));
+    nir_def *rows = nir_iand_imm(b, layout, 0x7fffffff);
+    nir_def *block =
+        nir_iadd(b, nir_ishl_imm(b, nir_iadd(b, nir_imul(b, column, rows), by), 2), nir_iand_imm(b, bx, 3));
+    nir_def *tile =
+        nir_ior(b, nir_ishl_imm(b, nir_iand_imm(b, y, 8), 4), nir_ishl_imm(b, nir_iand_imm(b, x, 8), 3));
+    nir_def *pixel = nir_ior(b, nir_ishl_imm(b, nir_iand_imm(b, y, 7), 3), nir_iand_imm(b, x, 7));
+    return nir_ior(b, nir_ishl_imm(b, block, 8), nir_ior(b, tile, pixel));
+}
+
 static nir_def *fetch_at(nir_builder *b, const struct lower_ctx *lc, const struct fmt_desc *f, unsigned t,
                          nir_def *x, nir_def *y, nir_def *w_tex, nir_def *pitch, nir_def *base_off) {
     if (fmt_is_422(f)) return fetch_422(b, lc, f, t, x, y, w_tex, pitch, base_off);
-    nir_def *addr = nir_iadd(b, nir_imul(b, y, pitch), nir_imul_imm(b, x, f->bpp));
+    nir_def *addr = f->id == F_STENCIL ? stencil_address(b, x, y, pitch)
+                                       : nir_iadd(b, nir_imul(b, y, pitch), nir_imul_imm(b, x, f->bpp));
     if (base_off && !def_is_const_zero(base_off)) addr = nir_iadd(b, base_off, addr);
     nir_def *zero = nir_imm_float(b, 0.0f), *one = nir_imm_float(b, 1.0f);
     nir_def *w = NULL, *v2 = NULL, *v4 = NULL;
@@ -271,6 +300,9 @@ static nir_def *fetch_at(nir_builder *b, const struct lower_ctx *lc, const struc
         r = nir_vec(b, c, 4);
         break;
     }
+    case F_STENCIL:
+        r = nir_vec4(b, nir_iand_imm(b, w, 0xff), zero, zero, nir_imm_int(b, 1));
+        break;
     case F_RGB10A2UI: {
         nir_def *c[4];
         for (unsigned i = 0; i < 4; i++)

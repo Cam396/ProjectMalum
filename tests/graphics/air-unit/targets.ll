@@ -25,8 +25,12 @@ define <4 x i32> @uint_fragment() {
   ret <4 x i32> <i32 3, i32 4, i32 5, i32 1>
 }
 
+define <{ float, i32 }> @stencil_fragment() {
+  ret <{ float, i32 }> <{ float 0.25, i32 165 }>
+}
+
 !air.vertex = !{!0, !1}
-!air.fragment = !{!2, !3, !4}
+!air.fragment = !{!2, !3, !4, !20}
 !0 = !{ptr @plain_vertex, !5, !6}
 !1 = !{ptr @storing_vertex, !9, !7}
 !2 = !{ptr @float_fragment, !8, !9}
@@ -46,4 +50,8 @@ define <4 x i32> @uint_fragment() {
 !16 = !{i32 2, !"air.vertex_input", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}
 !17 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
 !18 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"int4"}
+!20 = !{ptr @stencil_fragment, !21, !9}
+!21 = !{!22, !23}
+!22 = !{!"air.depth", !"air.depth_qualifier", !"air.any", !"air.arg_type_name", !"float"}
+!23 = !{!"air.stencil", !"air.arg_type_name", !"uint"}
 !19 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"uint4"}

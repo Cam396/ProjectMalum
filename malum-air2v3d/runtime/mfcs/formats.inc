@@ -31,6 +31,7 @@ enum fmt_id {
     F_RGB9E5,    /* MTLPixelFormatRGB9E5Float; read-only */
     F_SNORM,     /* fmt_desc.nc signed normalised channels of .bits bits */
     F_RGB10A2UI, /* MTLPixelFormatRGB10A2Uint */
+    F_STENCIL,   /* a UIF S8 plane (mfcs_bind_stencil_plane); its row pitch is tex_row()'s; read-only */
     F_COUNT
 };
 
@@ -89,6 +90,7 @@ static const struct fmt_desc k_formats[] = {
     {92, F_RG11B10F, 4, 0, 0},
     {93, F_RGB9E5, 4, 0, 0},
     {91, F_RGB10A2UI, 4, 0, 1},
+    {261, F_STENCIL, 1, 0, 0},
     {12, F_SNORM, 1, 0, 0, 1, 8, 1},
     {32, F_SNORM, 2, 0, 0, 2, 8, 1},
     {72, F_SNORM, 4, 0, 1, 4, 8, 1},
@@ -102,7 +104,8 @@ static bool fmt_is_422(const struct fmt_desc *f) {
 }
 
 static bool fmt_is_int(const struct fmt_desc *f) {
-    return f && (f->id == F_INT || f->id == F_RG16UI || f->id == F_R32UI || f->id == F_RGB10A2UI);
+    return f && (f->id == F_INT || f->id == F_RG16UI || f->id == F_R32UI || f->id == F_RGB10A2UI ||
+                 f->id == F_STENCIL);
 }
 
 static const struct fmt_desc *fmt_lookup(uint32_t mtl) {

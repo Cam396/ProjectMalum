@@ -447,7 +447,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
                 mt->level_pitch[l] = (uint32_t)t->_rvLvlPitch[l];
             }
         }
-        if (mt->pixel_format == 260 && rv_tex_root(t)->_pixelFormat == 260) mfcs_bind_depth_plane(mt);
+        rv_bind_plane(mt, rv_tex_root(t)->_pixelFormat);
     }
     b->imageblock_width = (uint32_t)_ibWidth;
     b->imageblock_height = (uint32_t)_ibHeight;
