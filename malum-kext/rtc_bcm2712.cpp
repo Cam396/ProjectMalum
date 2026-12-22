@@ -32,17 +32,20 @@ bool g_logged_read = false;
  * plus uptime (seen on a Pi 5 without the RTC cell by the DarwinTV bench under Linux rpi-rtc).
  * Publishing that would start macOS in 1970: certificate checks fail until timed fixes the clock.
  * Below this floor (2026-12-01 00:00 UTC, before any Malum build) we report the floor instead, so
- * the calendar starts close and timed/NTP corrects it; RTCPlausible=0 in the registry says which. */
+ * the calendar starts close and timed/NTP corrects it; RTCPlausible=0 in the registry says which.
+ * An RTC years ahead (kCeilingEpoch) is treated the same way. */
 /* Voltage is a boot snapshot. A later calendar correction can change plausibility. */
 uint32_t g_bbat_uv = 0, g_min_uv = 0;
 bool g_bbat_ok = false;
 AlarmEnableProp g_alarm_prop{};
 WriteLimiter g_write_limiter{};
+JumpGuard g_jump_guard{};
 uint64_t g_writes_skipped = 0u;
 
 Battery publish_epoch(IOService *svc, uint32_t epoch) noexcept {
     const bool plausible = epoch_plausible(epoch);
-    const Battery battery = battery_state(plausible, g_bbat_uv, g_min_uv, g_bbat_ok);
+    /* Only a date before the floor hints at a lost supply; one too far ahead was set. */
+    const Battery battery = battery_state(epoch >= kFloorEpoch, g_bbat_uv, g_min_uv, g_bbat_ok);
     kpi_IORegistryEntry_setPropU64(svc, "RTCEpochSeconds", epoch, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "RTCPlausible", plausible, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "RTCBatteryLowValid", battery != Battery::Unknown, 32u);
@@ -92,14 +95,21 @@ bool skip_write(uint32_t epoch, uint64_t now_us) noexcept {
     return true;
 }
 
-void rtc_setGMTTimeOfDay(void *, long secs) noexcept {
-    if (secs < 0L || static_cast<uint64_t>(secs) > 0xFFFFFFFFULL) return;
-    const uint32_t epoch = static_cast<uint32_t>(secs);
+void store_time(const char *name, uint32_t epoch) noexcept {
     const uint64_t now = now_usec();
+    if (!g_jump_guard.may_store(epoch, now)) {
+        klog("[PI5-RTC] %s(%u) -> not stored, more than 30 days ahead of the RTC\n", name, epoch);
+        return;
+    }
     if (skip_write(epoch, now)) return;
     const bool ok = write_epoch(epoch);
     if (ok) g_write_limiter.record(epoch, now);
-    klog("[PI5-RTC] setGMTTimeOfDay(%u) -> %s\n", epoch, ok ? "OK" : "FAIL");
+    klog("[PI5-RTC] %s(%u) -> %s\n", name, epoch, ok ? "OK" : "FAIL");
+}
+
+void rtc_setGMTTimeOfDay(void *, long secs) noexcept {
+    if (secs < 0L || static_cast<uint64_t>(secs) > 0xFFFFFFFFULL) return;
+    store_time("setGMTTimeOfDay", static_cast<uint32_t>(secs));
 }
 
 void rtc_getUTCTimeOfDay(void *, unsigned long *secs, unsigned int *microsecs) noexcept {
@@ -116,12 +126,7 @@ void rtc_getUTCTimeOfDay(void *, unsigned long *secs, unsigned int *microsecs) n
 
 void rtc_setUTCTimeOfDay(void *, unsigned long secs, unsigned int) noexcept {
     if (static_cast<uint64_t>(secs) > 0xFFFFFFFFULL) return;
-    const uint32_t epoch = static_cast<uint32_t>(secs);
-    const uint64_t now = now_usec();
-    if (skip_write(epoch, now)) return;
-    const bool ok = write_epoch(epoch);
-    if (ok) g_write_limiter.record(epoch, now);
-    klog("[PI5-RTC] setUTCTimeOfDay(%u) -> %s\n", epoch, ok ? "OK" : "FAIL");
+    store_time("setUTCTimeOfDay", static_cast<uint32_t>(secs));
 }
 
 /* Linux drivers/rtc/rtc-rpi.c: SET_RTC_REG {4, microvolts}, limits in 5 and 6.
@@ -214,6 +219,7 @@ bool register_rtc() noexcept {
         klog("[PI5-RTC] VideoCore firmware RTC mailbox tag unsupported\n");
         return false;
     }
+    g_jump_guard.start(epoch, now_usec());
 
     uint32_t chg_uv = 0u, alarm_en = 0u;
     g_bbat_ok = mbox::get_rtc_reg(mbox::kRtcRegBbatVolts, &g_bbat_uv);

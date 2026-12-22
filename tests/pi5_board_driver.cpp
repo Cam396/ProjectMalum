@@ -270,6 +270,60 @@ static bool rtc_property_policy() {
     return true;
 }
 
+/* Times from the Pi's boot logs of 2026-12-21. */
+static bool rtc_far_ahead_is_invalid() {
+    CHECK(rtc::epoch_plausible(1797912189u));  /* right */
+    CHECK(rtc::epoch_plausible(1891756851u));  /* three years ahead: within the limit, the jump guard's job */
+    CHECK(!rtc::epoch_plausible(1985601544u)); /* six years ahead */
+    CHECK(!rtc::epoch_plausible(1985602647u));
+    CHECK(rtc::epoch_plausible(rtc::kCeilingEpoch));
+    CHECK(!rtc::epoch_plausible(rtc::kCeilingEpoch + 1u));
+    CHECK(!rtc::epoch_plausible(UINT32_MAX));
+    return true;
+}
+
+static bool rtc_jump_guard() {
+    constexpr uint64_t s = 1000000u;
+    constexpr uint32_t day = 86400u;
+    rtc::JumpGuard g;
+    CHECK(g.may_store(UINT32_MAX, 0u)); /* not started */
+
+    /* the two boots that each went about 93.84 million seconds ahead */
+    g.start(1797912189u, 5u * s);
+    CHECK(!g.may_store(1891756751u, 25u * s));
+    CHECK(g.may_store(1797912221u, 37u * s)); /* the right time is still stored after a refusal */
+    g.start(1891756851u, 5u * s);
+    CHECK(!g.may_store(1985601409u, 25u * s));
+    CHECK(g.may_store(1797912400u, 60u * s)); /* real correction, three years back */
+
+    /* a usual boot: timed's saved time, then network time */
+    g.start(1797860083u, 5u * s);
+    CHECK(g.may_store(1797858339u, 25u * s));
+    CHECK(g.may_store(1797860116u, 38u * s));
+
+    /* 40 days without power, RTC kept running: the saved time is 40 days old, network time must pass */
+    g.start(1797860083u + 40u * day, 5u * s);
+    CHECK(g.may_store(1797860083u, 25u * s));
+    CHECK(g.may_store(1797860116u + 40u * day, 38u * s));
+
+    /* no RTC cell (counts from zero), or an RTC six years ahead: everything is stored */
+    g.start(12u, 5u * s);
+    CHECK(g.may_store(1797860083u, 25u * s));
+    CHECK(g.may_store(1797860083u + 200u * day, 38u * s));
+    g.start(1985601544u, 5u * s);
+    CHECK(g.may_store(1797912600u, 38u * s));
+
+    /* the limit moves with the time since boot, and nothing wraps */
+    g.start(rtc::kFloorEpoch, 5u * s);
+    CHECK(g.may_store(rtc::kFloorEpoch + 30u * day, 5u * s));
+    CHECK(!g.may_store(rtc::kFloorEpoch + 30u * day + 1u, 5u * s));
+    CHECK(g.may_store(rtc::kFloorEpoch + 130u * day, 5u * s + 100u * uint64_t{day} * s));
+    CHECK(!g.may_store(rtc::kFloorEpoch + 30u * day + 1u, 0u)); /* clock before start */
+    CHECK(!g.may_store(UINT32_MAX, 5u * s));
+    CHECK(g.may_store(0u, 5u * s));
+    return true;
+}
+
 static bool battery_low() {
     using rtc::Battery;
     CHECK(rtc::battery_state(true, 0, 1300000, true) == Battery::Low);
@@ -613,6 +667,8 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "charge_no_write")) return charge_no_write() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_low")) return battery_low() ? 0 : 1;
     if (!std::strcmp(argv[1], "rtc_property_policy")) return rtc_property_policy() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_far_ahead_is_invalid")) return rtc_far_ahead_is_invalid() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_jump_guard")) return rtc_jump_guard() ? 0 : 1;
     if (!std::strcmp(argv[1], "nvme_smart_decode")) return nvme_smart_decode() ? 0 : 1;
     if (!std::strcmp(argv[1], "nvme_smart_refresh")) return nvme_smart_refresh() ? 0 : 1;
     if (!std::strcmp(argv[1], "sd_cid_decode")) return sd_cid_decode() ? 0 : 1;

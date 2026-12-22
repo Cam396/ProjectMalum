@@ -92,6 +92,12 @@ class TestPi5Board(unittest.TestCase):
     def test_rtc_property_policy(self):
         self.run_case("rtc_property_policy")
 
+    def test_rtc_far_ahead_is_invalid(self):
+        self.run_case("rtc_far_ahead_is_invalid")
+
+    def test_rtc_jump_guard(self):
+        self.run_case("rtc_jump_guard")
+
     def test_nvme_smart_decode(self):
         self.run_case("nvme_smart_decode")
 

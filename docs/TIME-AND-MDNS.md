@@ -6,6 +6,7 @@ This document covers Phase 17 of Project Malum: bringing up automatic NTP wall-c
 
 - **Hardware RTC (`malum-kext/rtc_bcm2712.cpp`):** Exposes the Pi 5 DA9091 PMIC RTC as a native `IORTC` service (`RavynPi5RTC`) through VideoCore mailbox tags `GET_RTC_REG` / `SET_RTC_REG`.
 - **Battery-less boards:** Without the optional 3V rechargeable RTC cell, the DA9091 counts up from `0` (1970-01-01) at every cold power-on. `rtc_bcm2712.cpp` detects epochs below the build floor (`kFloorEpoch`, `2026-12-01 00:00 UTC`), publishes `RTCPlausible = 0` (`RTCBatteryLow = 1`) in `IORegistry`, and reports the floor epoch so early boot does not start in 1970.
+- **Wrong dates in the RTC:** An RTC more than 5 years past the build floor is treated as invalid in the same way. If the RTC was plausible at boot, a time more than 30 days ahead of it is not written to it (`not stored` in the log). This protects the RTC only: the running clock still changes, and `timed` keeps its own saved time.
 - **Automatic NTP sync:** Once `en0` acquires an address, `scripts/malum-time-mdns.sh`:
   1. Dynamically locates the `timed` LaunchDaemon label in `/System/Library/LaunchDaemons` and enables it.
   2. Sets the NTP server (`systemsetup -setnetworktimeserver <server>`) and enables network time (`systemsetup -setusingnetworktime on`).
