@@ -699,6 +699,13 @@ void publish_health(BtUartService *s, const HealthReport &h) noexcept {
     kpi_IORegistryEntry_setPropBool(s, "MalumUartInterruptDriven", h.interrupts);
     if (h.journal.used)
         publish_bytes(s, "MalumHciRefused", h.journal.refused, h.journal.used * sizeof(LinkJournal::Refused));
+    if (h.journal.offloads_used)
+        publish_bytes(s, "MalumHciOffloads", h.journal.offloads,
+                      h.journal.offloads_used * sizeof(LinkJournal::Refused));
+    number("MalumLeAddressSet", h.journal.address_set);
+    number("MalumLeAddressRefusedBusy", h.journal.address_refused_busy);
+    number("MalumLeAddressRefusedIdle", h.journal.address_refused_idle);
+    kpi_IORegistryEntry_setPropBool(s, "MalumLeAddressStale", h.journal.address_stale);
 }
 
 /* --------------------------------------------------------------------------
@@ -882,6 +889,7 @@ bool move_tx_locked(BtUartService *s) noexcept {
             if (s->sent.completes(b)) {
                 if (s->sent.opcode == 0xfc79u) ++s->reports.queries;
                 s->sco.host_command(s->sent.opcode);
+                s->journal.sent(s->sent.opcode, s->sent.first);
             }
         }
         if (!n) break;

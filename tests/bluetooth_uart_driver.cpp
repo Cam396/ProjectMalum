@@ -308,6 +308,38 @@ static void test_hci_journal() {
     CHECK(j.used == LinkJournal::kSlots);
 }
 
+static void test_hci_offloads() {
+    LinkJournal j{};
+    H4Commands tx{};
+    auto host = [&](std::vector<uint8_t> p) {
+        for (auto b : p)
+            if (tx.completes(b)) j.sent(tx.opcode, tx.first);
+    };
+    auto chip = [&](std::vector<uint8_t> p) { j.note(p.data(), uint32_t(p.size())); };
+    host({1, 0xe9, 0xfc, 2, 0x02, 0x99});
+    host({1, 0xe9, 0xfc, 2, 0x02, 0x77}); /* same function, other parameters */
+    host({1, 0xe9, 0xfc, 1, 0x1e});
+    host({1, 0x4e, 0xfd, 1, 0x02});
+    host({1, 0xe9, 0xfc, 0}); /* nothing left over from the command before */
+    CHECK(j.offloads_used == 4 && j.used == 0);
+    CHECK(j.offloads[0].opcode == 0xfce9 && j.offloads[0].status == 2 && j.offloads[0].count == 2);
+    CHECK(j.offloads[1].status == 0x1e && j.offloads[2].opcode == 0xfd4e && j.offloads[3].status == 0);
+    host({1, 0x0c, 0x20, 2, 1, 0});
+    chip(complete(0x2005, 0x0c));
+    CHECK(j.address_stale && j.address_refused_busy == 1 && j.address_refused_idle == 0);
+    host({1, 0x0c, 0x20, 2, 0, 1}); /* scan off: the second byte is not the switch */
+    chip(complete(0x2005, 0));
+    CHECK(!j.address_stale && j.address_set == 1 && j.used == 1);
+    chip(complete(0x2005, 0x0c));
+    CHECK(j.address_stale && j.address_refused_idle == 1);
+    host({1, 0x0a, 0x20, 1, 1});
+    chip(complete(0x2005, 0x0c));
+    CHECK(j.address_refused_busy == 2);
+    host({1, 0x03, 0x0c, 0}); /* a reset stops both */
+    chip(complete(0x2005, 0x0c));
+    CHECK(j.address_refused_idle == 2 && j.address_set == 1);
+}
+
 struct Voice {
     H4Commands tx{};
     H4Receive rx{};
@@ -499,6 +531,7 @@ int main(int argc, char **argv) {
         {"uart_fifo_probe", test_uart_fifo_probe},
         {"uart_wake_per_packet", test_uart_wake_per_packet},
         {"hci_journal", test_hci_journal},
+        {"hci_offloads", test_hci_offloads},
         {"hci_voice_route", test_hci_voice_route},
         {"hci_truthful", test_hci_truthful},
         {"loopback", test_loopback},

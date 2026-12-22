@@ -37,10 +37,16 @@ struct H4Commands {
     H4Data data;
     uint8_t header, remaining;
     uint16_t opcode;
+    uint8_t first; // the first parameter byte, 0 without parameters
+    bool fresh;
 
     // True when this byte completes a command; `opcode` names it.
     bool completes(uint8_t b) {
-        if (remaining) return --remaining == 0;
+        if (remaining) {
+            if (fresh) first = b;
+            fresh = false;
+            return --remaining == 0;
+        }
         if (!header) {
             if (!data.consume(b) && b == 1) header = 3;
         } else if (--header == 2) {
@@ -49,6 +55,8 @@ struct H4Commands {
             opcode |= uint16_t(b) << 8;
         } else {
             remaining = b;
+            first = 0;
+            fresh = b != 0;
             return !remaining;
         }
         return false;

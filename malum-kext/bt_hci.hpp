@@ -11,6 +11,12 @@ namespace hci {
 inline constexpr uint16_t kReset = 0x0c03u;
 inline constexpr uint16_t kReadBufferSize = 0x1005u;
 inline constexpr uint16_t kWriteLoopbackMode = 0x1802u;
+inline constexpr uint16_t kLeSetRandomAddress = 0x2005u;
+inline constexpr uint16_t kLeSetAdvertisingEnable = 0x200au;
+inline constexpr uint16_t kLeSetScanEnable = 0x200cu;
+/* Broadcom offloads that this chip lacks. The first parameter byte names the function. */
+inline constexpr uint16_t kLeMeta = 0xfce9u;
+inline constexpr uint16_t kLeExtendedAdvertising = 0xfd4eu;
 /* Broadcom: the five bytes of voice routing, the first being 0 for the PCM pins and 1 for HCI. */
 inline constexpr uint16_t kWriteScoRoute = 0xfc1cu;
 inline constexpr uint16_t kReadScoRoute = 0xfc1du;
@@ -52,6 +58,25 @@ struct LinkJournal {
     uint8_t last_hardware_error;
     uint32_t changes;
 
+    /* Which offloads macOS asks for: opcode, function and count. */
+    static constexpr uint32_t kOffloads = 16u;
+    Refused offloads[kOffloads];
+    uint32_t offloads_used;
+
+    /* A new random address is refused while the controller scans or advertises (Core Vol 4 Part E 7.8.4). The old
+     * one then stays in use until macOS tries again. */
+    bool le_scanning, le_advertising, address_stale;
+    uint32_t address_set, address_refused_busy, address_refused_idle;
+
+    /* A command from macOS, with its first parameter byte. */
+    void sent(uint16_t opcode, uint8_t first) noexcept {
+        if (opcode == hci::kReset) le_scanning = le_advertising = false;
+        if (opcode == hci::kLeSetScanEnable) le_scanning = first != 0u;
+        if (opcode == hci::kLeSetAdvertisingEnable) le_advertising = first != 0u;
+        if (opcode == hci::kLeMeta || opcode == hci::kLeExtendedAdvertising)
+            tally(offloads, kOffloads, offloads_used, opcode, first);
+    }
+
     /* A complete event packet, starting with the H4 type byte. */
     void note(const uint8_t *packet, uint32_t size) noexcept {
         if (size < 4u || packet[0] != 4u) return;
@@ -60,6 +85,7 @@ struct LinkJournal {
         switch (packet[1]) {
         case hci::kEventComplete:
             if (length >= 4u && packet[6]) refuse(opcode_at(packet + 4), packet[6]);
+            if (length >= 4u && opcode_at(packet + 4) == hci::kLeSetRandomAddress) address_answer(packet[6]);
             break;
         case hci::kEventStatus:
             if (length == 4u && packet[3]) refuse(opcode_at(packet + 5), packet[3]);
@@ -86,15 +112,26 @@ struct LinkJournal {
 
   private:
     static uint16_t opcode_at(const uint8_t *p) noexcept { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
-    void refuse(uint16_t opcode, uint8_t status) noexcept {
+    void refuse(uint16_t opcode, uint8_t status) noexcept { tally(refused, kSlots, used, opcode, status); }
+    void address_answer(uint8_t status) noexcept {
         ++changes;
-        for (uint32_t i = 0; i < used; ++i) {
-            if (refused[i].opcode == opcode && refused[i].status == status) {
-                ++refused[i].count;
+        address_stale = status != 0u;
+        if (!status)
+            ++address_set;
+        else if (le_scanning || le_advertising)
+            ++address_refused_busy;
+        else
+            ++address_refused_idle;
+    }
+    void tally(Refused *list, uint32_t slots, uint32_t &n, uint16_t opcode, uint16_t value) noexcept {
+        ++changes;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (list[i].opcode == opcode && list[i].status == value) {
+                ++list[i].count;
                 return;
             }
         }
-        if (used < kSlots) refused[used++] = {opcode, status, 1u};
+        if (n < slots) list[n++] = {opcode, value, 1u};
     }
 };
 
