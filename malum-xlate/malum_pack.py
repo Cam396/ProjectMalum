@@ -13,6 +13,8 @@ Memory layout on physical Raspberry Pi 5 (8 GB, clean upper RAM 0x40000000..0x1f
   - 0x48400000 : Optional APFS Restore RAMDisk (if --ramdisk passed via initramfs @ 0x10000000)
   - top - 5 MiB: 1 MiB /pram panic log (in dram-size, not VM-managed), then the 4 MiB fallback framebuffer
 """
+from __future__ import annotations
+
 import argparse, hashlib, os, re, shutil, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 

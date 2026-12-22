@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build a Pi 5 EL3 armstub from a pinned Trusted Firmware-A source archive."""
+from __future__ import annotations
 
 import argparse
 import hashlib
