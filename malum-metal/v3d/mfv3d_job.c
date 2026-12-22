@@ -974,15 +974,10 @@ static bool write_uniforms(struct draw_ctx *dc, const struct mf_shader *sh, stru
 /* Draw                                                                      */
 /* ------------------------------------------------------------------------ */
 
-static void emit_texture_state(struct draw_ctx *dc, uint32_t unit) {
-    struct mf_cl *cl = &dc->job->indirect;
-    const struct mf_texture_binding *tb = &dc->draw->textures[unit];
+/* v3dvx_image.c: pack_texture_shader_state_helper(), V3D 7.1 branch */
+static void pack_texture_state(struct mf_cl *cl, const struct mf_texture_binding *tb) {
     const struct mf_surface *s = tb->surface;
     const uint32_t base = s->bo->offset + s->offset;
-
-    /* v3dvx_image.c: pack_texture_shader_state_helper(), V3D 7.1 branch */
-    mf_cl_align(cl, 32);
-    dc->tex_state[unit] = mf_cl_address(cl);
     mf_cl_emit_struct(cl, TEXTURE_SHADER_STATE, tex) {
         tex.level_0_is_strictly_uif = s->tiling == MF_TILING_UIF_NO_XOR || s->tiling == MF_TILING_UIF_XOR;
         tex.level_0_xor_enable = s->tiling == MF_TILING_UIF_XOR;
@@ -991,7 +986,7 @@ static void emit_texture_state(struct draw_ctx *dc, uint32_t unit) {
         tex.extended = tex.level_0_is_strictly_uif;
         tex.base_level = 0;
         /* a mip chain (mf_miptree_layout): the TMU finds levels 1.. below level 0. A sampler
-       * without mipmapping (MTLSamplerMipFilterNotMipmapped) reads level 0 whatever the LOD. */
+         * without mipmapping (MTLSamplerMipFilterNotMipmapped) reads level 0 whatever the LOD. */
         tex.max_level = s->levels > 1 && (!tb->sampler_explicit || tb->mip_filter) ? s->levels - 1 : 0;
         bool is_depth =
             s->format == MF_FORMAT_D32F || s->format == MF_FORMAT_D24S8 || s->format == MF_FORMAT_D16;
@@ -1072,10 +1067,10 @@ static void emit_texture_state(struct draw_ctx *dc, uint32_t unit) {
         tex.texture_base_pointer_cb = base >> 6;
         tex.texture_base_pointer_cr = base >> 6;
     }
+}
 
-    /* v3dvx_device.c: pack_sampler_state() */
-    mf_cl_align(cl, 32);
-    dc->sampler_state[unit] = mf_cl_address(cl);
+/* v3dvx_device.c: pack_sampler_state() */
+static void pack_sampler_state(struct mf_cl *cl, const struct mf_texture_binding *tb) {
     mf_cl_emit_struct(cl, SAMPLER_STATE, sampler) {
         sampler.border_color_mode = V3D_BORDER_COLOR_0000;
         sampler.min_filter_nearest = !tb->linear_filter;
@@ -1105,6 +1100,20 @@ static void emit_texture_state(struct draw_ctx *dc, uint32_t unit) {
             }
         }
     }
+}
+
+static void emit_texture_state(struct draw_ctx *dc, uint32_t unit) {
+    struct mf_cl *cl = &dc->job->indirect;
+    const struct mf_texture_binding *tb = &dc->draw->textures[unit];
+    const struct mf_surface *s = tb->surface;
+
+    mf_cl_align(cl, 32);
+    dc->tex_state[unit] = mf_cl_address(cl);
+    pack_texture_state(cl, tb);
+
+    mf_cl_align(cl, 32);
+    dc->sampler_state[unit] = mf_cl_address(cl);
+    pack_sampler_state(cl, tb);
     mf_job_add_bo(dc->job, s->bo);
 }
 
@@ -2543,127 +2552,12 @@ bool mf_compute_run(struct mf_device *dev, const struct mf_compute_dispatch *dis
     for (uint32_t t = 0; t < disp->num_textures && t < MF_CS_MAX_TEXTURES; t++) {
         const struct mf_texture_binding *tb = &disp->textures[t];
         const struct mf_surface *s = tb->surface;
-        const uint32_t base = s->bo->offset + s->offset;
         mf_cl_align(&state_cl, 32);
         tex_state_va[t] = unif_bo->offset + unif_bytes + (uint32_t)(state_cl.next - state_cl.base);
-        mf_cl_emit_struct(&state_cl, TEXTURE_SHADER_STATE, tex) {
-            tex.level_0_is_strictly_uif = s->tiling == MF_TILING_UIF_NO_XOR || s->tiling == MF_TILING_UIF_XOR;
-            tex.level_0_xor_enable = s->tiling == MF_TILING_UIF_XOR;
-            if (tex.level_0_is_strictly_uif) tex.level_0_ub_pad = surface_ub_pad(s);
-            tex.uif_xor_disable = false;
-            tex.extended = tex.level_0_is_strictly_uif;
-            tex.base_level = 0;
-            tex.max_level = s->levels > 1 && (!tb->sampler_explicit || tb->mip_filter) ? s->levels - 1 : 0;
-            bool is_depth =
-                s->format == MF_FORMAT_D32F || s->format == MF_FORMAT_D24S8 || s->format == MF_FORMAT_D16;
-            tex.swizzle_r = SWIZZLE_RED;
-            tex.swizzle_g = is_depth ? SWIZZLE_ZERO : SWIZZLE_GREEN;
-            tex.swizzle_b = is_depth ? SWIZZLE_ZERO : SWIZZLE_BLUE;
-            tex.swizzle_a = is_depth ? SWIZZLE_ONE : SWIZZLE_ALPHA;
-            if (tb->swizzle_explicit) {
-                tex.swizzle_r = tb->swizzle[0];
-                tex.swizzle_g = tb->swizzle[1];
-                tex.swizzle_b = tb->swizzle[2];
-                tex.swizzle_a = tb->swizzle[3];
-            }
-            switch (s->format) {
-            case MF_FORMAT_RGBA16F:
-                tex.texture_type = TEXTURE_DATA_FORMAT_RGBA16F;
-                break;
-            case MF_FORMAT_RG16F:
-                tex.texture_type = TEXTURE_DATA_FORMAT_RG16F;
-                break;
-            case MF_FORMAT_R16F:
-                tex.texture_type = TEXTURE_DATA_FORMAT_R16F;
-                break;
-            case MF_FORMAT_ASTC_8X8:
-            case MF_FORMAT_ASTC_8X8_SRGB:
-                tex.texture_type = TEXTURE_DATA_FORMAT_ASTC_8X8;
-                break;
-            case MF_FORMAT_RGBA32F:
-                tex.texture_type = TEXTURE_DATA_FORMAT_RGBA32F;
-                break;
-            case MF_FORMAT_RG32F:
-                tex.texture_type = TEXTURE_DATA_FORMAT_RG32F;
-                break;
-            case MF_FORMAT_R32F:
-                tex.texture_type = TEXTURE_DATA_FORMAT_R32F;
-                break;
-            case MF_FORMAT_R8_UNORM:
-                tex.texture_type = TEXTURE_DATA_FORMAT_R8;
-                break;
-            case MF_FORMAT_RG8_UNORM:
-                tex.texture_type = TEXTURE_DATA_FORMAT_RG8;
-                break;
-            case MF_FORMAT_BGR10A2_UNORM:
-            case MF_FORMAT_RGB10A2_UNORM:
-                tex.texture_type = TEXTURE_DATA_FORMAT_RGB10_A2;
-                break;
-            case MF_FORMAT_R32_UINT:
-                tex.texture_type = TEXTURE_DATA_FORMAT_R32UI;
-                break;
-            case MF_FORMAT_R8_UINT:
-                tex.texture_type = TEXTURE_DATA_FORMAT_R8UI;
-                break;
-            case MF_FORMAT_D32F:
-                tex.texture_type = TEXTURE_DATA_FORMAT_DEPTH_COMP32F;
-                break;
-            case MF_FORMAT_D24S8:
-                tex.texture_type = TEXTURE_DATA_FORMAT_DEPTH24_X8;
-                break;
-            case MF_FORMAT_D16:
-                tex.texture_type = TEXTURE_DATA_FORMAT_DEPTH_COMP16;
-                break;
-            default:
-                tex.texture_type = TEXTURE_DATA_FORMAT_RGBA8;
-                break;
-            }
-            tex.image_depth = 1;
-            tex.image_width = s->width;
-            tex.image_height = s->height;
-            tex.texture_base_pointer = mf_addr(s->bo, s->offset);
-            tex.transfer_func = (s->format == MF_FORMAT_RGBA8_SRGB || s->format == MF_FORMAT_BGRA8_SRGB ||
-                                 s->format == MF_FORMAT_ASTC_8X8_SRGB)
-                                    ? TRANSFER_FUNC_SRGB
-                                    : TRANSFER_FUNC_NONE;
-            tex.reverse = false;
-            tex.r_b_swap = swap_rb(s->format);
-            tex.chroma_offset_x = 1;
-            tex.chroma_offset_y = 1;
-            tex.texture_base_pointer_cb = base >> 6;
-            tex.texture_base_pointer_cr = base >> 6;
-        }
+        pack_texture_state(&state_cl, tb);
         mf_cl_align(&state_cl, 32);
         samp_state_va[t] = unif_bo->offset + unif_bytes + (uint32_t)(state_cl.next - state_cl.base);
-        mf_cl_emit_struct(&state_cl, SAMPLER_STATE, sampler) {
-            sampler.border_color_mode = V3D_BORDER_COLOR_0000;
-            sampler.min_filter_nearest = !tb->linear_filter;
-            sampler.mag_filter_nearest = !tb->linear_filter;
-            sampler.mip_filter_nearest = true;
-            sampler.min_level_of_detail = 0.0f;
-            sampler.max_level_of_detail = 15.0f;
-            sampler.wrap_s = tb->clamp_to_edge ? V3D_WRAP_MODE_CLAMP : V3D_WRAP_MODE_REPEAT;
-            sampler.wrap_t = tb->clamp_to_edge ? V3D_WRAP_MODE_CLAMP : V3D_WRAP_MODE_REPEAT;
-            sampler.wrap_r = V3D_WRAP_MODE_CLAMP;
-            if (tb->sampler_explicit) {
-                sampler.border_color_mode = tb->border;
-                sampler.min_filter_nearest = !tb->min_linear;
-                sampler.mag_filter_nearest = !tb->mag_linear;
-                sampler.wrap_s = tb->wrap_s;
-                sampler.wrap_t = tb->wrap_t;
-                sampler.mip_filter_nearest = tb->mip_filter != 2;
-                /* lodMinClamp / lodMaxClamp and maxAnisotropy (v3dvx_device.c pack_sampler_state) */
-                sampler.min_level_of_detail = tb->min_lod / 256.0f;
-                sampler.max_level_of_detail = tb->max_lod / 256.0f;
-                if (tb->max_aniso > 1) {
-                    sampler.anisotropy_enable = true;
-                    sampler.maximum_anisotropy = tb->max_aniso > 8   ? 3
-                                                 : tb->max_aniso > 4 ? 2
-                                                 : tb->max_aniso > 2 ? 1
-                                                                     : 0;
-                }
-            }
-        }
+        pack_sampler_state(&state_cl, tb);
         csd_add_bo(&sub, s->bo, false, csd_bos);
     }
 
