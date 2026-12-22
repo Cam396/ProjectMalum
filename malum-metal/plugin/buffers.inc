@@ -69,7 +69,8 @@ static uint32_t rv_tex_reback(MalumV3DTexture *t) {
                     IOConnectUnmapMemory64(gDev.conn, t->_csMirH, mach_task_self(),
                                            (mach_vm_address_t)(uintptr_t)t->_csMirMap);
                 uint64_t fh = t->_csMirH;
-                IOConnectCallScalarMethod(gDev.conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+                IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1,
+                                          NULL, NULL);
                 t->_csMirH = t->_csMirVa = 0;
                 t->_csMirMap = NULL;
                 t->_csMirLen = 0;
@@ -95,7 +96,8 @@ static uint32_t rv_tex_reback(MalumV3DTexture *t) {
         } else {
             if (addr) IOConnectUnmapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), addr);
             uint64_t fh = out3[0];
-            IOConnectCallScalarMethod(gDev.conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+            IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
+                                      NULL);
         }
     }
     rv_heap_unlock(&gRvRebackLock);
@@ -188,7 +190,7 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
                 return self;
             }
             uint64_t fh = _boHandle;
-            IOConnectCallScalarMethod(_conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+            IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
             _boHandle = 0; _gpuVa = 0;
         }
     }
@@ -227,7 +229,8 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
             IOConnectUnmapMemory64(gDev.conn, _mirHandle, mach_task_self(),
                                    (mach_vm_address_t)(uintptr_t)_mirMap);
         uint64_t fh = _mirHandle;
-        IOConnectCallScalarMethod(gDev.conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+        IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
+                                  NULL);
         _mirHandle = 0;
         _mirVa = 0;
         _mirMap = NULL;
@@ -237,7 +240,7 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
         if (_boHandle && _conn) {
             mfcs_invalidate_bo(_boHandle);
             uint64_t fh = _boHandle;
-            IOConnectCallScalarMethod(_conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+            IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
         }
         _boHandle = 0;
         _gpuVa = 0;
@@ -262,7 +265,7 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
         mfrp_wait_resource(_boHandle);
         if (_ownedBoMap) rv_unmap_owned_bo(_conn, _boHandle, _ownedBoMap);
         uint64_t fh = _boHandle;
-        IOConnectCallScalarMethod(_conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+        IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
     } else if (_contents) {
         free(_contents); _contents = NULL;
     }
@@ -440,7 +443,8 @@ static BOOL rv_buf_gpu(MalumV3DBuffer *b, uint32_t *handle, uint32_t *va) {
                 } else {
                     if (addr) IOConnectUnmapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), addr);
                     uint64_t fh = out3[0];
-                    IOConnectCallScalarMethod(gDev.conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+                    IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh,
+                                              1, NULL, NULL);
                 }
             }
         }

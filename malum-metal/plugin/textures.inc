@@ -27,7 +27,7 @@
                 IOConnectUnmapMemory64(_conn, _csMirH, mach_task_self(),
                                        (mach_vm_address_t)(uintptr_t)_csMirMap);
             uint64_t fh = _csMirH;
-            IOConnectCallScalarMethod(_conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+            IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
         }
         [_viewOf release];
         if (_label) [_label release];
@@ -46,7 +46,7 @@
     int hadBo = (_boHandle != 0);
     if (_uifBoHandle && _conn) {
         uint64_t fh = _uifBoHandle;
-        IOConnectCallScalarMethod(_conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+        IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
         _uifBoHandle = 0;
         _uifGpuVa = 0;
     }
@@ -55,7 +55,7 @@
         if (_csMirMap)
             IOConnectUnmapMemory64(_conn, _csMirH, mach_task_self(), (mach_vm_address_t)(uintptr_t)_csMirMap);
         uint64_t fh = _csMirH;
-        IOConnectCallScalarMethod(_conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+        IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
         _csMirH = 0;
         _csMirVa = 0;
         _csMirMap = NULL;
@@ -65,7 +65,7 @@
         /* mfws_flush above has retired draws using this texture. */
         if (_ownedBoMap) rv_unmap_owned_bo(_conn, _boHandle, _ownedBoMap);
         uint64_t fh = _boHandle;
-        IOConnectCallScalarMethod(_conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+        IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
         _boHandle = 0;
         _gpuVa = 0;
     }

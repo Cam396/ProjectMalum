@@ -13,3 +13,19 @@ static inline int malum_probe_gpu(mach_port_t connection, MalumGpuInfo *info) {
     return IOConnectCallScalarMethod(connection, MALUM_QUERY_QUEUE, NULL, 0, stats, &count) == KERN_SUCCESS &&
            count == MALUM_QUEUE_WORDS;
 }
+
+// The number to send a request under: the quiet one if this kernel knows it (v3d_jobs.h). Asked once, by
+// releasing buffer 0, which never exists.
+static inline uint32_t malum_request(mach_port_t connection, uint32_t method) {
+    static int quiet; // 1 yes, -1 no, 0 not answered yet
+    int known = __atomic_load_n(&quiet, __ATOMIC_RELAXED);
+    if (!known) {
+        const uint64_t none = 0;
+        const kern_return_t r =
+            IOConnectCallScalarMethod(connection, MALUM_QUIET_RELEASE_BUFFER, &none, 1, NULL, NULL);
+        if (r == (kern_return_t)0xe00002f0) known = 1;  // kIOReturnNotFound
+        if (r == (kern_return_t)0xe00002c7) known = -1; // kIOReturnUnsupported
+        if (known) __atomic_store_n(&quiet, known, __ATOMIC_RELAXED);
+    }
+    return known > 0 ? malum_quiet_method(method) : method;
+}

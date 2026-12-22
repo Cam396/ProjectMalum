@@ -188,6 +188,7 @@ void log_wait_failure(uint64_t seqno, uint64_t timeout_us, uint64_t waited_us, I
 IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArguments *args,
                            IOExternalMethodDispatch *, OSObject *, void *) noexcept {
     if (!args) return kIOReturnBadArgument;
+    selector = malum_plain_method(selector);
     if ((selector == MALUM_FRAMEBUFFER_VA || selector == MALUM_ACQUIRE_SCANOUT ||
          selector == MALUM_FLIP_SCANOUT) &&
         !can_access_scanout())

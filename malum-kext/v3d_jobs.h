@@ -27,7 +27,45 @@ enum MalumV3DMethod {
     MALUM_REGISTER_SCANOUT_CONVERSION = 20,
     MALUM_DIRECT_SCANOUT = 21,
     MALUM_SUBMIT_CSD2 = 22,
+
+    // The frequent requests again, under numbers that the message filter in WebKit's GPU sandbox profile allows
+    // without a report. It allows the plain ones too, but the kernel logs each call: about 500 lines a second
+    // while Safari animates. Nothing else differs. Kernels without these answer kIOReturnUnsupported.
+    MALUM_QUIET_SUBMIT_CL2 = 28,
+    MALUM_QUIET_SUBMIT_TFU2 = 29,
+    MALUM_QUIET_RELEASE_BUFFER = 30,
+    MALUM_QUIET_SUBMIT_CSD2 = 31,
 };
+
+static inline uint32_t malum_quiet_method(uint32_t method) {
+    switch (method) {
+    case MALUM_SUBMIT_CL2:
+        return MALUM_QUIET_SUBMIT_CL2;
+    case MALUM_SUBMIT_TFU2:
+        return MALUM_QUIET_SUBMIT_TFU2;
+    case MALUM_RELEASE_BUFFER:
+        return MALUM_QUIET_RELEASE_BUFFER;
+    case MALUM_SUBMIT_CSD2:
+        return MALUM_QUIET_SUBMIT_CSD2;
+    default:
+        return method;
+    }
+}
+
+static inline uint32_t malum_plain_method(uint32_t method) {
+    switch (method) {
+    case MALUM_QUIET_SUBMIT_CL2:
+        return MALUM_SUBMIT_CL2;
+    case MALUM_QUIET_SUBMIT_TFU2:
+        return MALUM_SUBMIT_TFU2;
+    case MALUM_QUIET_RELEASE_BUFFER:
+        return MALUM_RELEASE_BUFFER;
+    case MALUM_QUIET_SUBMIT_CSD2:
+        return MALUM_SUBMIT_CSD2;
+    default:
+        return method;
+    }
+}
 
 // Memory types of the scanout buffers: MALUM_FB_PRIMARY + index. Buffer 0 is the framebuffer,
 // buffer 1 the first driver buffer; 2 and 3 exist with malum_scanout_buffers=3 or 4.

@@ -674,7 +674,8 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
                 return rv_tex_swizzled(tex, desc);
             }
             uint64_t fh = tex->_boHandle;
-            IOConnectCallScalarMethod(gDev.conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+            IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
+                                      NULL);
             tex->_boHandle = 0;
             tex->_gpuVa = 0;
         }

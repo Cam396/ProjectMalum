@@ -540,7 +540,8 @@ static MalumV3DTexture *malum_create_present_stage(RavynV3DMTLDevice *dev, uint3
                              kIOMapAnywhere | 0x300u) != KERN_SUCCESS ||
         !addr) {
         uint64_t fh = out3[0];
-        IOConnectCallScalarMethod(gDev.conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+        IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
+                                  NULL);
         return nil;
     }
     MalumV3DTexture *tex = [[MalumV3DTexture alloc] init];

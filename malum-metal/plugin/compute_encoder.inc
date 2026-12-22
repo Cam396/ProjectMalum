@@ -43,7 +43,8 @@ static BOOL rv_cs_tex_mirror(struct mfcs_texture *mt, MalumV3DTexture *t) {
             !addr || sz < len) {
             if (addr) IOConnectUnmapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), addr);
             uint64_t fh = out3[0];
-            IOConnectCallScalarMethod(gDev.conn, MALUM_RELEASE_BUFFER, &fh, 1, NULL, NULL);
+            IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
+                                      NULL);
             return NO;
         }
         t->_csMirH = (uint32_t)out3[0];

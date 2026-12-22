@@ -208,7 +208,8 @@ static bool io_bo_alloc_ex(void *ctx, uint32_t size, const char *name, bool need
         if (kr != KERN_SUCCESS || !addr || msize < size) {
             k->last_kr = kr;
             uint64_t h = o[0];
-            IOConnectCallScalarMethod(k->conn, MALUM_RELEASE_BUFFER, &h, 1, NULL, NULL);
+            IOConnectCallScalarMethod(k->conn, malum_request(k->conn, MALUM_RELEASE_BUFFER), &h, 1, NULL,
+                                      NULL);
             return false;
         }
         out->map = (void *)(uintptr_t)addr;
@@ -237,7 +238,7 @@ static void io_bo_free(void *ctx, struct mf_bo *bo) {
     if (bo->map)
         IOConnectUnmapMemory64(k->conn, bo->handle, mach_task_self(), (mach_vm_address_t)(uintptr_t)bo->map);
     uint64_t h = bo->handle;
-    IOConnectCallScalarMethod(k->conn, MALUM_RELEASE_BUFFER, &h, 1, NULL, NULL);
+    IOConnectCallScalarMethod(k->conn, malum_request(k->conn, MALUM_RELEASE_BUFFER), &h, 1, NULL, NULL);
     bo->map = NULL;
     k->live_bos--;
 }
@@ -342,8 +343,8 @@ static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const vo
     for (unsigned attempt = 0;; attempt++) {
         uint32_t oc = 1;
         *seqno = 0;
-        const kern_return_t kr =
-            IOConnectCallMethod(k->conn, method, NULL, 0, request, bytes, seqno, &oc, NULL, NULL);
+        const kern_return_t kr = IOConnectCallMethod(k->conn, malum_request(k->conn, method), NULL, 0,
+                                                     request, bytes, seqno, &oc, NULL, NULL);
         if (kr != kIOReturnBusy) return kr;
         mf_perf_record_kcall(MF_PERF_K_BUSY, 0, 0);
         if (mf_iokit_wait_room) {
