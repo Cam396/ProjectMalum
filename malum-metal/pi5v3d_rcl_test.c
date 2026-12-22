@@ -96,7 +96,6 @@ typedef struct {
 } ClBuf;
 
 static inline void emit8(ClBuf *c, uint8_t v)  { *c->p++ = v; }
-static inline void emit16(ClBuf *c, uint16_t v){ memcpy(c->p, &v, 2); c->p += 2; }
 static inline void emit24(ClBuf *c, uint32_t v){ *c->p++ = v & 0xff; *c->p++ = (v>>8)&0xff; *c->p++ = (v>>16)&0xff; }
 static inline void emit32(ClBuf *c, uint32_t v){ memcpy(c->p, &v, 4); c->p += 4; }
 static inline void emit64(ClBuf *c, uint64_t v){ memcpy(c->p, &v, 8); c->p += 8; }

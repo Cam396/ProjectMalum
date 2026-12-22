@@ -368,8 +368,6 @@ extern int mfws_wait_job(uint64_t seq);
 static BOOL rv_gpu_clear(MalumV3DTexture *dstTex, float r, float g, float b, float a);
 static BOOL rv_gpu_blit_tex(MalumV3DTexture *src, NSUInteger sx, NSUInteger sy, NSUInteger w, NSUInteger h,
                             MalumV3DTexture *dst, NSUInteger dx, NSUInteger dy);
-static int rv_gpu_cs_copy_base_mip(MalumV3DTexture *src, MalumV3DTexture *dst, const uint8_t *u,
-                                   NSUInteger ul);
 static int rv_gpu_cs_capture_ex(MalumV3DTexture *src, MalumV3DTexture *dst, const uint8_t *u, NSUInteger ul,
                                 int blendOver);
 static int rv_gpu_cs_capture_ds(MalumV3DTexture *src, MalumV3DTexture *dst, const uint8_t *u, NSUInteger ul,

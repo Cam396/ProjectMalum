@@ -24,7 +24,6 @@ struct CardInfo {
 // enable Function 1 with 64-byte block size.
 bool init() noexcept;
 bool is_ready() noexcept;
-const CardInfo &card_info() noexcept;
 
 // SDIO CMD52 (IO_RW_DIRECT) single-byte register read/write on function 0..7.
 bool cmd52_read(uint8_t func, uint32_t addr, uint8_t &out_val) noexcept;
@@ -37,9 +36,6 @@ bool cmd53_write(uint8_t func, uint32_t addr, bool incr_addr, const void *src, u
 
 // Enable or disable SDIO function (1..7) via CCCR IOEx/IORx with bounded timeout.
 bool set_func_enable(uint8_t func, bool enable, uint32_t timeout_ms) noexcept;
-
-// Configure block size for function 1..7 in FBR (0x100 * func + 0x10..0x11).
-bool set_func_block_size(uint8_t func, uint16_t block_size) noexcept;
 
 // Read SDIO card interrupt pending state (SDHCI Normal Interrupt Status bit 8).
 bool card_irq_pending() noexcept;

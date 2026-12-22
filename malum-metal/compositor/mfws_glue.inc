@@ -716,27 +716,6 @@ static BOOL rv_gpu_blit_tex(MalumV3DTexture *src, NSUInteger sx, NSUInteger sy, 
 }
 
 __attribute__((unused))
-static int rv_gpu_cs_copy_base_mip(MalumV3DTexture *src, MalumV3DTexture *dst,
-                                   const uint8_t *u, NSUInteger ul) {
-    if (!mfws_enabled() || !gDev.conn || !src || !dst || !src->_contents || !dst->_contents ||
-        !u || ul < 28 || src->_contents == dst->_contents) return 0;
-    NSUInteger spf = src->_pixelFormat, dpf = dst->_pixelFormat;
-    if (!((spf == 80u || spf == 81u || spf == 115u) && (dpf == 80u || dpf == 81u || dpf == 115u))) return 0;
-    int16_t org[2], rc16[4]; uint16_t dsz[2]; uint8_t mode;
-    memcpy(org, u, 4); memcpy(rc16, u + 8, 8); memcpy(dsz, u + 16, 4); memcpy(&mode, u + 27, 1);
-    int x0 = rc16[0], y0 = rc16[1], x1 = rc16[2], y1 = rc16[3];
-    if (x1 < x0 || y1 < y0) { x0 = 0; y0 = 0; x1 = (int)src->_width - 1; y1 = (int)src->_height - 1; }
-    int W = (int)dst->_width, H = (int)dst->_height;
-    if (dsz[0] > 0 && (int)dsz[0] < W) W = (int)dsz[0];
-    if (dsz[1] > 0 && (int)dsz[1] < H) H = (int)dsz[1];
-    float rc[4] = { (float)x0, (float)y0, (float)x1, (float)y1 };
-    int edge = (mode == 0u) ? 0 : (mode == 2u) ? 2 : 1;
-    return rv_gpu_copy_quad(src, dst, 0, 0, W, H,
-                            (float)org[0], (float)org[1], (float)(org[0] + W), (float)(org[1] + H),
-                            rc, edge);
-}
-
-__attribute__((unused))
 static int rv_gpu_cs_capture_ex(MalumV3DTexture *src, MalumV3DTexture *dst,
                                 const uint8_t *u, NSUInteger ul, int blendOver) {
     if (!mfws_enabled() || !gDev.conn || !src || !dst || !src->_contents || !dst->_contents ||
@@ -771,12 +750,6 @@ static int rv_gpu_cs_capture_ex(MalumV3DTexture *src, MalumV3DTexture *dst,
     }
     return rv_gpu_copy_quad_ex(src, dst, x0, y0, x1 - x0, y1 - y0, u0, v0, u1, v1, rc, edge,
                                blendOver ? MFWS_BLEND_SOVER : MFWS_BLEND_NONE);
-}
-
-__attribute__((unused))
-static int rv_gpu_cs_capture(MalumV3DTexture *src, MalumV3DTexture *dst,
-                             const uint8_t *u, NSUInteger ul) {
-    return rv_gpu_cs_capture_ex(src, dst, u, ul, 0);
 }
 
 #include "hdr_backdrop_match.h"

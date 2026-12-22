@@ -851,18 +851,6 @@ static uint8_t *fb_map;
 static unsigned char *rb_buf;
 static size_t rb_cap;
 
-static float half_to_f(uint16_t h) {
-    unsigned e = (h >> 10) & 31, mnt = h & 1023;
-    if (h & 0x8000) return 0.0f;
-    if (e == 0) return mnt * (1.0f / 16777216.0f);
-    if (e == 31) return 1.0f;
-    union {
-        uint32_t u;
-        float f;
-    } u = {.u = ((e + 112u) << 23) | (mnt << 13)};
-    return u.f;
-}
-
 static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     char why[300] = "";
     memset(rep, 0, sizeof *rep);

@@ -579,23 +579,11 @@ bool get_physical_wh(uint32_t *out_w, uint32_t *out_h) noexcept {
     return (*out_w > 0u && *out_h > 0u);
 }
 
-bool set_display_num(uint32_t display_id) noexcept {
-    if (!g.ready) return false;
-    uint32_t req[7] = {28u, 0u, 0x00048013u, 4u, 4u, display_id, 0u};
-    return call_property(req, 7u) && board::tag_reply(req[4], 0u, 0x00048013u, req[2], 4u, req[3]);
-}
-
 namespace {
-uint32_t g_edid_display_id = 0xffffffffu;
-
 bool edid_block_ok(uint32_t block_num, const uint8_t *b) noexcept {
     return block_num == 0u ? edid_header_ok(b) : (b[0] != 0u && edid_sum_ok(b));
 }
 } // namespace
-
-uint32_t edid_display_id() noexcept {
-    return g_edid_display_id;
-}
 
 bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
     if (!g.ready || !out_block) return false;
@@ -637,7 +625,6 @@ bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
         if (call_property(r, 40u) && board::tag_reply(r[4], 0u, 0x00030023u, r[2], 136u, r[3]) &&
             edid_block_ok(block_num, reinterpret_cast<const uint8_t *>(&r[7]))) {
             mem_copy(out_block, &r[7], 128u);
-            g_edid_display_id = ids[i];
             return true;
         }
     }
@@ -1306,15 +1293,6 @@ void cpu_dvfs_start() noexcept {
          g.clocks.arm.low / 1000000u, g.clocks.arm.high / 1000000u, dvfs_ceiling_hz() / 1000000u, gd.ncpu, hz,
          gd.enabled ? "starts after the 60 s boot hold" : "off", why ? " - " : "", why ? why : "");
     if (gd.enabled) kpi_IOCreateThread(cpu_dvfs_thread, nullptr);
-}
-
-void cpu_dvfs_status(CpuDvfsStatus &out) noexcept {
-    out.governed = __atomic_load_n(&g.arm_governed, __ATOMIC_ACQUIRE);
-    out.cur_hz = __atomic_load_n(&gd.cur_hz, __ATOMIC_ACQUIRE);
-    out.min_hz = g.clocks.arm.low;
-    out.max_hz = g.clocks.arm.high;
-    out.ceiling_hz = dvfs_ceiling_hz();
-    out.transitions = gd.transitions;
 }
 
 } // namespace ravyn::mbox

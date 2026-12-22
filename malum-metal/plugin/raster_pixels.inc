@@ -87,10 +87,6 @@ enum {
     ((x) == RV_IN_SRC || (x) == RV_IN_XRG || (x) == RV_IN_SXR || (x) == RV_IN_ALP || (x) == RV_IN_RED ||     \
      (x) == RV_IN_AAAA || (x) == RV_IN_RRRG || (x) == RV_IN_DFR || (x) == RV_IN_DFA || (x) == RV_IN_GRN ||   \
      (x) == RV_IN_BLU || (x) == RV_IN_INV || (x) == RV_IN_AAA1 || (x) == RV_IN_RRR1)
-/* ops whose second input is a real stage (not only a mask alpha) */
-#define RV_OP_TWO_IN(op)                                                                                     \
-    ((op) == RV_OP_MUA || (op) == RV_OP_M1A || (op) == RV_OP_PNC || (op) == RV_OP_BDS ||                     \
-     (op) == RV_OP_BVC || (op) == RV_OP_LRP || (op) == RV_OP_ADD)
 /* UberShader texture functions beyond img/cim/mua/m1a (generic codes: 57, 20, 104) */
 enum {
     RV_TF_NONE = 0,
