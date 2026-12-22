@@ -54,7 +54,11 @@ struct ConfigWalk {
                 interface(d);
                 return Item::Interface;
             }
-            if (d[1] == kDescHid && in_hid_if && dlen >= 9u) {
+            if (d[1] == kDescEndpoint && dlen >= 7u && (d[2] & 0x0Fu) == 0u) {
+                /* Endpoint 0 has no descriptor (USB 2.0 §9.6.6). The driver would take the number for an endpoint of
+                 * its own and write over the control endpoint's context, or the slot's. */
+                last_bulk_ = nullptr;
+            } else if (d[1] == kDescHid && in_hid_if && dlen >= 9u) {
                 report_len = le16(d + 7);
             } else if (d[1] == kDescEndpoint && in_hid_if && dlen >= 7u) {
                 ep_addr = d[2];

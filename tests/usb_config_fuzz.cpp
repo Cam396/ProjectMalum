@@ -31,6 +31,7 @@ void run(const uint8_t *input, size_t size) {
         }
         EXPECT(walk.in_hid_if && walk.if_class == usb::kClassHid);
         EXPECT(walk.ep_mps <= 0x7ff && walk.ep_attr <= 3);
+        EXPECT(walk.ep_addr & 0x0fu); /* never the control endpoint */
         if (!(walk.ep_addr & 0x80u) || walk.ep_attr != 3) continue;
         if (!room--) {
             out_of_room = true;
@@ -45,8 +46,10 @@ void run(const uint8_t *input, size_t size) {
     }
     EXPECT(!walk.msc_in.address || (walk.msc_in.address & 0x80u));
     EXPECT(!(walk.msc_out.address & 0x80u));
-    for (const auto &ep : {walk.msc_in, walk.msc_out})
+    for (const auto &ep : {walk.msc_in, walk.msc_out}) {
         EXPECT(ep.mps && ep.mps <= 0x7ff && ep.burst <= 15);
+        EXPECT(!ep.address || (ep.address & 0x0fu));
+    }
     if (walk.msc_in.address && walk.msc_out.address) {
         EXPECT(walk.msc_proto == usb::kMscProtoBbb);
         g_reached |= walk.msc_in.burst && walk.msc_out.burst ? kStorage | kSuperSpeed : kStorage;
@@ -87,6 +90,10 @@ std::vector<Bytes> seeds() {
                    interface(0, 8, 6, 0x62), endpoint(0x83, 2, 1024, 0), companion}),
         config(3, {storage, bulk_in, {2, 0x30}}),
         config(3, {interface(0, 9, 0, 0), endpoint(0x81, 3, 1, 12)}),
+        /* Descriptors that name endpoint 0, which no device may have. */
+        config(3, {interface(0, 3, 1, 1), hid(65), endpoint(0x80, 3, 8, 10), endpoint(0x90, 3, 8, 10),
+                   interface(1, 8, 6, 0x50), endpoint(0x80, 2, 512, 0), companion, endpoint(0x10, 2, 512, 0),
+                   companion}),
     };
 }
 
