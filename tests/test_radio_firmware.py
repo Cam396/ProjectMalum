@@ -45,7 +45,8 @@ def fake_firmware(directory: Path):
     for name, data in FILES.items():
         (directory / name).write_bytes(data)
     pins = tuple(hashlib.sha256(FILES[n]).hexdigest() for n in rf.WIFI_FW_NAMES)
-    return mock.patch.object(rf, "WIFI_FW_SHA256", pins)
+    return mock.patch.multiple(rf, WIFI_FW_SHA256=pins,
+                               BT_HCD_SHA256=hashlib.sha256(FILES[rf.BT_HCD_NAME]).hexdigest())
 
 
 class TestSlot(unittest.TestCase):
@@ -140,6 +141,12 @@ class TestStageRadio(unittest.TestCase):
     def test_wrong_files_stop_the_install(self) -> None:
         with fake_firmware(self.dir / "fw"):
             (self.dir / "fw" / rf.WIFI_FW_NAMES[0]).write_bytes(b"other")
+            with self.assertRaisesRegex(mi.InstallError, "pinned"):
+                mi.stage_radio(self.kernel, self.args(radio_firmware=self.dir / "fw"))
+
+    def test_wrong_bluetooth_file_stops_the_install(self) -> None:
+        with fake_firmware(self.dir / "fw"):
+            (self.dir / "fw" / rf.BT_HCD_NAME).write_bytes(b"HCD?" * 100)
             with self.assertRaisesRegex(mi.InstallError, "pinned"):
                 mi.stage_radio(self.kernel, self.args(radio_firmware=self.dir / "fw"))
 

@@ -80,9 +80,15 @@ def load_wifi_firmware(directory: Path, require_pinned: bool = True) -> tuple[by
     return payload, struct.pack("<QQIIII", WIFI_FW_PA, len(payload), *map(len, files), checksum)
 
 
-def load_bluetooth_hcd(path: Path) -> tuple[bytes, bytes]:
-    """The (payload, /chosen descriptor) of a CYW43455 .hcd file."""
+def load_bluetooth_hcd(path: Path, require_pinned: bool = False) -> tuple[bytes, bytes]:
+    """The (payload, /chosen descriptor) of a CYW43455 .hcd file.
+
+    With require_pinned, it must match BT_HCD_SHA256.
+    """
     payload = path.read_bytes()
+    if require_pinned and (digest := hashlib.sha256(payload).hexdigest()) != BT_HCD_SHA256:
+        raise ValueError(f"{path} is not the pinned Pi 5 Bluetooth firmware (sha256 {digest}); "
+                         "use the Raspberry Pi OS file")
     max_bytes = RADIO_FW_LIMIT - BT_HCD_PA
     if not payload or align64(len(payload)) > max_bytes:
         raise ValueError(f"Bluetooth HCD {path} must be 1..{max_bytes} bytes (aligned); got {len(payload)} bytes")

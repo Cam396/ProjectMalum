@@ -449,7 +449,7 @@ def stage_radio(kernel: Path, args) -> str:
         source = args.radio_firmware.expanduser() if args.radio_firmware else \
             media.fetch_radio(args.cache / "firmware" / "radio")
         wifi = None if have[0] else radio_firmware.load_wifi_firmware(source)
-        hcd = None if have[1] else radio_firmware.load_bluetooth_hcd(source / radio_firmware.BT_HCD_NAME)
+        hcd = None if have[1] else radio_firmware.load_bluetooth_hcd(source / radio_firmware.BT_HCD_NAME, True)
         raw = radio_firmware.embed(raw, wifi, hcd)
     except media.MediaError as error:
         rep.warning("radio", f"{error}. Continuing without Wi-Fi and Bluetooth; run the same command again later "
