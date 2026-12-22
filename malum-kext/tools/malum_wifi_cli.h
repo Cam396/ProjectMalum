@@ -81,3 +81,20 @@ static inline uint32_t malum_scan_buf_cap(uint32_t reported_count, uint32_t min_
     if (cap > 4096u) cap = 4096u;
     return cap;
 }
+
+/* The group keys this association has installed, by key index. */
+struct MalumGroupKeys {
+    uint8_t key[4][16];
+    uint8_t valid[4];
+};
+
+static inline int malum_group_key_in_use(const struct MalumGroupKeys *keys, int index,
+                                         const uint8_t key[16]) {
+    return index >= 0 && index < 4 && keys->valid[index] && memcmp(keys->key[index], key, 16) == 0;
+}
+
+static inline void malum_group_key_installed(struct MalumGroupKeys *keys, int index, const uint8_t key[16]) {
+    if (index < 0 || index >= 4) return;
+    memcpy(keys->key[index], key, 16);
+    keys->valid[index] = 1;
+}

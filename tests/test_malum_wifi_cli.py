@@ -96,8 +96,24 @@ static int test_rssi_sort_and_cap(void) {
     return 0;
 }
 
+static int test_group_keys(void) {
+    struct MalumGroupKeys keys;
+    memset(&keys, 0, sizeof(keys));
+    uint8_t a[16] = {1}, b[16] = {2}, zero[16] = {0};
+    CHECK(!malum_group_key_in_use(&keys, 1, zero) && !malum_group_key_in_use(&keys, 1, a));
+    malum_group_key_installed(&keys, 1, a);
+    CHECK(malum_group_key_in_use(&keys, 1, a));
+    CHECK(!malum_group_key_in_use(&keys, 1, b) && !malum_group_key_in_use(&keys, 2, a));
+    malum_group_key_installed(&keys, 1, b);
+    CHECK(malum_group_key_in_use(&keys, 1, b) && !malum_group_key_in_use(&keys, 1, a));
+    malum_group_key_installed(&keys, 4, a);
+    CHECK(!malum_group_key_in_use(&keys, 4, a) && !malum_group_key_in_use(&keys, -1, a));
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
+    if (strcmp(argv[1], "group_keys") == 0) return test_group_keys();
     if (strcmp(argv[1], "join_args") == 0) return test_join_args();
     if (strcmp(argv[1], "scan_args_and_filter") == 0) return test_scan_args_and_filter();
     if (strcmp(argv[1], "rssi_sort_and_cap") == 0) return test_rssi_sort_and_cap();
@@ -133,6 +149,9 @@ class TestMalumWifiCli(unittest.TestCase):
 
     def test_scan_args_and_filter(self):
         self.run_case("scan_args_and_filter")
+
+    def test_group_keys(self):
+        self.run_case("group_keys")
 
     def test_rssi_sort_and_cap(self):
         self.run_case("rssi_sort_and_cap")

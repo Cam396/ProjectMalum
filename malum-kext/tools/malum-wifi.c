@@ -532,6 +532,15 @@ static int install_key(io_connect_t conn, uint32_t index, const uint8_t *key, co
 
 static uint8_t g_rsn_ie[64];
 static size_t g_rsn_ie_len;
+static struct MalumGroupKeys g_group_keys; /* what this association has installed */
+
+/* A group key already in use is not installed again: that would restart its replay counter. */
+static int install_group_key(io_connect_t conn, int index, const uint8_t key[16]) {
+    if (malum_group_key_in_use(&g_group_keys, index, key)) return 0;
+    const int rc = install_key(conn, (uint32_t)index, key, NULL, 0);
+    if (rc == 0) malum_group_key_installed(&g_group_keys, index, key);
+    return rc;
+}
 
 static int is_msg1(uint16_t info) {
     return (info & (kKiPairwise | kKiAck | kKiMic)) == (kKiPairwise | kKiAck);
@@ -712,8 +721,7 @@ static int wpa2_handshake(io_connect_t conn, int bpf, const uint8_t pmk_in[32], 
         goto out;
     }
     usleep(100000);
-    if (install_key(conn, 0, ptk + 32, aa, 1) != 0 ||
-        install_key(conn, (uint32_t)gtk_idx, gtk, NULL, 0) != 0) {
+    if (install_key(conn, 0, ptk + 32, aa, 1) != 0 || install_group_key(conn, gtk_idx, gtk) != 0) {
         fprintf(stderr, "wpa2: key install failed\n");
         goto out;
     }
@@ -732,6 +740,7 @@ static int associate(io_connect_t conn, const struct JoinReqIn *req, int bpf, co
                      const uint8_t spa[6], uint8_t ptk[48]) {
     int rc = 1;
     for (int attempt = 1; attempt <= 3 && rc != 0; attempt++) {
+        malum_secure_zero(&g_group_keys, sizeof(g_group_keys)); /* a new association has no keys */
         kern_return_t kr =
             IOConnectCallMethod(conn, kSelJoin, NULL, 0, req, sizeof(*req), NULL, NULL, NULL, NULL);
         if (kr != KERN_SUCCESS) {
@@ -790,7 +799,7 @@ static void stay_resident(io_connect_t conn, const struct JoinReqIn *req, int bp
                     const size_t tl = eapol_build(tx, m, (uint16_t)(2 | kKiMic | kKiSecure), NULL, NULL, 0);
                     eapol_mic(ptk, tx, tl);
                     const int sent = bpf_send_eapol(bpf, aa, spa, tx, tl);
-                    const int inst = install_key(conn, (uint32_t)idx, gtk, NULL, 0);
+                    const int inst = install_group_key(conn, idx, gtk);
                     printf("resident: group rekey -> GTK index %d (msg2 %s, install %s, %.1f ms)\n", idx,
                            sent ? "FAILED" : "sent", inst ? "FAILED" : "ok", now_ms() - t_g);
                 }
