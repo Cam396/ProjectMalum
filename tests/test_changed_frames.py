@@ -34,6 +34,15 @@ class TestChangedFrames(unittest.TestCase):
     def test_wifi_receive(self) -> None:
         self.check("wifi_parse_fuzz", 1_000_000)
 
+    def test_wifi_key_handshake(self) -> None:
+        self.check("wpa2_fuzz", 20_000, "wifi_native_wpa2.cpp", "wifi_native_sae.cpp")
+
+    def test_bluetooth_stream(self) -> None:
+        self.check("bluetooth_fuzz", 200_000)
+
+    def test_usb_configuration(self) -> None:
+        self.check("usb_config_fuzz", 1_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

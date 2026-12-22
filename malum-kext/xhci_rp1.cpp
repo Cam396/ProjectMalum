@@ -21,6 +21,7 @@
 #include "quiesce_policy.hpp"
 #include "usb_protocol.hpp"
 #include "usb_bulk_storage.hpp"
+#include "usb_config.hpp"
 #include "hid_report_fixup.hpp"
 #include "vma2_kpi.hpp"
 
@@ -1493,48 +1494,21 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     }
 
     /* 6. Parse interfaces: HID (0x03), Mass Storage BOT (0x08), Hub (0x09), and class diagnostics */
-    uint32_t pos = 0u;
-    bool in_hid_if = false;
-    bool in_msc_if = false;
-    uint8_t cur_if_num = 0u;
-    uint8_t cur_proto = 0u;
-    uint16_t cur_rep_len = 0u;
-    uint8_t msc_in_ep = 0u, msc_out_ep = 0u;
-    uint16_t msc_in_mps = 512u, msc_out_mps = 512u;
-    uint8_t msc_in_burst = 0u, msc_out_burst = 0u;
-    uint8_t last_msc_dir = 0u; /* 1=IN, 2=OUT (for following SuperSpeed Endpoint Companion 0x30) */
-    uint8_t msc_proto = 0u;
-    uint8_t msc_if_num = 0u;
-    while (pos + 2u <= got) {
-        const uint8_t dlen = cfg[pos];
-        const uint8_t dtype = cfg[pos + 1u];
-        if (dlen < 2u || pos + dlen > got) break;
-        if (dtype == 4u && dlen >= 9u) {
-            cur_if_num = cfg[pos + 2u];
-            const uint8_t if_cls = cfg[pos + 5u];
-            const uint8_t if_sub = cfg[pos + 6u];
-            cur_proto = cfg[pos + 7u];
+    usb::ConfigWalk walk(cfg, got);
+    for (auto item = walk.next(); item != usb::ConfigWalk::Item::End; item = walk.next()) {
+        const uint8_t cur_if_num = walk.if_num, cur_proto = walk.if_proto;
+        if (item == usb::ConfigWalk::Item::Interface) {
             klog("[MALUM-USB] xHCI%u slot=%u if#%u class=0x%02x(%s) sub=0x%02x proto=0x%02x\n", hc.idx,
-                 slot_id, cur_if_num, if_cls, usb::class_name(if_cls), if_sub, cur_proto);
-            in_hid_if = (if_cls == usb::kClassHid);
-            in_msc_if = (if_cls == usb::kClassMassStorage && if_sub == usb::kMscSubScsi &&
-                         cur_proto == usb::kMscProtoBbb && msc_in_ep == 0u);
-            if (in_msc_if) {
-                msc_proto = cur_proto;
-                msc_if_num = cur_if_num;
-            }
-            if (if_cls == usb::kClassHub && dev_desc[4] != usb::kClassHub) {
+                 slot_id, cur_if_num, walk.if_class, usb::class_name(walk.if_class), walk.if_sub, cur_proto);
+            if (walk.if_class == usb::kClassHub && dev_desc[4] != usb::kClassHub) {
                 configure_and_scan_hub_locked(hc, slot_id, port_idx, speed, route_str);
             }
-            cur_rep_len = 64u;
-        } else if (dtype == 0x21u && in_hid_if && dlen >= 9u) {
-            cur_rep_len = static_cast<uint16_t>(cfg[pos + 7u] | (cfg[pos + 8u] << 8));
-        } else if (dtype == 5u && in_hid_if && dlen >= 7u) {
-            const uint8_t ep_addr = cfg[pos + 2u];
-            const uint8_t ep_attr = cfg[pos + 3u] & 0x3u;
-            const uint16_t ep_mps = static_cast<uint16_t>(cfg[pos + 4u] | (cfg[pos + 5u] << 8)) & 0x7FFu;
-            const uint8_t ep_ival = cfg[pos + 6u];
-            if ((ep_addr & 0x80u) != 0u && ep_attr == 3u /* Interrupt IN */) {
+        } else {
+            const uint8_t ep_addr = walk.ep_addr;
+            const uint16_t ep_mps = walk.ep_mps;
+            const uint8_t ep_ival = walk.ep_ival;
+            const uint16_t cur_rep_len = walk.report_len;
+            if ((ep_addr & 0x80u) != 0u && walk.ep_attr == 3u /* Interrupt IN */) {
                 /* Allocate HidDeviceCtx slot */
                 HidDeviceCtx *h = nullptr;
                 for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
@@ -1628,36 +1602,13 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                     klog("[MALUM-USB] xHCI%u slot=%u if#%u: HID not published (repDesc=%uB)\n", hc.idx,
                          slot_id, cur_if_num, rep_got);
                 }
-                in_hid_if = false;
+                walk.in_hid_if = false;
             }
-        } else if (dtype == 5u && in_msc_if && dlen >= 7u) {
-            const uint8_t ep_addr = cfg[pos + 2u];
-            const uint8_t ep_attr = cfg[pos + 3u] & 0x3u;
-            const uint16_t ep_mps = static_cast<uint16_t>(cfg[pos + 4u] | (cfg[pos + 5u] << 8)) & 0x7FFu;
-            last_msc_dir = 0u;
-            if (ep_attr == 2u) {
-                if ((ep_addr & 0x80u) != 0u) {
-                    msc_in_ep = ep_addr;
-                    msc_in_mps = ep_mps ? ep_mps : 512u;
-                    last_msc_dir = 1u;
-                } else {
-                    msc_out_ep = ep_addr;
-                    msc_out_mps = ep_mps ? ep_mps : 512u;
-                    last_msc_dir = 2u;
-                }
-            }
-        } else if (dtype == 0x30u && in_msc_if && dlen >= 6u && last_msc_dir != 0u) {
-            const uint8_t burst = cfg[pos + 2u] & 0x0Fu;
-            if (last_msc_dir == 1u)
-                msc_in_burst = burst;
-            else if (last_msc_dir == 2u)
-                msc_out_burst = burst;
-            last_msc_dir = 0u;
         }
-        pos += dlen;
     }
 
-    if (msc_in_ep != 0u && msc_out_ep != 0u) {
+    const usb::BulkEndpoint &msc_in = walk.msc_in, &msc_out = walk.msc_out;
+    if (msc_in.address != 0u && msc_out.address != 0u) {
         BulkTransportCtx *b = nullptr;
         for (uint32_t i = 0; i < kMaxBulkDevs; ++i) {
             if (!g_usb->bulk[i].active) {
@@ -1669,13 +1620,13 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             alloc_dma_buffer(b->xfer_buf, kMaxBulkXferBytes)) {
             b->hc_idx = hc.idx;
             b->slot_id = slot_id;
-            b->if_num = msc_if_num;
-            b->in_ep_addr = msc_in_ep;
-            b->out_ep_addr = msc_out_ep;
-            b->in_dci = static_cast<uint8_t>(((msc_in_ep & 0x0Fu) * 2u) + 1u);
-            b->out_dci = static_cast<uint8_t>((msc_out_ep & 0x0Fu) * 2u);
-            b->in_mps = msc_in_mps;
-            b->out_mps = msc_out_mps;
+            b->if_num = walk.msc_if_num;
+            b->in_ep_addr = msc_in.address;
+            b->out_ep_addr = msc_out.address;
+            b->in_dci = static_cast<uint8_t>(((msc_in.address & 0x0Fu) * 2u) + 1u);
+            b->out_dci = static_cast<uint8_t>((msc_out.address & 0x0Fu) * 2u);
+            b->in_mps = msc_in.mps;
+            b->out_mps = msc_out.mps;
             b->in_enq = 0u;
             b->out_enq = 0u;
             b->in_pcs = 1u;
@@ -1693,13 +1644,13 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             c_slot[2] = tt_word;
             const uint64_t in_r = to_rp1_dma(b->in_ring.pa);
             const uint64_t out_r = to_rp1_dma(b->out_ring.pa);
-            c_in[1] = (3u << 1) | (6u << 3) | (static_cast<uint32_t>(msc_in_burst) << 8) |
-                      (static_cast<uint32_t>(msc_in_mps) << 16);
+            c_in[1] = (3u << 1) | (6u << 3) | (static_cast<uint32_t>(msc_in.burst) << 8) |
+                      (static_cast<uint32_t>(msc_in.mps) << 16);
             c_in[2] = static_cast<uint32_t>(in_r & 0xFFFFFFFFULL) | 1u;
             c_in[3] = static_cast<uint32_t>(in_r >> 32);
             c_in[4] = 3072u; /* xHCI 1.1 §4.14.1.1 recommended Bulk Average TRB Length */
-            c_out[1] = (3u << 1) | (2u << 3) | (static_cast<uint32_t>(msc_out_burst) << 8) |
-                       (static_cast<uint32_t>(msc_out_mps) << 16);
+            c_out[1] = (3u << 1) | (2u << 3) | (static_cast<uint32_t>(msc_out.burst) << 8) |
+                       (static_cast<uint32_t>(msc_out.mps) << 16);
             c_out[2] = static_cast<uint32_t>(out_r & 0xFFFFFFFFULL) | 1u;
             c_out[3] = static_cast<uint32_t>(out_r >> 32);
             c_out[4] = 3072u;
@@ -1720,7 +1671,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                 scfg.max_xfer_bytes = b->xfer_buf.size;
                 scfg.hc_idx = hc.idx;
                 scfg.slot_id = slot_id;
-                scfg.proto = msc_proto;
+                scfg.proto = walk.msc_proto;
                 scfg.is_superspeed = (speed >= 4u);
                 /* SCSI commands call xhci_bulk_xfer(), which takes hc.lock. A unit that is not ready yet stays
                  * attached with its probe pending; xhci_worker_thread resumes it. */
