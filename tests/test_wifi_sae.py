@@ -255,6 +255,55 @@ class AccessPoint:
         assert eapol[81:97] == cmac(self.ptk_kck, eapol[:81] + bytes(16) + eapol[97:])
 
 
+class Authenticator:
+    """The access point's side of the 4-way and group handshakes, for WPA2 (AKM 2) or SAE (AKM 8)."""
+
+    def __init__(self, pmk: bytes, sae: bool) -> None:
+        self.pmk, self.sae = pmk, sae
+        self.gtk = os.urandom(16)
+
+    def frame(self, info: int, replay: int, anonce: bytes, data: bytes = b"", kck: bytes = b"") -> bytes:
+        body = b"\2" + (info | (0 if self.sae else 2)).to_bytes(2, "big") + b"\0\x10"
+        body += replay.to_bytes(8, "big") + anonce + bytes(16 + 8 + 8 + 16)
+        body += len(data).to_bytes(2, "big") + data
+        eapol = b"\2\3" + len(body).to_bytes(2, "big") + body
+        if kck:
+            eapol = eapol[:81] + self.mic(kck, eapol) + eapol[97:]
+        return STA + AP + b"\x88\x8e" + eapol
+
+    def mic(self, kck: bytes, eapol: bytes) -> bytes:
+        return cmac(kck, eapol) if self.sae else hmac.new(kck, eapol, hashlib.sha1).digest()[:16]
+
+    def signed_by(self, kck: bytes, frame: bytes) -> bool:
+        eapol = frame[14:]
+        return eapol[81:97] == self.mic(kck, eapol[:81] + bytes(16) + eapol[97:])
+
+    def ptk(self, anonce: bytes, message2: bytes) -> tuple[bytes, bytes, bytes]:
+        snonce = message2[31:63]
+        context = min(STA, AP) + max(STA, AP) + min(snonce, anonce) + max(snonce, anonce)
+        if self.sae:
+            out = kdf(self.pmk, "Pairwise key expansion", context, 384)
+        else:
+            label = b"Pairwise key expansion\0"
+            out = b"".join(
+                hmac.new(self.pmk, label + context + bytes([i]), hashlib.sha1).digest() for i in range(3)
+            )[:48]
+        return out[:16], out[16:32], out[32:]
+
+    def key_data(self, kek: bytes, ies: bytes) -> bytes:
+        data = ies + b"\xdd\x16\0\x0f\xac\1\1\0" + self.gtk
+        if len(data) % 8:
+            data = (data + b"\xdd").ljust(len(data) + 8 - len(data) % 8, b"\0")
+        return wrap(kek, data)
+
+    def message3(self, keys: tuple[bytes, bytes, bytes], anonce: bytes, replay: int) -> bytes:
+        ies = RSN_AP + RSNXE if self.sae else RSN_AP
+        return self.frame(0x13C8, replay, anonce, self.key_data(keys[1], ies), keys[0])
+
+    def group(self, keys: tuple[bytes, bytes, bytes], replay: int) -> bytes:
+        return self.frame(0x1380, replay, bytes(32), self.key_data(keys[1], b""), keys[0])
+
+
 class TestWifiSae(unittest.TestCase):
     _tmp: tempfile.TemporaryDirectory[str]
     _exe: Path
@@ -442,6 +491,80 @@ class TestWifiSae(unittest.TestCase):
                 self.assertEqual([action, keys[0], keys[2]], ["3", ap.gtk.hex(), igtk.hex()])
                 ap.check(bytes.fromhex(reply))
                 self.assertEqual(bytes.fromhex(reply)[19:21], b"\3\0")
+
+    def armed(self, sae: bool, pmk: bytes) -> Authenticator:
+        if sae:
+            self.assertEqual(self.ask("arm", pmk, AP, STA, RSN_AP, RSNXE, RSN_STA + RSNXE), ["1"])
+        else:
+            self.assertEqual(self.ask("arm2", pmk, AP, STA, RSN_STA), ["1"])
+        return Authenticator(pmk, sae)
+
+    def message1(self, ap: Authenticator, anonce: bytes, replay: int) -> tuple[bytes, bytes, bytes]:
+        action, reply, *_ = self.ask("eapol", ap.frame(0x0088, replay, anonce))
+        self.assertEqual(action, "1")
+        keys = ap.ptk(anonce, bytes.fromhex(reply))
+        self.assertTrue(ap.signed_by(keys[0], bytes.fromhex(reply)))
+        return keys
+
+    def installs(self, ap: Authenticator, keys: tuple[bytes, bytes, bytes], third: bytes) -> None:
+        action, reply, tk, gtk, *_ = self.ask("eapol", third)
+        self.assertEqual([action, tk, gtk], ["2", keys[2].hex(), ap.gtk.hex()])
+        self.assertTrue(ap.signed_by(keys[0], bytes.fromhex(reply)))
+
+    def rekeys_group(self, ap: Authenticator, keys: tuple[bytes, bytes, bytes], replay: int) -> None:
+        ap.gtk = os.urandom(16)
+        action, reply, _, gtk, *_ = self.ask("eapol", ap.group(keys, replay))
+        self.assertEqual([action, gtk], ["3", ap.gtk.hex()])
+        self.assertTrue(ap.signed_by(keys[0], bytes.fromhex(reply)))
+
+    def test_message1_alone_changes_nothing(self) -> None:
+        for sae in (False, True):
+            with self.subTest(sae=sae):
+                ap = self.armed(sae, os.urandom(32))
+                first, second, forged = (os.urandom(32) for _ in range(3))
+                # Message 1 again, with the same ANonce, gives the same keys.
+                keys = self.message1(ap, first, 1)
+                self.assertEqual(self.message1(ap, first, 2), keys)
+                # No group message before the keys are in.
+                self.assertEqual(self.ask("eapol", ap.group(keys, 3))[0], "0")
+                self.installs(ap, keys, ap.message3(keys, first, 3))
+                # A forged message 1 between message 3 and its repetition, and before a group message.
+                self.message1(ap, forged, 9)
+                self.installs(ap, keys, ap.message3(keys, first, 4))
+                self.rekeys_group(ap, keys, 5)
+                # A real rekey: the old keys stay in use until its message 3.
+                new = self.message1(ap, second, 6)
+                self.assertNotEqual(new, keys)
+                self.assertEqual(self.ask("eapol", ap.group(new, 7))[0], "4")
+                self.rekeys_group(ap, keys, 7)
+                self.installs(ap, new, ap.message3(new, second, 8))
+                self.installs(ap, new, ap.message3(new, second, 9))
+                self.assertEqual(self.ask("eapol", ap.group(keys, 10))[0], "4")
+                self.rekeys_group(ap, new, 10)
+
+    def test_wrong_password(self) -> None:
+        for sae in (False, True):
+            with self.subTest(sae=sae):
+                right = os.urandom(32)
+                self.armed(sae, right)
+                wrong, anonce = Authenticator(os.urandom(32), sae), os.urandom(32)
+                action, reply, *_ = self.ask("eapol", wrong.frame(0x0088, 1, anonce))
+                self.assertEqual(action, "1")
+                keys = wrong.ptk(anonce, bytes.fromhex(reply))
+                self.assertFalse(wrong.signed_by(keys[0], bytes.fromhex(reply)))
+                self.assertEqual(self.ask("eapol", wrong.message3(keys, anonce, 2))[0], "4")
+
+    def test_arming_forgets_the_keys(self) -> None:
+        for sae in (False, True):
+            with self.subTest(sae=sae):
+                pmk, first, second = (os.urandom(32) for _ in range(3))
+                ap = self.armed(sae, pmk)
+                keys = self.message1(ap, first, 1)
+                self.installs(ap, keys, ap.message3(keys, first, 2))
+                new = self.message1(ap, second, 3)
+                self.armed(sae, pmk)
+                for frame in (ap.message3(keys, first, 4), ap.message3(new, second, 4), ap.group(keys, 4)):
+                    self.assertEqual(self.ask("eapol", frame)[0], "0")
 
 
 if __name__ == "__main__":

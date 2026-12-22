@@ -867,6 +867,8 @@ void test_key_order(ControlLink &radio) {
     // Anything else replaces the reply and starts over.
     p = m4;
     CHECK(!service_pending_eapol(p, key, radio, 5000000).done);
+    group.action = Wpa2Supplicant::Action::SendM2;
+    CHECK(!stage_pending_eapol(p, group) && p.sent_us);
     group.action = Wpa2Supplicant::Action::InstallPtkGtkAndSendM4;
     CHECK(stage_pending_eapol(p, group) && !p.sent_us);
 

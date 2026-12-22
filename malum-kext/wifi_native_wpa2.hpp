@@ -69,26 +69,35 @@ class Wpa2Supplicant {
     static void aes_cmac(const uint8_t key[16], const uint8_t *data, size_t bytes, uint8_t out[16]) noexcept;
 
   private:
-    void compute_mic(const uint8_t *data, size_t bytes, uint8_t out[16]) const noexcept;
-    size_t build_reply(uint8_t *out, uint8_t eapol_ver, uint16_t key_info, const uint8_t *replay,
-                       const uint8_t *nonce, ByteView key_data) const noexcept;
-    bool read_group_keys(ByteView key_data, Aes128DecryptFn aes_dec, bool message3, Result &out) noexcept;
+    // One pairwise key and the access point's nonce it was made from.
+    struct Ptk {
+        uint8_t anonce[32];
+        uint8_t kck[16];
+        uint8_t kek[16];
+        uint8_t tk[16];
+    };
+
+    void compute_mic(const uint8_t kck[16], const uint8_t *data, size_t bytes,
+                     uint8_t out[16]) const noexcept;
+    size_t build_reply(const uint8_t kck[16], uint8_t *out, uint8_t eapol_ver, uint16_t key_info,
+                       const uint8_t *replay, const uint8_t *nonce, ByteView key_data) const noexcept;
+    bool read_group_keys(const uint8_t kek[16], ByteView key_data, Aes128DecryptFn aes_dec, bool message3,
+                         Result &out) noexcept;
 
     bool sae_ = false;
     uint8_t peer_ies_[kRsnIeMax + kRsnxeMax]{};
     size_t peer_rsn_len_ = 0, peer_rsnxe_len_ = 0;
     bool armed_ = false;
-    bool have_ptk_ = false;
-    bool ptk_installed_ = false;
+    bool ptk_installed_ = false; // current_ is valid.
+    bool have_pending_ = false;
     bool have_replay_ = false;
     uint8_t pmk_[32]{};
     uint8_t aa_[6]{};
     uint8_t spa_[6]{};
     uint8_t snonce_[32]{};
-    uint8_t anonce_[32]{};
-    uint8_t kck_[16]{};
-    uint8_t kek_[16]{};
-    uint8_t tk_[16]{};
+    // Anybody can send message 1, so what it leads to waits until a message 3 proves it (802.11 12.7.6.3, TPTK).
+    Ptk current_{};
+    Ptk pending_{};
     uint8_t last_replay_[8]{};
     uint8_t assoc_rsn_[kRsnIeMax + kRsnxeMax]{};
     size_t assoc_rsn_len_ = 0;
@@ -118,11 +127,11 @@ static_assert(sizeof(PendingEapolReply::gtk) == sizeof(Wpa2Supplicant::Result::g
 static_assert(sizeof(PendingEapolReply::rsc) <= sizeof(Wpa2Supplicant::Result::rsc));
 static_assert(sizeof(PendingEapolReply::frame) == sizeof(Wpa2Supplicant::Result::reply));
 
-// False if the reply is dropped. A group message that arrives while the pairwise key still waits would replace the
-// only copy of that key; the access point sends the group message again.
+// False if the reply is dropped. While the pairwise key still waits, only another message 4 may take its place: any
+// other reply would replace the only copy of that key. The access point sends its message again.
 inline bool stage_pending_eapol(PendingEapolReply &p, const Wpa2Supplicant::Result &res) noexcept {
     if (res.reply_len > sizeof(p.frame)) return false;
-    if (p.active && p.sent_us && res.action == Wpa2Supplicant::Action::InstallGtkAndSendG2) return false;
+    if (p.active && p.sent_us && res.action != Wpa2Supplicant::Action::InstallPtkGtkAndSendM4) return false;
     p.sent_us = 0;
     p.active = true;
     for (size_t i = 0; i < res.reply_len; ++i)

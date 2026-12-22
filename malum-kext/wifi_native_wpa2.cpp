@@ -276,19 +276,21 @@ void Wpa2Supplicant::aes_cmac(const uint8_t key[16], const uint8_t *data, size_t
     erase_secret(sub, sizeof(sub));
 }
 
-void Wpa2Supplicant::compute_mic(const uint8_t *data, size_t bytes, uint8_t out[16]) const noexcept {
+void Wpa2Supplicant::compute_mic(const uint8_t kck[16], const uint8_t *data, size_t bytes,
+                                 uint8_t out[16]) const noexcept {
     if (sae_) {
-        aes_cmac(kck_, data, bytes, out);
+        aes_cmac(kck, data, bytes, out);
         return;
     }
     uint8_t mac[20];
-    hmac_sha1(kck_, sizeof(kck_), data, bytes, mac);
+    hmac_sha1(kck, 16, data, bytes, mac);
     copy_b(out, mac, 16);
     erase_secret(mac, sizeof(mac));
 }
 
-size_t Wpa2Supplicant::build_reply(uint8_t *out, uint8_t eapol_ver, uint16_t key_info, const uint8_t *replay,
-                                   const uint8_t *nonce, ByteView key_data) const noexcept {
+size_t Wpa2Supplicant::build_reply(const uint8_t kck[16], uint8_t *out, uint8_t eapol_ver, uint16_t key_info,
+                                   const uint8_t *replay, const uint8_t *nonce,
+                                   ByteView key_data) const noexcept {
     const size_t body_len = 95u + key_data.count;
     const size_t total_len = 14u + 4u + body_len;
     zero_b(out, total_len);
@@ -306,17 +308,17 @@ size_t Wpa2Supplicant::build_reply(uint8_t *out, uint8_t eapol_ver, uint16_t key
     store_be16(out + 111, static_cast<uint16_t>(key_data.count));
     copy_b(out + 113, key_data.bytes, key_data.count);
     uint8_t mac[16];
-    compute_mic(out + 14, 4u + body_len, mac);
+    compute_mic(kck, out + 14, 4u + body_len, mac);
     copy_b(out + 95, mac, 16);
     return total_len;
 }
 
 // The keys inside message 3 and the group handshake. False if they cannot be trusted.
-bool Wpa2Supplicant::read_group_keys(ByteView key_data, Aes128DecryptFn aes_dec, bool message3,
-                                     Result &out) noexcept {
+bool Wpa2Supplicant::read_group_keys(const uint8_t kek[16], ByteView key_data, Aes128DecryptFn aes_dec,
+                                     bool message3, Result &out) noexcept {
     uint8_t plain[256];
     size_t bytes = 0;
-    if (!aes_key_unwrap(kek_, key_data.bytes, key_data.count, plain, bytes, aes_dec)) return false;
+    if (!aes_key_unwrap(kek, key_data.bytes, key_data.count, plain, bytes, aes_dec)) return false;
     const ByteView data{plain, bytes};
     bool ok = true;
     if (sae_ && message3) {
@@ -345,15 +347,13 @@ bool Wpa2Supplicant::read_group_keys(ByteView key_data, Aes128DecryptFn aes_dec,
 void Wpa2Supplicant::reset() noexcept {
     sae_ = false;
     armed_ = false;
-    have_ptk_ = false;
     ptk_installed_ = false;
+    have_pending_ = false;
     have_replay_ = false;
     erase_secret(pmk_, sizeof(pmk_));
     erase_secret(snonce_, sizeof(snonce_));
-    erase_secret(anonce_, sizeof(anonce_));
-    erase_secret(kck_, sizeof(kck_));
-    erase_secret(kek_, sizeof(kek_));
-    erase_secret(tk_, sizeof(tk_));
+    erase_secret(&current_, sizeof(current_));
+    erase_secret(&pending_, sizeof(pending_));
     zero_b(aa_, sizeof(aa_));
     zero_b(spa_, sizeof(spa_));
     zero_b(last_replay_, sizeof(last_replay_));
@@ -437,34 +437,43 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
 
     // Message 1 of 4-Way Handshake: Pairwise=1, Ack=1, MIC=0, Install=0
     if (pairwise && !mic && !install) {
-        copy_b(anonce_, frame.bytes + 31, 32);
+        copy_b(pending_.anonce, frame.bytes + 31, 32);
         uint8_t ptk[48];
         if (sae_) {
             uint8_t context[76];
-            const bool aa_first = cmp_b(aa_, spa_, 6) < 0, an_first = cmp_b(anonce_, snonce_, 32) < 0;
+            const bool aa_first = cmp_b(aa_, spa_, 6) < 0, an_first = cmp_b(pending_.anonce, snonce_, 32) < 0;
             copy_b(context, aa_first ? aa_ : spa_, 6);
             copy_b(context + 6, aa_first ? spa_ : aa_, 6);
-            copy_b(context + 12, an_first ? anonce_ : snonce_, 32);
-            copy_b(context + 44, an_first ? snonce_ : anonce_, 32);
+            copy_b(context + 12, an_first ? pending_.anonce : snonce_, 32);
+            copy_b(context + 44, an_first ? snonce_ : pending_.anonce, 32);
             kdf_sha256(pmk_, "Pairwise key expansion", context, sizeof(context), ptk, 384);
         } else {
-            derive_ptk(pmk_, aa_, spa_, anonce_, snonce_, ptk);
+            derive_ptk(pmk_, aa_, spa_, pending_.anonce, snonce_, ptk);
         }
-        copy_b(kck_, ptk + 0, 16);
-        copy_b(kek_, ptk + 16, 16);
-        copy_b(tk_, ptk + 32, 16);
+        copy_b(pending_.kck, ptk + 0, 16);
+        copy_b(pending_.kek, ptk + 16, 16);
+        copy_b(pending_.tk, ptk + 32, 16);
         erase_secret(ptk, sizeof(ptk));
-        have_ptk_ = true;
+        have_pending_ = true;
 
-        out.reply_len =
-            build_reply(out.reply, eapol_ver, 0x0108u, replay, snonce_, {assoc_rsn_, assoc_rsn_len_});
+        out.reply_len = build_reply(pending_.kck, out.reply, eapol_ver, 0x0108u, replay, snonce_,
+                                    {assoc_rsn_, assoc_rsn_len_});
         out.action = Action::SendM2;
         return;
     }
 
     // All remaining messages require MIC verification with KCK.
-    if (!mic || !have_ptk_) return;
+    if (!mic) return;
     if (have_replay_ && cmp_b(replay, last_replay_, 8) <= 0) return;
+
+    // Message 3 says by its ANonce which keys it belongs to: the ones in use when it is repeated, else the pending
+    // ones. A group message always belongs to the ones in use.
+    const uint8_t *nonce = frame.bytes + 31;
+    const bool pending = pairwise && have_pending_ &&
+                         (!ptk_installed_ || same_bytes(nonce, pending_.anonce, 32) ||
+                          !same_bytes(nonce, current_.anonce, 32));
+    if (!pending && !ptk_installed_) return;
+    const Ptk &keys = pending ? pending_ : current_;
 
     // Verify the MIC over EAPOL frame with MIC bytes [95..110] zeroed.
     const size_t eapol_bytes = 4u + body_len;
@@ -473,7 +482,7 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
     copy_b(verify_buf, frame.bytes + 14, eapol_bytes);
     zero_b(verify_buf + 81, 16); // offset 95 - 14 = 81
     uint8_t expected_mic[16];
-    compute_mic(verify_buf, eapol_bytes, expected_mic);
+    compute_mic(keys.kck, verify_buf, eapol_bytes, expected_mic);
     const bool mic_ok = ct_equal(expected_mic, frame.bytes + 95, 16);
     erase_secret(expected_mic, sizeof(expected_mic));
     erase_secret(verify_buf, eapol_bytes);
@@ -484,34 +493,42 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
 
     // Message 3 of 4-Way Handshake: Pairwise=1, Ack=1, MIC=1, Install=1
     if (pairwise && install) {
-        if (!same_bytes(frame.bytes + 31, anonce_, 32)) return;
+        if (!same_bytes(nonce, keys.anonce, 32)) return;
         if (encrypted && kd_len >= 24u) {
-            if (!read_group_keys({kd, kd_len}, aes_dec, true, out)) {
+            if (!read_group_keys(keys.kek, {kd, kd_len}, aes_dec, true, out)) {
                 out.action = Action::MicMismatch;
                 return;
             }
         }
-        copy_b(out.tk, tk_, 16);
+        if (pending) {
+            copy_b(current_.anonce, pending_.anonce, 32);
+            copy_b(current_.kck, pending_.kck, 16);
+            copy_b(current_.kek, pending_.kek, 16);
+            copy_b(current_.tk, pending_.tk, 16);
+            erase_secret(&pending_, sizeof(pending_));
+            have_pending_ = false;
+        }
+        copy_b(out.tk, current_.tk, 16);
         copy_b(out.rsc, frame.bytes + 79, 8);
         copy_b(last_replay_, replay, 8);
         have_replay_ = true;
         ptk_installed_ = true;
 
         const uint16_t m4_info = static_cast<uint16_t>(0x0108u | (secure ? 0x0200u : 0u));
-        out.reply_len = build_reply(out.reply, eapol_ver, m4_info, replay, nullptr, {});
+        out.reply_len = build_reply(current_.kck, out.reply, eapol_ver, m4_info, replay, nullptr, {});
         out.action = Action::InstallPtkGtkAndSendM4;
         return;
     }
 
     // Group Key Message 1: Pairwise=0, Ack=1, MIC=1, Secure=1, Encrypted=1
     if (!pairwise && secure && encrypted && ptk_installed_ && kd_len >= 24u) {
-        if (!read_group_keys({kd, kd_len}, aes_dec, false, out) || !out.have_gtk) return;
+        if (!read_group_keys(keys.kek, {kd, kd_len}, aes_dec, false, out) || !out.have_gtk) return;
 
         copy_b(out.rsc, frame.bytes + 79, 8);
         copy_b(last_replay_, replay, 8);
         have_replay_ = true;
 
-        out.reply_len = build_reply(out.reply, eapol_ver, 0x0300u, replay, nullptr, {});
+        out.reply_len = build_reply(current_.kck, out.reply, eapol_ver, 0x0300u, replay, nullptr, {});
         out.action = Action::InstallGtkAndSendG2;
     }
 }

@@ -93,6 +93,8 @@ int main() {
             peer.rsn_bytes = static_cast<uint16_t>(a[3].size());
             peer.rsnxe_bytes = static_cast<uint8_t>(a[4].size());
             std::cout << supplicant.arm_sae(a[0].data(), peer, a[2].data(), view(a[5]), 12345);
+        } else if (command == "arm2") { // pmk bssid own assoc_rsn
+            std::cout << supplicant.arm(a[0].data(), a[1].data(), a[2].data(), view(a[3]), 12345);
         } else if (command == "eapol") {
             Wpa2Supplicant::Result r{};
             supplicant.process_eapol(view(a[0]), aes128_decrypt_block, r);
