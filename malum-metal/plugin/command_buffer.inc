@@ -50,6 +50,26 @@ static void rv_q_run(MalumV3DCommandQueue *q) {
     }
 }
 
+/* encodeSignalEvent:value: of a command buffer that has not been committed */
+static BOOL rv_cb_add_signal(MalumV3DCommandBuffer *cb, id ev, uint64_t value) {
+    if (cb->_sigCount == cb->_sigCap) {
+        const int cap = cb->_sigCap ? cb->_sigCap * 2 : 16;
+        struct rv_cb_signal *n = realloc(cb->_sig, (size_t)cap * sizeof(*n));
+        if (!n) return NO;
+        cb->_sig = n;
+        cb->_sigCap = cap;
+    }
+    cb->_sig[cb->_sigCount++] = (struct rv_cb_signal){[ev retain], value};
+    return YES;
+}
+static void rv_cb_send_signals(MalumV3DCommandBuffer *cb) {
+    for (int i = 0; i < cb->_sigCount; ++i) {
+        rv_event_signal((MalumV3DEvent *)cb->_sig[i].ev, cb->_sig[i].value, YES);
+        [cb->_sig[i].ev release];
+    }
+    cb->_sigCount = 0;
+}
+
 @implementation MalumV3DCommandBuffer
 MALUM_COMMAND_ERRORS("command buffer")
 - (void)rvUnsupported:(const char *)m {
@@ -68,7 +88,8 @@ MALUM_COMMAND_ERRORS("command buffer")
     for (int i = 0; i < _commitCount; ++i)
         if (_commitHandlers[i]) [_commitHandlers[i] release];
     for (int i = 0; i < _sigCount; ++i)
-        if (_sigEv[i]) [_sigEv[i] release];
+        [_sig[i].ev release];
+    free(_sig);
     if (_label) [_label release];
     if (_presentTex) { [_presentTex release]; _presentTex = nil; }
     if (_userDict) { [_userDict release]; _userDict = nil; }
@@ -354,13 +375,9 @@ static int gMalumCommitLog = 0;
     if (ev && strcmp(object_getClassName(ev), "MalumV3DEvent") == 0) {
         /* Clients (QuartzCore's buffer pools) recycle memory once the event reaches the value; it
          * must not be signalled before this command buffer has executed (commit). */
-        if (_status >= 2 || _sigCount >= 16) {
-            rv_event_signal((MalumV3DEvent *)ev, val, NO);
-        } else {
-            _sigEv[_sigCount] = [ev retain];
-            _sigVal[_sigCount] = val;
-            ++_sigCount;
-        }
+        if (_status < 2 && rv_cb_add_signal(self, ev, val)) return;
+        /* committed already, or out of memory: a late client is better off than one that waits forever */
+        rv_event_signal((MalumV3DEvent *)ev, val, YES);
     }
 }
 /* The work of a command buffer runs while it is encoded (each encoder at -endEncoding), so a wait
@@ -1385,15 +1402,7 @@ static int malum_present_timing_fd(void) {
             }
         }
     }
-    for (int i = 0; i < _sigCount; ++i) {
-        if (_sigEv[i]) {
-            MalumV3DEvent *ev = (MalumV3DEvent *)_sigEv[i];
-            rv_event_signal(ev, _sigVal[i], YES);
-            [ev release];
-            _sigEv[i] = nil;
-        }
-    }
-    _sigCount = 0;
+    rv_cb_send_signals(self);
     _status = 3;
     if (_rvDrawableCount) {
         /* applications' presentDrawable: (the work has run: see rv_cb_add_drawable) */
@@ -1496,14 +1505,7 @@ static int malum_present_timing_fd(void) {
         malum_invoke_block1(localCommit[i], self);
         [localCommit[i] release];
     }
-    for (int i = 0; i < _sigCount; ++i) {
-        if (_sigEv[i]) {
-            rv_event_signal((MalumV3DEvent *)_sigEv[i], _sigVal[i], YES);
-            [_sigEv[i] release];
-            _sigEv[i] = nil;
-        }
-    }
-    _sigCount = 0;
+    rv_cb_send_signals(self);
     MalumV3DCommandQueue *q = (MalumV3DCommandQueue *)_queue;
     if (_rvCompletedGroup) {
         rv_q_lock(q);

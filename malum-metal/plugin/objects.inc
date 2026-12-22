@@ -608,6 +608,10 @@ struct rv_cb_op {
     BOOL armed;
     double deadline;
 };
+struct rv_cb_signal {
+    id ev; /* retained */
+    uint64_t value;
+};
 enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
 @class MalumV3DCommandBuffer;
 @interface MalumV3DCommandBuffer : NSObject {
@@ -623,9 +627,8 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
     id _doneHandlers[32];
     int _doneCount;
     /* encodeSignalEvent: values become visible when the command buffer completes, not at encode */
-    id _sigEv[16];
-    uint64_t _sigVal[16];
-    int _sigCount;
+    struct rv_cb_signal *_sig;
+    int _sigCount, _sigCap;
     MalumV3DTexture *_presentTex;
     int _presentRank; /* malum_present_rank() of _presentTex: 2 = exact FB size, 1 = same-aspect >= FB */
     BOOL _cpuWrotePresent;
