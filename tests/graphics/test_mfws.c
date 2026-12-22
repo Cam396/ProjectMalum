@@ -708,8 +708,10 @@ ref_draw(uint32_t *img, int pitch_px, int fmt, const struct rdraw *r)
             float dd, fw;
             if (r->in[0] == MFWS_IN_REF) {
                dd = fmaxf(fabsf(uv0[0]), fabsf(uv0[1])) - 1.0f;
-               float dx = fmaxf(fabsf(uv0[0] + pu0), fabsf(uv0[1])) - 1.0f - dd;
-               float dy = fmaxf(fabsf(uv0[0]), fabsf(uv0[1] + pv0)) - 1.0f - dd;
+               /* A GPU takes differences within 2x2 pixels: odd pixels look back, even ones ahead. */
+               float du = x & 1 ? -pu0 : pu0, dv = y & 1 ? -pv0 : pv0;
+               float dx = fmaxf(fabsf(uv0[0] + du), fabsf(uv0[1])) - 1.0f - dd;
+               float dy = fmaxf(fabsf(uv0[0]), fabsf(uv0[1] + dv)) - 1.0f - dd;
                fw = fabsf(dx) + fabsf(dy);
             } else {
                float sd[4];
