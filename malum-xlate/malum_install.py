@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 import traceback
+import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -238,8 +239,11 @@ def kernel_bytes(path: Path) -> bytes:
     """The packed image, gunzipped if needed (the Pi 5 firmware accepts a gzip kernel)."""
     data = path.read_bytes()
     if data[:2] == b"\x1f\x8b":
-        with gzip.open(path) as f:
-            data = f.read(KERNEL_LIMIT + 1)
+        try:
+            with gzip.open(path) as f:
+                data = f.read(KERNEL_LIMIT + 1)
+        except (OSError, EOFError, zlib.error) as error:
+            raise InstallError(f"{path} is a damaged gzip file: {error}", events.PREFLIGHT, "--kernel PATH") from None
     return data
 
 

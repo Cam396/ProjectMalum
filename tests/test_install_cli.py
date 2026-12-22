@@ -7,6 +7,7 @@ Runs the real main() in-process on a small synthetic base image, with a fake lsb
 from __future__ import annotations
 
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -230,6 +231,14 @@ class TestComposeRuns(Contract):
         code, ev, _ = run_cli(argv)
         self.assertEqual(code, events.PREFLIGHT)
         self.assertEqual(self.check_stream(ev, code)["hint"], "--kernel PATH")
+
+    def test_a_cut_off_gzip_kernel_is_a_preflight_failure(self) -> None:
+        kernel = self.dir / "kernel.gz"
+        kernel.write_bytes(gzip.compress(bytes(0x4000))[:-12])
+        code, ev, _ = run_cli(["--base-image", str(self.base), "--cache", str(self.cache), "--json", "--out",
+                               str(self.dir / "g.img"), "--size", "96m", "--kernel", str(kernel)])
+        self.assertEqual(code, events.PREFLIGHT)
+        self.assertIn("damaged gzip", self.check_stream(ev, code)["message"])
 
     def test_changed_base_is_a_media_failure(self) -> None:
         with self.base.open("r+b") as f:
