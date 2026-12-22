@@ -28,14 +28,13 @@ static const struct {
     {kMfcsCopyAir, sizeof(kMfcsCopyAir), MFCS_COPY_KERNEL},
     {kMfcsMip3DAir, sizeof(kMfcsMip3DAir), MFCS_MIP3D_KERNEL},
 };
-static volatile int gRvBuiltinLock;
+static rv_lock_t gRvBuiltinLock; /* held while a kernel compiles */
 static MalumV3DComputePipelineState *gRvBuiltinPso[RV_BUILTIN_COUNT];
 static char gRvBuiltinErr[RV_BUILTIN_COUNT][256]; /* the translation failed: why (the AIR does not change) */
 static MalumV3DSamplerState *gRvMipSampler;       /* linear, clamp to edge, normalised (the mip kernels') */
 static MalumV3DComputePipelineState *rv_builtin_pipeline(int k, RavynV3DMTLDevice *dev, char *why,
                                                          size_t whyLen) {
-    while (__sync_lock_test_and_set(&gRvBuiltinLock, 1)) {
-    }
+    os_unfair_lock_lock(&gRvBuiltinLock);
     if (!gRvBuiltinPso[k] && !gRvBuiltinErr[k][0]) {
         char emsg[320];
         emsg[0] = 0;
@@ -74,7 +73,7 @@ static MalumV3DComputePipelineState *rv_builtin_pipeline(int k, RavynV3DMTLDevic
     }
     MalumV3DComputePipelineState *pso = gRvBuiltinPso[k];
     if (!pso) snprintf(why, whyLen, "kernel %s: %s", kRvBuiltin[k].name, gRvBuiltinErr[k]);
-    __sync_lock_release(&gRvBuiltinLock);
+    os_unfair_lock_unlock(&gRvBuiltinLock);
     return pso;
 }
 

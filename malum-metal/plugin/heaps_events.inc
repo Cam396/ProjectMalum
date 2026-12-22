@@ -203,14 +203,13 @@ struct rv_ev_note {
     void *ctx;
 };
 static struct rv_ev_listen *gEvListen = NULL;
-static volatile int gEvLock = 0;
+static rv_lock_t gEvLock;
 static int gEvPollRunning = 0;
 static inline void rv_ev_lock(void) {
-    while (__sync_lock_test_and_set(&gEvLock, 1)) {
-    }
+    os_unfair_lock_lock(&gEvLock);
 }
 static inline void rv_ev_unlock(void) {
-    __sync_lock_release(&gEvLock);
+    os_unfair_lock_unlock(&gEvLock);
 }
 static void rv_ev_note_work(void *ctx) {
     struct rv_ev_note *n = (struct rv_ev_note *)ctx;

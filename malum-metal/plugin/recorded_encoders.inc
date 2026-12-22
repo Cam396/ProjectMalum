@@ -300,11 +300,10 @@ static void rv_rec_replay(MalumV3DRecEncoder *r, MalumV3DCommandBuffer *cb) {
 }
 
 static inline void rv_q_lock(MalumV3DCommandQueue *q) {
-    while (__sync_lock_test_and_set(&q->_rvLock, 1)) {
-    }
+    os_unfair_lock_lock(&q->_rvLock);
 }
 static inline void rv_q_unlock(MalumV3DCommandQueue *q) {
-    __sync_lock_release(&q->_rvLock);
+    os_unfair_lock_unlock(&q->_rvLock);
 }
 static int gRvDeferLogs = 0;
 /* From now on cb records its work (it runs after -commit, in queue order) */
@@ -384,7 +383,7 @@ static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
     MalumV3DRecEncoder **_subs; /* retained, in creation order */
     NSUInteger _nsub, _capSub;
     MalumV3DRecEncoder *_tail; /* the parallel encoder's store actions */
-    volatile int _lock;
+    rv_lock_t _lock;
     NSString *_label;
     char _err[240];
     BOOL _ended;
@@ -432,11 +431,10 @@ static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
     MalumV3DRecEncoder *r = [[MalumV3DRecEncoder alloc] init];
     r->_cb = _cb;
     r->_kind = 2;
-    while (__sync_lock_test_and_set(&_lock, 1)) {
-    }
+    os_unfair_lock_lock(&_lock);
     BOOL ok = !_ended && rv_rec_grow((void ***)&_subs, &_nsub, &_capSub);
     if (ok) _subs[_nsub++] = r;
-    __sync_lock_release(&_lock);
+    os_unfair_lock_unlock(&_lock);
     if (!ok) {
         [self rvFail:_ended ? "parallel render encoder: -renderCommandEncoder after -endEncoding"
                             : "parallel render encoder: out of memory"];
@@ -497,11 +495,10 @@ static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
     [self rvFail:m];
 }
 - (void)endEncoding {
-    while (__sync_lock_test_and_set(&_lock, 1)) {
-    }
+    os_unfair_lock_lock(&_lock);
     const BOOL again = _ended;
     _ended = YES;
-    __sync_lock_release(&_lock);
+    os_unfair_lock_unlock(&_lock);
     if (again) return;
     /* one recorded render encoder for the whole pass: the sub-encoders' calls in order */
     MalumV3DRecEncoder *m = [[MalumV3DRecEncoder alloc] init];

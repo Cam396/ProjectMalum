@@ -159,6 +159,7 @@ static _Atomic uint64_t gMalumTexGen = 0;
 typedef unsigned int rv_sd_lock_t; /* os_unfair_lock: one 32-bit word, 0 = unlocked */
 extern void os_unfair_lock_lock(void *lock);
 extern void os_unfair_lock_unlock(void *lock);
+typedef rv_sd_lock_t rv_lock_t; /* the plug-in's other locks */
 #define os_unfair_lock rv_sd_lock_t
 #define OS_UNFAIR_LOCK_INIT 0u
 #include "stage_damage.inc"
@@ -538,7 +539,7 @@ struct RvFcVal {
     /* the heap's memory, made with its first buffer (applications) */
     MalumV3DBuffer *_back;
     BOOL _backTried;
-    int _lock;
+    rv_lock_t _lock;
     struct rv_span {
         NSUInteger off, len;
     } *_used; /* automatic heaps: ranges in use, by offset */
@@ -801,7 +802,7 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
     /* deferred execution: committed command buffers that recorded their work, in commit order */
     MalumV3DCommandBuffer *_rvHead, *_rvTail;
     int _rvDeferring; /* command buffers of this queue that defer and have not run yet */
-    volatile int _rvLock;
+    rv_lock_t _rvLock;
     int _rvRunning, _rvKick, _rvPosted;
     void *_rvSlots;
     NSUInteger _rvLimit;

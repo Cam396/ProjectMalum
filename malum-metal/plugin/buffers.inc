@@ -17,16 +17,14 @@ static void rv_unmap_owned_bo(mach_port_t conn, uint32_t handle, mach_vm_address
 static void rv_note_alloc(int64_t bytes) {
     __atomic_add_fetch(&gDev.allocatedBytes, (uint64_t)bytes, __ATOMIC_RELAXED);
 }
-extern int sched_yield(void);
 extern void *memmove(void *dst, const void *src, size_t n);
-static inline void rv_heap_lock(int *l) {
-    while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE))
-        sched_yield();
+static inline void rv_heap_lock(rv_lock_t *l) {
+    os_unfair_lock_lock(l);
 }
-static inline void rv_heap_unlock(int *l) {
-    __atomic_store_n(l, 0, __ATOMIC_RELEASE);
+static inline void rv_heap_unlock(rv_lock_t *l) {
+    os_unfair_lock_unlock(l);
 }
-static int gRvMapLock;
+static rv_lock_t gRvMapLock;
 static void rv_heap_release_range(MalumV3DHeap *h, NSUInteger off);
 /* MALUM_CREATE_BUFFER. When the kernel refuses, this process gives back the GPU memory it only
  * keeps for reuse (mfrp_reclaim: shadow copies, pooled scratch, idle job pools) and asks again. */
@@ -41,7 +39,7 @@ static BOOL rv_create_bo(mach_port_t conn, uint64_t bytes, uint64_t out3[3]) {
         if (attempt || !mfrp_reclaim()) return NO;
     }
 }
-static int gRvRebackLock;
+static rv_lock_t gRvRebackLock;
 /* A texture made in host memory because the kernel refused its BO (a transient shortage) moves into
  * a BO the next time the GPU needs it, so one refusal does not leave it without GPU memory for good.
  * At most every 100 ms per texture while the kernel keeps refusing. The host memory stays until
@@ -385,13 +383,12 @@ static int rv_gpu_cs_run_blur(const char *fn, MalumV3DTexture *src, MalumV3DText
  * host allocation when no BO could be made) gets a mirror BO: the contents are copied into it
  * before every GPU job that uses the buffer (rv_buf_upload) and what the job changed is copied
  * back after it (rv_buf_writeback). Returns NO when the buffer has no GPU memory. */
-static volatile int gMirLock = 0;
+static rv_lock_t gMirLock;
 static inline void rv_mir_lock(void) {
-    while (__sync_lock_test_and_set(&gMirLock, 1)) {
-    }
+    os_unfair_lock_lock(&gMirLock);
 }
 static inline void rv_mir_unlock(void) {
-    __sync_lock_release(&gMirLock);
+    os_unfair_lock_unlock(&gMirLock);
 }
 // Shared GPU reads need one stable allocation identity. Imported
 // surfaces can have multiple handles and a mirror upload is a CPU write.

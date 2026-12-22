@@ -4,13 +4,13 @@
  * Metal 3 Texture ResourceID Table + Multi-Format Pixel Helpers
  * ========================================================================= */
 static MalumTextureTable textures;
-static volatile int gTexLock = 0;
+static rv_lock_t gTexLock;
 
 static inline void malum_tex_lock(void) {
-    while (__sync_lock_test_and_set(&gTexLock, 1)) { }
+    os_unfair_lock_lock(&gTexLock);
 }
 static inline void malum_tex_unlock(void) {
-    __sync_lock_release(&gTexLock);
+    os_unfair_lock_unlock(&gTexLock);
 }
 
 static inline BOOL malum_is_cls(id obj, const char *clsName) {
