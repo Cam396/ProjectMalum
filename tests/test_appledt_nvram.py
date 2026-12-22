@@ -94,6 +94,22 @@ class TestDeviceTree(unittest.TestCase):
         with self.assertRaises(ValueError):
             add_bt_uart_node(tree)
 
+    def test_sd_card_device_tree(self):
+        from malum_pack import add_sd_card_node
+
+        gic = node([prop("name", b"gic\0"), prop("AAPL,phandle", struct.pack("<I", 17))])
+        bus = node([prop("name", b"arm-io\0")], [gic])
+        dt = appledt.DeviceTree(node([prop("name", b"device-tree\0")], [bus]))
+        add_sd_card_node(dt)
+        tree = appledt.DeviceTree(dt.serialize())
+        card = "/device-tree/arm-io/sd-card"
+        # 0x10_00ff_f000 behind the 0x10_0000_0000 bus window; GIC SPI 273 is INTID 305, level-triggered.
+        self.assertEqual(tree.get(card, "reg"), struct.pack("<QQ", 0xfff000, 0x600))
+        self.assertEqual(tree.get(card, "interrupts"), struct.pack("<II", 305, 1))
+        self.assertEqual(tree.get(card, "interrupt-parent"), struct.pack("<I", 17))
+        with self.assertRaises(ValueError):
+            add_sd_card_node(tree)
+
     def test_drop_product_util(self):
         from malum_pack import drop_product_util
 

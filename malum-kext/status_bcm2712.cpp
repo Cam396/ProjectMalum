@@ -3,6 +3,7 @@
 #include "eth_rp1_macb.hpp"
 #include "led_bcm2712.hpp"
 #include "pmic_rails.hpp"
+#include "sdhci_bcm2712.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::status {
@@ -109,6 +110,12 @@ void update(bool temp_ok, uint32_t millic, bool throttle_ok, const board::Thrott
 
     static Property pulses{"LedPulses"};
     pulses.set(svc, led::pulses());
+    static Property sd_irq{"SdInterruptDriven"};
+    static Property64 sd_sleeps{"SdSleeps"}, sd_spun{"SdWaitsPolled"};
+    const WaitStats sd = sdhci::wait_stats();
+    sd_irq.set(svc, sd.interrupts);
+    sd_sleeps.set(svc, sd.sleeps);
+    sd_spun.set(svc, sd.spun);
     if (temp_ok) temp.set(svc, millic);
     temp_valid.set(svc, temp_ok);
     if (fan.ready) {

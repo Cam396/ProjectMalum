@@ -172,6 +172,7 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             stages.v3d = malum::v3d::init();
             if (stages.v3d) stages.accelerator = malum::v3d_svc::register_service();
             const uint32_t ms_v3d = elapsed_ms(t0);
+            (void)malum::sdhci::enable_interrupt();
 
             t0 = malum::now_usec();
             malum::klog("[MALUM-PI5] Stage 4: BCM2712 HDMI Display (IOBootFramebuffer)...\n");

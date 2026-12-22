@@ -14,6 +14,7 @@
 #include "sdhci_bcm2712.hpp"
 #include "board_info.hpp"
 #include "boot_device.hpp"
+#include "irq_kernel.hpp"
 #include "led_bcm2712.hpp"
 #include "radio_pins.hpp"
 #include "netdisk.hpp"
@@ -188,6 +189,7 @@ struct Controller {
 };
 
 Controller g_ctl{};
+DeviceInterrupt g_irq{}; /* sdio1's completion interrupt; until enable_interrupt() every wait polls */
 CustomMetaClass g_meta{};
 uint64_t *g_vptr = nullptr;
 void update_reader_card(bool present) noexcept; /* Card Reader nodes, below */
@@ -533,6 +535,25 @@ bool switch_cmd6_mode(uint32_t access_mode, uint32_t cur_limit) noexcept {
 /* =========================================================================
  * Data Transfer Engines: 64-bit ADMA2 Scatter-Gather Direct DMA + PIO Fallback
  * ========================================================================= */
+/* Transfer Complete or an error. For a write the controller reports it when the card stops signalling busy, so a
+ * sleeping wait keeps the same promise as a polling one. */
+inline constexpr uint32_t kIrqTransferDone = 0xFFFF0002u; /* Normal/Error Interrupt Signal Enable */
+/* A request takes about 0.6 ms on average during start-up, so a short spin loses little. */
+inline constexpr DeviceInterrupt::Limits kTransferWait = {20u, 10000u, 4000000u};
+
+void sd_interrupt(OSObject *, void *, IOService *, int) noexcept {
+    g_ctl.mmio.wr32(kRegIntSigEn, 0u); /* drops the level; the status stays for the waiting thread */
+    (void)g_ctl.mmio.rd32(kRegIntSigEn);
+    g_irq.signal();
+}
+
+bool wait_transfer(uint32_t &st) noexcept {
+    return g_irq.until(
+        kTransferWait, [&]() noexcept { return ((st = g_ctl.mmio.rd32(kRegIntStatus)) & 0x8002u) != 0u; },
+        []() noexcept { g_ctl.mmio.wr32(kRegIntSigEn, kIrqTransferDone); },
+        []() noexcept { g_ctl.mmio.wr32(kRegIntSigEn, 0u); });
+}
+
 bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf, const PhysSeg *segs,
                          uint32_t seg_count) noexcept {
     if (!g_ctl.use_adma2 || !g_ctl.desc_va || count == 0u || count > kMaxChunkSectors) return false;
@@ -596,33 +617,21 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *bu
     const uint32_t cmd_word = (cmd_idx << 8) | 0x3Au;
     g_ctl.mmio.wr32(kRegXferCmd, (cmd_word << 16) | xfer_mode);
 
-    bool xfer_ok = false;
-    for (uint32_t i = 0; i < 2000000u; ++i) {
-        const uint32_t st = g_ctl.mmio.rd32(kRegIntStatus);
-        if ((st & 0x8000u) != 0u) {
-            const uint32_t aerr = g_ctl.mmio.rd32(kRegAdmaErr);
-            const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
-            g_ctl.mmio.wr32(kRegIntStatus, st);
-            g_ctl.last_err = st;
-            klog("[MALUM-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n", st, aerr,
-                 cerr, static_cast<unsigned long long>(lba), count);
-            return false;
-        }
-        if ((st & 0x02u) != 0u) {
-            g_ctl.mmio.wr32(kRegIntStatus, st);
-            xfer_ok = true;
-            break;
-        }
-        if (i < 4096u) {
-            __asm__ volatile("yield");
-        } else {
-            udelay(1u);
-        }
-    }
-    if (!xfer_ok) {
+    uint32_t st = 0u;
+    if (!wait_transfer(st)) {
         g_ctl.last_err = retune::kErrDataTimeout; /* no completion: treat like a data timeout */
         return false;
     }
+    if ((st & 0x8000u) != 0u) {
+        const uint32_t aerr = g_ctl.mmio.rd32(kRegAdmaErr);
+        const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
+        g_ctl.mmio.wr32(kRegIntStatus, st);
+        g_ctl.last_err = st;
+        klog("[MALUM-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n", st, aerr, cerr,
+             static_cast<unsigned long long>(lba), count);
+        return false;
+    }
+    g_ctl.mmio.wr32(kRegIntStatus, st);
 
     if (is_read) {
         cpu_cache_clean_inv(buf, total_bytes);
@@ -2012,6 +2021,32 @@ bool register_service() noexcept {
         }
     }
     return true;
+}
+
+/* Needs the kernel's interrupt controller, so it runs after the drivers that prove it works. The card is in use by
+ * then, but no wait before this one lets the controller interrupt, and a running wait may switch at any time. */
+bool enable_interrupt() noexcept {
+    /* sdio1 is GIC SPI 273 in bcm2712-rpi-5-b.dtb, level-high, not shared. */
+    constexpr uint32_t kIntId = 305u;
+    int wanted = 1;
+    kpi_PE_parse_boot_argn("malum_sd_irq", &wanted, sizeof(wanted));
+    if (!g_ctl.hw_ready || !g_ctl.use_adma2) return false;
+    const char *why = "malum_sd_irq=0";
+    if (wanted) {
+        why = "no interrupt";
+        if (IOService *nub = take_interrupt("/arm-io/sd-card", 0, sd_interrupt, nullptr)) {
+            if (relay_spi(kIntId, true) && g_irq.enable())
+                why = nullptr;
+            else
+                give_back_interrupt(nub, 0);
+        }
+    }
+    klog("[MALUM-SDHCI] transfers: %s%s%s\n", why ? "polled (" : "interrupt", why ? why : "", why ? ")" : "");
+    return why == nullptr;
+}
+
+WaitStats wait_stats() noexcept {
+    return g_irq.stats();
 }
 
 void root_device_resolved() noexcept {

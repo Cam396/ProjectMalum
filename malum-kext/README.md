@@ -63,6 +63,7 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `malum_sdhci_no_uhs` | `0` | `1` skips the 1.8 V UHS pass and stays at 3.3 V. |
 | `malum_sdhci_no_dma` | `0` | `1` uses programmed I/O for SD transfers. |
 | `malum_sd_direct` | `1` | SD transfers use DMA straight into the caller's buffer when its pages line up on cache lines. `0` copies everything through the 512 KiB bounce buffer, `2` only writes. |
+| `malum_sd_irq` | `1` | An SD transfer polls for 20 µs, then sleeps until the controller interrupts. `0` polls for the whole transfer, which keeps one core busy. If the interrupt goes missing three times in a row, the driver polls again by itself. On `MalumPi5Status`, `SdInterruptDriven` shows which one is in use, `SdSleeps` counts the sleeps and `SdWaitsPolled` the waits that ended without one. |
 | `malum_sd_retune` | `1` | SD error recovery after init. A CRC or timeout error at SDR104 or SDR50 re-runs CMD19 tuning before the retry. Two re-tunes with no good transfer in between, a tuning run that doesn't lock, or three errors at DDR50 drop the bus one step (SDR104 → SDR50 → DDR50 → HS). `BusMode`, `BusRetunes` and `BusSpeedStepDowns` on `MalumPi5SDHCI` show what happened. `0` keeps the old three plain retries. |
 | `malum_sd_bench` | `0` | `1` runs an 8 MiB sequential read benchmark during SD init. |
 | `malum_sd_removable` | `0` | `1` reports the startup microSD as removable/ejectable and logs `gio_aon[5]` insert/remove changes. That's presence only: the startup card is never re-initialized. |

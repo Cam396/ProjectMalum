@@ -92,6 +92,23 @@ def add_bt_uart_node(dt: DeviceTree) -> None:
     dt.children[path] = []
 
 
+def add_sd_card_node(dt: DeviceTree) -> None:
+    """The microSD controller, for its interrupt: sdio1, mmc@fff000 in bcm2712-rpi-5-b.dtb, GIC SPI 273, level-high."""
+    path = "/device-tree/arm-io/sd-card"
+    gic_phandle = dt.get("/device-tree/arm-io/gic", "AAPL,phandle")
+    if path in dt.nodes or len(gic_phandle) != 4 or not any(gic_phandle):
+        raise ValueError("unexpected SD controller node or invalid GIC phandle")
+    dt.nodes[path] = {
+        "name": Property("name", b"sd-card\x00"),
+        "compatible": Property("compatible", b"malum,pi5-sd-card\x00"),
+        "reg": Property("reg", struct.pack("<QQ", 0xfff000, 0x600)),
+        "interrupt-parent": Property("interrupt-parent", gic_phandle),
+        "interrupts": Property("interrupts", struct.pack("<II", 273 + 32, 1)),
+    }
+    dt.children.setdefault("/device-tree/arm-io", []).append(path)
+    dt.children[path] = []
+
+
 def add_apple_usb(dt: DeviceTree, layout: Path) -> DeviceTree:
     """The tree with the /arm-io/pcie bridge of an --apple-usb kernelcache (docs/APPLE-USB-STACK.md)."""
     sys.path.insert(0, str(SRC.parent / "malum-kext"))
@@ -573,6 +590,7 @@ def main():
     dt.children.setdefault("/device-tree/arm-io", []).append(disp_path)
     dt.children[disp_path] = []
     add_v3d_node(dt)
+    add_sd_card_node(dt)
 
     # BCM2712 MIP0 (RP1 MSI-X) interrupt controller node: 7 edge-triggered GIC-400 SPIs
     # starting at INTID 160 (SPI 128). 0 to 5 are the 40-pin header's, 6 is Ethernet's. Ported from Pectin (github.com/Cosmo/pectin, 60541f9).
