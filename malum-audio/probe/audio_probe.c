@@ -15,6 +15,7 @@
  *                                             (default -30, at most -12)
  *   malum-audio-probe formats [UID]           the formats the output offers, as Audio MIDI Setup lists them
  *   malum-audio-probe setrate <Hz> [UID]      change the sample rate and wait until it has changed
+ *   malum-audio-probe setformat <Hz> <channels> <bits> [UID]   one of the listed ones
  *   malum-audio-probe exact [UID]             HDMI only: play 2 s of random samples of at most 3 steps of
  *                                             16 bit (-81 dBFS, not audible) at full volume and compare the
  *                                             driver's checksum of what it sent; puts the volume back
@@ -156,9 +157,9 @@ static int list_devices(void) {
 
 typedef struct {
     double rate;
-    double freq[2]; /* per channel, 0 = silent */
+    double freq[8]; /* per channel, 0 = silent */
     double amplitude;
-    double phase[2];
+    double phase[8];
     UInt64 played;          /* frames since the start of this tone */
     UInt64 length;          /* frames of this tone, 0 = endless */
     _Atomic(UInt64) frames; /* all frames delivered */
@@ -195,7 +196,7 @@ static OSStatus render(AudioObjectID dev, const AudioTimeStamp *now, const Audio
         const double env = envelope(p) * p->amplitude;
         for (UInt32 c = 0; c < channels; c++) {
             double v = 0.0;
-            if (c < 2 && p->freq[c] > 0.0 && (p->length == 0 || p->played < p->length)) {
+            if (c < 8 && p->freq[c] > 0.0 && (p->length == 0 || p->played < p->length)) {
                 v = env * sin(p->phase[c]);
                 p->phase[c] = fmod(p->phase[c] + 2.0 * M_PI * p->freq[c] / p->rate, 2.0 * M_PI);
             }
@@ -342,24 +343,62 @@ static int controls_check(AudioObjectID dev) {
     return bad ? 1 : 0;
 }
 
-static int show_formats(AudioObjectID dev) {
+/* Which speaker macOS takes each channel for: the labels of CoreAudioTypes, 1 = left, 2 = right, 3 = centre... */
+static void show_layout(AudioObjectID dev) {
+    union {
+        AudioChannelLayout layout;
+        char room[sizeof(AudioChannelLayout) + 63 * sizeof(AudioChannelDescription)];
+    } u;
+    UInt32 size = sizeof u;
+    AudioObjectPropertyAddress a = control(kAudioDevicePropertyPreferredChannelLayout);
+    memset(&u, 0, sizeof u);
+    if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &u) != noErr) return;
+    printf("layout tag %u", (unsigned)u.layout.mChannelLayoutTag);
+    for (UInt32 i = 0; i < u.layout.mNumberChannelDescriptions && i < 64; i++)
+        printf(" %d", (int)u.layout.mChannelDescriptions[i].mChannelLabel);
+    printf("\n");
+}
+
+/* Lists the formats, or sets the one with this rate, channel count and sample size. */
+static int formats(AudioObjectID dev, double hz, UInt32 channels, UInt32 bits) {
     AudioStreamID streams[4];
     UInt32 size = sizeof streams;
     AudioObjectPropertyAddress a = control(kAudioDevicePropertyStreams);
     if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, streams) != noErr || size == 0) return 1;
     AudioStreamBasicDescription now = {0};
     get(streams[0], global(kAudioStreamPropertyPhysicalFormat), &now, sizeof now);
-    AudioStreamRangedDescription list[64];
+    AudioStreamRangedDescription list[256];
     size = sizeof list;
     a = global(kAudioStreamPropertyAvailablePhysicalFormats);
     if (AudioObjectGetPropertyData(streams[0], &a, 0, NULL, &size, list) != noErr) return 1;
     for (UInt32 i = 0; i < size / sizeof list[0]; i++) {
         const AudioStreamBasicDescription *f = &list[i].mFormat;
+        if (hz > 0) {
+            if (f->mSampleRate != hz || f->mChannelsPerFrame != channels || f->mBitsPerChannel != bits)
+                continue;
+            a = global(kAudioStreamPropertyPhysicalFormat);
+            const OSStatus st = AudioObjectSetPropertyData(streams[0], &a, 0, NULL, sizeof *f, f);
+            bool done = false;
+            for (int tries = 0; tries < 40 && !done; tries++) {
+                usleep(50000);
+                get(streams[0], a, &now, sizeof now);
+                done =
+                    now.mSampleRate == hz && now.mChannelsPerFrame == channels && now.mBitsPerChannel == bits;
+            }
+            printf("format now %.0f %u %u\n", now.mSampleRate, (unsigned)now.mChannelsPerFrame,
+                   (unsigned)now.mBitsPerChannel);
+            return st != noErr || !done;
+        }
         const bool cur = f->mSampleRate == now.mSampleRate && f->mBitsPerChannel == now.mBitsPerChannel &&
                          f->mChannelsPerFrame == now.mChannelsPerFrame && f->mFormatID == now.mFormatID;
         printf("format %.0f %u %u%s\n", f->mSampleRate, (unsigned)f->mChannelsPerFrame,
                (unsigned)f->mBitsPerChannel, cur ? " [current]" : "");
     }
+    if (hz > 0) {
+        printf("format %.0f %u %u is not offered\n", hz, (unsigned)channels, (unsigned)bits);
+        return 1;
+    }
+    show_layout(dev);
     return 0;
 }
 
@@ -381,7 +420,8 @@ static int set_rate(AudioObjectID dev, Float64 hz) {
 
 typedef struct {
     UInt64 rng, lead, length, at; /* frames: silence first, then `length` frames of the pattern */
-    float offset;                 /* in steps of 16 bit */
+    UInt32 channels, bits;
+    float offset; /* in steps of the output */
     UInt64 hash;
     _Atomic(UInt64) sent;
     _Atomic(bool) done;
@@ -395,25 +435,27 @@ static OSStatus play_pattern(AudioObjectID dev, const AudioTimeStamp *now, const
                              const AudioTimeStamp *out_time, void *ctx) {
     (void)dev, (void)now, (void)in, (void)in_time, (void)out_time;
     Pattern *p = ctx;
-    if (!out || out->mNumberBuffers == 0 || out->mBuffers[0].mNumberChannels != 2) return noErr;
+    if (!out || out->mNumberBuffers == 0 || out->mBuffers[0].mNumberChannels != p->channels) return noErr;
     Float32 *dst = out->mBuffers[0].mData;
-    const UInt32 n = out->mBuffers[0].mDataByteSize / (2 * (UInt32)sizeof(Float32));
+    const UInt32 n = out->mBuffers[0].mDataByteSize / (p->channels * (UInt32)sizeof(Float32));
+    const int limit = 3 << (p->bits - 16); /* 3 steps of 16 bit, in steps of the output */
+    const float full = (float)(1u << (p->bits - 1));
     for (UInt32 i = 0; i < n; i++, p->at++) {
-        int v[2] = {0, 0};
-        if (p->at >= p->lead && p->at < p->lead + p->length) {
-            p->rng ^= p->rng << 13, p->rng ^= p->rng >> 7, p->rng ^= p->rng << 17;
-            for (int c = 0; c < 2; c++) {
-                const int k = (int)((p->rng >> (20 + 16 * c)) % 6u); /* never 0, so that no frame is silent */
-                v[c] = k < 3 ? k - 3 : k - 2;
+        const bool on = p->at >= p->lead && p->at < p->lead + p->length;
+        UInt64 pair = 0;
+        for (UInt32 c = 0; c < p->channels; c++) {
+            int v = 0;
+            if (on) {
+                p->rng ^= p->rng << 13, p->rng ^= p->rng >> 7, p->rng ^= p->rng << 17;
+                v = (int)((p->rng >> 20) % (2u * (unsigned)limit)) - limit; /* never 0: no pair is silent */
+                if (v >= 0) v++;
+                const UInt64 slot = (UInt32)(v * (1 << (24 - p->bits))) & 0xFFFFFFu;
+                pair |= slot << (c & 1 ? 24 : 0);
+                if (c & 1) p->hash = (p->hash ^ pair) * kHashPrime, pair = 0;
             }
-            const UInt64 w =
-                (UInt64)((UInt32)(v[1] * 256) & 0xFFFFFFu) << 24 | ((UInt32)(v[0] * 256) & 0xFFFFFFu);
-            p->hash = (p->hash ^ w) * kHashPrime;
-            atomic_fetch_add(&p->sent, 1);
+            *dst++ = ((float)v + (v ? p->offset : 0.0f)) / full;
         }
-        const float add = v[0] != 0 ? p->offset : 0.0f;
-        dst[2 * i] = ((float)v[0] + add) / 32768.0f;
-        dst[2 * i + 1] = ((float)v[1] + add) / 32768.0f;
+        if (on) atomic_fetch_add(&p->sent, 1);
     }
     if (p->at > p->lead + p->length + 24000) atomic_store(&p->done, true);
     return noErr;
@@ -447,7 +489,15 @@ static UInt64 counter(io_registry_entry_t engine, CFStringRef key) {
 }
 
 static int run_pattern(AudioObjectID dev, io_registry_entry_t engine, float offset) {
-    Pattern p = {.rng = 0x9E3779B97F4A7C15ull, .offset = offset, .hash = kHashStart};
+    Pattern p = {.rng = 0x9E3779B97F4A7C15ull,
+                 .offset = offset,
+                 .hash = kHashStart,
+                 .channels = output_channels(dev),
+                 .bits = (UInt32)counter(engine, CFSTR("MalumAudioBits"))};
+    if (p.bits < 16 || p.bits > 24 || p.channels < 2 || (p.channels & 1)) {
+        printf("FAIL exact: %u channels, %u bit\n", (unsigned)p.channels, (unsigned)p.bits);
+        return 1;
+    }
     Float64 rate = 0;
     get(dev, global(kAudioDevicePropertyNominalSampleRate), &rate, sizeof rate);
     p.lead = (UInt64)(rate / 2), p.length = (UInt64)(rate * 2);
@@ -465,20 +515,22 @@ static int run_pattern(AudioObjectID dev, io_registry_entry_t engine, float offs
                  dithered = counter(engine, CFSTR("MalumAudioDitherWrites")),
                  exact = counter(engine, CFSTR("MalumAudioExactWrites")),
                  mismatch = counter(engine, CFSTR("MalumAudioRingMismatch")),
-                 bits = counter(engine, CFSTR("MalumAudioBits"));
+                 channels = counter(engine, CFSTR("MalumAudioChannels"));
     AudioDeviceStop(dev, proc);
     AudioDeviceDestroyIOProcID(dev, proc);
     const UInt64 sent = atomic_load(&p.sent);
-    printf("  %.0f Hz, %llu bit: played %llu frames, driver sent %llu; checksums %016llx %016llx;\n"
-           "  %llu writes unchanged, %llu dithered, %llu read back wrong\n",
-           rate, bits, sent, frames, p.hash, hash, exact, dithered, mismatch);
+    printf(
+        "  %.0f Hz, %u bit, %llu channels: played %llu frames, driver sent %llu; checksums %016llx %016llx;\n"
+        "  %llu writes unchanged, %llu rounded, %llu read back wrong\n",
+        rate, (unsigned)p.bits, channels, sent, frames, p.hash, hash, exact, dithered, mismatch);
     if (offset != 0.0f) {
         const bool ok = dithered > 0 && dithered != ~0ull && mismatch == 0;
-        printf("%s dither: samples between two steps are %sdithered\n", ok ? "PASS" : "FAIL",
-               ok ? "" : "not ");
+        printf("%s round: samples between two steps are %srounded%s\n", ok ? "PASS" : "FAIL",
+               ok ? "" : "not ", ok && p.bits < 24 ? " with dither" : "");
         return !ok;
     }
-    const bool ok = sent == p.length && frames == sent && hash == p.hash && dithered == 0 && mismatch == 0;
+    const bool ok = sent == p.length && frames == sent && channels == p.channels && hash == p.hash &&
+                    dithered == 0 && mismatch == 0;
     printf("%s exact: every sample in the DMA buffer is %sthe one played\n", ok ? "PASS" : "FAIL",
            ok ? "" : "NOT ");
     return !ok;
@@ -516,11 +568,20 @@ static int exact_check(AudioObjectID dev) {
 static int tones(AudioObjectID dev, double dbfs) {
     static const struct {
         const char *what;
-        double left, right;
-    } parts[] = {{"LEFT only, 440 Hz", 440, 0}, {"RIGHT only, 660 Hz", 0, 660}, {"BOTH, 550 Hz", 550, 550}};
+        UInt32 first, last; /* channels */
+        double freq;
+    } parts[] = {{"LEFT only, 440 Hz", 0, 0, 440},      {"RIGHT only, 660 Hz", 1, 1, 660},
+                 {"LEFT and RIGHT, 550 Hz", 0, 1, 550}, {"CENTRE, 550 Hz", 2, 2, 550},
+                 {"SUBWOOFER, 60 Hz", 3, 3, 60},        {"SURROUND LEFT, 440 Hz", 4, 4, 440},
+                 {"SURROUND RIGHT, 660 Hz", 5, 5, 660}, {"BACK LEFT, 440 Hz", 6, 6, 440},
+                 {"BACK RIGHT, 660 Hz", 7, 7, 660}};
+    const UInt32 channels = output_channels(dev);
     if (dbfs > -12) dbfs = -12;
     for (size_t i = 0; i < sizeof parts / sizeof parts[0]; i++) {
-        Player p = {.freq = {parts[i].left, parts[i].right}, .amplitude = pow(10.0, dbfs / 20.0)};
+        if (parts[i].last >= channels) break;
+        Player p = {.amplitude = pow(10.0, dbfs / 20.0)};
+        for (UInt32 c = parts[i].first; c <= parts[i].last; c++)
+            p.freq[c] = parts[i].freq;
         get(dev, global(kAudioDevicePropertyNominalSampleRate), &p.rate, sizeof p.rate);
         p.length = (UInt64)(p.rate * 2);
         AudioDeviceIOProcID proc = NULL;
@@ -590,8 +651,9 @@ int main(int argc, char **argv) {
         const char *name;
         int args; /* before the UID */
         bool optional;
-    } cmds[] = {{"clock", 1, true},    {"tone", 1, true},   {"setvolume", 2, false}, {"setrate", 1, false},
-                {"controls", 0, true}, {"volume", 0, true}, {"formats", 0, true},    {"exact", 0, true}};
+    } cmds[] = {{"clock", 1, true},    {"tone", 1, true},       {"setvolume", 2, false},
+                {"setrate", 1, false}, {"setformat", 3, false}, {"controls", 0, true},
+                {"volume", 0, true},   {"formats", 0, true},    {"exact", 0, true}};
     const char *cmd = argc > 1 ? argv[1] : "";
     if (!strcmp(cmd, "list") && argc == 2) return list_devices();
     if (!strcmp(cmd, "modes") && argc == 2) return display_modes(NULL);
@@ -604,6 +666,7 @@ int main(int argc, char **argv) {
         fprintf(stderr,
                 "usage: %s list | clock [secs] [UID] [frames] | controls [UID] | volume [UID] |\n"
                 "       setvolume <0..1> <0|1> [UID] | formats [UID] | setrate <Hz> [UID] | exact [UID] |\n"
+                "       setformat <Hz> <channels> <bits> [UID] |\n"
                 "       tone [dBFS] [UID] | modes | mode <WxH@Hz>\n",
                 argv[0]);
         return 2;
@@ -615,7 +678,9 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "volume")) return show_volume(dev);
     if (!strcmp(cmd, "setvolume")) return set_volume(dev, (Float32)atof(argv[2]), (UInt32)atoi(argv[3]));
     if (!strcmp(cmd, "setrate")) return set_rate(dev, atof(argv[2]));
-    if (!strcmp(cmd, "formats")) return show_formats(dev);
+    if (!strcmp(cmd, "formats")) return formats(dev, 0, 0, 0);
+    if (!strcmp(cmd, "setformat"))
+        return formats(dev, atof(argv[2]), (UInt32)atoi(argv[3]), (UInt32)atoi(argv[4]));
     if (!strcmp(cmd, "exact")) return exact_check(dev);
     if (!strcmp(cmd, "tone")) return tones(dev, argc > 2 ? atof(argv[2]) : -30.0);
     return controls_check(dev);

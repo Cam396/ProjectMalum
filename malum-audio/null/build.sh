@@ -15,6 +15,9 @@ CC="$(xcrun -f clang)"
 CFLAGS=(-arch arm64 -mcpu=cortex-a76 -mmacosx-version-min=15.0 -isysroot "$SDK" -std=c17 -O2 -g
   -Wall -Wextra -Werror -fvisibility=hidden)
 
+# The linker records the time of each object file for the debugger, which would give every build new code hashes.
+export ZERO_AR_DATE=1
+
 NAME=MalumNullAudio
 BUNDLE="$OUT/$NAME.driver"
 rm -rf "$BUNDLE"

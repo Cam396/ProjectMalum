@@ -105,6 +105,11 @@ threshold register for tuning.
 
    Four of these differ from revision 8 on purpose: the starting volume, volume before the clamp, rounding to the
    nearest step, and the dither.
+10. **More formats (round 13).** From the addendum of revision 9 the implementer added 20 and 24 bit, 5.1 and 7.1.
+    Not tried with a receiver yet. The addendum marks what no source settles, and that stays off:
+    - 20 and 24 bit, and 7.1 at 176.4 and 192 kHz, need `malum_hdmi_audio_unproven`.
+    - A descriptor for 8 channels does not count for 2 or 6. Odd channel counts and layouts with gaps do not exist.
+    - More than two channels play only at the pixel clocks of CTA-861 modes, whose blanking has room for them.
 
 ## Living with the null output device
 

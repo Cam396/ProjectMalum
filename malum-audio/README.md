@@ -92,9 +92,10 @@ default output unless you give it a UID:
 ./malum-audio-probe clock 20      # sample position against the host clock, gaps and overloads (plays silence)
 ./malum-audio-probe controls      # volume and mute round trips; puts both back
 ./malum-audio-probe volume        # volume and mute; `setvolume 0.4 0` sets them
-./malum-audio-probe formats       # every format offered; `setrate 44100` changes the rate
+./malum-audio-probe formats       # every format offered and the speaker layout; `setrate 44100` changes the rate,
+                                  # `setformat 48000 6 16` rate, channels and bits
 ./malum-audio-probe exact         # HDMI: is every sample in the DMA buffer the one played? (inaudible)
-./malum-audio-probe tone -30      # left, right, then both, 2 s each at -30 dBFS
+./malum-audio-probe tone -30      # left, right, both, then every further channel, 2 s each at -30 dBFS
 ./malum-audio-probe modes         # display modes; `mode <WxH@Hz>` switches, to test sound across a mode change
 ioreg -r -c MalumHdmiAudioEngine -l | grep MalumAudio   # the HDMI driver's own counters
 ```
