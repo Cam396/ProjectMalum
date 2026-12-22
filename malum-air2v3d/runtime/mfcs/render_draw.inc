@@ -423,8 +423,10 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     }
     if (!dr->vertex_count || (dr->instance_count == 0)) return 1;
     if (!rp_ensure_translated(p, err, err_size)) return 0;
-    if ((p->vs.info.indirect_count || p->fs.info.indirect_count) && !st->indirect_bound) {
-        snprintf(err, err_size, "%s: the buffers of its argument buffers are not bound", p->name);
+    if ((p->vs.info.indirect_count || p->fs.info.indirect_count || p->vs.info.indirect_texture_count ||
+         p->fs.info.indirect_texture_count) &&
+        !st->indirect_bound) {
+        snprintf(err, err_size, "%s: the entries of its argument buffers are not bound", p->name);
         return 0;
     }
     bool ok;

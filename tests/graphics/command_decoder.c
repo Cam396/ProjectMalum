@@ -181,11 +181,13 @@ check_shader(struct vctx *v, uint32_t addr, uint32_t unif, const char *what)
             const bool is_p2 = tmu_param >= 2;
             tmu_param++;
             const uint32_t state = w & ~31u;
-            const uint8_t *sp = is_p2 ? (const uint8_t *)"" : vaddr(v, state, 24);
+            /* A read() has no sampler: the compiler then writes P1 itself, without an address. */
+            const bool no_sampler = is_p1 && state == 0;
+            const uint8_t *sp = is_p2 || no_sampler ? (const uint8_t *)"" : vaddr(v, state, 24);
             if (!sp) {
                ERR(v, "%s: TMU config %s 0x%08x points outside the job BOs", what,
                    is_p1 ? "P1 (sampler)" : "P0 (texture)", w);
-            } else if (is_p1) {
+            } else if (is_p1 && !no_sampler) {
                struct V3D71_SAMPLER_STATE s;
                V3D71_SAMPLER_STATE_unpack(sp, &s);
                v->st->samplers++;

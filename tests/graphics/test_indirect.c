@@ -1,5 +1,5 @@
-/* Buffers a function reaches through an argument buffer get numbers of their own, which the caller binds
- * for each draw; and get_num_samples() is the pipeline's sample count. */
+/* Buffers and textures a function reaches through an argument buffer get numbers of their own, which the caller
+ * binds for each draw; and get_num_samples() is the pipeline's sample count. */
 #include "mfcs.c"
 #include "mfv3d_offline.h"
 #include "broadcom/compiler/v3d_compiler.h"
@@ -9,10 +9,11 @@ static uint8_t bytes[65536];
 static size_t size;
 static char err[256];
 
+static const char *vs = "indirect_vertex";
 static struct mfrp_pipeline *pipeline(const char *fs, unsigned samples, unsigned attr_buffer) {
     struct mfrp_pipeline_desc d = {.vs_bitcode = bytes,
                                    .vs_size = size,
-                                   .vs_name = "indirect_vertex",
+                                   .vs_name = vs,
                                    .fs_bitcode = bytes,
                                    .fs_size = size,
                                    .fs_name = fs,
@@ -25,6 +26,7 @@ static struct mfrp_pipeline *pipeline(const char *fs, unsigned samples, unsigned
     return mfrp_pipeline_create(&d, err, sizeof(err));
 }
 
+static unsigned attr; /* the vertex buffer's number */
 static struct rp_variant *draw(struct mfrp_pipeline *p, unsigned samples, uint8_t bound, struct mf_bo *rt,
                                struct mf_bo *vb) {
     struct mfrp_pass_desc pd = {.width = 64, .height = 64};
@@ -44,6 +46,16 @@ static struct rp_variant *draw(struct mfrp_pipeline *p, unsigned samples, uint8_
         for (unsigned i = 0; mfrp_pipeline_indirect(p, s, i, &slot, &buffer, &id); i++)
             (s ? &st.fs : &st.vs)->buffers[slot] =
                 (struct mfcs_buffer){.handle = vb->handle, .va = vb->offset, .offset = 256 * id, .size = 32};
+    st.vs.buffers[attr] = st.vs.buffers[0];
+    const struct mfcs_texture picture = {
+        .handle = vb->handle, .va = vb->offset, .width = 4, .height = 4, .pitch = 16, .pixel_format = 70};
+    st.fs.textures[15] = picture;
+    for (unsigned s = 0; s < 2; s++)
+        for (unsigned i = 0; mfrp_pipeline_indirect_texture(p, s, i, &slot, &buffer, &id); i++) {
+            struct mfcs_texture *t = &(s ? &st.fs : &st.vs)->textures[slot];
+            *t = picture;
+            if (!s) t->width = 16, t->height = 1, t->pitch = 64, t->pixel_format = 54;
+        }
     st.viewport[2] = st.viewport[3] = 64;
     st.viewport[5] = 1;
     const struct mfrp_draw dr = {.primitive = 3, .vertex_count = 3, .instance_count = 1};
@@ -120,8 +132,38 @@ int main(void) {
 
     CHECK(!pipeline("indirect_dynamic", 1, 0) && strstr(err, "run time"));
     CHECK(!pipeline("indirect_value", 1, 0) && strstr(err, "only buffer pointers"));
-    CHECK(!pipeline("indirect_fragment", 1, slot[0]) && strstr(err, "no buffer number left"));
+    CHECK(!pipeline("sampler_fragment", 1, 0) && strstr(err, "a sampler"));
     puts("PASS what cannot be followed is refused when the pipeline is made");
+
+    /* MoltenVK numbers its vertex buffers from 30 down, where these numbers come from too */
+    const unsigned taken = slot[0];
+    struct mfrp_pipeline *high = pipeline("indirect_fragment", 1, taken);
+    CHECK(high && mfrp_pipeline_indirect(high, 0, 0, &slot[0], &buffer, &id) && slot[0] != taken &&
+          buffer == 24);
+    attr = taken;
+    CHECK(draw(high, 1, 1, rt, vb));
+    attr = 0;
+    CHECK(mfrp_pipeline_indirect(p, 0, 0, &slot[0], &buffer, &id) && slot[0] == taken);
+    puts("PASS a vertex buffer's number is not given to an argument buffer's buffer");
+
+    vs = "texture_vertex";
+    struct mfrp_pipeline *tex = pipeline("texture_fragment", 1, 0);
+    CHECK(tex);
+    CHECK(mfrp_pipeline_indirect(tex, 0, 0, &slot[0], &buffer, &id) && buffer == 3 && id == 0);
+    CHECK(!mfrp_pipeline_indirect(tex, 0, 1, &slot[0], &buffer, &id) &&
+          !mfrp_pipeline_indirect(tex, 1, 0, &slot[0], &buffer, &id));
+    CHECK(mfrp_pipeline_indirect_texture(tex, 0, 0, &slot[0], &buffer, &id) && buffer == 3 && id == 2);
+    CHECK(!mfrp_pipeline_indirect_texture(tex, 0, 1, &slot[0], &buffer, &id));
+    CHECK(mfrp_pipeline_indirect_texture(tex, 1, 0, &slot[1], &buffer, &id) && buffer == 3 && id == 5);
+    CHECK(mfrp_pipeline_indirect_texture(tex, 1, 1, &slot[2], &buffer, &id) && buffer == 3 && id == 6);
+    CHECK(!mfrp_pipeline_indirect_texture(tex, 1, 2, &slot[0], &buffer, &id));
+    CHECK(slot[1] != slot[2] && slot[1] < 15 && slot[2] < 15);
+    CHECK(!mfrp_pipeline_indirect_texture(p, 1, 0, &slot[0], &buffer, &id) &&
+          !mfrp_pipeline_indirect_texture(NULL, 0, 0, &slot[0], &buffer, &id));
+    CHECK(!draw(tex, 1, 0, rt, vb) && strstr(err, "not bound"));
+    CHECK(draw(tex, 1, 1, rt, vb));
+    puts("PASS textures in an argument buffer get numbers the function does not use itself");
+    vs = "indirect_vertex";
 
     struct mfrp_pipeline *one = pipeline("samples_fragment", 1, 0),
                          *four = pipeline("samples_fragment", 4, 0);
@@ -130,6 +172,8 @@ int main(void) {
     CHECK(draw(one, 1, 0, rt, vb) == NULL && draw(one, 1, 1, rt, vb) && draw(four, 4, 1, rt, vb));
     puts("PASS get_num_samples() is the pipeline's sample count");
     mfrp_pipeline_destroy(p);
+    mfrp_pipeline_destroy(high);
+    mfrp_pipeline_destroy(tex);
     mfrp_pipeline_destroy(one);
     mfrp_pipeline_destroy(four);
     return 0;

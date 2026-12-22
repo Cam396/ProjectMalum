@@ -418,7 +418,8 @@ struct mfrp_draw_state {
      * draw's buffers compiled in. It draws the same. Until that version is ready the draw uses the
      * general one. Deferred pipelines only. */
     uint8_t fs_values;
-    /* 1: the buffers the pipeline's argument buffers point to are bound (mfrp_pipeline_indirect) */
+    /* 1: the buffers and textures in the pipeline's argument buffers are bound (mfrp_pipeline_indirect,
+     * mfrp_pipeline_indirect_texture) */
     uint8_t indirect_bound;
 };
 
@@ -474,6 +475,9 @@ int mfrp_pipeline_config(const struct mfrp_pipeline *p, uint32_t *size);
  * (then mfrp_draw_state.indirect_bound: a draw without it is refused). 0: there are no more. */
 int mfrp_pipeline_indirect(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
                            unsigned *buffer, unsigned *id);
+/* The same for its textures: 'slot' is a texture number. */
+int mfrp_pipeline_indirect_texture(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
+                                   unsigned *buffer, unsigned *id);
 /* Whether the variant a draw with this state needs is compiled: 1 yes (mfrp_draw will not
  * compile or wait), 0 not yet (its compile is queued on the compile threads now if nobody had
  * started it), -1 it cannot be (err says why). For callers that must not block on a cold
