@@ -1367,11 +1367,11 @@ static void priv_store(struct ctx *c, const struct aval *p, nir_def *val) {
     }
 }
 
-/* Threadgroup memory is only as aligned as its elements: MetalPerformanceShaders calls float4s that are 20
- * bytes apart 16-byte aligned, and one V3D access to four words must not cross a multiple of 16 bytes.
- * mfcs finds the larger alignments that the addresses themselves prove. */
-static unsigned shared_align(unsigned align, unsigned bits) {
-    const unsigned element = bits >= 32 ? 4 : bits / 8;
+/* A buffer is only as aligned as its elements: MetalPerformanceShaders casts float pointers to float4 pointers,
+ * so what AIR calls 16-byte aligned can start at any float, and one V3D access to four words must not cross a
+ * multiple of 16 bytes. mfcs and mfv3d find the larger alignments that the offsets prove. */
+static unsigned element_align(unsigned align, unsigned bits) {
+    const unsigned element = bits >= 32 ? 4 : bits > 8 ? bits / 8 : 1;
     return align && align < element ? align : element;
 }
 
@@ -1398,11 +1398,11 @@ static void store_ptr(struct ctx *c, struct aval *p, nir_def *val, unsigned alig
         priv_store(c, p, val);
     } else if (p->kind == AV_PTR_SHARED) {
         nir_store_shared(b, val, p->offset, .write_mask = nir_component_mask(val->num_components),
-                         .align_mul = shared_align(align, val->bit_size), .align_offset = 0);
+                         .align_mul = element_align(align, val->bit_size), .align_offset = 0);
     } else {
         nir_store_ssbo(b, val, nir_imm_int(b, p->res), p->offset,
-                       .write_mask = nir_component_mask(val->num_components), .align_mul = align ? align : 4,
-                       .align_offset = 0);
+                       .write_mask = nir_component_mask(val->num_components),
+                       .align_mul = element_align(align, val->bit_size), .align_offset = 0);
         b->shader->info.writes_memory = true;
     }
 }
@@ -1442,8 +1442,8 @@ static nir_def *load_ptr(struct ctx *c, const struct aval *p, unsigned n, unsign
     if (p->kind == AV_PTR_PRIV) {
         ld = priv_load(c, p, n, bits);
     } else if (p->kind == AV_PTR_SHARED) {
-        ld =
-            nir_load_shared(b, n, bits, p->offset, .align_mul = shared_align(align, bits), .align_offset = 0);
+        ld = nir_load_shared(b, n, bits, p->offset, .align_mul = element_align(align, bits),
+                             .align_offset = 0);
     } else if (p->kind == AV_PTR_SSBO && p->cand) {
         /* read every buffer it can be (the ones it is not at offset 0) and keep the right value */
         ld = NULL;
@@ -1451,15 +1451,16 @@ static nir_def *load_ptr(struct ctx *c, const struct aval *p, unsigned n, unsign
             nir_def *is = nir_ieq_imm(b, p->which, res);
             nir_def *v =
                 nir_load_ssbo(b, n, bits, nir_imm_int(b, res), nir_bcsel(b, is, p->offset, nir_imm_int(b, 0)),
-                              .align_mul = align ? align : 4, .align_offset = 0);
+                              .align_mul = element_align(align, bits), .align_offset = 0);
             ld = ld ? nir_bcsel(b, is, v, ld) : v;
         }
     } else if (p->kind == AV_PTR_SSBO) {
-        ld = nir_load_ssbo(b, n, bits, nir_imm_int(b, p->res), p->offset, .align_mul = align ? align : 4,
-                           .align_offset = 0);
+        ld = nir_load_ssbo(b, n, bits, nir_imm_int(b, p->res), p->offset,
+                           .align_mul = element_align(align, bits), .align_offset = 0);
     } else {
-        ld = nir_load_ubo(b, n, bits, nir_imm_int(b, p->res), p->offset, .align_mul = align ? align : 4,
-                          .align_offset = 0, .range_base = 0, .range = ~0u);
+        ld = nir_load_ubo(b, n, bits, nir_imm_int(b, p->res), p->offset,
+                          .align_mul = element_align(align, bits), .align_offset = 0, .range_base = 0,
+                          .range = ~0u);
     }
     /* through a pointer that may be null: the memory read uses offset 0 of the
     * other side's buffer when null (always valid), and the result is 0 then */

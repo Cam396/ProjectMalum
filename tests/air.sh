@@ -50,6 +50,7 @@ done
 "$("$llvm" --bindir)/llvm-as" "$unit/alloca_select.ll" -o alloca_select.bc
 "$("$llvm" --bindir)/llvm-as" "$unit/shuffle.ll" -o shuffle.bc
 "$("$llvm" --bindir)/llvm-as" "$unit/thread_memory.ll" -o thread_memory.bc
+"$("$llvm" --bindir)/llvm-as" "$unit/buffer_alignment.ll" -o buffer_alignment.bc
 ./air2nir_unit .
 # The values some intrinsics give, evaluated by NIR's constant folding.
 "$("$llvm" --bindir)/llvm-as" "$unit/values.ll" -o values.bc
