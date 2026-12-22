@@ -118,8 +118,11 @@ threshold register for tuning.
 11. **Formats follow the video mode (round 14).** The verifier found that the offered rates were worked out once per boot.
     A mode with less room left the stream silent, and one with more room showed nothing new. Now the list is made again
     half a second after a mode change or a change of monitor. If the format in use is no longer in it, the stream pauses
-    and goes on with the same channels and bits at 48 kHz, or else in stereo. It does not go back by itself. The number
-    of channels is limited to what the first monitor lists. Not tried on a Pi yet.
+    and goes on with the same channels and bits at the preferred rate: 48 kHz, or if that is not offered 44.1, 32, 96,
+    88.2, 176.4 or 192 kHz, in this order. If no rate is left for them, it takes the first offered format of the table,
+    which starts with 16-bit stereo. It does not go back by itself. An engine that does not pause is asked again a few
+    times, and the list is updated at the latest when playback stops. The number of channels is limited to what the
+    first monitor lists. Not tried on a Pi yet.
 
 ## Living with the null output device
 

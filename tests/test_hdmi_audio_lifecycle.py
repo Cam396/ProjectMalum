@@ -134,7 +134,8 @@ class TestHdmiAudioLifecycle(unittest.TestCase):
         in_order(body("eng_init_hardware"), "addAudioStream", "arm_idle_tick(es)")
         in_order(body("eng_stop_engine"), "running = false", "arm_idle_tick(es)")
         in_order(body("refresh_formats"), "hw_link_ready()", "offered_rates(", "hw_sink_key() != key",
-                 "pauseAudioEngine(", "if (es->running)", "beginConfigurationChange(", "clearAvailableFormats(",
+                 "pauseAudioEngine(", "if (es->running)", "retry_delay_ms(es->formats_tries++)",
+                 "formats_at = now + mach_ms(delay)", "beginConfigurationChange(", "clearAvailableFormats(",
                  "add_formats(", "hardwareFormatChanged(", "hardwareSampleRateChanged(",
                  "completeConfigurationChange(", "resumeAudioEngine(")
 

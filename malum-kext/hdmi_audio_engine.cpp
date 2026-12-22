@@ -149,11 +149,12 @@ struct engine_state {
     bool hw_up = false; /* atomic */
     uint32_t soft_frame = 0;
     uint64_t soft_time = 0;
-    uint64_t t_hw_up = 0;     /* when the transport last came up */
-    uint64_t retry_at = 0;    /* next attempt to bring it up; 0 = not until the sink changes */
-    uint64_t formats_key = 0; /* hw_sink_key() the offered formats were last checked for */
-    uint64_t formats_at = 0;  /* when to check them again; 0 = nothing to do */
-    uint64_t retry_key = 0;   /* hw_sink_key() the retry schedule belongs to */
+    uint64_t t_hw_up = 0;       /* when the transport last came up */
+    uint64_t retry_at = 0;      /* next attempt to bring it up; 0 = not until the sink changes */
+    uint64_t formats_key = 0;   /* hw_sink_key() the offered formats were last checked for */
+    uint64_t formats_at = 0;    /* when to check them again; 0 = nothing to do */
+    uint32_t formats_tries = 0; /* pauses that failed since formats_key changed */
+    uint64_t retry_key = 0;     /* hw_sink_key() the retry schedule belongs to */
     uint32_t retry_count = 0;
     const char *last_fault = nullptr;
 
@@ -687,6 +688,7 @@ void refresh_formats(engine_state *es) noexcept {
     if (key != es->formats_key) {
         es->formats_key = key;
         es->formats_at = now + mach_ms(kSinkSettleMs);
+        es->formats_tries = 0u;
         return;
     }
     if (es->formats_at == 0u || now < es->formats_at || hw_unusable() || !hw_link_ready()) return;
@@ -705,7 +707,10 @@ void refresh_formats(engine_state *es) noexcept {
     if (resume) {
         const int32_t rc = kpi_IOAudioEngine_pauseAudioEngine(es->engine_obj);
         if (es->running) {
-            klog("[MALUM-AUDIO] formats not updated: the engine did not pause (0x%x)\n", rc);
+            const uint32_t delay = calc::retry_delay_ms(es->formats_tries++);
+            if (delay != 0u) es->formats_at = now + mach_ms(delay);
+            klog("[MALUM-AUDIO] formats not updated: the engine did not pause (0x%x), next try in %u ms\n",
+                 rc, delay);
             return;
         }
     }
@@ -1216,6 +1221,7 @@ int32_t eng_stop_engine(void *self) noexcept {
     publish_counters(es); /* while `running` still holds, so the last run's length stays readable */
     es->running = false;
     (void)kpi_IORegistryEntry_setPropStr(self, "MalumAudioTransport", "stopped");
+    if (es->formats_tries != 0u) es->formats_at = 1u; /* no pause needed any more: the next tick does it */
     arm_idle_tick(es);
     return kIOReturnSuccess;
 }
