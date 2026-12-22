@@ -1091,7 +1091,7 @@ static bool rp_run_kept_locked(unsigned i, enum mfrp_run_reason why, uint64_t *r
     const uint64_t t0 = mf_perf_now_ns();
     g_merge.run[why]++;
     if (!ps->part) ps->job.tile_cover = false;
-    const bool ok = mf_job_end(&ps->job, &sub) && rp_submit_render(ps, &sub);
+    const bool ok = mf_job_end(&ps->job, &sub) && rp_submit_render(ps, &sub, true);
     mf_perf_record_mfrp(mf_perf_now_ns() - t0, ok ? &ps->job : NULL, MF_RP_FINAL,
                         ps->receipt ? in_flight_count : 0);
     if (!ok) {
@@ -1303,7 +1303,7 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
         } else if (!mf_job_end(&ps->job, &sub)) {
             snprintf(err, err_size, "render job encoding failed (%u BOs)", ps->job.bo_count);
             ok = 0;
-        } else if (!rp_submit_render(ps, &sub)) {
+        } else if (!rp_submit_render(ps, &sub, true)) {
             char why[300];
             snprintf(err, err_size, "render job submit failed (kr 0x%x%s)", rp_last_kr(),
                      rp_wait_why(why, sizeof(why)));

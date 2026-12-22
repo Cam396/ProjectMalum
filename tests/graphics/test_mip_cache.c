@@ -175,17 +175,17 @@ static void desktop(void)
    g_kio.queued_compute = true;
    const uint64_t start = completed;
    struct mfrp_pass *first = desktop_pass(&ticket, 21, 1);
-   CHECK(rp_submit_render(first, &cl) && first->receipt && first->post_sync);
-   CHECK(rp_submit_render(desktop_pass(&ticket, 22, 2), &cl));
+   CHECK(rp_submit_render(first, &cl, true) && first->receipt && first->post_sync);
+   CHECK(rp_submit_render(desktop_pass(&ticket, 22, 2), &cl, true));
    CHECK(completed == start && ticket.outstanding == 2 && marks[1] == 1 && marks[2] == 1);
    /* Different import of the first surface. The unrelated second job stays pending. */
    rp_wait_storage_locked(31, 0, false, 1, 0);
    CHECK(completed == start + 1 && marks[1] == 2 && marks[2] == 1);
    struct mfrp_pass *next = desktop_pass(&ticket, 32, 2);
    CHECK(rp_wrap_buffer(next, &(struct mfcs_buffer){.handle=40, .surface_id=3}, true));
-   CHECK(rp_submit_render(next, &cl));
+   CHECK(rp_submit_render(next, &cl, true));
    CHECK(marks[2] == 3 && ticket.outstanding == 1);
-   CHECK(rp_submit_render(desktop_pass(&ticket, 41, 3), &cl));
+   CHECK(rp_submit_render(desktop_pass(&ticket, 41, 3), &cl, true));
    CHECK(marks[2] == 4 && ticket.outstanding == 1);
    failed_receipt = completed + 1;
    mfrp_desktop_barrier();
@@ -193,7 +193,7 @@ static void desktop(void)
    CHECK(!ticket.outstanding && !in_flight_count && !g_kio.render_pending);
    reject_submit = true;
    struct mfrp_pass *bad = desktop_pass(&ticket, 42, 4);
-   CHECK(!rp_submit_render(bad, &cl) && !bad->receipt && marks[4] == 2 && invalid == 2);
+   CHECK(!rp_submit_render(bad, &cl, true) && !bad->receipt && marks[4] == 2 && invalid == 2);
    rp_pass_free_locked(bad);
    reject_submit = false;
    g_kio.queued_compute = false;

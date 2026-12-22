@@ -122,16 +122,23 @@ static void submits(void)
    writer(&ticket, 50, 50 * 16384);
    CHECK(mfrp_resource_busy(50) && !mfrp_resource_busy(51) && !mfrp_resource_busy(0));
    struct mfrp_pass *p = target(&ticket, 50);
-   CHECK(rp_submit_render(p, &cl) && p->receipt == seq);
+   CHECK(rp_submit_render(p, &cl, true) && p->receipt == seq);
    CHECK(in_flight_count == 2 && retired == before && ticket.queued == 1);
    /* a job synced from user space before it is queued still waits */
    cl.prefer_userspace_sync = true;
-   CHECK(rp_submit_render(target(&ticket, 50), &cl));
+   CHECK(rp_submit_render(target(&ticket, 50), &cl, true));
    CHECK(in_flight_count == 1 && retired == before + 2 && ticket.queued == 2);
    cl.prefer_userspace_sync = false;
    mfrp_set_async(0);
-   CHECK(rp_submit_render(target(&ticket, 50), &cl));
+   CHECK(rp_submit_render(target(&ticket, 50), &cl, true));
    CHECK(in_flight_count == 1 && retired == before + 3 && ticket.queued == 3);
+   /* A pass that goes on after its job (rp_split) is not queued, also when it was resumed and so has a ticket:
+    * it would be freed under its encoder. */
+   mfrp_set_async(1);
+   p = target(&ticket, 50);
+   CHECK(rp_submit_render(p, &cl, false) && !p->receipt && in_flight_count == 1);
+   rp_pass_free_locked(p);
+   mfrp_set_async(0);
    CHECK(mfrp_finish(&ticket) && !ticket.outstanding && !in_flight_count && !g_kio.render_pending);
    CHECK(!mfrp_resource_busy(50));
 }
