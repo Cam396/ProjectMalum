@@ -18,7 +18,7 @@ static int queue_reply(unsigned selector, uint64_t *stats, uint32_t *count) {
     return status;
 }
 #define IOConnectCallStructMethod(c,s,p,n,o,size) info_reply(s,o,size)
-#define IOConnectCallScalarMethod(c,s,p,n,o,count) queue_reply(s,o,count)
+#define IOConnectCallScalarMethod(c, s, p, n, o, count) ((void)(p), queue_reply(s, o, count))
 #include "v3d/iokit_probe.h"
 
 int main(void) {
