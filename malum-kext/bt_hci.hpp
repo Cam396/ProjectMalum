@@ -166,8 +166,11 @@ struct ScoRoute {
     Next command_complete(const uint8_t *packet, uint32_t size, Inject inject) noexcept {
         if (size < 7u) return Next::Deliver;
         const uint16_t opcode = static_cast<uint16_t>(packet[4] | (packet[5] << 8));
+        /* Once the caller has given up on the answer (nothing held), a late one is still kept from macOS, but
+         * not if macOS has written the route since: then the answer can be to its own command. */
         if (waiting && opcode == hci::kWriteScoRoute) {
             waiting = false;
+            if (!held_size && host_routes) return Next::Deliver;
             if (packet[6]) ++failures;
             return Next::Swallow;
         }

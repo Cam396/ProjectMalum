@@ -405,6 +405,23 @@ static void test_hci_voice_route() {
         v.chip(complete(0x0c03, 0));
         CHECK(v.to_chip.empty() && v.to_host == complete(0x0c03, 0) && v.sco.failures == 1);
     }
+    { /* the chip answers too late: the reset was delivered at the deadline, the answer goes nowhere */
+        Voice v;
+        v.host(reset);
+        v.chip(complete(0x0c03, 0));
+        v.sco.held_size = 0u; /* what the driver does at the deadline */
+        v.chip(complete(0xfc1c, 0));
+        CHECK(v.to_host.empty() && !v.sco.waiting);
+    }
+    { /* it never answers, and macOS writes the route itself: macOS gets its own answer */
+        Voice v;
+        v.host(reset);
+        v.chip(complete(0x0c03, 0));
+        v.sco.held_size = 0u;
+        v.host(write);
+        v.chip(complete(0xfc1c, 0));
+        CHECK(v.to_host == complete(0xfc1c, 0));
+    }
     { /* kept by the chip: nothing is added */
         Voice v;
         v.sco.keep = false;
