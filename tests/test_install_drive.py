@@ -259,6 +259,12 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(data[:drv.HEAD], bytes(drv.HEAD))
         self.assertEqual(data[-drv.TAIL:], bytes(drv.TAIL))
 
+    def test_a_failing_seek_is_not_taken_for_the_end_of_the_data(self) -> None:
+        gpt_image(self.image, 64 << 20, [])
+        with mock.patch("os.lseek", side_effect=OSError(5, "I/O error")), \
+                self.assertRaisesRegex(OSError, "I/O error"):
+            drv.data_extents(self.image)
+
     def test_transfer_requires_both_tables_in_the_plan(self) -> None:
         gpt_image(self.image, 64 << 20, [])
         with self.assertRaises(drv.DriveError):

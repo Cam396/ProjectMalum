@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -384,8 +385,10 @@ def data_extents(image: Path) -> list:
         while pos < size:
             try:
                 start = os.lseek(fd, pos, os.SEEK_DATA)
-            except OSError:
-                break  # ENXIO: no data after pos
+            except OSError as error:
+                if error.errno != errno.ENXIO:  # ENXIO: no data after pos
+                    raise
+                break
             end = os.lseek(fd, start, os.SEEK_HOLE)
             found.append((start, end))
             pos = end
