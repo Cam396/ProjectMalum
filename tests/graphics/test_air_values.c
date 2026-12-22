@@ -2,7 +2,8 @@
  * that merely compiles can get wrong.
  *
  * Usage: test_air_values AIRDIR
- *   AIRDIR holds values.bc, assembled from tests/graphics/air-unit/values.ll.
+ *   AIRDIR holds values.bc and odd_vectors.bc, assembled from the .ll of the same name in
+ *   tests/graphics/air-unit.
  *
  * Each kernel is translated and optimised with the V3D options while its input is still unknown, as
  * in the driver. The input loads are then replaced by constants and NIR's constant folding evaluates
@@ -14,6 +15,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #ifndef __APPLE__
 /* Linux does not build the V3D winsys that provides this, and its pinned Mesa has no room for
@@ -43,6 +46,8 @@ static void optimise(nir_shader *s) {
         NIR_PASS(progress, s, nir_opt_copy_prop);
         NIR_PASS(progress, s, nir_opt_algebraic);
         NIR_PASS(progress, s, nir_opt_constant_folding);
+        NIR_PASS(progress, s, nir_opt_dead_cf);
+        NIR_PASS(progress, s, nir_opt_remove_phis);
         NIR_PASS(progress, s, nir_opt_cse);
         NIR_PASS(progress, s, nir_opt_dce);
     } while (progress);
@@ -188,21 +193,83 @@ static void check_round(const void *bc, size_t bc_size, const char *name, unsign
     failures += !!bad;
 }
 
+/* Kernels that move elements through vectors NIR has no size for: out[i] = in[from[i]] + add[i]; a
+ * negative 'from' is 0. The bytes stored must be exactly those of 'n' elements. */
+static const struct {
+    const char *name;
+    unsigned bytes, in, n; /* of an element; elements read and written */
+    int from[12];
+    unsigned add[12];
+} odd_vectors[] = {
+    {"odd_ushort3", 2, 6, 3, {0, 2, 4}, {0}},
+    {"odd_ushort", 2, 6, 1, {4}, {0}},
+    {"odd_trunc", 2, 6, 6, {0, -1, 2, -1, 4, -1}, {1, 0, 2, 0, 3, 0}},
+    {"odd_build", 2, 6, 6, {0, 1, 2, 3, 4, 5}, {0}},
+    {"odd_constant", 4, 7, 7, {0, 1, 2, 3, 4, 5, 6}, {1, 2, 3, 4, 5, 6, 7}},
+    {"odd_zero", 2, 1, 6, {-1, 0, -1, -1, -1, -1}, {0}},
+    {"odd_thread", 2, 6, 6, {0, 1, 2, 3, 4, 5}, {0}},
+    {"odd_join", 4, 6, 4, {5, 5, 0, 1}, {0}},
+    {"odd_long", 4, 12, 6, {1, 3, 5, 7, 9, 11}, {0}},
+    {"odd_bytes", 1, 9, 9, {0, 1, 2, 3, 4, 5, 6, 7, 8}, {0}},
+    {"odd_phi", 2, 6, 6, {0, 1, 2, 3, 4, 5}, {0}},
+    {"odd_index", 2, 6, 6, {0, 1, 2, 3, 4, 1}, {0}}, /* element (first byte & 5) = 1 goes to 5 */
+};
+
+/* 0 if kernel k of odd_vectors stores what it should */
+static int run_odd_vector(const void *bc, size_t bc_size, unsigned k) {
+    const unsigned bytes = odd_vectors[k].bytes, n = odd_vectors[k].n;
+    uint8_t in[64], out[64] = {0};
+    for (unsigned i = 0; i < sizeof(in); i++)
+        in[i] = (uint8_t)(i * 7 + 1);
+    if (!evaluate(bc, bc_size, odd_vectors[k].name, in, odd_vectors[k].in * bytes, out, n * bytes)) return 1;
+    int bad = 0;
+    for (unsigned i = 0; i < n; i++) {
+        uint32_t want = 0, got = 0;
+        if (odd_vectors[k].from[i] >= 0) memcpy(&want, in + odd_vectors[k].from[i] * bytes, bytes);
+        want += odd_vectors[k].add[i];
+        memcpy(&got, out + i * bytes, bytes);
+        if (got != want && !bad++)
+            fprintf(stderr, "FAIL %s: element %u = 0x%x, want 0x%x\n", odd_vectors[k].name, i, got, want);
+    }
+    return bad != 0;
+}
+
+/* Each in its own process: NIR's builders crash on a size it does not have. */
+static void check_odd_vectors(const void *bc, size_t bc_size) {
+    for (unsigned k = 0; k < sizeof(odd_vectors) / sizeof(odd_vectors[0]); k++) {
+        fflush(NULL);
+        const pid_t pid = fork();
+        if (pid == 0) _exit(run_odd_vector(bc, bc_size, k));
+        int status = 0;
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
+            fprintf(stderr, "FAIL %s: died (signal %d)\n", odd_vectors[k].name, WTERMSIG(status));
+            failures++;
+        } else {
+            failures += WEXITSTATUS(status) != 0;
+        }
+    }
+}
+
+static size_t read_module(const char *dir, const char *name, uint8_t *bc, size_t max) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s.bc", dir, name);
+    FILE *f = fopen(path, "rb");
+    const size_t size = f ? fread(bc, 1, max, f) : 0;
+    if (f) fclose(f);
+    if (!size) {
+        fprintf(stderr, "cannot read %s\n", path);
+        exit(2);
+    }
+    return size;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr, "usage: %s AIRDIR\n", argv[0]);
         return 2;
     }
-    char path[1024];
-    snprintf(path, sizeof(path), "%s/values.bc", argv[1]);
-    FILE *f = fopen(path, "rb");
     static uint8_t bc[1 << 20];
-    const size_t size = f ? fread(bc, 1, sizeof(bc), f) : 0;
-    if (!size) {
-        fprintf(stderr, "cannot read %s\n", path);
-        return 2;
-    }
-    fclose(f);
+    size_t size = read_module(argv[1], "values", bc, sizeof(bc));
     glsl_type_singleton_init_or_ref();
 
     check_bits(bc, size, "bits_i8", 8, 1);
@@ -217,6 +284,8 @@ int main(int argc, char **argv) {
     check_round(bc, size, "round_f32", 4, 1, round32, n32);
     check_round(bc, size, "round_f16", 2, 1, round16, n16);
     check_round(bc, size, "round_v4f16", 2, 4, round16, n16);
+    size = read_module(argv[1], "odd_vectors", bc, sizeof(bc));
+    check_odd_vectors(bc, size);
 
     glsl_type_singleton_decref();
     if (failures)

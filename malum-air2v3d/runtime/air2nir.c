@@ -45,14 +45,14 @@ struct aval {
 #define MAX_CLIP_DISTANCES 8 /* V3D ucp_enables, two varying slots */
     nir_def *m[MAX_AGG];     /* AV_AGG members */
     unsigned nm;
-    unsigned res;       /* buffer / texture / sampler slot */
-    nir_def *offset;    /* AV_PTR_* byte offset (32-bit) */
-    nir_def *nn;        /* AV_PTR_* that may be null (a select / phi with a null side): 1-bit
+    unsigned res;        /* buffer / texture / sampler slot */
+    nir_def *offset;     /* AV_PTR_* byte offset (32-bit) */
+    nir_def *nn;         /* AV_PTR_* that may be null (a select / phi with a null side): 1-bit
                            * "not null"; loads through it read 0 when null. NULL = never null */
-    nir_variable *priv; /* AV_PTR_PRIV: the uint[] variable backing the alloca */
-    uint64_t cand;      /* AV_PTR_SSBO: the buffers (bits) a run-time choice (select / phi of pointers
+    nir_variable *priv;  /* AV_PTR_PRIV: the uint[] variable backing the alloca */
+    uint64_t cand;       /* AV_PTR_SSBO: the buffers (bits) a run-time choice (select / phi of pointers
                            * into different buffers) can point into; 0 = always 'res' */
-    nir_def *which;     /* with cand: the chosen buffer's number (32-bit) */
+    nir_def *which;      /* with cand: the chosen buffer's number (32-bit) */
     LLVMValueRef argbuf; /* an argument buffer: its type's members (air.struct_type_info); only
                           * pointers can be read from it (argbuf_load) */
 };
@@ -355,6 +355,42 @@ static bool lower_int64(nir_shader *s) {
     return !left;
 }
 
+/* NIR has vectors of 1 to 5, 8 and 16 components. LLVM makes others: the low half of the third lane of a uint3
+ * is lane 4 of a <6 x i16>. Such a value has the next size NIR has, its upper components undefined; what depends
+ * on the number of lanes (memory, shuffles, bitcasts) takes it from the LLVM type. */
+#define MAX_LANES NIR_MAX_VEC_COMPONENTS
+
+static unsigned lanes_of(LLVMTypeRef t) {
+    return LLVMGetTypeKind(t) == LLVMVectorTypeKind ? LLVMGetVectorSize(t) : 1;
+}
+
+/* the components of the NIR value for n <= MAX_LANES lanes */
+static unsigned nir_size(unsigned n) {
+    return nir_round_up_components(n);
+}
+
+/* the value of n lanes; comps has room for MAX_LANES */
+static nir_def *vec_of(nir_builder *b, nir_def **comps, unsigned n) {
+    if (n == 1) return comps[0];
+    for (unsigned i = n; i < nir_size(n); i++)
+        comps[i] = nir_undef(b, 1, comps[0]->bit_size);
+    return nir_vec(b, comps, nir_size(n));
+}
+
+/* 'x' (sn lanes) as dn lanes of dbits bits; NULL if NIR has no vector for one of the steps */
+static nir_def *bitcast_lanes(nir_builder *b, nir_def *x, unsigned sn, unsigned dn, unsigned dbits) {
+    /* the padded result can need more bits than the source has */
+    const unsigned need = DIV_ROUND_UP(nir_size(dn) * dbits, x->bit_size);
+    if (need > MAX_LANES) return NULL;
+    nir_def *comps[MAX_LANES];
+    for (unsigned i = 0; i < sn; i++)
+        comps[i] = nir_channel(b, x, i);
+    for (unsigned i = sn; i < need; i++)
+        comps[i] = nir_undef(b, 1, x->bit_size);
+    if (need > sn) x = vec_of(b, comps, need);
+    return nir_extract_bits(b, &x, 1, 0, nir_size(dn), dbits);
+}
+
 /* bits of a scalar or vector type as LLVM stores it (0: not a plain value) */
 static unsigned raw_bits(LLVMTypeRef t) {
     unsigned n = 1;
@@ -385,7 +421,7 @@ static const struct glsl_type *glsl_for(LLVMTypeRef t) {
 static const struct glsl_type *glsl_for_any(LLVMTypeRef t) {
     unsigned n, bits;
     bool f;
-    if (!type_shape(t, &n, &bits, &f) || n > 16) return NULL;
+    if (!type_shape(t, &n, &bits, &f) || n > MAX_LANES) return NULL;
     enum glsl_base_type bt;
     switch (bits) {
     case 1:
@@ -404,7 +440,7 @@ static const struct glsl_type *glsl_for_any(LLVMTypeRef t) {
         bt = f ? GLSL_TYPE_FLOAT : GLSL_TYPE_UINT;
         break;
     }
-    return glsl_vector_type(bt, n);
+    return glsl_vector_type(bt, nir_size(n));
 }
 
 /* ---- values -------------------------------------------------------------- */
@@ -565,6 +601,10 @@ static struct aval *get(struct ctx *c, LLVMValueRef v) {
         LLVMDisposeMessage(ts);
         return NULL;
     }
+    if (n > MAX_LANES) {
+        fail(c, "a constant of %u components", n);
+        return NULL;
+    }
     nir_builder *b = &c->b;
     /* Constants are cached per LLVM value and may be used from any block, so
     * materialise them at the top of the entry block (which dominates all). */
@@ -572,11 +612,11 @@ static struct aval *get(struct ctx *c, LLVMValueRef v) {
     b->cursor = nir_before_impl(b->impl);
     nir_def *d = NULL;
     if (LLVMIsAUndefValue(v) || LLVMIsAPoisonValue(v)) {
-        d = nir_undef(b, n, bits);
+        d = nir_undef(b, nir_size(n), bits);
     } else if (LLVMIsAConstantAggregateZero(v)) {
-        d = bits == 1 ? nir_imm_zero(b, n, 1) : nir_imm_zero(b, n, bits);
+        d = nir_imm_zero(b, nir_size(n), bits);
     } else if (LLVMGetTypeKind(LLVMTypeOf(v)) == LLVMVectorTypeKind) {
-        nir_def *comps[16];
+        nir_def *comps[MAX_LANES];
         for (unsigned i = 0; i < n; i++) {
             comps[i] = const_scalar(c, LLVMGetAggregateElement(v, i), bits, f);
             if (!comps[i]) {
@@ -585,7 +625,7 @@ static struct aval *get(struct ctx *c, LLVMValueRef v) {
                 return NULL;
             }
         }
-        d = nir_vec(b, comps, n);
+        d = vec_of(b, comps, n);
     } else {
         d = const_scalar(c, v, bits, f);
     }
@@ -1335,6 +1375,11 @@ static unsigned shared_align(unsigned align, unsigned bits) {
     return align && align < element ? align : element;
 }
 
+/* The alignment of what lies 'off' bytes after an address aligned to 'align' (0: not known) */
+static unsigned align_at(unsigned align, unsigned off) {
+    return off && align ? MIN2(align, off & -off) : align;
+}
+
 /* Store 'val' through a device / threadgroup / thread-private pointer. */
 static void store_ptr(struct ctx *c, struct aval *p, nir_def *val, unsigned align) {
     nir_builder *b = &c->b;
@@ -1362,10 +1407,38 @@ static void store_ptr(struct ctx *c, struct aval *p, nir_def *val, unsigned alig
     }
 }
 
+/* Store the n lanes of 'val', which NIR may hold in a longer vector. */
+static void store_lanes(struct ctx *c, struct aval *p, nir_def *val, unsigned n, unsigned align) {
+    nir_builder *b = &c->b;
+    if (n == val->num_components) {
+        store_ptr(c, p, val, align);
+        return;
+    }
+    for (unsigned i = 0; i < n && !c->failed; i += 4) {
+        struct aval at = *p;
+        const unsigned off = i * (val->bit_size / 8);
+        at.offset = nir_iadd_imm(b, p->offset, off);
+        store_ptr(c, &at, nir_channels(b, val, nir_component_mask(MIN2(n - i, 4)) << i),
+                  align_at(align, off));
+    }
+}
+
 /* Load n x bits through a device / constant / threadgroup / thread-private pointer. */
 static nir_def *load_ptr(struct ctx *c, const struct aval *p, unsigned n, unsigned bits, unsigned align) {
     nir_builder *b = &c->b;
     nir_def *ld;
+    if (!nir_num_components_valid(n)) {
+        nir_def *comps[MAX_LANES];
+        for (unsigned i = 0; i < n; i += 4) {
+            struct aval at = *p;
+            const unsigned off = i * (bits / 8), m = MIN2(n - i, 4);
+            at.offset = nir_iadd_imm(b, p->offset, off);
+            nir_def *part = load_ptr(c, &at, m, bits, align_at(align, off));
+            for (unsigned k = 0; k < m; k++)
+                comps[i + k] = nir_channel(b, part, k);
+        }
+        return vec_of(b, comps, n);
+    }
     if (p->kind == AV_PTR_PRIV) {
         ld = priv_load(c, p, n, bits);
     } else if (p->kind == AV_PTR_SHARED) {
@@ -4544,6 +4617,10 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
     const LLVMOpcode op = LLVMGetInstructionOpcode(inst);
     c->info->instructions++;
 #define OPD(i) getd(c, LLVMGetOperand(inst, i))
+    if (lanes_of(LLVMTypeOf(inst)) > MAX_LANES) {
+        fail(c, "a vector of %u components", lanes_of(LLVMTypeOf(inst)));
+        return;
+    }
     switch (op) {
     case LLVMFAdd:
         set_def(c, inst, nir_fadd(b, OPD(0), OPD(1)));
@@ -4699,16 +4776,18 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         bool sf, df;
         if (LLVMGetTypeKind(st) != LLVMPointerTypeKind && LLVMGetTypeKind(dt) != LLVMPointerTypeKind &&
             type_shape(st, &sn, &sbits, &sf) && type_shape(dt, &dn, &dbits, &df) &&
-            (x->num_components != dn || x->bit_size != dbits)) {
+            (x->num_components != nir_size(dn) || x->bit_size != dbits)) {
             /* 64-bit integers are narrowed to 32 bits (type_shape): their bit
           * pattern is not there to reinterpret */
-            if (x->num_components * x->bit_size != dn * dbits ||
-                raw_bits(st) != x->num_components * x->bit_size || raw_bits(dt) != dn * dbits) {
-                fail(c, "bitcast between %u x %u-bit and %u x %u-bit values", x->num_components, x->bit_size,
-                     dn, dbits);
+            nir_def *cast = NULL;
+            if (x->bit_size >= 8 && dbits >= 8 && sn * x->bit_size == dn * dbits &&
+                raw_bits(st) == sn * x->bit_size && raw_bits(dt) == dn * dbits)
+                cast = bitcast_lanes(b, x, sn, dn, dbits);
+            if (!cast) {
+                fail(c, "bitcast between %u x %u-bit and %u x %u-bit values", sn, x->bit_size, dn, dbits);
                 break;
             }
-            x = nir_bitcast_vector(b, x, dbits);
+            x = cast;
         }
         set_def(c, inst, x);
         break;
@@ -4875,21 +4954,18 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         nir_def *x = OPD(0), *y = OPD(1);
         if (c->failed) break;
         const unsigned n = LLVMGetNumMaskElements(inst);
-        if (!nir_num_components_valid(n)) {
-            fail(c, "shufflevector to %u components", n);
-            break;
-        }
-        nir_def *comps[NIR_MAX_VEC_COMPONENTS];
+        const unsigned xn = lanes_of(LLVMTypeOf(LLVMGetOperand(inst, 0)));
+        nir_def *comps[MAX_LANES];
         for (unsigned i = 0; i < n; i++) {
             int m = LLVMGetMaskValue(inst, i);
             if (m == LLVMGetUndefMaskElem())
                 comps[i] = nir_undef(b, 1, x->bit_size);
-            else if ((unsigned)m < x->num_components)
+            else if ((unsigned)m < xn)
                 comps[i] = nir_channel(b, x, m);
             else
-                comps[i] = nir_channel(b, y, m - x->num_components);
+                comps[i] = nir_channel(b, y, m - xn);
         }
-        set_def(c, inst, n == 1 ? comps[0] : nir_vec(b, comps, n));
+        set_def(c, inst, vec_of(b, comps, n));
         break;
     }
     case LLVMExtractValue: {
@@ -4976,7 +5052,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             break;
         }
         if (p && p->kind == AV_NULL_PTR && type_shape(LLVMTypeOf(inst), &n, &bits, &f) && bits >= 8) {
-            set_def(c, inst, nir_imm_zero(b, n, bits));
+            set_def(c, inst, nir_imm_zero(b, nir_size(n), bits));
             break;
         }
         if (p && p->kind == AV_NULL_PTR && LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMPointerTypeKind) {
@@ -5016,15 +5092,15 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             break;
         }
         if (bits == 64) {
-            nir_def *q[16];
-            for (unsigned i = 0; i < n && i < 16; i++) {
+            nir_def *q[MAX_LANES];
+            for (unsigned i = 0; i < n; i++) {
                 struct aval e = *p;
                 e.offset = nir_iadd_imm(b, p->offset, 8 * i);
                 nir_def *w = load_ptr(c, &e, 2, 32, 4);
                 if (!w) break;
                 q[i] = nir_pack_64_2x32_split(b, nir_channel(b, w, 0), nir_channel(b, w, 1));
             }
-            if (!c->failed) set_def(c, inst, n == 1 ? q[0] : nir_vec(b, q, n));
+            if (!c->failed) set_def(c, inst, vec_of(b, q, n));
             break;
         }
         set_def(c, inst, load_ptr(c, p, n, bits, LLVMGetAlignment(inst)));
@@ -5075,8 +5151,9 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             fail(c, "store to an unsupported pointer or type");
             break;
         }
+        const unsigned n = lanes_of(LLVMTypeOf(LLVMGetOperand(inst, 0)));
         if (val->bit_size == 64) {
-            for (unsigned i = 0; i < val->num_components && !c->failed; i++) {
+            for (unsigned i = 0; i < n && !c->failed; i++) {
                 struct aval e = *p;
                 nir_def *q = nir_channel(b, val, i);
                 e.offset = nir_iadd_imm(b, p->offset, 8 * i);
@@ -5085,7 +5162,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             }
             break;
         }
-        store_ptr(c, p, val, LLVMGetAlignment(inst));
+        store_lanes(c, p, val, n, LLVMGetAlignment(inst));
         break;
     }
     case LLVMCall:

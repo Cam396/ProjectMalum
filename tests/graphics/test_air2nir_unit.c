@@ -73,10 +73,8 @@ static const struct unit_case cases[] = {
      "stored in grouped thread arrays after a load"},
     /* shuffles longer than Metal's vectors */
     {"shuffle", "shuffle_8", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
-    {"shuffle", "shuffle_6", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
-     "shufflevector to 6 components"},
-    {"shuffle", "shuffle_32", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL,
-     "shufflevector to 32 components"},
+    {"shuffle", "shuffle_6", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
+    {"shuffle", "shuffle_32", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL, "a vector of 32 components"},
     /* a thread array over 16 KiB: indexed by the turns of short loops, and with any value */
     {"thread_memory", "big_loop", NULL, MESA_SHADER_COMPUTE, 0x3, 0, 0, 0, NULL},
     {"thread_memory", "big_runtime", NULL, MESA_SHADER_COMPUTE, ANY, ANY, 0, 0, NULL, "of 32768 bytes"},

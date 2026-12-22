@@ -73,9 +73,10 @@ class AirValuesTest(unittest.TestCase):
             link += [str(build / a) for a in ARCHIVES] + ["-Wl,--end-group"]
             link += llvm("--ldflags", "--libs", "--system-libs") + ["-lz", "-lzstd", "-lm", "-lpthread"]
             subprocess.run(link, check=True)
-            ll = ROOT / "tests" / "graphics" / "air-unit" / "values.ll"
             llvm_as = Path(llvm("--bindir")[0]) / "llvm-as"
-            subprocess.run([str(llvm_as), str(ll), "-o", f"{tmp}/values.bc"], check=True)
+            for name in ("values", "odd_vectors"):
+                ll = ROOT / "tests" / "graphics" / "air-unit" / f"{name}.ll"
+                subprocess.run([str(llvm_as), str(ll), "-o", f"{tmp}/{name}.bc"], check=True)
             run = subprocess.run([f"{tmp}/values", tmp], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr[-6000:])
 
