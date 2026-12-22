@@ -3,16 +3,31 @@
 /* Per-frame breakdown log for measurement runs, off unless the flag file exists: WindowServer polls
  * /private/tmp/malum_perf_frames every 16 frames; while it exists, every frame appends one line to
  * /private/tmp/malum_perf_frames.log (truncated when the flag appears, so each run starts empty;
- * at most PERF_FRAMES_MAX lines per run). Times in microseconds. */
+ * at most PERF_FRAMES_MAX lines per run). Times in microseconds.
+ * An application does the same at each command buffer that presents, with /private/tmp/malum_perf_app and
+ * /private/tmp/malum_perf_app.<program>.log. */
 #define PERF_FRAMES_FLAG "/private/tmp/malum_perf_frames"
 #define PERF_FRAMES_LOG "/private/tmp/malum_perf_frames.log"
 #define PERF_FRAMES_MAX 20000u
+#define PERF_APP_FLAG "/private/tmp/malum_perf_app"
+
+static bool perf_in_app(void) {
+    static int app = -1;
+    if (app < 0) {
+        const char *p = getprogname();
+        app = !p || strcmp(p, "WindowServer") != 0;
+    }
+    return app;
+}
+static const char *perf_flag_path(void) {
+    return perf_in_app() ? PERF_APP_FLAG : PERF_FRAMES_FLAG;
+}
 
 /* How many frames from one traced frame to the next: the flag file's contents, else 61. Odd, so that a
  * pair of different commits cannot hide one of them. */
 static unsigned perf_trace_interval(void) {
     char b[16] = "";
-    const int fd = open(PERF_FRAMES_FLAG, O_RDONLY | O_CLOEXEC);
+    const int fd = open(perf_flag_path(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 61;
     const ssize_t n = read(fd, b, sizeof(b) - 1);
     close(fd);
@@ -27,9 +42,11 @@ static void perf_frames_log(const struct mf_perf_counters *c) {
     static pthread_t last_thread;
     if ((polls++ & 15u) == 0) {
         struct stat st;
-        if (stat(PERF_FRAMES_FLAG, &st) == 0) {
+        if (stat(perf_flag_path(), &st) == 0) {
             if (fd < 0) {
-                fd = open(PERF_FRAMES_LOG, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
+                char path[160] = PERF_FRAMES_LOG;
+                if (perf_in_app()) snprintf(path, sizeof(path), PERF_APP_FLAG ".%s.log", getprogname());
+                fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
                 lines = 0;
                 last_t = 0;
                 interval = perf_trace_interval();

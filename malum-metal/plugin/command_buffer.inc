@@ -1492,6 +1492,7 @@ static int malum_present_timing_fd(void) {
             rv_present_drawable(d, _rvDrawableMode[i], _rvDrawableTime[i]);
             [d release];
         }
+        if (MALUM_GRAPHICS_DIAGNOSTICS && !gIsWindowServer) mfcs_perf_take(NULL); /* one frame of the log */
     }
     rv_handlers_run(scheduled, self, malum_invoke_block1);
     static int sDefer = -1;
@@ -1598,6 +1599,7 @@ static int malum_present_timing_fd(void) {
         rv_present_drawable(d, _rvDrawableMode[i], _rvDrawableTime[i]);
         [d release];
     }
+    if (MALUM_GRAPHICS_DIAGNOSTICS && nd) mfcs_perf_take(NULL);
     rv_handlers_run(rv_handlers_take(&_scheduled), self, malum_invoke_block1);
     const struct rv_handlers completed = rv_handlers_take(&_completed);
     __atomic_store_n(&_status, (NSUInteger)(_rvErr[0] ? 5 : 4), __ATOMIC_RELEASE);
