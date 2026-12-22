@@ -11,6 +11,8 @@
  */
 #include <stdint.h>
 
+#include "spi_relay.h"
+
 #ifdef TARGET_PI5
 #ifndef MALUM_UART_BASE
 #define MALUM_UART_BASE 0x1c00030000ULL /* RP1 UART0; malum_pack.py --console */
@@ -126,8 +128,7 @@ static inline uint64_t read_isr_el1(void) {
 }
 
 #define RAVYN_HVC_SPI_RELAY_SET 0x77770008ULL
-#define SPI_RELAY_WORDS 16u
-static volatile uint32_t g_spi_relay_mask[SPI_RELAY_WORDS];
+static volatile uint8_t g_spi_relay[SPI_RELAY_LIMIT];
 
 /* Returns 1 when GIC-400 has a genuine pending PPI 27 (vtimer), SGI (0..15),
  * or registered SPI (e.g. RP1 MIP0 MSI-X) on this core while physical nIRQ
@@ -144,12 +145,7 @@ static inline int el2_gic_needs_relay(void) {
     if (hppir < 16u) {
         return 1;
     }
-    if (hppir >= 32u && hppir < (SPI_RELAY_WORDS * 32u)) {
-        if ((g_spi_relay_mask[hppir >> 5] & (1u << (hppir & 31u))) != 0u) {
-            return 1;
-        }
-    }
-    return 0;
+    return spi_relay_enabled(g_spi_relay, hppir);
 }
 
 static volatile uint64_t g_wfx_traps[MAX_CPUS];
@@ -418,29 +414,10 @@ void el2_handle_sync(TrapFrame *tf) {
             tf->x[0] = 0ULL;
         } else if (fid == 0x77770008ULL) {
 #ifdef TARGET_PI5
-            const uint32_t intid = (uint32_t)tf->x[1];
-            const uint32_t en = (uint32_t)tf->x[2];
-            if (intid >= 32u && intid < (SPI_RELAY_WORDS * 32u)) {
-                const uint32_t w = intid >> 5;
-                const uint32_t bit = 1u << (intid & 31u);
-                if (en) {
-                    g_spi_relay_mask[w] |= bit;
-                    /* Route this SPI to all 4 Cortex-A76 cores (GIC-400 1-N model)
-                     * so any idle core in WFI/EL2 delivers it immediately. */
-                    volatile uint32_t *gicd = (volatile uint32_t *)GICD_BASE;
-                    const uint32_t reg = (0x800u / 4u) + (intid >> 2);
-                    const uint32_t shift = (intid & 3u) * 8u;
-                    uint32_t cur = gicd[reg];
-                    cur = (cur & ~(0xffu << shift)) | (0x0fu << shift);
-                    gicd[reg] = cur;
-                    __asm__ volatile("dsb sy\nisb" ::: "memory");
-                } else {
-                    g_spi_relay_mask[w] &= ~bit;
-                }
-                tf->x[0] = 0ULL;
-            } else {
-                tf->x[0] = (uint64_t)-2LL;
-            }
+            /* Routed to all 4 Cortex-A76 cores (GIC-400 1-N model) so any idle core in WFI/EL2 delivers it. */
+            tf->x[0] = (uint64_t)spi_relay_set(g_spi_relay, (volatile uint8_t *)GICD_BASE, (uint32_t)tf->x[1],
+                                               (uint32_t)tf->x[2] != 0u);
+            __asm__ volatile("dsb sy\nisb" ::: "memory");
 #else
             tf->x[0] = 0ULL;
 #endif
