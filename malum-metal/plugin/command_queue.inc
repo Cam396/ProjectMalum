@@ -149,4 +149,90 @@ typedef struct {
                 data ? nil : [NSString stringWithUTF8String:err[0] ? err : "out of memory"]);
     if (data) [data release];
 }
+/* The other forms of the request in macOS 27. There is no archive, pipeline library or compiler task to use here. */
+- (void)reflectionWithFunction:(id)fn
+                       options:(NSUInteger)opts
+                          sync:(BOOL)sync
+                binaryArchives:(id)binaryArchives
+             completionHandler:(void (^)(NSUInteger, id, id))handler {
+    (void)sync;
+    (void)binaryArchives;
+    [self reflectionWithFunction:fn options:opts sync:YES completionHandler:handler];
+}
+- (void)reflectionWithFunction:(id)fn
+                       options:(NSUInteger)opts
+                          sync:(BOOL)sync
+                  compilerTask:(id)compilerTask
+             completionHandler:(void (^)(NSUInteger, id, id))handler {
+    (void)sync;
+    (void)compilerTask;
+    [self reflectionWithFunction:fn options:opts sync:YES completionHandler:handler];
+}
+- (void)reflectionWithFunction:(id)fn
+                       options:(NSUInteger)opts
+                          sync:(BOOL)sync
+               pipelineLibrary:(id)pipelineLibrary
+             completionHandler:(void (^)(NSUInteger, id, id))handler {
+    (void)sync;
+    (void)pipelineLibrary;
+    [self reflectionWithFunction:fn options:opts sync:YES completionHandler:handler];
+}
+- (void)reflectionWithFunction:(id)fn
+                       options:(NSUInteger)opts
+                          sync:(BOOL)sync
+                binaryArchives:(id)binaryArchives
+                  compilerTask:(id)compilerTask
+             completionHandler:(void (^)(NSUInteger, id, id))handler {
+    (void)sync;
+    (void)binaryArchives;
+    (void)compilerTask;
+    [self reflectionWithFunction:fn options:opts sync:YES completionHandler:handler];
+}
+- (void)reflectionWithFunction:(id)fn
+                       options:(NSUInteger)opts
+                          sync:(BOOL)sync
+               pipelineLibrary:(id)pipelineLibrary
+                  compilerTask:(id)compilerTask
+             completionHandler:(void (^)(NSUInteger, id, id))handler {
+    (void)sync;
+    (void)pipelineLibrary;
+    (void)compilerTask;
+    [self reflectionWithFunction:fn options:opts sync:YES completionHandler:handler];
+}
+- (void)reflectionWithFunction:(id)fn
+                       options:(NSUInteger)opts
+                          sync:(BOOL)sync
+               pipelineLibrary:(id)pipelineLibrary
+                binaryArchives:(id)binaryArchives
+             completionHandler:(void (^)(NSUInteger, id, id))handler {
+    (void)sync;
+    (void)pipelineLibrary;
+    (void)binaryArchives;
+    [self reflectionWithFunction:fn options:opts sync:YES completionHandler:handler];
+}
+- (void)reflectionWithFunction:(id)fn
+                       options:(NSUInteger)opts
+                          sync:(BOOL)sync
+               pipelineLibrary:(id)pipelineLibrary
+                binaryArchives:(id)binaryArchives
+                  compilerTask:(id)compilerTask
+             completionHandler:(void (^)(NSUInteger, id, id))handler {
+    (void)sync;
+    (void)pipelineLibrary;
+    (void)binaryArchives;
+    (void)compilerTask;
+    [self reflectionWithFunction:fn options:opts sync:YES completionHandler:handler];
+}
+- (void)reflectionWithFunction:(id)fn
+                       options:(NSUInteger)opts
+             completionHandler:(void (^)(NSUInteger, id, id))handler {
+    [self reflectionWithFunction:fn options:opts sync:YES completionHandler:handler];
+}
+- (void)reflectionWithFunction:(id)fn
+                       options:(NSUInteger)opts
+                  compilerTask:(id)compilerTask
+             completionHandler:(void (^)(NSUInteger, id, id))handler {
+    (void)compilerTask;
+    [self reflectionWithFunction:fn options:opts sync:YES completionHandler:handler];
+}
 @end

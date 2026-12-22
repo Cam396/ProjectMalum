@@ -125,6 +125,8 @@ extern const char *object_getClassName(id obj);
 extern void *class_getInstanceMethod(id cls, SEL sel);
 extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 extern void *method_getImplementation(void *m);
+extern void *method_setImplementation(void *m, void *imp);
+extern SEL sel_registerName(const char *name);
 #include "mfcs.h"       /* Metal compute pipelines from AIR on V3D (CSD) */
 #include "air_stitch.h" /* AIR reflection ([[stitchable]] functions, function constants) */
 extern void *_os_log_default_sym __asm__("__os_log_default");

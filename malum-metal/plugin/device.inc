@@ -1015,12 +1015,60 @@ static void rv_shared_texture_refused(const char *what, const char *why) {
     if (tex && label) [tex setLabel:label];
     return tex;
 }
+/* Metal's function objects make an argument encoder from the compiler's reflection of the function, a
+ * format only Apple's back end writes, and abort the process without it. Ours need no layout: every
+ * entry [[id(n)]] is the eight bytes at 8n (arguments.h). So functions of this device get their
+ * encoder directly; those of any other device go on to Metal. */
+typedef id (*RvNewArgEncoder)(id, SEL, NSUInteger, void *, void *);
+enum { RV_ARG_ENCODER_FORMS = 5 };
+static const char *const kRvArgEncoderForms[RV_ARG_ENCODER_FORMS] = {
+    "newArgumentEncoderWithBufferIndex:",
+    "newArgumentEncoderWithBufferIndex:reflection:",
+    "newArgumentEncoderWithBufferIndex:reflection:binaryArchives:",
+    "newArgumentEncoderWithBufferIndex:reflection:pipelineLibrary:",
+    "newArgumentEncoderWithBufferIndex:pipelineLibrary:",
+};
+static RvNewArgEncoder gRvArgEncoderNext[RV_ARG_ENCODER_FORMS];
+static id rv_fn_arg_encoder(int form, id fn, SEL sel, NSUInteger index, void *a, void *b) {
+    id device = [fn device];
+    if (!malum_is_cls(device, "RavynV3DMTLDevice")) return gRvArgEncoderNext[form](fn, sel, index, a, b);
+    if (form >= 1 && form <= 3 && a) *(id *)a = nil; /* the reflection asked for with it */
+    return [device newArgumentEncoderWithArguments:nil];
+}
+#define RV_ARG_ENCODER_FORM(n)                                                                               \
+    static id rv_fn_arg_encoder_##n(id fn, SEL sel, NSUInteger index, void *a, void *b) {                    \
+        return rv_fn_arg_encoder(n, fn, sel, index, a, b);                                                   \
+    }
+RV_ARG_ENCODER_FORM(0)
+RV_ARG_ENCODER_FORM(1)
+RV_ARG_ENCODER_FORM(2)
+RV_ARG_ENCODER_FORM(3)
+RV_ARG_ENCODER_FORM(4)
+/* before the first library, so before the first function */
+static void rv_take_arg_encoders(void) {
+    static int sLock = 0, sDone = 0;
+    if (__atomic_load_n(&sDone, __ATOMIC_ACQUIRE)) return;
+    rv_heap_lock(&sLock);
+    static void *const forms[RV_ARG_ENCODER_FORMS] = {
+        (void *)rv_fn_arg_encoder_0, (void *)rv_fn_arg_encoder_1, (void *)rv_fn_arg_encoder_2,
+        (void *)rv_fn_arg_encoder_3, (void *)rv_fn_arg_encoder_4};
+    id cls = sDone ? nil : objc_getClass("_MTLFunction");
+    for (int i = 0; cls && i < RV_ARG_ENCODER_FORMS; ++i) {
+        void *m = class_getInstanceMethod(cls, sel_registerName(kRvArgEncoderForms[i]));
+        if (!m) continue;
+        gRvArgEncoderNext[i] = (RvNewArgEncoder)method_getImplementation(m);
+        method_setImplementation(m, forms[i]);
+    }
+    __atomic_store_n(&sDone, 1, __ATOMIC_RELEASE);
+    rv_heap_unlock(&sLock);
+}
 /* Applications (not WindowServer): libraries come from Apple's Metal front end in the base
  * class (_MTLDevice) - real MTLLibrary / MTLFunction objects for metallibs, stitched
  * libraries and source, with each function's AIR - and compute pipelines are built from that
  * AIR by mfcs (air2nir + the V3D compiler). WindowServer keeps the built-in library below,
  * whose functions carry only names for its exact compositor. */
 static void *rv_base_imp(SEL sel) {
+    rv_take_arg_encoders();
     static id base = nil;
     if (!base) base = objc_getClass("_MTLDevice");
     void *m = base ? class_getInstanceMethod(base, sel) : NULL;

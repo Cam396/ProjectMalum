@@ -18,6 +18,9 @@
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }
+- (int)setOwnerWithIdentity:(uint32_t)identity {
+    return rv_set_owner(identity);
+}
 - (void)dealloc {
     if (_viewOf) {
         /* a view owns only its registration, label and kernel mirror; the storage is the root's */
@@ -281,8 +284,12 @@
 - (NSUInteger)mipmapLevelCount {
     return _rvLevels > 1 ? _rvLevels : 1;
 }
+/* both count from -parentTexture, which is the texture that owns the memory, also for a view of a view */
 - (NSUInteger)parentRelativeLevel {
     return _rvBaseLevel;
+}
+- (NSUInteger)parentRelativeSlice {
+    return _rvBaseSlice;
 }
 - (NSUInteger)sampleCount {
     return _rvKind == RV_TEX_2D_MS ? 4u : 1u;

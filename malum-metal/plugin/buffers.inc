@@ -159,9 +159,20 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
     return NULL;
 }
 
+/* -setOwnerWithIdentity: asks that a resource's memory be counted against another task: WebKit's GPU
+ * process, which allocates for every page, names the page's process (ANGLE does it for each WebGL texture
+ * and buffer). Nothing moves here: buffer objects are the kext's own allocations and are counted against
+ * no task, so there is no charge to hand on. Answers like Apple's drivers (measured on an M1): 0, or
+ * kIOReturnBadArgument without an identity. */
+static int rv_set_owner(uint32_t identity) {
+    return identity ? 0 : (int)0xE00002C2u;
+}
 @implementation MalumV3DBuffer
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
+}
+- (int)setOwnerWithIdentity:(uint32_t)identity {
+    return rv_set_owner(identity);
 }
 - (instancetype)initWithDevice:(RavynV3DMTLDevice *)dev conn:(mach_port_t)conn length:(NSUInteger)len {
     return [self initWithDevice:dev conn:conn length:len noMap:NO];
