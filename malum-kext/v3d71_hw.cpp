@@ -3319,6 +3319,8 @@ void query_perf_stats(PerfStats &out) noexcept {
     out.soft_faults = __atomic_load_n(&g.soft.total, __ATOMIC_RELAXED);
     out.soft_fault_jobs = __atomic_load_n(&g.soft.jobs, __ATOMIC_RELAXED);
     out.soft_muted_jobs = __atomic_load_n(&g.soft.muted, __ATOMIC_RELAXED);
+    out.hub_irqs = __atomic_load_n(&g.irq.hub_irqs, __ATOMIC_RELAXED);
+    out.core_irqs = __atomic_load_n(&g.irq.core_irqs, __ATOMIC_RELAXED);
     out.late_rcl_jobs = __atomic_load_n(&g_rcl_late_jobs, __ATOMIC_RELAXED);
     if (QueueStorage *s = __atomic_load_n(&q.storage, __ATOMIC_ACQUIRE)) {
         out.mmu_fault_jobs = __atomic_load_n(&s->mmu_faults, __ATOMIC_RELAXED);

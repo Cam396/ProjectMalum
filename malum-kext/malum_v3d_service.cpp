@@ -577,9 +577,10 @@ void update_perf_stats() noexcept {
     const uint64_t til_pct = pct(d_cl + d_tfu);
 
     const auto display_stats = display::primary_scanout_stats();
-    auto *dict = kpi_OSDictionary_withCapacity(52u);
+    auto *dict = kpi_OSDictionary_withCapacity(68u);
     if (!dict) return;
-    auto put_u64 = [dict](const char *key, uint64_t val) noexcept {
+    // Kept out of line: it is called for each of the keys below, and kext code space is short.
+    auto put_u64 = [dict](const char *key, uint64_t val) __attribute__((noinline)) noexcept {
         if (OSObject *n = kpi_OSNumber_withNumber(val, 64u)) {
             kpi_OSDictionary_setObject(dict, key, n);
             kpi_OSObject_release(n);
@@ -615,6 +616,20 @@ void update_perf_stats() noexcept {
     put_u64("MalumPrimaryDirectFrames", display_stats.direct.frames);
     put_u64("MalumPrimaryDirectEncodeUs", display_stats.direct.encode_us);
     put_u64("MalumPrimaryDirectGpuUs", display_stats.direct.gpu_us);
+    // What a swap costs WindowServer, on all displays: a pointer move (SwapBegin to the armed list), the
+    // SwapSubmit call, and waiting for another swap on the same connection.
+    const auto times = display::swap_times();
+    auto put_times = [&put_u64](const display::CallTimes &t, const char *calls, const char *us,
+                                const char *ms1, const char *ms8) noexcept {
+        put_u64(calls, t.calls);
+        put_u64(us, t.total_us);
+        put_u64(ms1, t.over_1ms);
+        put_u64(ms8, t.over_8ms);
+    };
+    put_times(times.cursor, "MalumCursorMoves", "MalumCursorUs", "MalumCursorOver1ms", "MalumCursorOver8ms");
+    put_times(times.submit, "MalumSubmits", "MalumSubmitUs", "MalumSubmitOver1ms", "MalumSubmitOver8ms");
+    put_times(times.lock, "MalumSwapLocks", "MalumSwapLockUs", "MalumSwapLockOver1ms",
+              "MalumSwapLockOver8ms");
     const auto &p = display_stats.presentation;
     put_u64("MalumPrimaryCopiesRejected", p.rejected);
     put_u64("MalumPrimaryCopiesStarted", p.copies);
@@ -644,6 +659,8 @@ void update_perf_stats() noexcept {
     put_u64("V3DSoftMmuFaultJobs", cur.soft_fault_jobs);
     put_u64("V3DSoftMmuMutedJobs", cur.soft_muted_jobs);
     put_u64("V3DLateRclJobs", cur.late_rcl_jobs);
+    put_u64("V3DHubInterrupts", cur.hub_irqs);
+    put_u64("V3DCoreInterrupts", cur.core_irqs);
     kpi_IORegistryEntry_setPropObj(live.current(), "PerformanceStatistics",
                                    reinterpret_cast<OSObject *>(dict));
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(dict));

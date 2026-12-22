@@ -158,6 +158,11 @@ struct DisplayState {
 DisplayState g_primary;
 DisplayState g_secondary;
 
+/* malum_display_off: each bit brings one earlier behaviour back, to compare both on one image. */
+constexpr unsigned kOffCursorFirst = 1u; /* the pointer waits for its swap's desktop frame */
+uint8_t g_display_off = 0u;
+SwapTimes g_swap_times{};
+
 // Scanout buffer `index` other than the framebuffer (buffer 0): scan1, then scan_more.
 platform::UncachedDmaRegion *scan_region(DisplayState &d, uint32_t index) noexcept {
     if (index == 1u) return &d.scan1;
@@ -442,6 +447,13 @@ void hvs_cursor_init(DisplayState &d) noexcept {
         if (underscan::from_boot_args(args, underscan_arg, d.underscan) == underscan::Arg::Invalid)
             klog("[malum:hvs] %s ignored: use a percent (2.5), h,v or l,t,r,b pixels\n", underscan_arg);
     }
+    if (!d.secondary) {
+        unsigned off = 0u;
+        for (const char *args : sources)
+            if (const unsigned n = ring::digit_arg(args, "malum_display_off=", '1', '1')) off = n;
+        g_display_off = static_cast<uint8_t>(off);
+        if (off) klog("[malum:disp] malum_display_off=%u\n", off);
+    }
     if (d.cursor_memory.valid()) {
         /* hot-plug re-init: same cursor buffer and image, new channel / primary plane */
         if (d.fb_lock) kpi_IOLockLock(d.fb_lock);
@@ -526,6 +538,7 @@ struct MfbUcState {
     uint32_t background;
     uint32_t last_surface_id[4];
     uint32_t block_log_count;
+    uint64_t begun_us; /* when the open swap's SwapBegin came in, before it had the lock */
 };
 
 inline constexpr uint32_t kUcStateOffset = 0x180u;
@@ -1437,7 +1450,8 @@ static bool paint_surface(IOSurfaceRoot *root, task_t owner, scanout::Canvas tar
 
 // A cursor swap can arrive without a desktop swap. Consume its pixels while
 // the submitting task still owns the surface, even if it reused the same ID.
-static void submit_cursor(MfbUcState &client, const cursor::Update &update) noexcept {
+__attribute__((noinline)) static void submit_cursor(MfbUcState &client,
+                                                    const cursor::Update &update) noexcept {
     auto &d = *client.display;
     if (!d.fb_lock) return;
     auto *root = update.surface ? get_surface_root() : nullptr;
@@ -1485,14 +1499,16 @@ static void place_desktop(DisplayState &d, scanout::Rect r) noexcept {
                                        64u);
 }
 
-IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size) noexcept {
+/* Runs with st->lock held. The lock is given up while a desktop frame is presented, which can wait for the
+ * GPU and for a free buffer: meanwhile the client can still move the pointer. `ticket` gets the swap's. */
+IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size, uint32_t &ticket) noexcept {
     auto &d = *st->display;
     if (!in || in_size < 0x108u) return kIOReturnBadArgument;
     const bool routed = dual_swaps_active();
     if (routed && in_size != 0x6e0u) return kIOReturnUnsupported;
     // 26B131 SwapBegin stores the returned ticket at +0x98. Older clients
     // are serialized by the connection, with no verified ticket contract.
-    const uint32_t ticket = in_size == 0x6e0u ? in[0x98u / 4u] : st->swaps.issued;
+    ticket = in_size == 0x6e0u ? in[0x98u / 4u] : st->swaps.issued;
     if (!st->swaps.claim(ticket)) return kIOReturnNotReady;
     if (st->display->secondary && !routed) return kIOReturnNotReady;
     if (routed && __atomic_load_n(&g_dual_task, __ATOMIC_ACQUIRE) != st->owner) {
@@ -1509,12 +1525,24 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
             for (uint32_t layer = 2u; layer < 4u; ++layer) {
                 if ((updates & ~disabled & (1u << layer)) && sids[layer]) return kIOReturnUnsupported;
             }
-            if ((updates & 1u) != 0u && (disabled & 1u) == 0u && sids[0] != 0u && st->powered) {
-                const IOReturn ret = present_display_swap(st, sids[0]);
-                if (ret != kIOReturnSuccess) return ret;
-            }
         }
-        if (updates & cursor::mask) submit_cursor(*st, cursor::Update::read(in));
+        const bool early = (g_display_off & kOffCursorFirst) == 0u;
+        const uint64_t begun = st->begun_us;
+        const auto move_pointer = [&]() noexcept {
+            submit_cursor(*st, cursor::Update::read(in));
+            g_swap_times.cursor.add(now_usec() - begun);
+        };
+        if (early && (updates & cursor::mask)) move_pointer();
+        if (routed && (updates & 1u) != 0u && (disabled & 1u) == 0u && sids[0] != 0u && st->powered) {
+            if (early) kpi_IOLockUnlock(st->lock);
+            const IOReturn ret = present_display_swap(st, sids[0]);
+            if (early) {
+                kpi_IOLockLock(st->lock);
+                if (st->closed) return kIOReturnNotOpen;
+            }
+            if (ret != kIOReturnSuccess) return ret;
+        }
+        if (!early && (updates & cursor::mask)) move_pointer();
         if ((updates & ~disabled & 1u) && d.fb_lock) place_desktop(d, underscan::swap_destination(in));
         for (uint32_t i = 0; i < 4u; ++i) {
             if (updates & (1u << i)) st->last_surface_id[i] = (disabled & (1u << i)) ? 0u : sids[i];
@@ -1573,11 +1601,14 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
     if (!st->display) return kIOReturnNotReady;
     auto &d = *st->display;
     if (!st->lock) return kIOReturnNotOpen;
+    const bool swap = selector == 4u || selector == 5u;
+    const uint64_t entered = swap ? now_usec() : 0ULL;
     kpi_IOLockLock(st->lock);
     if (st->closed) {
         kpi_IOLockUnlock(st->lock);
         return kIOReturnNotOpen;
     }
+    if (swap) g_swap_times.lock.add(now_usec() - entered);
 
     IOReturn ret = kIOReturnUnsupported;
     switch (selector) {
@@ -1587,6 +1618,7 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
         } else if (!args->scalarOutput || !args->scalarOutputCount) {
             ret = kIOReturnBadArgument;
         } else {
+            st->begun_us = entered;
             args->scalarOutput[0] = st->swaps.begin();
             args->scalarOutputCount = 1;
             ret = kIOReturnSuccess;
@@ -1594,11 +1626,11 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
         break;
     }
     case 5u: { /* SwapSubmit */
+        uint32_t ticket = 0u;
         ret = handle_swap_submit(st, static_cast<const uint32_t *>(args->structureInput),
-                                 args->structureInputSize);
-        if (ret == kIOReturnSuccess) {
-            st->swaps.complete();
-        }
+                                 args->structureInputSize, ticket);
+        if (ret == kIOReturnSuccess) st->swaps.complete(ticket);
+        g_swap_times.submit.add(now_usec() - entered);
         break;
     }
     case 6u: { /* SwapWait / Poll */
@@ -3181,6 +3213,10 @@ ScanoutStats primary_scanout_stats() noexcept {
                     __atomic_load_n(&d.direct_stats.encode_us, __ATOMIC_RELAXED),
                     __atomic_load_n(&d.direct_stats.gpu_us, __ATOMIC_RELAXED)};
     return stats;
+}
+
+SwapTimes swap_times() noexcept {
+    return g_swap_times;
 }
 
 ScanoutResult scanout_acquire(uintptr_t owner, uint64_t timeout_us, ScanoutBuffer &out,

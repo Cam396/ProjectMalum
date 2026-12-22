@@ -73,7 +73,8 @@ struct ConversionHistory {
     }
 };
 
-// The framebuffer client serializes begin, submit, poll and cancellation.
+// The framebuffer client serializes begin, submit, poll and cancellation, but not the
+// presentation of a desktop frame: later tickets can complete while an earlier one waits.
 // These are submission receipts. Hardware scanout has a separate lifetime.
 // Each new request ages the history, including requests later cancelled.
 struct SwapReceipts {
@@ -101,9 +102,13 @@ struct SwapReceipts {
 
     void cancel_all() noexcept { open = false; }
 
-    void complete() noexcept {
-        accepted = issued;
-        history |= 1;
+    // `accepted` is the newest completed ticket, whatever order they complete in. A ticket
+    // from before the counter wrapped, or older than the history, leaves no receipt.
+    void complete(uint32_t ticket) noexcept {
+        if (!ticket || ticket > issued) return;
+        if (ticket > accepted) accepted = ticket;
+        const uint32_t age = issued - ticket;
+        if (age < 16) history = static_cast<uint16_t>(history | (1u << age));
     }
 
     bool ready(uint64_t ticket, uint64_t mode) const noexcept {

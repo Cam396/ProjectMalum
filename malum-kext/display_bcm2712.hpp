@@ -56,6 +56,25 @@ struct DirectStats {
     uint64_t gpu_us;    // picture handed over -> flip armed (waiting for its GPU job)
 };
 
+// How long something WindowServer waits for took. Updated without a lock: each total stands alone.
+struct CallTimes {
+    uint64_t calls, total_us, over_1ms, over_8ms;
+
+    __attribute__((noinline)) void add(uint64_t us) noexcept {
+        const uint64_t more[4] = {1ULL, us, us >= 1000ULL, us >= 8000ULL};
+        uint64_t *const totals[4] = {&calls, &total_us, &over_1ms, &over_8ms};
+        for (unsigned i = 0; i < 4u; ++i)
+            __atomic_fetch_add(totals[i], more[i], __ATOMIC_RELAXED);
+    }
+};
+
+// Every client and display together.
+struct SwapTimes {
+    CallTimes cursor; // SwapBegin entered -> list with the new pointer armed
+    CallTimes submit; // the whole SwapSubmit call
+    CallTimes lock;   // SwapBegin and SwapSubmit waiting for the client's lock
+};
+
 struct ScanoutStats {
     uint64_t armed, confirmed, uncertain;
     uint64_t replaced; // flips replaced by a newer flip before the HVS was seen taking them
@@ -90,6 +109,7 @@ struct ScanoutStats {
     void gap(uint32_t frames) noexcept { ++gaps[frames < 3u ? frames : 3u]; }
 };
 ScanoutStats primary_scanout_stats() noexcept;
+SwapTimes swap_times() noexcept;
 
 struct ScanoutBuffer {
     uint32_t index; /* buffer to render the next frame into (not scanned out) */

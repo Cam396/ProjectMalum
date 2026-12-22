@@ -33,10 +33,9 @@ constexpr unsigned pick_list(int active, int head) noexcept {
     return kLists - 1;
 }
 
-// `malum_scanout_buffers=N` in a boot-args or cmdline.txt string. 0 when absent or not 2, 3 or 4;
-// the last occurrence wins.
-constexpr unsigned buffers_arg(const char *args) noexcept {
-    constexpr char name[] = "malum_scanout_buffers=";
+// `name`N (`name` ends in '=') in a boot-args or cmdline.txt string, N one digit from `low` to `high`.
+// 0 when absent or anything else; the last occurrence wins.
+constexpr unsigned digit_arg(const char *args, const char *name, char low, char high) noexcept {
     unsigned found = 0;
     const char *p = args;
     while (p && *p) {
@@ -50,9 +49,15 @@ constexpr unsigned buffers_arg(const char *args) noexcept {
             ++p;
         if (name[i]) continue;
         const char *value = word + i;
-        found = (p - value == 1 && *value >= '2' && *value <= '4') ? static_cast<unsigned>(*value - '0') : 0u;
+        found =
+            (p - value == 1 && *value >= low && *value <= high) ? static_cast<unsigned>(*value - '0') : 0u;
     }
     return found;
+}
+
+// `malum_scanout_buffers=N`: 2, 3 or 4.
+constexpr unsigned buffers_arg(const char *args) noexcept {
+    return digit_arg(args, "malum_scanout_buffers=", '2', '4');
 }
 
 // The list registers, translated to list numbers (-1: not one of ours).
