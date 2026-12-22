@@ -38,6 +38,9 @@
         mfrp_wait_resource(_boHandle);
         mfws_flush();
     }
+    /* A new texture may get this memory: it must not inherit the mark that keeps WindowServer from drawing
+     * the output of a kernel that did not run. A surface or buffer may still have other textures. */
+    if (!_iosurface && !_parentBuf) rv_cs_mark(_contents, 0);
     retire_texture(self);
     if (_depthBuf) { free(_depthBuf); _depthBuf = NULL; }
     int hadBo = (_boHandle != 0);
