@@ -88,7 +88,8 @@ your own machines.
 - gives the disk and all three partitions new GUIDs, so two drives from one base don't share a
   `root=PARTUUID=`. `--keep-guids` keeps the base's;
 - writes BOOT as FAT32 in Python (`fat32.py`, no mounting, no root) with the kernel, armstub,
-  `config.txt`, device trees, a `cmdline.txt` naming the new APFS partition and the receipt.
+  `config.txt`, device trees, a `cmdline.txt` naming the new APFS partition, the receipt and
+  `.metadata_never_index`, which keeps Spotlight from indexing BOOT when it is mounted.
   `--boot-from-base` reuses the base image's boot files instead of `--kernel`/`--armstub`/`--config`;
 - reads it all back: GPT, BOOT contents, both containers and the xART role.
 

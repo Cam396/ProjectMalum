@@ -183,6 +183,7 @@ class TestCompose(Base):
                          result["boot_files"]["cmdline.txt"])
         for name, data in fx.BOOT_FILES.items():
             self.assertEqual(boot[name], data)
+        self.assertEqual(boot[".metadata_never_index"], b"")
         # APFS bytes moved unchanged, the iSC to its new place with its xART role.
         with out.open("rb") as f:
             f.seek(self.info["payload_at"])
