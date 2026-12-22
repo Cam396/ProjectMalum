@@ -109,6 +109,14 @@ struct ScanoutStats {
     void gap(uint32_t frames) noexcept { ++gaps[frames < 3u ? frames : 3u]; }
 };
 ScanoutStats scanout_stats(uint32_t display) noexcept;
+// Notices to WindowServer about swaps on the screen, both displays together.
+struct NoticeStats {
+    uint64_t sent;    // delivered to the client's port
+    uint64_t dropped; // refused by the port (its queue is full), or never made because too many swaps waited
+    uint64_t rough;   // sent, but the frame start was known to no better than a sixteenth of a frame
+    uint64_t clients[2]; // who asks for them, on the first and the second display
+};
+NoticeStats notice_stats() noexcept;
 SwapTimes swap_times() noexcept;
 
 struct ScanoutBuffer {

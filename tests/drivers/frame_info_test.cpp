@@ -319,6 +319,7 @@ void pointer_moves_do_not_push_a_picture_out() {
             ++told;
         assert(s.id == 1u + moves);
         assert(told == (moves < SwapQueue::kSize ? moves : SwapQueue::kSize - 1u));
+        assert(q.forgotten == moves - told);
     }
 }
 

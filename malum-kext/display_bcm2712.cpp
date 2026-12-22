@@ -576,6 +576,7 @@ uint32_t g_notify_logs = 0u;
 IOLock *g_info_lock = nullptr;
 bool g_info_on = false;
 bool g_info_kick = false;
+NoticeStats g_notices{}; /* written by the frame info thread only */
 
 void release_port(void *port) noexcept {
     kpi_ipc_port_release_send(port);
@@ -3025,7 +3026,6 @@ void frame_info_swap(DisplayState &d, const frameinfo::Swap *swap) noexcept {
  * is the uptime on a machine that never sleeps. */
 void frame_info_send(const DisplayState &d, const frameinfo::Swap &swap, uint64_t time,
                      uint64_t unsure) noexcept {
-    static uint64_t sent = 0ULL;
     IOReturn rc = kIOReturnNotReady;
     uint32_t tags = 0u;
     kpi_IOLockLock(g_notify_lock);
@@ -3036,13 +3036,18 @@ void frame_info_send(const DisplayState &d, const frameinfo::Swap &swap, uint64_
         if (time > to.info.last) to.info.last = time;
         rc = kpi_IOUserClient_sendAsyncResult64WithOptions(to.info.ref, kIOReturnSuccess, a, n,
                                                            1u /* kIOUserNotifyOptionCanDrop */);
+        const bool ok = rc == kIOReturnSuccess;
+        __atomic_fetch_add(ok ? &g_notices.sent : &g_notices.dropped, 1ULL, __ATOMIC_RELAXED);
+        if (ok && unsure > d.info.clock.period / 16u)
+            __atomic_fetch_add(&g_notices.rough, 1ULL, __ATOMIC_RELAXED);
     });
     kpi_IOLockUnlock(g_notify_lock);
     if (rc == kIOReturnNotReady) return;
-    if (++sent <= 3u || sent % 3600u == 0u)
+    static uint64_t tried = 0ULL;
+    if (++tried <= 3u || tried % 3600u == 0u)
         klog("[malum:frameinfo] #%llu: display %u, swap %u, tags 0x%x, frame start known to %llu ticks "
              "(rc=0x%x)\n",
-             static_cast<unsigned long long>(sent), d.secondary ? 1u : 0u, swap.id, tags,
+             static_cast<unsigned long long>(tried), d.secondary ? 1u : 0u, swap.id, tags,
              static_cast<unsigned long long>(unsure), static_cast<uint32_t>(rc));
 }
 
@@ -3447,6 +3452,18 @@ ScanoutStats scanout_stats(uint32_t display) noexcept {
                     __atomic_load_n(&d.direct_stats.encode_us, __ATOMIC_RELAXED),
                     __atomic_load_n(&d.direct_stats.gpu_us, __ATOMIC_RELAXED)};
     return stats;
+}
+
+NoticeStats notice_stats() noexcept {
+    NoticeStats s{};
+    s.sent = __atomic_load_n(&g_notices.sent, __ATOMIC_RELAXED);
+    s.dropped = __atomic_load_n(&g_notices.dropped, __ATOMIC_RELAXED) +
+                __atomic_load_n(&g_primary.info.queue.forgotten, __ATOMIC_RELAXED) +
+                __atomic_load_n(&g_secondary.info.queue.forgotten, __ATOMIC_RELAXED);
+    s.rough = __atomic_load_n(&g_notices.rough, __ATOMIC_RELAXED);
+    for (uint32_t i = 0u; i < 2u; ++i)
+        s.clients[i] = __atomic_load_n(&g_notify.info_armed[i], __ATOMIC_RELAXED);
+    return s;
 }
 
 SwapTimes swap_times() noexcept {

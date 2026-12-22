@@ -729,6 +729,13 @@ void update_perf_stats() noexcept {
     put_times(times.submit, "MalumSubmits", "MalumSubmitUs", "MalumSubmitOver1ms", "MalumSubmitOver8ms");
     put_times(times.lock, "MalumSwapLocks", "MalumSwapLockUs", "MalumSwapLockOver1ms",
               "MalumSwapLockOver8ms");
+    // malum_display_off=4: all of these stay 0.
+    const auto notices = display::notice_stats();
+    put_u64("MalumSwapNoticesSent", notices.sent);
+    put_u64("MalumSwapNoticesDropped", notices.dropped);
+    put_u64("MalumSwapNoticesRough", notices.rough);
+    put_u64("MalumSwapNoticeClients0", notices.clients[0]);
+    put_u64("MalumSwapNoticeClients1", notices.clients[1]);
     const auto &p = display_stats.presentation;
     put_u64("MalumPrimaryCopiesRejected", p.rejected);
     put_u64("MalumPrimaryCopiesStarted", p.copies);

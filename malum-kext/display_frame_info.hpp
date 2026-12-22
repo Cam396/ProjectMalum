@@ -117,6 +117,7 @@ struct SwapQueue {
 
     Swap swaps[kSize];
     uint32_t used;
+    uint32_t forgotten; /* swaps that found no room */
 
     void flipped(uint64_t next) noexcept {
         for (uint32_t i = 0u; i < used; ++i) {
@@ -152,6 +153,7 @@ struct SwapQueue {
             while (drop < used && swaps[drop].surface)
                 ++drop;
             remove(drop < used ? drop : 0u);
+            ++forgotten;
         }
         swaps[used] = swap;
         /* A pointer move is in the armed list already. A picture that waits for the GPU is not. */
