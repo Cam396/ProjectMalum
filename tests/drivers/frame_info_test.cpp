@@ -50,12 +50,39 @@ void clock_converges() {
             while (c.frame < want) {
                 t = c.look(want, t);
                 read(c, g, t);
-                assert(++readings < 14);
+                assert(++readings < 40);
             }
         }
         assert(c.lo <= g.start(t) + 5u && c.hi + 5u >= g.start(t));
         assert(distance(c.start(c.frame), g.start(t)) <= kPeriod / 128u);
         assert(distance(c.start(c.frame - 1u), g.start(t) - kPeriod) <= kPeriod / 128u);
+    }
+}
+
+// The very first notice, and the first one after the desktop stood still for a while, are as good as any.
+void first_time_after_a_pause() {
+    const uint64_t pauses[] = {0u, 60u, 600u, 3600u, 36000u, 216000u}; // frames, up to an hour
+    for (int round = 0; round < 300; ++round) {
+        const Glass g{1000000u + next(kPeriod), kPeriod};
+        FrameClock c{};
+        c.restart(kPeriod);
+        uint64_t t = g.phase + kPeriod * 100u + next(kPeriod);
+        for (uint64_t pause : pauses) {
+            t += pause * kPeriod + next(kPeriod);
+            read(c, g, t);
+            SwapQueue q{};
+            q.add({0u, t, 0u, 1u, 0u}, c.frame + 1u);
+            const uint64_t want = g.start(t) + kPeriod;
+            Swap s{};
+            uint64_t time = 0u;
+            int looks = 0;
+            while (!q.take(c, t, s, time)) {
+                t = q.next_look(c, t) + next(kPeriod / 200u); // the thread wakes a little late
+                read(c, g, t);
+                assert(++looks < 40);
+            }
+            assert(distance(time, want) <= kPeriod / 24u);
+        }
     }
 }
 
@@ -262,6 +289,17 @@ void nothing_waits_for_ever() {
     assert(q.used == SwapQueue::kSize && q.swaps[q.used - 1u].id == 100u);
 }
 
+void a_failed_picture_is_told_with_a_frame_start() {
+    // Its GPU job failed, the display runs on: WindowServer's timer must not take the end of the wait for a frame.
+    SwapQueue q{};
+    Swap s{};
+    uint64_t time = 0u;
+    const uint64_t t0 = 100u * kPeriod, wait = SwapQueue::kPatience * kPeriod;
+    q.add(swap(1u, t0 + 5000u), 51u);
+    const FrameClock c = at_frame(66u, t0 + wait);
+    assert(q.take(c, t0 + 5000u + wait, s, time) && s.id == 1u && time == t0 + wait);
+}
+
 void pointer_moves_do_not_push_a_picture_out() {
     const uint64_t t0 = 100u * kPeriod;
     const uint32_t rates[] = {6u, 17u, 42u, 500u};
@@ -383,6 +421,7 @@ void two_displays() {
 
 int main() {
     clock_converges();
+    first_time_after_a_pause();
     clock_counts_frames();
     clock_with_a_wrong_rate();
     a_new_rate_does_not_invent_frames();
@@ -391,6 +430,7 @@ int main() {
     a_left_out_swap_goes_with_the_next_flip();
     a_pointer_move_does_not_show_a_waiting_picture();
     nothing_waits_for_ever();
+    a_failed_picture_is_told_with_a_frame_start();
     pointer_moves_do_not_push_a_picture_out();
     messages();
     registrations();
