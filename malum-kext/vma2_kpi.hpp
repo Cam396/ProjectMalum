@@ -324,6 +324,8 @@ ravyn::IOReturn kpi_IOReportLegend_addReporterLegend(ravyn::IOService *reporting
                                                      ravyn::IOReporter *reporter, const char *groupName,
                                                      const char *subGroupName);
 void kpi_IORTC_ctor(ravyn::IOService *self, const ravyn::OSMetaClass *mc);
+void kpi_IONVRAMController_ctor(ravyn::IOService *self, const ravyn::OSMetaClass *mc);
+void kpi_IONVRAMController_registerService(ravyn::IOService *self, ravyn::IOOptionBits options);
 bool kpi_IOService_terminate(ravyn::IOService *self, ravyn::IOOptionBits options);
 void kpi_clock_initialize_calendar(void);
 ravyn::IORegistryEntry *kpi_IORegistryEntry_alloc(const ravyn::OSMetaClass *mc);
@@ -750,6 +752,7 @@ extern const uint64_t kpi_vtable_IOMobileFramebufferLegacy[];
 extern const uint64_t kpi_vtable_IOEthernetInterface[];
 extern const uint64_t kpi_vtable_IOHIDDevice[];
 extern const uint64_t kpi_vtable_IORTC[];
+extern const uint64_t kpi_vtable_IONVRAMController[];
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOService;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOBlockStorageDevice;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOUserClient;
@@ -761,6 +764,7 @@ extern const ravyn::OSMetaClass kpi_gMetaClass_IOMobileFramebufferLegacy;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOEthernetInterface;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOHIDDevice;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IORTC;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IONVRAMController;
 extern const ravyn::OSMetaClass kpi_gMetaClass_AppleARMIODevice;
 extern const ravyn::OSMetaClass kpi_gMetaClass_AppleUSBHostController;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOUSBHostDevice;

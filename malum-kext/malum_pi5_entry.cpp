@@ -28,6 +28,7 @@
 #include "pcie2_diag_log.hpp"
 #include "pwrbtn_bcm2712.hpp"
 #include "radio_pins.hpp"
+#include "nvram_controller.hpp"
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "shutdown_pi5.hpp"
@@ -150,6 +151,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             t0 = ravyn::now_usec();
             ravyn::klog("[RAVYN-PI5] Stage 1b: DA9091 PMIC Hardware RTC (IORTC)...\n");
             stages.rtc = ravyn::rtc::register_rtc();
+            ravyn::nvram::register_controller();
             const uint32_t ms_rtc = elapsed_ms(t0);
 
             t0 = ravyn::now_usec();

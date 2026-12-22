@@ -54,6 +54,7 @@ These are the kext's defaults. Your packed image can already set some, like `rav
 | `malum_fan` | Clock dependent | `pios` up to 2400 MHz ARM, `frosty` above that. You can also pick `pios`, `quiet`, `frosty` or `max`. |
 | `malum_smc` | `1` | `0` turns off the `AppleSMC` subclass and the `IOHIDEventService` thermal sensors. |
 | `malum_pmic_s` | `30` | How often to poll the DA9091 PMIC ADC (`pmic_read_adc`), in seconds. Minimum 5, `0` turns it off. |
+| `malum_nvram` | `1` | `0` leaves out the in-memory NVRAM controller (`MalumNVRAM`) that lets macOS publish `IONVRAM`. What macOS writes there lasts until the next restart. |
 | `malum_led` | `activity` | Pulses ACT dark on SD and NVMe requests. `steady` keeps the firmware level, `off` holds the opposite level. |
 | `malum_rtc_charge` | No write | A positive decimal voltage in µV, clamped to the firmware range, or `max` for the firmware ceiling. Read the battery warning below. |
 | `ravyn_sdhci_mhz` | `200` | SD bus speed limit in MHz, 1–200. Anything outside that range means 200. |

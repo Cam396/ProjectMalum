@@ -103,6 +103,11 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IORTC_ctor", "__ZN5IORTCC2EPK11OSMetaClass"),
     ("kpi_gMetaClass_IORTC", "__ZN5IORTC10gMetaClassE"),
     ("kpi_vtable_IORTC", "__ZTV5IORTC"),
+    # IONVRAMController (nvram_controller.cpp)
+    ("kpi_IONVRAMController_ctor", "__ZN17IONVRAMControllerC2EPK11OSMetaClass"),
+    ("kpi_IONVRAMController_registerService", "__ZN17IONVRAMController15registerServiceEj"),
+    ("kpi_gMetaClass_IONVRAMController", "__ZN17IONVRAMController10gMetaClassE"),
+    ("kpi_vtable_IONVRAMController", "__ZTV17IONVRAMController"),
     ("kpi_IOService_terminate", "__ZN9IOService9terminateEj"),
     ("kpi_IORegistryEntry_alloc", "__ZNK15IORegistryEntry9MetaClass5allocEv"),
     ("kpi_IORegistryEntry_init", "__ZN15IORegistryEntry4initEP12OSDictionary"),
@@ -900,6 +905,8 @@ def main() -> None:
             ("kSlotHidSvcGetPrimaryUsage", 304), ("kSlotHidSvcCopyEvent", 305),
             ("kSlotHidSvcGetWorkLoop", 215),
             ("kVtableSlotsIORTC", 288),
+            ("kVtableSlotsIONVRAMController", 277), ("kSlotNvramSync", 272),
+            ("kSlotNvramRead", 275), ("kSlotNvramWrite", 276),
             ("kSlotRtcGetGMTTimeOfDay", 272), ("kSlotRtcSetGMTTimeOfDay", 273),
             ("kSlotRtcGetUTCTimeOfDay", 274), ("kSlotRtcSetUTCTimeOfDay", 275),
             ("kSlotRtcSetAlarmEnable", 276),
@@ -1035,6 +1042,8 @@ def main() -> None:
             raise RuntimeError(f"IOHIDEventService vtable slot {idx} is not {name}")
     vt_rtc = vtable_slots(raw, syms["__ZTV5IORTC"])
     vt_vrtc = vtable_slots(raw, syms["__ZTV23AppleVirtualPlatformRTC"])
+    vt_nvc = vtable_slots(raw, syms["__ZTV17IONVRAMController"])
+    vt_vnvc = vtable_slots(raw, syms["__ZTV16AppleVirtIONVRAM"])  # read and write are pure virtual in the base
     vt_ser = vtable_slots(raw, syms["__ZTV23IORS232SerialStreamSync"])
     vt_aud_dev = vtable_slots(raw, syms["__ZTV13IOAudioDevice"])
     vt_aud_eng = vtable_slots(raw, syms["__ZTV13IOAudioEngine"])
@@ -1169,6 +1178,10 @@ def main() -> None:
         ("kSlotMfbGetFramebufferId", find_slot(vt_mfbl, addr2sym, "18get_framebuffer_idEv")),
         # IORTC (Raspberry Pi 5 DA9091 PMIC hardware RTC)
         ("kVtableSlotsIORTC", len(vt_rtc)),
+        ("kVtableSlotsIONVRAMController", len(vt_nvc)),
+        ("kSlotNvramSync", find_slot(vt_nvc, addr2sym, "17IONVRAMController4syncEv")),
+        ("kSlotNvramRead", find_slot(vt_vnvc, addr2sym, "16AppleVirtIONVRAM4readEyPhy")),
+        ("kSlotNvramWrite", find_slot(vt_vnvc, addr2sym, "16AppleVirtIONVRAM5writeEyPhy")),
         ("kSlotRtcGetGMTTimeOfDay", find_slot(vt_vrtc, addr2sym, "15getGMTTimeOfDayEv")),
         ("kSlotRtcSetGMTTimeOfDay", find_slot(vt_vrtc, addr2sym, "15setGMTTimeOfDayEl")),
         ("kSlotRtcGetUTCTimeOfDay", find_slot(vt_rtc, addr2sym, "15getUTCTimeOfDayEPmPj")),
