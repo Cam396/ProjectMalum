@@ -8,9 +8,10 @@
 // Build (on the Mac): clang -O2 -I.. fpcheck.c fprun.s -o fpcheck
 // Usage: fpcheck [CASES]   (random inputs per form and FPCR setting, default 200000)
 //
-// Apple cores do not all agree on one case: FJCVTZS of a positive subnormal with FPCR.FZ set. An M1 sets
-// NZCV.Z (every one of 4.9M random inputs), an M4 leaves it clear (reported from darwin-pi5, elkir0). Wd = 0
-// and FPSR.IDC are the same on both. The shim follows the M1, so on an M4 this program reports that case.
+// Apple cores do not all agree on one case: FJCVTZS of a positive subnormal with FPCR.FZ set. Arm's
+// FPToFixedJS() leaves NZCV.Z clear, and so do an M4 (elkir0) and an M5 Max (Cosmo); an M1 sets it. Wd = 0 and
+// FPSR.IDC are the same everywhere. The shim follows the specification, so on an M1 this program counts those
+// cases as the known M1 difference, not as mismatches. Anything else that differs is still a mismatch.
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -214,7 +215,7 @@ int main(int argc, char **argv) {
     }
     printf("reserved encodings: UNDEFINED on hardware, refused by the emulation\n");
 
-    unsigned long checked = 0, mismatches = 0;
+    unsigned long checked = 0, mismatches = 0, known_m1 = 0;
     static unsigned long form_bad[8][NFORMS];
     for (uint32_t cfg = 0; cfg < 8u; ++cfg) {
         const uint64_t fpcr = (uint64_t)(cfg & 3u) << 22 | ((cfg & 4u) ? FPCR_FZ : 0u);
@@ -274,6 +275,17 @@ int main(int argc, char **argv) {
                 else
                     bad |= q[2] != io[6] || q[3] != io[7] || ss->x[1] != x1 || ss->cpsr != (uint32_t)nzcv0;
                 ++checked;
+                const int pos_subnormal = in0 != 0u && in0 < 0x0010000000000000ULL;
+                if (bad && f->gpr && (fpcr & FPCR_FZ) && pos_subnormal && io[3] == 0x40000000u &&
+                    ss->cpsr == 0u) {
+                    ss->cpsr = 0x40000000u; // the M1's Z: everything else has to match
+                    if (rc == SHIM_HANDLED && ss->pc == 0x10004 && fpsr == (uint32_t)io[4] &&
+                        ss->x[1] == io[5] && q[2] == v1lo && q[3] == v1hi) {
+                        ++known_m1;
+                        continue;
+                    }
+                    ss->cpsr = 0u;
+                }
                 if (bad) {
                     ++cfg_bad;
                     ++form_bad[cfg][fi];
@@ -294,6 +306,9 @@ int main(int argc, char **argv) {
             if (form_bad[cfg][fi]) printf("  %s: %lu mismatches\n", forms[fi].name, form_bad[cfg][fi]);
     }
     printf("%lu cases, %lu mismatches\n", checked, mismatches);
+    if (known_m1)
+        printf("known M1 difference: %lu positive subnormals with FZ, where fjcvtzs sets Z (not an error)\n",
+               known_m1);
     if (mismatches) return 1;
     printf("PASS\n");
     return 0;

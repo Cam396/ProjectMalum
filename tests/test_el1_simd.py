@@ -110,7 +110,7 @@ def ref_fjcvtzs(bits, fz=False):
     """FJCVTZS: (Wd, Z, fpsr flags)."""
     kind, sign, value = unpack(bits, True)
     if kind == "denorm" and fz:
-        return 0, int(sign == 0), IDC
+        return 0, 0, IDC  # FPToFixedJS: value 0.0 with a nonzero fraction field clears Z
     if kind in ("nan", "inf"):
         return 0, 0, IOC
     if kind == "zero":

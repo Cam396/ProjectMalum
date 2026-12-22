@@ -266,9 +266,10 @@ static inline int frint_regs(uint32_t w, uint64_t v[2], uint32_t fpcr, uint32_t 
  * NaN, infinity and |x| >= 2^84). *z gets NZCV.Z: set only when the conversion is exact and fits in
  * int32 (no fraction, no overflow, not -0.0, not NaN/infinity). *flags gets the FPSR bits: IOC
  * for NaN, infinity or a value outside int32, otherwise IXC when there is a fraction, including
- * subnormals. -0.0 raises nothing. With FPCR.FZ (fz) a subnormal is flushed to a zero of its sign and
- * raises IDC instead of IXC: result 0, Z set for a positive one, as for +0.0. Matches an M1
- * (insncheck/fpcheck.c). */
+ * subnormals. -0.0 raises nothing. With FPCR.FZ (fz) a subnormal is flushed to zero and raises IDC
+ * instead of IXC: result 0, and Z stays clear for both signs, because FPToFixedJS() clears it when the
+ * value is 0.0 but the operand's fraction isn't. An M4 and an M5 Max do the same; an M1 sets Z for a
+ * positive subnormal, the one case where it differs (insncheck/fpcheck.c). */
 static inline uint32_t fjcvtzs_core(uint64_t bits, uint32_t fz, uint32_t *z, uint32_t *flags) {
     const uint32_t sign = (uint32_t)(bits >> 63);
     const int32_t exp = (int32_t)((bits >> 52) & 0x7ffu) - 1023;
@@ -283,8 +284,7 @@ static inline uint32_t fjcvtzs_core(uint64_t bits, uint32_t fz, uint32_t *z, uin
         if ((bits << 1) == 0ULL) {
             *z = sign ? 0u : 1u; /* +0.0 exact; -0.0 is not, and raises nothing */
         } else if (exp == -1023 && fz) {
-            *flags = FPSR_IDC; /* subnormal flushed to a zero of its sign: exact for +, like 0.0 */
-            *z = sign ? 0u : 1u;
+            *flags = FPSR_IDC; /* subnormal flushed to zero: not exact, unlike +0.0 */
         } else {
             *flags = FPSR_IXC; /* 0 < |x| < 1, subnormals included */
         }

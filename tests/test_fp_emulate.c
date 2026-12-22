@@ -220,8 +220,7 @@ static uint32_t ref_fjcvtzs(uint64_t b, int fz, uint32_t *z, uint32_t *fl) {
         return 0u;
     }
     if (fz && fpclassify(x) == FP_SUBNORMAL) {
-        *fl = FPSR_IDC; /* flushed to a zero of the same sign (an M1 sets Z for +) */
-        *z = signbit(x) ? 0u : 1u;
+        *fl = FPSR_IDC; /* flushed to zero, Z clear for both signs (FPToFixedJS; an M1 sets it for +) */
         return 0u;
     }
     const double t = trunc(x);
@@ -356,7 +355,8 @@ static int check_fjcvtzs(uint32_t rd, uint32_t rn, uint32_t fpcr, uint32_t fpsr0
     return 0;
 }
 
-/* Results an M1 gives (fpcheck.c), so the reference itself is pinned down at the edges. */
+/* Results an M1 gives (fpcheck.c), so the reference itself is pinned down at the edges. The one exception is
+ * FJCVTZS of a positive subnormal with FZ: Z is clear, as in Arm's pseudocode and on an M4. */
 static int check_known(void) {
     static const struct {
         uint32_t w, fpcr;
@@ -408,7 +408,9 @@ static int check_known(void) {
         {0x8000000000000000ULL /* -0.0 */, 0u, 0u, 0u, 0u},
         {0x0000000000000000ULL /* +0.0 */, 0u, 0u, 1u, 0u},
         {0x0000000000000001ULL /* min subnormal */, 0u, 0u, 0u, FPSR_IXC},
-        {0x0000000000000001ULL /* min subnormal, FZ */, FPCR_FZ, 0u, 1u, FPSR_IDC},
+        {0x0000000000000001ULL /* min subnormal, FZ */, FPCR_FZ, 0u, 0u, FPSR_IDC},
+        {0x000fffffffffffffULL /* max subnormal, FZ */, FPCR_FZ, 0u, 0u, FPSR_IDC},
+        {0x0000000000000000ULL /* +0.0, FZ */, FPCR_FZ, 0u, 1u, 0u},
         {0x8000000000000001ULL /* -min subnormal, FZ */, FPCR_FZ, 0u, 0u, FPSR_IDC},
         {0xc1e0000000100000ULL /* -2147483648.5 truncates into range */, 0u, 0x80000000u, 0u, FPSR_IXC},
         {0x4530000000000000ULL /* 2^84 */, 0u, 0u, 0u, FPSR_IOC},

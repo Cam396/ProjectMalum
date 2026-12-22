@@ -351,7 +351,7 @@ Some differences are expected and are not emulation bugs:
 
 Anything reported as `values` for an instruction the shim emulates is a wrong result delivered to the application.
 
-insncheck runs with the default FPCR. `insncheck/fpcheck.c` goes further for FEAT_FRINTTS and FEAT_JSCVT: on the Mac it runs every FRINT32/64 Z/X form (scalar and vector) and FJCVTZS natively and through the shim's emulation code (`el0_translate.h`) for every FPCR.RMode with FZ off and on, and compares Vd or Wd, NZCV and FPSR. `insncheck/trapbench.c` times a trapped FRINT32Z or FJCVTZS on the system under test, from a normal text page and from a MAP_JIT page, against a native control, to compare shim builds.
+insncheck runs with the default FPCR. `insncheck/fpcheck.c` goes further for FEAT_FRINTTS and FEAT_JSCVT: on the Mac it runs every FRINT32/64 Z/X form (scalar and vector) and FJCVTZS natively and through the shim's emulation code (`el0_translate.h`) for every FPCR.RMode with FZ off and on, and compares Vd or Wd, NZCV and FPSR. An M1 sets NZCV.Z for FJCVTZS of a positive subnormal with FZ; Arm's pseudocode, an M4 and an M5 Max don't, and neither does the shim, so on an M1 `fpcheck` lists that case as a known difference and still passes. `insncheck/trapbench.c` times a trapped FRINT32Z or FJCVTZS on the system under test, from a normal text page and from a MAP_JIT page, against a native control, to compare shim builds.
 
 ```bash
 # On an Apple Silicon Mac:
