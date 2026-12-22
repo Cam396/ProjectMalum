@@ -245,7 +245,7 @@ def attach_paired_bench_metadata(report: dict[str, Any], uart_path: Path) -> Non
     for label, suffix in (("start", "m0_start.txt"), ("end", "m1_end.txt")):
         p = parent / f"desk-{stamp}-{suffix}"
         if p.is_file():
-            first_line = p.read_text(encoding="utf-8", errors="replace").strip().splitlines()[0]
+            first_line = p.read_text(encoding="utf-8", errors="replace").strip().partition("\n")[0]
             mt = RE_UPTIME_STAMP.match(first_line)
             if mt:
                 times[label] = _hms_to_sec(int(mt.group(1)), int(mt.group(2)), int(mt.group(3)))
