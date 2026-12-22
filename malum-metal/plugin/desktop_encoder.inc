@@ -743,8 +743,8 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
     {
         /* Only unpack Uniform fields needed by this pipeline (saves ~44 half->float unpacks per draw on plain Timg/Tcim). */
         int isGen = (pso->_rvFs == RV_FS_GENERIC);
-        int needStArg =
-            isGen || (pso->_rvFs == RV_FS_QC && (pso->_rvQcIn0 >= RV_IN_DST || pso->_rvQcIn1 >= RV_IN_DST));
+        int needStArg = isGen || (pso->_rvFs == RV_FS_QC &&
+                                  (RV_IN_HAS_ARG(pso->_rvQcIn0) || RV_IN_HAS_ARG(pso->_rvQcIn1)));
         int needVcm = isGen || (pso->_rvQcOp == RV_OP_VCM || pso->_rvQcOp == RV_OP_BVC);
         int needBvcm = isGen || (pso->_rvBlendFn == RV_BF_VCM);
         int needTf = isGen || (pso->_rvTexFn != RV_TF_NONE);
@@ -969,78 +969,8 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             R.blendFn = R.plusD ? RV_BF_NONE : blend;
             int in0 = -1, in1 = -1;
             for (int k = 0; k < 2; ++k) {
-                int code = fc[k * 16], m = -1;
-                switch (code) {
-                case 0:
-                    m = RV_IN_SRC;
-                    break;
-                case 1:
-                    m = RV_IN_XRG;
-                    break;
-                case 3:
-                    m = RV_IN_SXR;
-                    break;
-                case 8:
-                    m = RV_IN_ALP;
-                    break;
-                case 9:
-                    m = RV_IN_SQR;
-                    break;
-                case 10:
-                    m = RV_IN_CIR;
-                    break;
-                case 14:
-                    m = RV_IN_RRG;
-                    break;
-                case 19:
-                    m = RV_IN_REF;
-                    break;
-                case 46:
-                    m = RV_IN_DFR;
-                    break;
-                case 47:
-                    m = RV_IN_DFA;
-                    break;
-                case 20:
-                    m = RV_IN_RSD;
-                    break;
-                case 23:
-                    m = RV_IN_ZERO;
-                    break;
-                case 24:
-                    m = RV_IN_RED;
-                    break;
-                case 25:
-                    m = RV_IN_AAAA;
-                    break;
-                case 32:
-                    m = RV_IN_INV;
-                    break;
-                case 33:
-                    m = RV_IN_AAA1;
-                    break;
-                case 34:
-                    m = RV_IN_RRR1;
-                    break;
-                case 35:
-                    m = RV_IN_RRRG;
-                    break;
-                case 37:
-                    m = RV_IN_WHT;
-                    break;
-                case 38:
-                    m = RV_IN_GRN;
-                    break;
-                case 39:
-                    m = RV_IN_BLU;
-                    break;
-                case 42:
-                    m = RV_IN_DST;
-                    break;
-                default:
-                    m = -1;
-                    break;
-                }
+                const int input = rv_input_for_function(fc[k * 16]);
+                const int m = input == RV_IN_NONE ? -1 : input;
                 if (k == 0)
                     in0 = m;
                 else

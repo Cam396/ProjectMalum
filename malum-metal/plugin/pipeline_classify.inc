@@ -543,46 +543,7 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                      * modifiers start upper-case; most only refine sampling and are ignored. "N3O..." is the
                      * image's colour program: _rvDraw takes it from the function constants (videocolor) */
                     int modOk = (k >= 3) && (k == 3 || (r[3] >= 'A' && r[3] <= 'Z'));
-                    if (modOk) {
-                        char c3[4] = {r[0], r[1], r[2], 0};
-                        if (!strcmp(c3, "src") || !strcmp(c3, "srg") || !strcmp(c3, "sar") ||
-                            !strcmp(c3, "sr1") || !strcmp(c3, "sa1"))
-                            code = RV_IN_SRC;
-                        else if (!strcmp(c3, "xrg"))
-                            code = RV_IN_XRG;
-                        else if (!strcmp(c3, "sxr"))
-                            code = RV_IN_SXR;
-                        else if (!strcmp(c3, "alp"))
-                            code = RV_IN_ALP;
-                        else if (!strcmp(c3, "red"))
-                            code = RV_IN_RED;
-                        else if (!strcmp(c3, "grn"))
-                            code = RV_IN_GRN;
-                        else if (!strcmp(c3, "blu"))
-                            code = RV_IN_BLU;
-                        else if (!strcmp(c3, "clr"))
-                            code = RV_IN_ZERO;
-                        else if (!strcmp(c3, "cir"))
-                            code = RV_IN_CIR;
-                        else if (!strcmp(c3, "sqr"))
-                            code = RV_IN_SQR;
-                        else if (!strcmp(c3, "blk"))
-                            code = RV_IN_BLK;
-                        else if (!strcmp(c3, "wht"))
-                            code = RV_IN_WHT;
-                        else if (!strcmp(c3, "dst"))
-                            code = RV_IN_DST;
-                        else if (!strcmp(c3, "rrg"))
-                            code = RV_IN_RRG;
-                        else if (!strcmp(c3, "rsd"))
-                            code = RV_IN_RSD;
-                        else if (!strcmp(c3, "ref"))
-                            code = RV_IN_REF;
-                        else if (!strcmp(c3, "dfr"))
-                            code = RV_IN_DFR;
-                        else if (!strcmp(c3, "dfa"))
-                            code = RV_IN_DFA;
-                    }
+                    if (modOk) code = rv_input_for_name(r);
                     if (code == RV_IN_NONE) bad = 1;
                     if (nIn < 2) ins[nIn] = code;
                     if (nIn < 2 && k >= 6 && malum_has_prefix(r + 3, "Fmb"))

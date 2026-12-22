@@ -423,10 +423,6 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
         rv_sdf_image(u, v, R->stArg[stage & 1], o);
         return rv_cov_bgra(rv_satf(0.5f - o[0]));
     }
-    case RV_IN_AAAA: {
-        uint32_t a = hasT ? (rv_sample(t, u, v) >> 24) : 255u;
-        return (a << 24) | (a << 16) | (a << 8) | a;
-    }
     case RV_IN_RRRG: {
         /* two-channel (luminance, alpha) texture: .rrrg */
         uint32_t c = hasT ? rv_sample(t, u, v) : 0xffffffffu;
@@ -438,6 +434,16 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
     case RV_IN_XRG: {
         uint32_t c = hasT ? rv_sample(t, u, v) : 0xffffffffu;
         return c | 0xff000000u;
+    }
+    case RV_IN_SAR: {
+        uint32_t c = hasT ? rv_sample(t, u, v) : 0xffffffffu;
+        return (c << 24) | ((hasT ? rv_second(t, c) : 255u) << 16) | ((c >> 8) & 0xff00u) | (c >> 24);
+    }
+    case RV_IN_ARA:
+    case RV_IN_ARX: {
+        uint32_t c = hasT ? rv_sample(t, u, v) : 0xffffffffu;
+        uint32_t a = in == RV_IN_ARX ? 0xff000000u : (c << 8) & 0xff000000u;
+        return a | ((c >> 8) & 0xff0000u) | ((c & 0xffu) << 8) | (hasT ? rv_second(t, c) : 255u);
     }
     case RV_IN_SXR: {
         uint32_t c = hasT ? rv_sample(t, u, v) : 0xffffffffu;
@@ -496,8 +502,7 @@ static void fragment_input(const RvRaster *r, int slot, float u, float v, float 
     if (input == RV_IN_DST) {
         for (int i = 0; i < 4; ++i)
             out[i] = dst[i];
-    } else if (present && t->pf == 115u &&
-               (input == RV_IN_SRC || input == RV_IN_ALP || input == RV_IN_AAAA)) {
+    } else if (present && t->pf == 115u && (input == RV_IN_SRC || input == RV_IN_ALP)) {
         rv_sample_h4(t, u, v, out);
         if (input != RV_IN_SRC) out[0] = out[1] = out[2] = out[3];
     } else {

@@ -1241,6 +1241,14 @@ static nir_def *stage_input(nir_builder *b, uint64_t key, unsigned s, nir_def *u
             return nir_vec4(b, nir_channel(b, t, 0), nir_channel(b, t, 1), nir_channel(b, t, 2), one);
         case MFWS_IN_SXR:
             return nir_vec4(b, nir_channel(b, t, second), nir_channel(b, t, 0), nir_channel(b, t, 3), one);
+        case MFWS_IN_SAR:
+            return nir_vec4(b, nir_channel(b, t, second), nir_channel(b, t, 0), nir_channel(b, t, 3),
+                            nir_channel(b, t, 2));
+        case MFWS_IN_ARA:
+            return nir_vec4(b, nir_channel(b, t, 3), nir_channel(b, t, 2), nir_channel(b, t, second),
+                            nir_channel(b, t, 0));
+        case MFWS_IN_ARX:
+            return nir_vec4(b, nir_channel(b, t, 3), nir_channel(b, t, 2), nir_channel(b, t, second), one);
         case MFWS_IN_AAAA:
             return splat(b, nir_channel(b, t, 3));
         case MFWS_IN_RRRR:
