@@ -18,6 +18,7 @@
 #include "pcie_bcm2712.hpp"
 #include "pcie_link_wait.hpp"
 #include "quiesce_policy.hpp"
+#include "request_memory.hpp"
 #include "storage_props.hpp"
 #include "vma2_kpi.hpp"
 
@@ -833,8 +834,7 @@ bool start_rw(NvmeDriver &d, int i, IOMemoryDescriptor *md, uint64_t md_offset, 
 
     while (done < total_bytes) {
         uint64_t seg_len = 0ULL;
-        const uint64_t pa =
-            kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, md_offset + done, &seg_len, 0u);
+        const uint64_t pa = request_memory::segment(md, md_offset + done, &seg_len);
         if (pa == 0ULL || seg_len == 0ULL) return false;
 
         uint64_t rem_seg = seg_len;
@@ -1082,19 +1082,13 @@ IOReturn blk_doDiscard(void *self, uint64_t block, uint64_t nblks) noexcept {
     return blk_doUnmap(self, &extent, 1u, 0u);
 }
 
-IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks,
-                              IOStorageAttributes *, IOStorageCompletion *completion) noexcept {
-    if (!g_nvme || !g_nvme->online || !buffer) return kIOReturnBadArgument;
-    const IODirection dir = kpi_IOMemoryDescriptor_getDirection(buffer);
-    const bool is_write = (dir == kIODirectionOut);
-    const uint32_t max_blks_per_cmd = g_nvme->info.max_transfer_bytes / g_nvme->info.sector_bytes;
-    if (max_blks_per_cmd == 0u) return kIOReturnIOError;
-
-    led::activity();
+/* Reads or writes nblks blocks at block straight from or into buffer. moved is what the drive transferred. */
+IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks, bool is_write,
+                   uint64_t &moved) noexcept {
+    const uint32_t max_blks_per_cmd = d.info.max_transfer_bytes / d.info.sector_bytes;
     /* Up to kWindow commands of this request in flight. The cache is maintained once for the whole buffer:
      * cleaned before any DMA, and for reads invalidated again once every command has completed. */
     constexpr uint32_t kWindow = 16u;
-    NvmeDriver &d = *g_nvme;
     const uint64_t sb = d.info.sector_bytes;
     BufferMapping mapping(buffer);
     /* Without a mapping there is no cache maintenance: a write would store stale memory, and a read would be
@@ -1154,11 +1148,59 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     while (used > 0u)
         finish_oldest();
     if (!is_write) mapping.sync(0u, nblks * sb);
-    mapping.unmap();
 
-    const IOReturn st = good_until == nblks ? kIOReturnSuccess : kIOReturnIOError;
+    moved = good_until * sb;
+    return good_until == nblks ? kIOReturnSuccess : kIOReturnIOError;
+}
+
+/* The same through a buffer of our own, for a request whose memory the drive can't be pointed at. */
+IOReturn bounced_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks, bool is_write,
+                    uint64_t &moved) noexcept {
+    const uint64_t sb = d.info.sector_bytes;
+    const uint64_t total = nblks * sb;
+    const uint64_t step = total < d.info.max_transfer_bytes ? total : d.info.max_transfer_bytes / sb * sb;
+    auto *own = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, step, 4096u);
+    if (!own) return kIOReturnNoMemory;
+    auto *md = reinterpret_cast<IOMemoryDescriptor *>(own);
+    void *bytes = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(own);
+    IOReturn st = kIOReturnNoMemory;
+    if (bytes && kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) == kIOReturnSuccess) {
+        st = kIOReturnSuccess;
+        while (moved < total && st == kIOReturnSuccess) {
+            const uint64_t n = total - moved < step ? total - moved : step;
+            uint64_t part = 0ULL;
+            if (is_write && kpi_IOMemoryDescriptor_readBytes(buffer, moved, bytes, n) != n) {
+                st = kIOReturnIOError;
+                break;
+            }
+            st = direct_rw(d, md, block + moved / sb, n / sb, is_write, part);
+            if (!is_write && kpi_IOMemoryDescriptor_writeBytes(buffer, moved, bytes, part) != part) {
+                st = kIOReturnIOError;
+                break;
+            }
+            moved += part;
+        }
+        kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
+    }
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(own));
+    return st;
+}
+
+IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks,
+                              IOStorageAttributes *, IOStorageCompletion *completion) noexcept {
+    if (!g_nvme || !g_nvme->online || !buffer) return kIOReturnBadArgument;
+    NvmeDriver &d = *g_nvme;
+    const bool is_write = kpi_IOMemoryDescriptor_getDirection(buffer) == kIODirectionOut;
+    if (d.info.max_transfer_bytes < d.info.sector_bytes) return kIOReturnIOError;
+
+    led::activity();
+    uint64_t moved = 0ULL;
+    IOReturn st = request_memory::has_segments(buffer) ? direct_rw(d, buffer, block, nblks, is_write, moved)
+                                                       : kIOReturnNoMemory;
+    if (st == kIOReturnNoMemory && nblks != 0u) st = bounced_rw(d, buffer, block, nblks, is_write, moved);
+    if (st == kIOReturnNoMemory && moved == 0ULL) return st;
     if (completion && completion->action)
-        completion->action(completion->target, completion->parameter, st, good_until * sb);
+        completion->action(completion->target, completion->parameter, st, moved);
     return kIOReturnSuccess;
 }
 

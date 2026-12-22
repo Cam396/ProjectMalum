@@ -41,6 +41,16 @@ class TestRequestMemory(unittest.TestCase):
                         + cut(source, "void log_first_direct(")
                         + cut(source, "IOReturn blk_doAsyncReadWrite("))
 
+    def test_nvme(self):
+        source = (KEXT / "nvme_bcm2712.cpp").read_text()
+        first = "IOReturn direct_rw(" if "IOReturn direct_rw(" in source else "IOReturn blk_doAsyncReadWrite("
+        at = source.index(first)
+        self.run_driver("nvme_request_memory_driver", "nvme_request.inc",
+                        cut(source, "struct BufferMapping {", "\n};\n")
+                        + cut(source, "bool start_rw(")
+                        + source[at:source.index("IOReturn blk_doAsyncReadWrite(")]
+                        + cut(source, "IOReturn blk_doAsyncReadWrite("))
+
 
 if __name__ == "__main__":
     unittest.main()

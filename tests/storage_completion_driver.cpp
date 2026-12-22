@@ -221,6 +221,16 @@ bool start_rw(NvmeDriver &, int, IOMemoryDescriptor *, uint64_t, uint64_t, uint6
     return true;
 }
 
+namespace request_memory {
+bool has_segments(const IOMemoryDescriptor *) {
+    return true;
+}
+} // namespace request_memory
+/* Its own buffer needs memory too: here there is none. */
+IOReturn bounced_rw(NvmeDriver &, IOMemoryDescriptor *, uint64_t, uint64_t, bool, uint64_t &) {
+    return kIOReturnNoMemory;
+}
+
 #include "nvme_request.inc"
 
 void run() {
