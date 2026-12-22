@@ -279,6 +279,7 @@ template <class Port> struct Client {
             dead = kRefused;
             return;
         }
+        got.name[sizeof(got.name) - 1u] = '\0'; /* the drive's name in macOS, read as a C string */
         disk = got;
         epoch = h.epoch;
         up = attached = true;

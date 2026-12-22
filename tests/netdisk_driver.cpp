@@ -562,6 +562,27 @@ int frames() {
     c.start(*f, kBye, 0, 0, 20);
     done(f, kOk);
     CHECK(!c.unsaved);
+
+    /* A name without a terminator, at the first HELLO and again after a server restart. */
+    c.attached = false;
+    for (uint32_t epoch = 6; epoch < 8; ++epoch) {
+        Hello body{9, 4096, kVersion, 0, {}};
+        std::memset(body.name, 'x', sizeof(body.name));
+        Header h{};
+        h.magic = kMagic;
+        h.op = kHello | kReply;
+        h.session = c.session;
+        h.epoch = epoch;
+        h.id = c.hello_id;
+        h.crc = crc32(crc32(0, reinterpret_cast<uint8_t *>(&h), kCrcAt), reinterpret_cast<uint8_t *>(&body),
+                      sizeof(body));
+        std::vector<uint8_t> d(kHeader + sizeof(body));
+        std::memcpy(d.data(), &h, kHeader);
+        std::memcpy(&d[kHeader], &body, sizeof(body));
+        c.up = false;
+        CHECK(!give(sim.wire.from_pc(d.data(), d.size())) && c.up && c.epoch == epoch);
+        CHECK(c.disk.name[0] == 'x' && c.disk.name[sizeof(c.disk.name) - 1] == '\0');
+    }
     std::puts("FRAMES OK");
     return 0;
 }

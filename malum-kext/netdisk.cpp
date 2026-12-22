@@ -231,7 +231,6 @@ void attach_thread(void *) noexcept {
             kpi_IOLockUnlock(g->lock);
             kpi_IOExitThread();
         }
-        g->c.disk.name[sizeof(g->c.disk.name) - 1u] = '\0';
         klog("[MALUM-NETDISK] '%s' %llu MiB%s after %llu ms\n", g->c.disk.name, g->c.disk.sectors >> 11,
              g->c.disk.flags & 1u ? " read-only" : "", (now_usec() - t0) / 1000u);
         Slot &s = take_or_wait();
