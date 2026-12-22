@@ -104,6 +104,7 @@ struct DisplayState {
     uint8_t *gamma_table = nullptr;
     bool gamma_valid = false;
     bool hvs_cursor_ready = false;
+    bool blanked = false; /* display sleep: every new list is empty (fb_lock) */
     uint32_t hvs_ch = 0u;
     uint32_t hvs_orig_dl = 0u;
     uint32_t hvs_active_slot = 0u;
@@ -160,6 +161,7 @@ DisplayState g_secondary;
 
 /* malum_display_off: each bit brings one earlier behaviour back, to compare both on one image. */
 constexpr unsigned kOffCursorFirst = 1u; /* the pointer waits for its swap's desktop frame */
+constexpr unsigned kOffBlankList = 2u;   /* display sleep only asks the firmware to blank */
 uint8_t g_display_off = 0u;
 SwapTimes g_swap_times{};
 
@@ -342,6 +344,9 @@ void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
     for (unsigned i = 0; i < pointer.size; ++i)
         g_hvs.wr32(overlay + 4 * i, pointer.words[i]);
     g_hvs.wr32(overlay + 4 * pointer.size, hvs::end);
+    // Asleep: the list ends before its first plane, and the HVS paints the whole picture black. The rest is
+    // kept up to date all the same, so waking up shows the newest pointer.
+    if (d.blanked) g_hvs.wr32(base, hvs::end);
 
     asm volatile("dsb sy" ::: "memory");
     /* SCALER6_DISPX_LPTRS is the writable dlist head pointer (bits 11:0);
@@ -450,7 +455,7 @@ void hvs_cursor_init(DisplayState &d) noexcept {
     if (!d.secondary) {
         unsigned off = 0u;
         for (const char *args : sources)
-            if (const unsigned n = ring::digit_arg(args, "malum_display_off=", '1', '1')) off = n;
+            if (const unsigned n = ring::digit_arg(args, "malum_display_off=", '1', '3')) off = n;
         g_display_off = static_cast<uint8_t>(off);
         if (off) klog("[malum:disp] malum_display_off=%u\n", off);
     }
@@ -1360,9 +1365,20 @@ IOSurfaceRoot *get_surface_root() noexcept {
     return g_surface_root;
 }
 
-bool set_display_blank(const DisplayState &d, bool blank) noexcept {
-    if (dual_displays_published()) return mbox::blank_screen_on_display(d.firmware_index, blank);
-    return mbox::blank_screen(blank);
+/* Display sleep. The firmware's blanking is not known to reach an output whose mode the driver set, so its
+ * lists are emptied as well. (The mode setting turns on the HVS background fill that an empty list needs.) */
+bool set_display_blank(DisplayState &d, bool blank) noexcept {
+    bool listed = false;
+    if (d.fb_lock && !(g_display_off & kOffBlankList)) {
+        kpi_IOLockLock(d.fb_lock);
+        listed = d.kms_active && d.hvs_cursor_ready && d.cursor_memory.valid();
+        if (listed || !blank) d.blanked = blank;
+        if (listed) commit_planes_locked(d);
+        kpi_IOLockUnlock(d.fb_lock);
+    }
+    const bool firmware = dual_displays_published() ? mbox::blank_screen_on_display(d.firmware_index, blank)
+                                                    : mbox::blank_screen(blank);
+    return listed || firmware;
 }
 
 /* =========================================================================
@@ -1669,7 +1685,7 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
             const bool on = args->scalarInput[0] != 0ULL;
             if (!dual_displays_published()) {
                 st->powered = on;
-                (void)mbox::blank_screen(!on);
+                (void)set_display_blank(d, !on);
                 ret = kIOReturnSuccess;
             } else if (on == st->powered || set_display_blank(d, !on)) {
                 st->powered = on;
@@ -3964,7 +3980,10 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
                 bool armed_buf0 = false;
                 kpi_IOLockLock(g_primary.fb_lock);
                 cursor_was_ready = g_primary.hvs_cursor_ready;
-                if (cursor_was_ready && g_primary.flips.armed != 0u) {
+                // Awake, as the firmware's blanking below: hvs_cursor_init looks for the desktop's plane.
+                const bool asleep = g_primary.blanked;
+                g_primary.blanked = false;
+                if (cursor_was_ready && (asleep || g_primary.flips.armed != 0u)) {
                     scanout_arm_locked(g_primary, 0u);
                     armed_buf0 = true;
                 }
