@@ -400,6 +400,8 @@ struct mfrp_draw_state {
      * readable, or none), config_size of them */
     const void *config;
     uint32_t config_size;
+    /* 1: the buffers the pipeline's argument buffers point to are bound (mfrp_pipeline_indirect) */
+    uint8_t indirect_bound;
 };
 
 struct mfrp_draw {
@@ -449,6 +451,11 @@ int mfrp_pipeline_writes_memory(const struct mfrp_pipeline *p);
  * configuration it has: the same shader with those bytes as constants. Returns the fragment buffer
  * slot of the configuration and its size (then mfrp_draw_state.config is wanted), or -1. */
 int mfrp_pipeline_config(const struct mfrp_pipeline *p, uint32_t *size);
+/* The i'th buffer the vertex (0) or fragment (1) function reaches through an argument buffer: the
+ * pointer with [[id(id)]] in the argument buffer bound at 'buffer', to be bound at 'slot' for the draw
+ * (then mfrp_draw_state.indirect_bound: a draw without it is refused). 0: there are no more. */
+int mfrp_pipeline_indirect(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
+                           unsigned *buffer, unsigned *id);
 /* Whether the variant a draw with this state needs is compiled: 1 yes (mfrp_draw will not
  * compile or wait), 0 not yet (its compile is queued on the compile threads now if nobody had
  * started it), -1 it cannot be (err says why). For callers that must not block on a cold

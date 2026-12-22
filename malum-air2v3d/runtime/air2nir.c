@@ -53,6 +53,8 @@ struct aval {
     uint64_t cand;      /* AV_PTR_SSBO: the buffers (bits) a run-time choice (select / phi of pointers
                            * into different buffers) can point into; 0 = always 'res' */
     nir_def *which;     /* with cand: the chosen buffer's number (32-bit) */
+    LLVMValueRef argbuf; /* an argument buffer: its type's members (air.struct_type_info); only
+                          * pointers can be read from it (argbuf_load) */
 };
 #define MAX_CAND 32u
 #define PRIV_PTR_NOT_NULL 0x100u /* in the buffer-number word of a pointer kept in thread memory */
@@ -840,6 +842,19 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             c->info->vertex_input_mask |= 1u << loc;
             c->info->vertex_input_components[loc] = glsl_get_vector_elements(gt);
             new_val(c, arg, AV_VALUE)->def = io_load(c, var, ty);
+        } else if (!strcmp(kind, "air.indirect_buffer") && b->shader->info.stage != MESA_SHADER_COMPUTE &&
+                   loc < 31) {
+            const int si = md_find(ops, n, "air.struct_type_info");
+            if (si < 0 || (unsigned)si + 1 >= n) {
+                fail(c, "argument buffer %u without a description of its members", loc);
+                return;
+            }
+            struct aval *a = new_val(c, arg, AV_PTR_UBO);
+            a->res = loc;
+            a->offset = nir_imm_int(b, 0);
+            a->argbuf = ops[si + 1];
+            c->info->buffer_mask |= 1u << loc;
+            c->info->buffer_size[loc] = 0;
         } else if (!strcmp(kind, "air.buffer")) {
             int as = md_find(ops, n, "air.address_space");
             /* older AIR (e.g. the iOS Simulator's runtime libraries) leaves air.address_space
@@ -1918,6 +1933,92 @@ static void group_allocas(struct ctx *c, LLVMValueRef fn) {
 }
 
 /* ---- instructions ---------------------------------------------------------- */
+
+/* The [[id(n)]] of the buffer pointer at byte 'want' of an argument buffer's type, or -1. Each member
+ * is { offset, size, array length, type, name, "air.indirect_argument", X }: X is the argument's own
+ * entry, or for a nested struct or array its first id, with the member's own list in front of it. */
+static int64_t argbuf_id(LLVMValueRef members, uint64_t want, int64_t base_id) {
+    LLVMValueRef m[256];
+    const unsigned n = members ? md_ops(members, m, 256) : 0;
+    LLVMValueRef nested = NULL;
+    for (unsigned k = 0; k + 1 < n; k++) {
+        const char *key = md_str(m[k]);
+        if (key && !strcmp(key, "air.struct_type_info")) nested = m[k + 1];
+        if (!key || strcmp(key, "air.indirect_argument") || k < 5) continue;
+        const int64_t off = md_int(m[k - 5], -1), size = md_int(m[k - 4], -1), len = md_int(m[k - 3], 0);
+        const LLVMValueRef x = m[k + 1], sub = nested;
+        nested = NULL;
+        if (off < 0 || size <= 0 || want < (uint64_t)off) continue;
+        const uint64_t at = want - (uint64_t)off;
+        if (at >= (uint64_t)size * (uint64_t)(len > 1 ? len : 1)) continue;
+        if (LLVMIsAConstantInt(x)) return len ? -1 : argbuf_id(sub, at, base_id + md_int(x, 0));
+        LLVMValueRef ops[32];
+        const unsigned nops = md_ops(x, ops, 32);
+        const char *kind = nops > 1 ? md_str(ops[1]) : NULL;
+        const int li = md_find(ops, nops, "air.location_index");
+        if (!kind || strcmp(kind, "air.buffer") || li < 0 || (unsigned)li + 1 >= nops || size != 8 || at % 8)
+            return -1;
+        return base_id + md_int(ops[li + 1], 0) + (int64_t)(at / 8);
+    }
+    return -1;
+}
+
+/* A pointer read from an argument buffer in a vertex or fragment function: the buffer it points to gets
+ * a number of its own (struct mf_air_indirect). The place in the argument buffer must be known now. */
+static void argbuf_load(struct ctx *c, LLVMValueRef inst, const struct aval *p) {
+    nir_builder *b = &c->b;
+    uint64_t off = 0;
+    LLVMValueRef at = LLVMGetOperand(inst, 0);
+    for (; LLVMIsAGetElementPtrInst(at); at = LLVMGetOperand(at, 0)) {
+        LLVMTypeRef t = LLVMGetGEPSourceElementType(at);
+        for (unsigned i = 1; i < (unsigned)LLVMGetNumOperands(at); i++) {
+            LLVMValueRef idx = LLVMGetOperand(at, i);
+            if (!LLVMIsAConstantInt(idx)) {
+                fail(c, "an argument buffer entry chosen at run time is not supported");
+                return;
+            }
+            const uint64_t v = LLVMConstIntGetZExtValue(idx);
+            if (i == 1) {
+                off += v * LLVMABISizeOfType(c->td, t);
+            } else if (LLVMGetTypeKind(t) == LLVMStructTypeKind) {
+                off += LLVMOffsetOfElement(c->td, t, (unsigned)v);
+                t = LLVMStructGetTypeAtIndex(t, (unsigned)v);
+            } else {
+                t = LLVMGetElementType(t);
+                off += v * LLVMABISizeOfType(c->td, t);
+            }
+        }
+    }
+    const LLVMTypeRef ty = LLVMTypeOf(inst);
+    const unsigned space = LLVMGetTypeKind(ty) == LLVMPointerTypeKind ? LLVMGetPointerAddressSpace(ty) : 0;
+    const int64_t id = LLVMIsAArgument(at) && (space == 1 || space == 2) ? argbuf_id(p->argbuf, off, 0) : -1;
+    if (id < 0 || id > UINT16_MAX) {
+        fail(c, "only buffer pointers can be read from an argument buffer (byte %llu)",
+             (unsigned long long)off);
+        return;
+    }
+    struct mf_air_info *info = c->info;
+    unsigned i = 0;
+    while (i < info->indirect_count && (info->indirect[i].buffer != p->res || info->indirect[i].id != id))
+        i++;
+    if (i == info->indirect_count) {
+        /* from the top: vertex descriptors use the low numbers */
+        int slot = 30;
+        while (slot >= 0 && (info->buffer_mask & (1u << slot)))
+            slot--;
+        if (slot < 0 || i == MF_AIR_MAX_INDIRECT) {
+            fail(c, "too many buffers read through argument buffers");
+            return;
+        }
+        info->indirect[info->indirect_count++] =
+            (struct mf_air_indirect){.slot = (uint8_t)slot, .buffer = (uint8_t)p->res, .id = (uint16_t)id};
+        info->buffer_mask |= 1u << slot;
+        info->buffer_size[slot] = 0;
+    }
+    struct aval *r = new_val(c, inst, AV_PTR_UBO);
+    r->res = info->indirect[i].slot;
+    r->offset = nir_imm_int(b, 0);
+}
 
 static nir_def *gep_offset(struct ctx *c, LLVMValueRef inst) {
     nir_builder *b = &c->b;
@@ -3697,6 +3798,11 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
             return;
         }
     }
+    if (!strcmp(name, "air.get_num_samples.i32") && b->shader->info.stage == MESA_SHADER_FRAGMENT) {
+        /* the pipeline's rasterSampleCount: a constant once the function is in one (mfcs.c) */
+        set_def(c, inst, nir_load_rasterization_samples_amd(b));
+        return;
+    }
     if (starts(name, "air.get_num_samples_")) {
         const int dim = parse_tex_dim_suffix(name + 20);
         if (dim == MF_AIR_TEX_2D_MS || dim == MF_AIR_TEX_2D_MS_DEPTH) {
@@ -4665,6 +4771,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         r->nn = p->nn;
         r->cand = p->cand;
         r->which = p->which;
+        r->argbuf = p->argbuf;
         r->offset = nir_iadd(b, p->offset, gep_offset(c, inst));
         break;
     }
@@ -4672,6 +4779,10 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         struct aval *p = get(c, LLVMGetOperand(inst, 0));
         unsigned n, bits;
         bool f;
+        if (p && p->argbuf) {
+            argbuf_load(c, inst, p);
+            break;
+        }
         if (p && p->kind == AV_NULL_PTR && type_shape(LLVMTypeOf(inst), &n, &bits, &f) && bits >= 8) {
             set_def(c, inst, nir_imm_zero(b, n, bits));
             break;

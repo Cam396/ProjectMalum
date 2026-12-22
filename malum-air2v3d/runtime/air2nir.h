@@ -91,6 +91,16 @@ struct mf_air_varyings {
  * read once at a constant offset. */
 #define MF_AIR_CONFIG_TYPE "CA::OGL::Metal::FragmentShaderConfig"
 
+/* A buffer a vertex or fragment function reaches through an argument buffer: the pointer with
+ * [[id(id)]] in the argument buffer at [[buffer(buffer)]]. V3D binds buffers by number, so the
+ * translated function reads it as buffer 'slot', a number the function does not use itself; whoever
+ * draws binds there what the argument buffer points to. */
+#define MF_AIR_MAX_INDIRECT 16
+struct mf_air_indirect {
+    uint8_t slot, buffer;
+    uint16_t id;
+};
+
 struct mf_air_info {
     int stage;                  /* MESA_SHADER_VERTEX / _FRAGMENT */
     uint32_t vertex_input_mask; /* by [[attribute(n)]] */
@@ -127,6 +137,8 @@ struct mf_air_info {
     /* fragment: 1 + the [[buffer(n)]] of QuartzCore's shader configuration (MF_AIR_CONFIG_TYPE),
      * 0: none. Its size is buffer_size[n]. */
     uint8_t config_buffer;
+    uint8_t indirect_count; /* argument buffer entries read (vertex, fragment) */
+    struct mf_air_indirect indirect[MF_AIR_MAX_INDIRECT];
 };
 
 /* Translate function 'name' of one AIR bitcode module. Returns NULL and a

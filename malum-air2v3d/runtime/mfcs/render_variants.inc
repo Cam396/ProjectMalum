@@ -1,6 +1,16 @@
 /* Compiling one variant of a render pipeline.
  * Part of mfcs.c, which is compiled as a whole. */
 
+int mfrp_pipeline_indirect(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
+                           unsigned *buffer, unsigned *id) {
+    const struct mf_air_info *info = p ? (stage ? &p->fs.info : &p->vs.info) : NULL;
+    if (!info || i >= info->indirect_count) return 0;
+    *slot = info->indirect[i].slot;
+    *buffer = info->indirect[i].buffer;
+    *id = info->indirect[i].id;
+    return 1;
+}
+
 /* fragment [[buffer(n)]] -> UBO RP_UBO_FS_BUF + n */
 static void rp_remap_fs_buffers(nir_shader *s) {
     nir_foreach_function_impl(impl, s) {

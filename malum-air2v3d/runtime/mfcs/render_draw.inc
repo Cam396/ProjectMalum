@@ -388,6 +388,10 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
     }
     if (!dr->vertex_count || (dr->instance_count == 0)) return 1;
     if (!rp_ensure_translated(p, err, err_size)) return 0;
+    if ((p->vs.info.indirect_count || p->fs.info.indirect_count) && !st->indirect_bound) {
+        snprintf(err, err_size, "%s: the buffers of its argument buffers are not bound", p->name);
+        return 0;
+    }
     bool ok;
     const uint8_t prim = rp_prim(dr->primitive, &ok);
     if (!ok) {

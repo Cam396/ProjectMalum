@@ -577,6 +577,14 @@ static unsigned rp_count_instrs(nir_shader *s) {
     return n;
 }
 
+/* get_num_samples(): the pipeline's */
+static bool rp_samples_instr(nir_builder *b, nir_intrinsic_instr *in, void *arg) {
+    if (in->intrinsic != nir_intrinsic_load_rasterization_samples_amd) return false;
+    b->cursor = nir_before_instr(&in->instr);
+    nir_def_replace(&in->def, nir_imm_int(b, *(const int *)arg));
+    return true;
+}
+
 static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_desc *d, char *err,
                          size_t err_size) {
     __atomic_fetch_add(&g_rp_ntranslations, 1, __ATOMIC_RELAXED);
@@ -611,6 +619,22 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
     if (!d->fs_bitcode) vary.count = 0;
     const uint64_t t_air = rp_now_us() - t0;
     if (!p->vs.tmpl || !p->fs.tmpl) return false;
+    if (!hit) {
+        int samples = p->samples;
+        NIR_PASS(_, p->fs.tmpl, nir_shader_intrinsics_pass, rp_samples_instr, nir_metadata_control_flow,
+                 &samples);
+    }
+    for (unsigned i = 0; d->has_vertex_desc && i < p->vs.info.indirect_count; i++) {
+        /* the number is the pointed-to buffer's: a vertex buffer there would be hidden by it */
+        for (unsigned loc = 0; loc < MFRP_MAX_ATTRS; loc++) {
+            if (!(p->vs.info.vertex_input_mask & (1u << loc)) ||
+                d->attr[loc].buffer != p->vs.info.indirect[i].slot)
+                continue;
+            snprintf(err, err_size, "%s: no buffer number left for its argument buffer's buffers",
+                     d->vs_name);
+            return false;
+        }
+    }
     if (p->vs.info.stage != MESA_SHADER_VERTEX || p->fs.info.stage != MESA_SHADER_FRAGMENT) {
         snprintf(err, err_size, "%s / %s are not a vertex and a fragment function", d->vs_name,
                  rp_fs_name(d));
