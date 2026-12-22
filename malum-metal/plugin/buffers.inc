@@ -336,6 +336,12 @@ static int rv_set_owner(uint32_t identity) {
 - (NSUInteger)allocatedSize { return _length; }
 - (NSUInteger)storageMode { return 0; }
 - (NSUInteger)cpuCacheMode { return 0; }
+- (NSUInteger)hazardTrackingMode {
+    return 2; /* tracked: the default of a resource outside a heap */
+}
+- (NSUInteger)resourceOptions {
+    return [self cpuCacheMode] | [self storageMode] << 4 | [self hazardTrackingMode] << 8;
+}
 - (NSUInteger)protectionOptions { return 0; }
 - (void)setResponsibleProcess:(int)pid { (void)pid; }
 - (NSUInteger)setPurgeableState:(NSUInteger)s { return s; }
@@ -352,13 +358,17 @@ static int rv_set_owner(uint32_t identity) {
     if (!w) w = 1; if (!h) h = 1;
     NSUInteger bpp = malum_bpp(pf);
     if (malum_block_side(pf) > 1) return nil; // no linear Metal buffer view
+    const BOOL texel = desc && [desc textureType] == 9; // MTLTextureTypeTextureBuffer
+    const NSUInteger texels = texel ? w : 0;
+    if (texel) h = (w + 4095) / 4096, w = 4096, bpr = w * bpp;
     NSUInteger pitch = bpr ? bpr : ((w * bpp + 63) & ~63UL);
     rv_buf_cpu(self);
     MalumV3DTexture *tex = [[MalumV3DTexture alloc] init];
     tex->_device = _device; tex->_conn = _conn;
     tex->_width = w; tex->_height = h; tex->_pitch = pitch; tex->_pixelFormat = pf;
+    tex->_rvTexels = texels;
     tex->_bytesLen = (off < _length) ? (_length - off) : 0;
-    if (_contents && off < _length && pitch * h <= tex->_bytesLen) {
+    if (_contents && off < _length && (texel || pitch * h <= tex->_bytesLen)) {
         tex->_parentBuf = [self retain];
         tex->_parentBufOff = off;
         tex->_contents = (uint8_t *)_contents + off;

@@ -218,6 +218,36 @@ static unsigned rp_vertex_format(uint8_t f, uint8_t *type) {
     case 13:
         *type = MF_ATTR_USHORT;
         return 2;
+    case 2:
+        *type = MF_ATTR_UBYTE;
+        return 3;
+    case 3:
+        *type = MF_ATTR_UBYTE;
+        return 4;
+    case 4:
+        *type = MF_ATTR_BYTE;
+        return 2;
+    case 5:
+        *type = MF_ATTR_BYTE;
+        return 3;
+    case 6:
+        *type = MF_ATTR_BYTE;
+        return 4;
+    case 14:
+        *type = MF_ATTR_USHORT;
+        return 3;
+    case 15:
+        *type = MF_ATTR_USHORT;
+        return 4;
+    case 16:
+        *type = MF_ATTR_SHORT;
+        return 2;
+    case 17:
+        *type = MF_ATTR_SHORT;
+        return 3;
+    case 18:
+        *type = MF_ATTR_SHORT;
+        return 4;
     case 51:
         *type = MF_ATTR_USHORT_NORM;
         return 1;

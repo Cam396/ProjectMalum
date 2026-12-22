@@ -1509,6 +1509,16 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
                 attr.type = ATTRIBUTE_SHORT;
                 attr.read_as_int_uint = true;
                 break;
+            case MF_ATTR_SHORT:
+                attr.type = ATTRIBUTE_SHORT;
+                attr.signed_int_type = true;
+                attr.read_as_int_uint = true;
+                break;
+            case MF_ATTR_BYTE:
+                attr.type = ATTRIBUTE_BYTE;
+                attr.signed_int_type = true;
+                attr.read_as_int_uint = true;
+                break;
             case MF_ATTR_USHORT_NORM:
                 attr.type = ATTRIBUTE_SHORT;
                 attr.normalized_int_type = true;

@@ -23,6 +23,7 @@ mkdir -p surfuse; cp surfuse_host_test surfuse/WindowServer
 webgl=(-I"$ROOT/malum-kext" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface -framework IOKit "$ROOT/tests/metal/webgl_host_test.m")
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebglhost.dylib "${webgl[@]}" -o libwebglhost.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${webgl[@]}" libwebglhost.dylib -o webgl_host_test
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/metal/minecraft_host_test.m" libwebglhost.dylib -o minecraft_host_test
 cp caps_host_test caps/WindowServer; cp caps_host_test caps/iconservicesagent
 mkdir -p surface; cp surface_size_test surface/WindowServer
 SIMHOST="caps/SimMetalHost (Malum Test: render-server)" # CoreSimulator's service name pattern
@@ -49,5 +50,6 @@ run caps_ws ./caps/WindowServer "$B"
 run caps_isa ./caps/iconservicesagent "$B"
 run sim_metal_host "./$SIMHOST" "$B"
 run webgl ./webgl_host_test "$B"
+run minecraft ./minecraft_host_test "$B"
 run stitch ./stitch_refl_test "$B" "$INPUTS/tests/fisheye_coreimage.ci.metal"
 exit "$failed"

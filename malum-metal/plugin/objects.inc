@@ -66,6 +66,7 @@
     uint64_t _resId;
     uint32_t _ioLockOpts;
     NSUInteger _width, _height, _pitch, _pixelFormat, _bytesLen;
+    NSUInteger _rvTexels; /* a texture buffer's length, 0 for other textures; stored as rows of 4096 texels */
     void *_contents;
     void *_alphaContents;
     NSUInteger _alphaPitch, _alphaLen;

@@ -395,6 +395,8 @@ enum mf_attr_type {
     MF_ATTR_USHORT = 8,
     MF_ATTR_UBYTE = 9,
     MF_ATTR_UBYTE_SCALED = 10, /* unsigned byte converted to float, 0..255 */
+    MF_ATTR_SHORT = 11,
+    MF_ATTR_BYTE = 12,
 };
 
 struct mf_stencil_face {

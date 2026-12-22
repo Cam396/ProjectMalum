@@ -2270,6 +2270,68 @@ static nir_def *sample_tex(struct ctx *c, LLVMValueRef call, const char *name, i
     return res;
 }
 
+/* air.sample_{texture,depth}_*_grad.*: sample(s, coord, gradient2d(dx, dy)). Operands: texture, sampler,
+ * [i32 mode if depth], coord, [layer], dx, dy, min_lod_clamp, [i1, offset], i32. */
+static nir_def *sample_tex_grad(struct ctx *c, LLVMValueRef call, const char *name, int dim) {
+    const struct tex_dim_info di = tex_dim_props(dim);
+    const unsigned nargs = LLVMGetNumArgOperands(call);
+    struct aval *tex = get_tex(c, LLVMGetOperand(call, 0));
+    struct aval *smp = get(c, LLVMGetOperand(call, 1));
+    unsigned idx = di.is_depth ? 3 : 2;
+    if (nargs < idx + 4u + di.is_array) {
+        fail(c, "gradient sample with %u operands", nargs);
+        return NULL;
+    }
+    nir_def *coord = getd(c, LLVMGetOperand(call, idx++));
+    nir_def *layer = di.is_array ? getd(c, LLVMGetOperand(call, idx++)) : NULL;
+    nir_def *dx = getd(c, LLVMGetOperand(call, idx++));
+    nir_def *dy = getd(c, LLVMGetOperand(call, idx++));
+    nir_def *min_lod = getd(c, LLVMGetOperand(call, idx++));
+    if (c->failed) return NULL;
+    if (tex->kind != AV_TEXTURE || (tex->res != ~0u && smp->kind != AV_SAMPLER)) {
+        fail(c, "texture sample with non-argument texture/sampler (argument buffers)");
+        return NULL;
+    }
+    nir_builder *b = &c->b;
+    LLVMTypeRef ret = LLVMTypeOf(call);
+    if (LLVMGetTypeKind(ret) == LLVMStructTypeKind) ret = LLVMStructGetTypeAtIndex(ret, 0);
+    unsigned rn = 4, rbits = 32;
+    bool rf = true;
+    type_shape(ret, &rn, &rbits, &rf);
+    if (tex->res == ~0u) return nir_imm_zero(b, rn, rbits);
+    LLVMValueRef offset = di.has_offset && idx + 1 < nargs ? LLVMGetOperand(call, idx + 1) : NULL;
+    const bool has_off = offset && !LLVMIsAConstantAggregateZero(offset) &&
+                         !(LLVMIsAConstantInt(offset) && LLVMConstIntGetZExtValue(offset) == 0);
+    if (tex->res < 16) c->info->texture_dim[tex->res] = (uint8_t)dim;
+    if (coord->bit_size == 16) coord = nir_f2f32(b, coord);
+    if (dx->bit_size == 16) dx = nir_f2f32(b, dx);
+    if (dy->bit_size == 16) dy = nir_f2f32(b, dy);
+    if (min_lod->bit_size == 16) min_lod = nir_f2f32(b, min_lod);
+    if (di.is_array) coord = append_coord_layer(b, coord, layer, true);
+    nir_tex_instr *t = nir_tex_instr_create(b->shader, has_off ? 5 : 4);
+    t->op = nir_texop_txd;
+    t->sampler_dim = di.glsl_dim;
+    t->is_array = di.is_array;
+    t->dest_type = tex_dest_type_from_name(name, rf);
+    t->coord_components = di.base_dims + di.is_array;
+    t->texture_index = tex->res;
+    t->sampler_index = smp->res;
+    t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
+    t->src[1] = nir_tex_src_for_ssa(nir_tex_src_ddx, dx);
+    t->src[2] = nir_tex_src_for_ssa(nir_tex_src_ddy, dy);
+    t->src[3] = nir_tex_src_for_ssa(nir_tex_src_min_lod, min_lod);
+    if (has_off) t->src[4] = nir_tex_src_for_ssa(nir_tex_src_offset, getd(c, offset));
+    if (c->failed) return NULL;
+    nir_def_init(&t->instr, &t->def, 4, 32);
+    nir_builder_instr_insert(b, &t->instr);
+    nir_def *res = &t->def;
+    if (di.is_depth && rn == 1) res = nir_channel(b, res, 0);
+    if (rbits == 16)
+        res =
+            rf ? nir_f2f16(b, res) : (t->dest_type == nir_type_int32 ? nir_i2i16(b, res) : nir_u2u16(b, res));
+    return res;
+}
+
 /* air.gather_texture_{2d,2d_array,cube}.*
  * air.gather_depth_{2d,2d_array,cube}.*
  * air.gather_compare_depth_{2d,2d_array,cube}.* */
@@ -2441,6 +2503,46 @@ static nir_def *read_tex(struct ctx *c, LLVMValueRef call, const char *name, int
     nir_builder_instr_insert(b, &t->instr);
     nir_def *res = &t->def;
     if (di.is_depth && rn == 1) res = nir_channel(b, res, 0);
+    if (rbits == 16)
+        res =
+            rf ? nir_f2f16(b, res) : (t->dest_type == nir_type_int32 ? nir_i2i16(b, res) : nir_u2u16(b, res));
+    return res;
+}
+
+/* air.read_texture_buffer_1d.*(tex, read sampler, x, i32 1) */
+static nir_def *read_tex_buffer(struct ctx *c, LLVMValueRef call, const char *name) {
+    const unsigned nargs = LLVMGetNumArgOperands(call);
+    struct aval *tex = get_tex(c, LLVMGetOperand(call, 0));
+    const bool no_read_sampler =
+        nargs > 1 && LLVMGetTypeKind(LLVMTypeOf(LLVMGetOperand(call, 1))) != LLVMPointerTypeKind;
+    nir_def *x = getd(c, LLVMGetOperand(call, no_read_sampler ? 1 : 2));
+    if (c->failed) return NULL;
+    if (!tex || tex->kind != AV_TEXTURE) {
+        fail(c, "read_texture_buffer with non-argument texture");
+        return NULL;
+    }
+    nir_builder *b = &c->b;
+    LLVMTypeRef ret = LLVMTypeOf(call);
+    if (LLVMGetTypeKind(ret) == LLVMStructTypeKind) ret = LLVMStructGetTypeAtIndex(ret, 0);
+    unsigned rn = 4, rbits = 32;
+    bool rf = true;
+    type_shape(ret, &rn, &rbits, &rf);
+    if (tex->res == ~0u) return nir_imm_zero(b, rn, rbits);
+    if (tex->res < 16) c->info->texture_dim[tex->res] = (uint8_t)MF_AIR_TEX_BUFFER;
+    x = nir_u2u32(b, x);
+    nir_tex_instr *t = nir_tex_instr_create(b->shader, 2);
+    t->sampler_dim = GLSL_SAMPLER_DIM_2D;
+    t->op = nir_texop_txf;
+    t->dest_type = tex_dest_type_from_name(name, rf);
+    t->coord_components = 2;
+    t->texture_index = tex->res;
+    t->sampler_index = tex->res;
+    t->src[0] =
+        nir_tex_src_for_ssa(nir_tex_src_coord, nir_vec2(b, nir_iand_imm(b, x, 4095), nir_ushr_imm(b, x, 12)));
+    t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(b, 0));
+    nir_def_init(&t->instr, &t->def, 4, 32);
+    nir_builder_instr_insert(b, &t->instr);
+    nir_def *res = &t->def;
     if (rbits == 16)
         res =
             rf ? nir_f2f16(b, res) : (t->dest_type == nir_type_int32 ? nir_i2i16(b, res) : nir_u2u16(b, res));
@@ -3752,6 +3854,20 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
             return;
         }
     }
+    if (starts(name, "air.sample_") && !starts(name, "air.sample_compare_") && strstr(name, "_grad")) {
+        char kind[64];
+        snprintf(kind, sizeof(kind), "%.*s", (int)(strstr(name, "_grad") - (name + 11)), name + 11);
+        const int dim = parse_tex_dim_suffix(kind);
+        if (dim >= 0) {
+            nir_def *s = sample_tex_grad(c, inst, name, dim);
+            if (!s) return;
+            struct aval *r = new_val(c, inst, AV_AGG);
+            r->m[0] = s;
+            r->m[1] = nir_imm_intN_t(b, 0, 8);
+            r->nm = 2;
+            return;
+        }
+    }
     if (starts(name, "air.gather_")) {
         bool is_cmp = starts(name, "air.gather_compare_");
         int dim = parse_tex_dim_suffix(name + (is_cmp ? 19 : 11));
@@ -3764,6 +3880,15 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
             r->nm = 2;
             return;
         }
+    }
+    if (starts(name, "air.read_texture_buffer_1d")) {
+        nir_def *s = read_tex_buffer(c, inst, name);
+        if (!s) return;
+        struct aval *r = new_val(c, inst, AV_AGG);
+        r->m[0] = s;
+        r->m[1] = nir_imm_intN_t(b, 0, 8);
+        r->nm = 2;
+        return;
     }
     if (starts(name, "air.read_")) {
         int dim = parse_tex_dim_suffix(name + 9);

@@ -94,6 +94,12 @@
 }
 - (NSUInteger)storageMode { return 0; /* MTLStorageModeShared */ }
 - (NSUInteger)cpuCacheMode { return 0; }
+- (NSUInteger)hazardTrackingMode {
+    return 2; /* tracked: the default of a resource outside a heap */
+}
+- (NSUInteger)resourceOptions {
+    return [self cpuCacheMode] | [self storageMode] << 4 | [self hazardTrackingMode] << 8;
+}
 - (NSUInteger)usage { return 0x1F; }
 - (BOOL)isFramebufferOnly { return NO; }
 - (BOOL)isAliasable { return NO; }
@@ -113,7 +119,9 @@
 }
 - (id)buffer { return _parentBuf; }
 - (NSUInteger)bufferOffset { return _parentBufOff; }
-- (NSUInteger)bufferBytesPerRow { return _pitch; }
+- (NSUInteger)bufferBytesPerRow {
+    return _rvTexels ? _rvTexels * malum_bpp(_pixelFormat) : _pitch;
+}
 - (id)rootResource { return self; }
 - (id)heap { return nil; }
 - (NSUInteger)heapOffset { return 0; }
@@ -277,8 +285,12 @@
         (uint32_t)c.red | (uint32_t)c.green << 8 | (uint32_t)c.blue << 16 | (uint32_t)c.alpha << 24;
     return [self rvViewWithPixelFormat:pf textureType:tt levels:lv slices:sl swizzle:sw];
 }
-- (NSUInteger)width { return _width; }
-- (NSUInteger)height { return _height; }
+- (NSUInteger)width {
+    return _rvTexels ? _rvTexels : _width;
+}
+- (NSUInteger)height {
+    return _rvTexels ? 1 : _height;
+}
 - (NSUInteger)depth {
     return _rvKind == RV_TEX_3D && _rvDepth ? _rvDepth : 1;
 }
@@ -301,6 +313,7 @@
 }
 - (NSUInteger)pixelFormat { return _pixelFormat; }
 - (NSUInteger)textureType {
+    if (_rvTexels) return 9; /* MTLTextureTypeTextureBuffer */
     return rv_kind_mtl(_rvKind);
 }
 - (void *)contents { return _contents; }
