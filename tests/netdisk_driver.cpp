@@ -409,7 +409,7 @@ int verify(int argc, char **argv) {
 int speed(int argc, char **argv) {
     CHECK(argc == 4);
     const bool write = !std::strcmp(argv[3], "write");
-    Sim sim(7);
+    Sim sim(now_us());
     sim.wire.connect(std::atoi(argv[2]));
     sim.attach();
     const uint32_t total = 8192; /* chunks: 256 MiB */

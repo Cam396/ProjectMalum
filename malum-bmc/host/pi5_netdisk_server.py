@@ -569,6 +569,13 @@ def bind(ip: str, port: int) -> socket.socket:
     if WINDOWS:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)
+    if sys.platform == "linux":
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, 33, 8 << 20)  # SO_RCVBUFFORCE, for root
+        except OSError:
+            pass
+    if sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF) < 2 << 20:  # 16 writes in flight need about 1 MB
+        log("the receive buffer is small, so writes will be slow; on Linux: sysctl net.core.rmem_max=8388608")
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8 << 20)
     waiting = False
     while True:
