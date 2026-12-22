@@ -1993,14 +1993,15 @@ static void emit_generic_tile_list(struct mf_job *job, bool covered, bool store0
 
     bool has_store = emit_zs_stores(job, cl, 0);
     if (job->has_color) {
+        const struct mf_surface *to = job->has_store_to ? &job->store_to : s;
         if (store0) mf_cl_emit(cl, STORE_TILE_BUFFER_GENERAL, store) {
                 store.buffer_to_store = RENDER_TARGET_0;
-                store.address = mf_addr(s->bo, s->offset);
+                store.address = mf_addr(to->bo, to->offset);
                 store.clear_buffer_being_stored = false;
                 store.output_image_format = img_fmt;
                 store.r_b_swap = swap;
-                store.memory_format = mem_format(s->tiling);
-                store.height_in_ub_or_stride = stride_or_ub;
+                store.memory_format = mem_format(to->tiling);
+                store.height_in_ub_or_stride = job->has_store_to ? to->stride : stride_or_ub;
                 store.decimate_mode = V3D_DECIMATE_MODE_SAMPLE_0;
             }
         has_store = true;
@@ -2161,12 +2162,20 @@ static bool in_job(const struct mf_job *job, const struct mf_bo *bo, struct mf_b
     return false;
 }
 
+/* the job loads its target, and draws write nothing else */
+static bool one_target(const struct mf_job *job) {
+    if (job->general)
+        return job->nrt == 1 && job->rt[0].surf.bo && job->rt[0].load == MF_LOAD_LOAD && job->rt[0].store &&
+               !job->rt[0].resolve.bo;
+    return job->has_color && job->load == MF_LOAD_LOAD && !job->color1_store &&
+           (!job->has_color1 || job->color1_out);
+}
+
 bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
-    const struct mf_surface *a = &dst->color, *b = &src->rt[0].surf;
-    if (dst->failed || src->failed || dst->general || !src->general || src->nrt != 1 || !dst->has_color ||
-        dst->has_zs || src->has_zs || dst->msaa || src->msaa || dst->layers > 1 || src->layers > 1 ||
-        dst->color1_store || (dst->has_color1 && !dst->color1_out) || src->rt[0].load != MF_LOAD_LOAD ||
-        !src->rt[0].store || src->rt[0].resolve.bo || !b->bo || a->bo->handle != b->bo->handle ||
+    const struct mf_surface *a = &dst->color, *b = src->general ? &src->rt[0].surf : &src->color;
+    if (dst->failed || src->failed || dst->general || !dst->has_color || dst->has_zs || src->has_zs ||
+        dst->msaa || src->msaa || dst->layers > 1 || src->layers > 1 || dst->color1_store ||
+        (dst->has_color1 && !dst->color1_out) || !one_target(src) || a->bo->handle != b->bo->handle ||
         a->bo->offset != b->bo->offset || a->offset != b->offset || a->format != b->format ||
         a->tiling != b->tiling || a->stride != b->stride || dst->width != src->width ||
         dst->height != src->height || src->win_x || src->win_y || dst->win_x || dst->win_y ||
@@ -2235,6 +2244,72 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
     dst->reads_position |= src->reads_position;
     dst->draw_count += src->draw_count;
     return true;
+}
+
+#define SNAPSHOT_COLUMNS 8
+
+bool mf_job_snapshot_plan(const struct mf_job *job, const struct mf_rect *rects, uint32_t n,
+                          struct mf_snapshot *plan) {
+    memset(plan, 0, sizeof(*plan));
+    if (job->failed || job->general || job->has_zs || job->msaa || job->layers > 1 || job->win_x ||
+        job->win_y || !one_target(job) || job->color.tiling != MF_TILING_RASTER || !job->render_bbox_only)
+        return false;
+    uint32_t st_w, st_h, fw, fh, columns = 0;
+    supertile_grid(job, &st_w, &st_h, &fw, &fh);
+    const uint32_t sw = st_w * job->tile_w, sh = st_h * job->tile_h;
+    if (fw > 32) return false;
+    for (uint32_t i = 0; i < n; i++) {
+        struct mf_rect r;
+        if (!rect_clip(job, &rects[i], &r)) continue;
+        for (uint32_t y = (uint32_t)r.y0 / sh; y <= ((uint32_t)r.y1 - 1) / sh; y++)
+            for (uint32_t x = (uint32_t)r.x0 / sw; x <= ((uint32_t)r.x1 - 1) / sw; x++) {
+                const uint32_t b = y * fw + x, bit = 1u << (b % 32);
+                if (plan->mask[b / 32] & bit) continue;
+                plan->mask[b / 32] |= bit;
+                plan->supertiles++;
+                columns |= 1u << x;
+            }
+    }
+    plan->px = (uint64_t)plan->supertiles * sw * sh;
+    const bool known = job->tile_cover && job->cover_draws == job->draw_count;
+    for (int i = 0; i < 8; i++)
+        plan->drawn |= job->draw_count && (!known || (plan->mask[i] & job->cover_touch[i]));
+    /* With a pitch of k columns, byte y * pitch + x is column c's in row y when c is its own rest
+     * modulo k, so columns with different rests never meet. */
+    const uint32_t bytes = sw * format_cpp(job->color.format);
+    for (uint32_t k = 1; k <= SNAPSHOT_COLUMNS && !plan->pitch; k++) {
+        uint32_t rests = 0;
+        bool apart = true;
+        for (uint32_t c = 0; c < fw && apart; c++) {
+            if (!(columns & (1u << c))) continue;
+            apart = !(rests & (1u << (c % k)));
+            rests |= 1u << (c % k);
+        }
+        if (apart) plan->pitch = k * bytes;
+    }
+    /* whole supertiles below the last row, and the columns beyond the pitch */
+    plan->size = plan->pitch * (fh * sh) + fw * bytes;
+    return true;
+}
+
+bool mf_job_snapshot(struct mf_job *snap, const struct mf_job *job, const struct mf_snapshot *plan,
+                     struct mf_bo *to) {
+    if (!plan->pitch || to->size < plan->size || !plan->supertiles || snap->draw_count ||
+        snap->has_color1 != job->has_color1 || !one_target(snap) || !one_target(job) ||
+        !mf_job_append(snap, job))
+        return false;
+    mf_job_add_bo(snap, to);
+    snap->store_to = snap->color;
+    snap->store_to.bo = to;
+    snap->store_to.offset = 0;
+    snap->store_to.stride = plan->pitch;
+    snap->has_store_to = true;
+    snap->bin_window = false;
+    snap->render_bbox_only = snap->tile_cover = true;
+    memcpy(snap->cover_touch, plan->mask, sizeof(snap->cover_touch));
+    memset(snap->cover_full, 0, sizeof(snap->cover_full));
+    snap->cover_draws = snap->draw_count;
+    return !snap->failed;
 }
 
 /* struct mf_job.bin_window. Leaves the job alone unless every part of it can be moved. */

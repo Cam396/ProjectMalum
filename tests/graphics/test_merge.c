@@ -36,6 +36,13 @@ static bool g_done[MS_MAX_OPS];
 #define H 1080
 static uint32_t g_main[2][W * H], g_twin[2][W * H];
 static int g_mode;
+/* tilesnap: the memory a repeated part of the picture's job is stored in, by address, and what each copy
+ * of the picture's corners read */
+#define SNAP_WORDS (4u << 20)
+static uint32_t g_repeat[W * H], g_snap[SNAP_WORDS], g_snap_pitch;
+static bool g_snap_valid[SNAP_WORDS];
+static uint32_t g_read[2][MS_MAX_OPS], g_read_snap[MS_MAX_OPS];
+static unsigned g_repeats, g_from_snap, g_early;
 static bool g_unstored[W * H]; /* drawn on by the job at hand */
 static int g_nunstored;
 static struct {
@@ -54,8 +61,54 @@ static bool touches(const struct ms_op *op, int surface) {
     return op->dst == surface || op->reads[0] == surface || op->reads[1] == surface;
 }
 
+static bool empty(const struct ms_op *op) {
+    return op->in.x0 >= op->in.x1 || op->in.y0 >= op->in.y1;
+}
+
 static bool conflict(const struct ms_op *a, const struct ms_op *b) {
+    /* a corner copy may read the picture early or elsewhere: its pixels are compared instead */
+    if ((a->nfrom && b->dst == MS_MAIN) || (b->nfrom && a->dst == MS_MAIN)) return false;
+    /* and any copy may run before a draw on the picture that covers no pixel */
+    if (a->dst == MS_MAIN && empty(a) && !touches(a, b->dst)) return false;
+    if (b->dst == MS_MAIN && empty(b) && !touches(b, a->dst)) return false;
     return a->dst >= 0 && b->dst >= 0 && (touches(b, a->dst) || touches(a, b->dst));
+}
+
+/* the memory the job stores repeated tiles in or reads them from */
+static const struct mf_bo *snap_bo(const struct mf_submit_cl *s) {
+    for (uint32_t i = 0; i < g_off.bo_count; i++)
+        for (uint32_t k = 0; g_off.bos[i] && k < s->bo_handle_count; k++)
+            if (g_off.bos[i]->handle == s->bo_handles[k] && !strcmp(g_off.bos[i]->name, "mfws_snap"))
+                return g_off.bos[i];
+    return NULL;
+}
+
+static void read_corners(unsigned tag, bool snap) {
+    const struct ms_op *op = &g_scene.op[tag];
+    uint32_t hash = 1;
+    bool whole = true;
+    for (int i = 0; i < op->nfrom; i++)
+        for (int y = op->from[i].y0; y < op->from[i].y1; y++)
+            for (int x = op->from[i].x0; x < op->from[i].x1; x++) {
+                const uint32_t at = (uint32_t)y * (g_snap_pitch / 8) + (uint32_t)x;
+                whole &= !snap || (at < SNAP_WORDS && g_snap_valid[at]);
+                hash = (hash ^ (!snap ? g_main[g_mode][y * W + x] : whole ? g_snap[at] : 0)) * 0x01000193u;
+            }
+    if (snap) {
+        g_read_snap[tag] = hash;
+        g_from_snap += whole;
+        return;
+    }
+    g_read[g_mode][tag] = g_read_snap[tag] = hash;
+    for (unsigned i = 0; i < tag; i++)
+        if (g_scene.op[i].dst == MS_MAIN && !g_done[i]) {
+            g_early++;
+            break;
+        }
+}
+
+static void paint(uint32_t *v, unsigned tag) {
+    *v = (*v ^ (tag + 1)) * 0x9e3779b1u + 0x7f4a7c15u;
 }
 
 static void ran(unsigned tag) {
@@ -63,8 +116,7 @@ static void ran(unsigned tag) {
     g_done[tag] = true;
     for (int y = op->in.y0; op->dst == MS_MAIN && y < op->in.y1; y++)
         for (int x = op->in.x0; x < op->in.x1; x++) {
-            uint32_t *v = &g_main[g_mode][y * W + x];
-            *v = (*v ^ (tag + 1)) * 0x9e3779b1u + 0x7f4a7c15u;
+            paint(&g_main[g_mode][y * W + x], tag);
             g_nunstored += !g_unstored[y * W + x];
             g_unstored[y * W + x] = true;
         }
@@ -131,14 +183,30 @@ static uint32_t word(const uint8_t *p) {
     return v;
 }
 
+/* does the job store its tiles at this address? */
+static bool stores_at(const struct mf_submit_cl *s, uint32_t address) {
+    const struct mf_bo *bo = bo_at(s->rcl_start);
+    const uint8_t *p = bo ? (const uint8_t *)bo->map + (s->rcl_start - bo->offset) : NULL;
+    for (uint32_t i = 0, len; p && i < s->rcl_end - s->rcl_start; i += len) {
+        if (!(len = packet_length(p[i]))) return false;
+        if (p[i] != V3D71_START_ADDRESS_OF_GENERIC_TILE_LIST_opcode) continue;
+        const struct mf_bo *g = bo_at(word(p + i + 1));
+        const uint8_t *q = (const uint8_t *)g->map + (word(p + i + 1) - g->offset);
+        for (uint32_t k = 0, l; (l = packet_length(q[k])) && q[k] != V3D71_RETURN_FROM_SUB_LIST_opcode;
+             k += l)
+            if (q[k] == V3D71_STORE_TILE_BUFFER_GENERAL_opcode && word(q + k + l - 4) == address) return true;
+    }
+    return false;
+}
+
 /* after its draws: the supertiles a job loads and stores */
-static void render(const struct mf_submit_cl *s) {
+static void render(const struct mf_submit_cl *s, const struct mf_bo *snap) {
     const struct mf_bo *bo = bo_at(s->rcl_start);
     const uint8_t *p = bo ? (const uint8_t *)bo->map + (s->rcl_start - bo->offset) : NULL;
     const uint32_t n = s->rcl_end - s->rcl_start;
     const uint32_t picture = (uint32_t)g_scene.bo[MS_MAIN]->offset,
                    twin = (uint32_t)g_scene.bo[MS_TWIN]->offset;
-    bool load = false, store = false, copy = false, any = false;
+    bool load = false, store = false, copy = false, any = false, repeat = false;
     uint32_t sw = 0, sh = 0, tile_w = 0, tile_h = 0;
     for (uint32_t i = 0, len; p && i < n; i += len) {
         if (!(len = packet_length(p[i]))) {
@@ -156,7 +224,7 @@ static void render(const struct mf_submit_cl *s) {
         } else if (p[i] == V3D71_START_ADDRESS_OF_GENERIC_TILE_LIST_opcode) {
             const struct mf_bo *g = bo_at(word(p + i + 1));
             const uint8_t *q = (const uint8_t *)g->map + (word(p + i + 1) - g->offset);
-            load = store = copy = false;
+            load = store = copy = repeat = false;
             for (uint32_t k = 0, l; q[k] != V3D71_RETURN_FROM_SUB_LIST_opcode; k += l) {
                 if (!(l = packet_length(q[k]))) {
                     FAIL("tile list: opcode %u", q[k]);
@@ -167,11 +235,28 @@ static void render(const struct mf_submit_cl *s) {
                 load |= q[k] == V3D71_LOAD_TILE_BUFFER_GENERAL_opcode && at == picture;
                 store |= q[k] == V3D71_STORE_TILE_BUFFER_GENERAL_opcode && at == picture;
                 copy |= q[k] == V3D71_STORE_TILE_BUFFER_GENERAL_opcode && at == twin;
+                if (snap && q[k] == V3D71_STORE_TILE_BUFFER_GENERAL_opcode && at == (uint32_t)snap->offset) {
+                    struct V3D71_STORE_TILE_BUFFER_GENERAL t;
+                    V3D71_STORE_TILE_BUFFER_GENERAL_unpack(q + k, &t);
+                    repeat = true;
+                    g_snap_pitch = t.height_in_ub_or_stride;
+                }
             }
             any |= load || store;
         } else if (p[i] == V3D71_SUPERTILE_COORDINATES_opcode) {
             const uint32_t x0 = p[i + 1] * sw, y0 = p[i + 2] * sh;
             const uint32_t x1 = x0 + sw < W ? x0 + sw : W, y1 = y0 + sh < H ? y0 + sh : H;
+            if (snap && !repeat) FAIL("a repeated job without a store");
+            for (uint32_t y = y0; repeat && y < y1; y++)
+                for (uint32_t x = x0; x < x1; x++) {
+                    const uint32_t at = y * (g_snap_pitch / 8) + x;
+                    if ((uint64_t)at * 8 + 8 > snap->size || at >= SNAP_WORDS || g_snap_valid[at] || !load) {
+                        FAIL("pixel %u, %u repeated to a bad place", x, y);
+                        return;
+                    }
+                    g_snap[at] = g_repeat[y * W + x];
+                    g_snap_valid[at] = true;
+                }
             if (!(load || store || copy)) continue;
             const uint64_t px = (uint64_t)(x1 - x0) * (y1 - y0);
             g_traffic[g_mode].load += load * px;
@@ -186,7 +271,8 @@ static void render(const struct mf_submit_cl *s) {
                 memcpy(&g_twin[g_mode][y * W + x0], &g_main[g_mode][y * W + x0], (x1 - x0) * 4);
         }
     }
-    g_traffic[g_mode].jobs += any;
+    if (snap && (any != load || store || copy)) FAIL("a repeated job stores the picture");
+    g_traffic[g_mode].jobs += any && !snap;
     if (g_nunstored) {
         FAIL("a job does not store %d pixels it draws on", g_nunstored);
         memset(g_unstored, 0, sizeof(g_unstored));
@@ -196,7 +282,16 @@ static void render(const struct mf_submit_cl *s) {
 
 static bool submit_cl(void *ctx, const struct mf_submit_cl *s) {
     g_jobs++;
-    find_clear(s);
+    const struct mf_bo *snap = snap_bo(s);
+    bool seen[MS_MAX_OPS] = {false};
+    const bool repeats = snap && stores_at(s, (uint32_t)snap->offset);
+    if (repeats) {
+        g_repeats++;
+        memcpy(g_repeat, g_main[g_mode], sizeof(g_repeat));
+        memset(g_snap_valid, 0, sizeof(g_snap_valid));
+    } else {
+        find_clear(s);
+    }
     const struct mf_bo *bo = bo_at(s->bcl_start);
     const uint8_t *p = bo ? (const uint8_t *)bo->map + (s->bcl_start - bo->offset) : NULL;
     const uint32_t n = s->bcl_end - s->bcl_start;
@@ -206,14 +301,24 @@ static bool submit_cl(void *ctx, const struct mf_submit_cl *s) {
         memcpy(c, p + i + 1, sizeof(c));
         for (unsigned tag = 0; tag < g_scene.nop; tag++) {
             const struct ms_op *op = &g_scene.op[tag];
-            if (op->dst < 0 || op->clear || g_done[tag] || op->x0 != c[0] || op->y0 != c[1] ||
+            if (op->dst < 0 || op->clear || g_done[tag] || seen[tag] || op->x0 != c[0] || op->y0 != c[1] ||
                 op->x1 - op->x0 != c[2] || op->y1 - op->y0 != c[3])
                 continue;
+            if (repeats) {
+                seen[tag] = true;
+                for (int y = op->in.y0; op->dst == MS_MAIN && y < op->in.y1; y++)
+                    for (int x = op->in.x0; x < op->in.x1; x++)
+                        paint(&g_repeat[y * W + x], tag);
+                break;
+            }
+            /* a job may read the snapshot in one draw and the picture in another: one of them has to be right */
+            if (op->nfrom) read_corners(tag, false);
+            if (op->nfrom && snap) read_corners(tag, true);
             ran(tag);
             break;
         }
     }
-    render(s);
+    render(s, repeats ? snap : NULL);
     g_off.cl_count = 0;
     return mf_offline_ops.submit_cl(ctx, s);
 }
@@ -310,10 +415,17 @@ int main(void) {
                 FAIL("seed %u merge %d: %u pixels of the scanout copy are old", seed, merge, stale(k));
             if (g_bad > before) printf("  in seed %u merge %d (%u draws)\n", seed, merge, g_scene.nop);
         }
+        for (unsigned i = 0; i < nop[0] && nop[0] == nop[1]; i++)
+            if (g_scene.op[i].nfrom && g_scene.op[i].dst >= 0 && g_read[0][i] != g_read[1][i] &&
+                g_read[0][i] != g_read_snap[i])
+                FAIL("seed %u: draw %u copied other pixels", seed, i);
         if (nop[0] != nop[1]) FAIL("seed %u: %u draws, merged %u", seed, nop[0], nop[1]);
         if (memcmp(g_main[0], g_main[1], sizeof(g_main[0]))) FAIL("seed %u: the picture differs", seed);
         if (memcmp(g_twin[0], g_twin[1], sizeof(g_twin[0]))) FAIL("seed %u: the scanout copy differs", seed);
     }
+    printf("tilesnap: %u jobs repeated, %u copies read them, %u ran before the picture's job\n", g_repeats,
+           g_from_snap, g_early);
+    if (g_repeats < 100 || g_from_snap < g_repeats || g_early < 5) FAIL("tilesnap was not used enough");
     for (int k = 0; k < 2; k++)
         printf("%s: %u jobs, %u of them on the picture; Mpx loaded %.0f, stored %.0f, copied %.0f\n",
                k ? "merged  " : "separate", jobs[k], g_traffic[k].jobs, (double)g_traffic[k].load / 1e6,

@@ -82,7 +82,8 @@ struct batch {
     struct mfws_use reads[MAX_FOLD_USES];
     uint32_t nreads;
     uint32_t folds, fold_draws;
-    bool used_big; /* samples g_big_cache */
+    bool used_big;  /* samples g_big_cache */
+    bool used_snap; /* samples g_snap_bo */
     uint32_t vb_used, param_used;
     uint32_t upload_sm_used, upload_lg_used;
     struct upload_ent uploads[MAX_UPLOADS];
@@ -100,6 +101,8 @@ struct batch {
 };
 static struct batch g_batches[2];
 static struct batch *g_cur = g_batches;
+static struct batch g_snap_batch; /* tilesnap: g_cur only while its one job is built and submitted */
+static struct mf_bo *g_snap_bo;
 #define g_batch (*g_cur)
 static struct batch *other_batch(void) {
     return &g_batches[g_cur == g_batches];
@@ -314,6 +317,7 @@ int mfws_init_backend(const struct mf_backend_ops *ops, void *backend, const cha
  *   offreorder a draw to a small offscreen target ends the display's open job again
  *   copystore  tiles that only the display copy touches store the half-float picture again too
  *   bigbatch   a job ends after 148 draws again
+ *   tilesnap   an offscreen copy of a part of the display's picture ends the picture's open job again
  *   blurtfu    the tiled blur copies its source with a synchronous v1 TFU again, after waiting for
  *              the source's producer, instead of queueing the copy (TFU2) */
 static bool mfws_off(const char *word) {
@@ -2380,7 +2384,7 @@ static void wait_all_locked(void) {
 
 static void batch_close_locked(void) {
     g_batch.active = false;
-    g_batch.used_big = false;
+    g_batch.used_big = g_batch.used_snap = false;
     g_slots[g_batch.slot].open = false;
 }
 
@@ -2748,7 +2752,7 @@ static bool begin_locked(const struct mfws_surface *dst, enum mf_load_action loa
     g_batch.active = true;
     g_slots[g_batch.slot].open = true;
     g_batch.id = ++g_batch_ids;
-    g_batch.used_big = false;
+    g_batch.used_big = g_batch.used_snap = false;
     g_batch.nreads = g_batch.folds = g_batch.fold_draws = 0;
     g_batch.nforeign = 0;
     g_batch.vb_used = g_batch.param_used = 0;
@@ -3426,6 +3430,153 @@ static void route_locked(const struct mfws_surface *dst, const struct mfws_surfa
     }
 }
 
+/* ---- tilesnap: copy a part of the picture without ending its job ----
+ * QuartzCore copies small parts of the picture (what is under a window's corners, say) to an offscreen
+ * surface and goes on drawing the picture. The picture's job had to end there, and the next one loaded and
+ * stored the same tiles again. If the job has not drawn on those tiles, memory still has them and the
+ * copy can run first. Otherwise a small job repeats the draws for the tiles the copy reads and stores
+ * them in g_snap_bo, at the same pixel positions, and the copy reads them there. */
+#define SNAP_MAX_TRIANGLES 32
+#define SNAP_MAX_BYTES (12u << 20)
+/* binning the draws again costs about as much time as loading and storing this many pixels */
+#define SNAP_BIN_PX 130000u
+
+struct snap {
+    bool apart;       /* the draw need not wait for the picture's job */
+    struct mf_bo *bo; /* read the first texture here, NULL: where it is */
+    uint32_t pitch;
+};
+
+static bool snap_source(const struct batch *b, const struct mfws_surface *t) {
+    const struct mfws_surface *s = &b->dst;
+    return b->active && large_target(s) && s->handle == t->handle && s->va == t->va &&
+           s->bo_offset == t->bo_offset && s->pitch == t->pitch && s->width == t->width &&
+           s->height == t->height && (t->fmt == MFWS_FMT_RGBA16F || t->fmt == MFWS_FMT_RGBA16F_RAW);
+}
+
+/* the texels each triangle of a plain textured draw can read */
+static uint32_t snap_rects(const struct mfws_draw *d, struct mf_rect r[SNAP_MAX_TRIANGLES]) {
+    const struct mfws_surface *t = &d->tex[0];
+    const uint32_t ntri = d->count < 3 ? 0 : d->strip ? d->count - 2 : d->count / 3;
+    const float sx = t->normalized ? (float)t->width : 1.0f, sy = t->normalized ? (float)t->height : 1.0f;
+    uint32_t n = 0;
+    if (ntri > SNAP_MAX_TRIANGLES) return 0;
+    for (uint32_t i = 0; i < ntri; i++) {
+        const uint32_t s = d->strip ? i : i * 3;
+        if (d->vok && (!d->vok[s] || !d->vok[s + 1] || !d->vok[s + 2])) continue;
+        float x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
+        for (int k = 0; k < 3; k++) {
+            const float x = d->verts[s + k].u0 * sx, y = d->verts[s + k].v0 * sy;
+            if (!(fabsf(x) < 1e6f && fabsf(y) < 1e6f)) return 0;
+            x0 = fminf(x0, x), y0 = fminf(y0, y), x1 = fmaxf(x1, x), y1 = fmaxf(y1, y);
+        }
+        /* A filter reads a texel further. Coordinates outside are clamped to the edge. */
+        const int w = (int)t->width, h = (int)t->height;
+        struct mf_rect q = {(int)floorf(x0) - 2, (int)floorf(y0) - 2, (int)ceilf(x1) + 2, (int)ceilf(y1) + 2};
+        q.x0 = q.x0 < 0 ? 0 : q.x0 > w - 1 ? w - 1 : q.x0;
+        q.y0 = q.y0 < 0 ? 0 : q.y0 > h - 1 ? h - 1 : q.y0;
+        q.x1 = q.x1 > w ? w : q.x1 < 1 ? 1 : q.x1;
+        q.y1 = q.y1 > h ? h : q.y1 < 1 ? 1 : q.y1;
+        r[n++] = q;
+    }
+    return n;
+}
+
+static void snap_trace(const struct mf_snapshot *plan, const struct mf_rect *r, uint32_t n, char how) {
+    char s[200];
+    int at = 0;
+    for (uint32_t i = 0; i < n && at < (int)sizeof(s) - 28; i++) {
+        if (i && !memcmp(&r[i], &r[i - 1], sizeof(*r))) continue; /* a rectangle's second half */
+        at += snprintf(s + at, sizeof(s) - (size_t)at, "/%d,%d,%d,%d", r[i].x0, r[i].y0, r[i].x1, r[i].y1);
+    }
+    s[at] = 0;
+    mf_perf_trace("S%c/n%u/p%u%s", how, plan->supertiles, plan->pitch, s);
+}
+
+static struct snap snapshot_locked(const struct mfws_draw *d, const struct stage_draw *n) {
+    struct snap none = {0}, use = {0};
+    struct mf_rect r[SNAP_MAX_TRIANGLES];
+    struct mf_snapshot plan;
+    if (n->op != MFWS_OP_IMG || n->ntex != 1 || !n->used[0] || n->in[0] != MFWS_IN_TEX || !d->tex[0].handle ||
+        large_target(&d->dst))
+        return none;
+    struct batch *pic = snap_source(&g_batch, &d->tex[0]) ? g_cur : other_batch();
+    if (!snap_source(pic, &d->tex[0]) || !merging("offreorder") || !merging("tilesnap") ||
+        batch_writes(pic, d->dst.handle, d->dst.surface_id) ||
+        batch_reads(pic, d->dst.handle, d->dst.surface_id) || pic->job.color1_store ||
+        (g_pclear.active &&
+         same_memory(g_pclear.dst.handle, g_pclear.dst.surface_id, pic->dst.handle, pic->dst.surface_id)))
+        return none;
+    const uint32_t nr = snap_rects(d, r);
+    if (!nr || !mf_job_snapshot_plan(&pic->job, r, nr, &plan)) return none;
+    if (!plan.drawn) {
+        if (mf_perf_tracing()) snap_trace(&plan, r, nr, 'M');
+        use.apart = true;
+        return use;
+    }
+    const uint64_t cost = 4 * (plan.px + SNAP_BIN_PX);
+    if (!plan.pitch || plan.size > SNAP_MAX_BYTES ||
+        (mfws_force_merge < 0 && mf_job_render_px(&pic->job) < cost)) {
+        if (mf_perf_tracing()) snap_trace(&plan, r, nr, 'C');
+        return none;
+    }
+    /* one snapshot at a time: the draws that read the last one go first */
+    struct batch *const cur = g_cur;
+    for (int k = 0; k < 2; k++) {
+        g_cur = &g_batches[k];
+        if (g_batch.active && g_batch.used_snap) {
+            g_submit_why = 'S';
+            submit_batch_locked(false);
+        }
+    }
+    g_cur = cur;
+    if (g_dead) return none;
+    if (!g_snap_bo || g_snap_bo->size < plan.size) {
+        if (g_snap_bo) {
+            /* jobs in flight may read it */
+            for (int k = 0; k < NSUB; k++)
+                wait_slot_locked((g_next_slot + k) % NSUB);
+            mf_bo_destroy(&g_dev, g_snap_bo);
+        }
+        g_snap_bo = mf_bo_create_ex(&g_dev, plan.size, "mfws_snap", false);
+        if (!g_snap_bo) return none;
+        g_snap_bo->no_sync = g_snap_bo->no_post_sync = true;
+    }
+    struct mfws_surface dst = pic->dst;
+    dst.no_post_sync = 1; /* only read */
+    g_cur = &g_snap_batch;
+    if (g_dead || !begin_locked(&dst, MF_LOAD_LOAD, NULL)) {
+        g_cur = cur;
+        return none;
+    }
+    if (!mf_job_snapshot(&g_batch.job, &pic->job, &plan, g_snap_bo)) {
+        mf_job_destroy(&g_batch.job);
+        batch_close_locked();
+        g_cur = cur;
+        return none;
+    }
+    g_batch.used_big = pic->used_big;
+    g_batch.draws = pic->draws;
+    g_batch.ops = 1u << 31;
+    const int slot = g_batch.slot;
+    const uint64_t failures = g_stats.failures;
+    if (mf_perf_tracing()) snap_trace(&plan, r, nr, 'R');
+    g_submit_why = 'S';
+    submit_batch_locked(false);
+    g_cur = cur;
+    if (g_dead || g_stats.failures != failures) return none;
+    if (g_slots[slot].pending) {
+        /* what this job writes, for those who wait for a surface's writers */
+        g_slots[slot].dst_bo = *g_snap_bo;
+        g_slots[slot].surface_id = 0;
+        pub_set(slot, g_slots[slot].seqno, &g_slots[slot]);
+    }
+    use.apart = true;
+    use.bo = g_snap_bo;
+    use.pitch = plan.pitch;
+    return use;
+}
+
 static int draw_locked(const struct mfws_draw *d) {
     struct stage_draw n;
     if (!normalise(d, &n) || d->blend < MFWS_BLEND_NONE || d->blend > MFWS_BLEND_ADC)
@@ -3464,7 +3615,9 @@ static int draw_locked(const struct mfws_draw *d) {
                                                        (uint64_t)d->dst.alpha_pitch * d->dst.height >
                                                    d->dst.len)))
         return decline("dst-bounds", d);
-    route_locked(&d->dst, d->tex, ntex);
+    const struct snap snap = snapshot_locked(d, &n);
+    if (g_dead) return 0;
+    route_locked(&d->dst, d->tex, snap.apart ? 0 : ntex);
     uint32_t need_sm = 0, need_lg = 0, draw_upload = 0;
     bool staged[2] = {false, false};
     bool use_big[2] = {false, false};
@@ -3694,6 +3847,10 @@ static int draw_locked(const struct mfws_draw *d) {
         } else if (staged[t]) {
             tb[t] = stage_upload(&d->tex[t], n.fmt[t], pack_small, &tb_off[t], &tex_pitch[t], &tex_aoff[t],
                                  &tex_apitch[t]);
+        } else if (snap.bo) { /* the only texture */
+            tb[t] = snap.bo;
+            tex_pitch[t] = snap.pitch;
+            g_batch.used_snap = true;
         } else {
             tb[t] = foreign_bo(&d->tex[t]);
             tb_off[t] = d->tex[t].bo_offset;

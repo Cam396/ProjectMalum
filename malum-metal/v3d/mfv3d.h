@@ -505,6 +505,9 @@ struct mf_job {
     * the draw that writes RT1 (color1_out), so RT0 is loaded there but not stored again. */
     bool copy_only;
     uint32_t cover_drawn[8];
+    /* tilesnap: RT0 is stored here instead of over the target it was loaded from (mf_job_snapshot) */
+    bool has_store_to;
+    struct mf_surface store_to;
     /* general pass (mf_job_begin_targets): up to MF_MAX_RTS targets of any
     * supported format, each with its own load/store/clear */
     bool general;
@@ -556,6 +559,25 @@ bool mf_job_begin(struct mf_device *dev, struct mf_job *job, const struct mf_sur
  * write; each 'full' rectangle is written completely, with every channel, whatever was there before. */
 void mf_job_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntouch,
                   const struct mf_rect *full, uint32_t nfull);
+/* tilesnap: what an open job has drawn so far, in the supertiles a few rectangles touch, without ending it.
+ * A second job loads those supertiles, repeats the draws and stores the result in memory of its own; the
+ * open job goes on as if nothing had happened. Pixel (x, y) is then at y * pitch + x * bytes per pixel, as
+ * in the target. The pitch is only a few supertiles: columns that would share memory are kept apart by it. */
+struct mf_snapshot {
+    uint32_t mask[8];    /* the supertiles, as in mf_job.cover_touch */
+    uint32_t supertiles; /* how many */
+    uint32_t pitch;      /* bytes, 0: no small pitch keeps them apart */
+    uint32_t size;       /* bytes of the memory at that pitch */
+    uint64_t px;         /* the job loads and stores */
+    bool drawn;          /* the open job may have drawn there. Otherwise memory is up to date. */
+};
+/* False when 'job' cannot be repeated (it does not load its target, or stores a second one). */
+bool mf_job_snapshot_plan(const struct mf_job *job, const struct mf_rect *rects, uint32_t n,
+                          struct mf_snapshot *plan);
+/* 'snap' is a fresh job on the target of 'job' (same second target, if any). It has to be submitted before
+ * 'job' is. False: discard 'snap'. */
+bool mf_job_snapshot(struct mf_job *snap, const struct mf_job *job, const struct mf_snapshot *plan,
+                     struct mf_bo *to);
 /* Move the draws of 'src' to the end of 'dst', as if they had been encoded there. 'src' is a pass of one
  * colour target that loads it and has not been ended; 'dst' is an open job on the same target. The
  * draws keep pointing at the records and buffers of 'src', which must stay as they are until 'dst' has

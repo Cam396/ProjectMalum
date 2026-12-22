@@ -1,7 +1,7 @@
 /* Random compositor frames for checking the ways mfws merges jobs (airfold, offreorder, copystore,
  * bigbatch): draws on a display-sized picture and on small offscreen targets that sample each other,
  * clears, passes of another engine (mf_job, folded with mfws_fold), scanout copies, kernels that write
- * a target between draws. The same seed gives the same operations whatever is merged.
+ * a target between draws, copies of what is under a window's corners (tilesnap). The same seed gives the same operations whatever is merged.
  * The scanout copy follows WindowServer's rule: what is converted is what the plug-in's own damage record
  * (compositor/stage_damage.inc) says was written since the last time. A job copies whole tiles, the ones its draws
  * touch included, so only under that rule is the copy the same, and equal to the picture, however jobs are cut.
@@ -52,6 +52,8 @@ struct ms_scene {
         int dst, reads[2], x0, y0, x1, y1;
         struct mf_rect in; /* the pixels whose centre it covers */
         bool clear;        /* of all of dst */
+        struct mf_rect from[4]; /* parts of the picture it copies pixel by pixel */
+        int nfrom;
         float colour[4];
     } op[MS_MAX_OPS];
     unsigned nop;
@@ -222,6 +224,48 @@ static void ms_draw(struct ms_scene *sc, int dst, int tex, int mask, int blend, 
     if (dst == MS_MAIN)
         rv_sd_draw(sc->sid, t->width, t->height, &v[0].x, sizeof(v[0]) / sizeof(float), NULL, 6, 0, d.clip_x0,
                    d.clip_y0, d.clip_x1, d.clip_y1);
+    if (!mfws_draw(sc->conn, &d)) sc->declined++, op->dst = -1;
+}
+
+/* What is under a window's corners (or two of them), copied to an offscreen target. */
+static void ms_capture(struct ms_scene *sc, int dst) {
+    const struct mfws_surface *t = &sc->s[dst];
+    struct ms_op *op = &sc->op[ms_tag(sc, dst, MS_MAIN, -1)];
+    const int size = 4 + (int)ms_rnd(sc, 28), first = 2 * (int)ms_rnd(sc, 2), linear = (int)ms_rnd(sc, 2);
+    const int wx = (int)ms_rnd(sc, 1700), wy = (int)ms_rnd(sc, 900);
+    const int ww = 80 + (int)ms_rnd(sc, (uint32_t)(1920 - 80 - wx + 1)),
+              wh = 80 + (int)ms_rnd(sc, (uint32_t)(1080 - 80 - wy + 1));
+    static const float white[4] = {1, 1, 1, 1};
+    struct mfws_vertex v[24];
+    struct mfws_draw d;
+    memset(&d, 0, sizeof(d));
+    for (int i = first; i < 4; i++) {
+        struct mfws_vertex *q = &v[6 * (i - first)];
+        const struct mf_rect to = {i & 1 ? 32 : 0, i & 2 ? 32 : 0, 0, 0};
+        const struct mf_rect from = {i & 1 ? wx + ww - size : wx, i & 2 ? wy + wh - size : wy,
+                                     i & 1 ? wx + ww : wx + size, i & 2 ? wy + wh : wy + size};
+        ms_corners(q, (float)to.x0, (float)to.y0, (float)size, (float)size, white);
+        for (int k = 0; k < 6; k++) {
+            q[k].u0 = ((float)from.x0 + q[k].x - (float)to.x0) / 1920.0f;
+            q[k].v0 = ((float)from.y0 + q[k].y - (float)to.y0) / 1080.0f;
+        }
+        op->from[op->nfrom++] = from;
+    }
+    op->y0 = first ? 31 : 0;
+    op->x1 = 32 + size + 2 < (int)t->width ? 32 + size + 2 : (int)t->width;
+    op->y1 = 32 + size + 2 < (int)t->height ? 32 + size + 2 : (int)t->height;
+    op->in = (struct mf_rect){0, first ? 32 : 0, 32 + size, 32 + size};
+    d.dst = *t;
+    d.op = MFWS_OP_IMG;
+    d.blend = MFWS_BLEND_NONE;
+    d.write_mask = 15;
+    d.clip_x1 = (int)t->width;
+    d.clip_y1 = (int)t->height;
+    d.tex[0] = sc->s[MS_MAIN];
+    d.in[0] = MFWS_IN_TEX;
+    d.tex[0].linear = linear;
+    d.verts = v;
+    d.count = (uint32_t)(4 - first) * 6;
     if (!mfws_draw(sc->conn, &d)) sc->declined++, op->dst = -1;
 }
 
@@ -408,6 +452,11 @@ static void ms_run(struct ms_scene *sc, uint32_t seed, int merge) {
         } else if (r < 60) {
             const int kind = (int)ms_rnd(sc, 6);
             const int other = MS_OFF1 + (off - MS_OFF1 + 1) % 3;
+            if (ms_rnd(sc, 3) == 0) {
+                ms_capture(sc, off);
+                if (sc->step) sc->step(sc);
+                continue;
+            }
             const int tex = kind < 2 ? -1 : kind < 4 ? MS_TEX : kind == 4 ? other : MS_MAIN;
             ms_draw(sc, off, tex, -1, ms_rnd(sc, 2) ? MFWS_BLEND_SOVER : MFWS_BLEND_NONE, false);
         } else if (r < 66) {
