@@ -30,6 +30,8 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 VIRT_BASE = 0xfffffe0007004000
@@ -318,6 +320,19 @@ def opt_flag_for_source(src_name: str) -> str:
     return "-Os"
 
 
+def compile_all(commands: list[list[str]], jobs: int) -> None:
+    """Run the compilers side by side. Each one's messages stay together, and the first error stops the build."""
+    with ThreadPoolExecutor(max(jobs, 1)) as pool:
+        running = [pool.submit(subprocess.run, c, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                   for c in commands]
+        for done in as_completed(running):
+            result = done.result()
+            sys.stderr.write(result.stdout)
+            if result.returncode:
+                pool.shutdown(cancel_futures=True)
+                raise SystemExit(f"[PI5-KEXT] {result.args[-3]} did not compile (exit {result.returncode})")
+
+
 def enc_bl(pc: int, target: int) -> int:
     delta = (target - pc) >> 2
     if not (-(1 << 25) <= delta < (1 << 25)):
@@ -557,6 +572,7 @@ def main() -> None:
     ap.add_argument("--brk-test-ro", action="store_true",
                     help="Keep .rodata in RX and fill the FairPlayIOKit RO slot with BRK #0x4d4c "
                          "to prove the RO slot is dead on hardware")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="compilers to run at once")
     args = ap.parse_args()
 
     if args.synthetic_kpi and not args.compile_only:
@@ -623,11 +639,12 @@ def main() -> None:
     ]
     if os.environ.get("MALUM_BT_TEST") == "1":  # Bluetooth UART self-test at start-up, for test images
         cflags.append("-DMALUM_BT_TEST")
+    commands = []
     for src_name in SOURCES:
         obj = build / (Path(src_name).stem + ".o")
-        opt = opt_flag_for_source(src_name)
-        subprocess.run([*cflags, opt, "-c", str(here / src_name), "-o", str(obj)], check=True)
+        commands.append([*cflags, opt_flag_for_source(src_name), "-c", str(here / src_name), "-o", str(obj)])
         objs.append(obj)
+    compile_all(commands, args.jobs)
 
     # 3. Link into exact FairPlayIOKit RO (.rodata), RX (.text), and RW (.data + .bss) addresses
     ld_path = build / "pi5_kext.ld"
