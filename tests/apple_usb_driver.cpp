@@ -199,6 +199,18 @@ void test_msix_routing() {
     table.readOnly = ~0u;
     CHECK(program(table, apbs, mip, 64, usb0, usb0, Trigger::edge, usbLines));
     CHECK(program(table, apbs, mip, 64, usb1, usb1, Trigger::edge, usbLines));
+    /* The level route (malum_usb_level) turns the IACK handshake on for each of the controller's lines. */
+    {
+        decltype(table) t2;
+        decltype(apbs) a2;
+        decltype(mip) m2;
+        for (unsigned i = 0; i < 64; ++i)
+            t2.wr32(msix::control(i), msix::masked);
+        CHECK(program(t2, a2, m2, 64, usb0, usb0, Trigger::level, usbLines));
+        for (unsigned i = usb0; i < usb0 + usbLines; ++i)
+            CHECK(a2.rd32(apbs::set + apbs::config(i)) == (apbs::enable | apbs::iackEnable) &&
+                  t2.rd32(msix::stride * i + msix::data) == usb0);
+    }
     CHECK(program(table, apbs, mip, 64, 45, 5, Trigger::level));
     CHECK(intid(usb0) == 191u && intid(usb1) == 196u);
     for (auto line : {31u, 32u, 33u, 34u, 36u, 37u, 38u, 39u}) {

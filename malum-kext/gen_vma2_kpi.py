@@ -272,6 +272,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_AppleUSBHostDMABufferMemoryDescriptor_inTaskWithOptions",
      "__ZN37AppleUSBHostDMABufferMemoryDescriptor17inTaskWithOptionsEP4taskjmmjP8IOMapper"),
     ("kpi_AppleUSBXHCIPCI_start", "__ZN15AppleUSBXHCIPCI5startEP9IOService"),
+    ("kpi_AppleUSBXHCI_interruptOccurred", "__ZN12AppleUSBXHCI17interruptOccurredEP22IOInterruptEventSourcei"),
     ("kpi_AppleUSBHostDMABufferMemoryDescriptor_getPhysicalSegment",
      "__ZN37AppleUSBHostDMABufferMemoryDescriptor18getPhysicalSegmentEyPyj"),
     ("kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts",

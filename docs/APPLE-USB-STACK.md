@@ -130,8 +130,11 @@ vector.
 - **Phase 2 (`malum_usb=apple`, MSI-X; from Pectin PR #19):** `rp1_msi.cpp` enables MSI-X on the RP1 endpoint
   once (shared with the 40-pin header driver), maps MIP0's 4 KiB message page through PCIe2 RC_BAR7, and routes
   each controller's event-ring lines (RP1 IRQs 31-34 and 36-39, one per interrupter, `MaxIntrs` <= 4) to one
-  MIP0 vector each: 31 (INTID 191) and 36 (INTID 196). The lines are edge-triggered (`MSIX_CFG.IACK_EN`
-  clear), MIP0 unmasks the vector for the host and masks it for the VPU, and the EL2 SPI relay
+  MIP0 vector each: 31 (INTID 191) and 36 (INTID 196). The lines are level-triggered (`MSIX_CFG.IACK_EN`):
+  RP1 sends one message and holds the next until `IACK`, which the hook on `AppleUSBXHCI::interruptOccurred`
+  writes after Apple's handler has drained the event rings. If a line is still high then, RP1 sends another
+  message, so an event that arrives while the handler runs isn't lost. `malum_usb_level=0` goes back to edge
+  messages (`IACK_EN` clear). The level route is from Pectin 4133f41 and hasn't run on Malum hardware. MIP0 unmasks the vector for the host and masks it for the VPU, and the EL2 SPI relay
   (`hvc 0x77770008`) learns the INTID. The start hook then republishes the nub's `IOInterruptSpecifiers` as
   `{intid, 0}` (edge) on top of what the resolver published, keeping its GIC reference.
   MSI-X is only used when the firmware FDT shows the matching wiring (`rp1_interrupts.hpp`: MIP0 node,

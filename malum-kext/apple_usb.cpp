@@ -11,7 +11,8 @@
  * it none of this code runs.
  *
  * Interrupts (phase 2), the bounded controller handoff, fail-closed start and DMA-buffer handling follow
- * Pectin PR #19 (github.com/Cosmo/pectin, 0fdb947) by Cosmo, which adapted this file for Pectin; MIT. */
+ * Pectin PR #19 (github.com/Cosmo/pectin, 0fdb947) by Cosmo, which adapted this file for Pectin; MIT.
+ * Level-triggered MSI-X with the IACK after the event rings (malum_usb_level) is from Pectin 4133f41. */
 
 #include "apple_usb.hpp"
 
@@ -81,8 +82,11 @@ struct Controller {
     uint32_t op_off;
     uint32_t rt_off;
     uint32_t pends;
+    uint32_t interrupters;
+    void *owner; /* the AppleUSBXHCIPCI started on it */
     bool online;
     bool msi;
+    bool level; /* RP1 waits for its IACK between messages */
 };
 Controller g_hc[kFunctions];
 MmioRegion g_gicd;
@@ -104,6 +108,12 @@ Mode parse_mode() noexcept {
     if (is("apple")) return Mode::msi;
     if (is("apple-poll")) return Mode::poll;
     return Mode::off;
+}
+
+/* Boot-arg malum_usb_level=0 goes back to edge messages. */
+bool level_messages() noexcept {
+    uint32_t v = 1u;
+    return !kpi_PE_parse_boot_argn("malum_usb_level", &v, sizeof(v)) || v != 0u;
 }
 
 uint64_t rd64(const MmioRegion &m, uint32_t off) {
@@ -203,6 +213,7 @@ bool bring_up(Mode mode) {
         }
     }
 
+    const bool level = level_messages();
     bool any = false;
     for (uint32_t c = 0; c < kFunctions; ++c) {
         Controller &hc = g_hc[c];
@@ -224,17 +235,22 @@ bool bring_up(Mode mode) {
                  c, hc.mmio.rd32(hc.op_off), hc.mmio.rd32(hc.op_off + 0x04u));
             continue;
         }
-        hc.msi = (msi_mask & (1u << c)) != 0u && caps.interrupters &&
-                 caps.interrupters <= rp1::msi::usbLines &&
-                 rp1::msi::route(kControllers[c].line, kControllers[c].line, rp1::msi::Trigger::edge,
-                                 caps.interrupters);
+        hc.msi =
+            (msi_mask & (1u << c)) != 0u && caps.interrupters && caps.interrupters <= rp1::msi::usbLines &&
+            rp1::msi::route(kControllers[c].line, kControllers[c].line,
+                            level ? rp1::msi::Trigger::level : rp1::msi::Trigger::edge, caps.interrupters);
+        hc.level = hc.msi && level;
+        hc.interrupters = caps.interrupters;
         hc.online = true;
         any = true;
         klog("[RAVYN-AUSB] xHCI%u @ %#llx DWC3 %#010x xHCI %#06x, %u interrupters -> INTID %u (%s); "
              "USBSTS %#x -> %#x after reset\n",
              c, static_cast<unsigned long long>(kControllers[c].phys), caps.synopsys, caps.version,
-             caps.interrupters, kControllers[c].intid(), hc.msi ? "MSI-X edge" : "polled", sts0,
-             hc.mmio.rd32(hc.op_off + 0x04u));
+             caps.interrupters, kControllers[c].intid(),
+             hc.level ? "MSI-X level"
+             : hc.msi ? "MSI-X edge"
+                      : "polled",
+             sts0, hc.mmio.rd32(hc.op_off + 0x04u));
     }
     if (!any) return false;
 
@@ -404,7 +420,7 @@ extern "C" MALUM_HOOK IOReturn ravyn_apple_usb_resolve_irq(void *, void *, uint3
 /* Runs at the top of every AppleUSBXHCIPCI::start, before Apple resets the controller. The first caller
  * does the one-time setup while any concurrent caller waits. Returning false makes start fail, so Apple's
  * driver never touches a controller that did not come back from the firmware handoff (Pectin PR #19). */
-extern "C" MALUM_HOOK bool ravyn_apple_usb_prestart(void *, void *provider) {
+extern "C" MALUM_HOOK bool ravyn_apple_usb_prestart(void *self, void *provider) {
     if (!provider) return false;
     /* IOPCIDevice::space; apple_usb_patches.check_pcidevice_layout pins the +168 offset. */
     const uint32_t space =
@@ -428,7 +444,22 @@ extern "C" MALUM_HOOK bool ravyn_apple_usb_prestart(void *, void *provider) {
             kpi_IOSleep(1u);
     }
     if (__atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE) != kReady || !g_hc[c].online) return false;
-    return publish_interrupt(provider, addr.dev, static_cast<uint32_t>(c));
+    if (!publish_interrupt(provider, addr.dev, static_cast<uint32_t>(c))) return false;
+    __atomic_store_n(&g_hc[c].owner, self, __ATOMIC_RELEASE);
+    return true;
+}
+
+/* After AppleUSBXHCI::interruptOccurred has drained the event rings: let RP1 send the next message. It sends one
+ * at once if a line is still high, so an event that arrived meanwhile cannot be missed. The read makes Apple's
+ * posted register writes reach the controller first. */
+extern "C" MALUM_HOOK void ravyn_apple_usb_ack_irq(void *self) {
+    for (uint32_t c = 0; c < kFunctions; ++c) {
+        const Controller &hc = g_hc[c];
+        if (!hc.level || __atomic_load_n(&hc.owner, __ATOMIC_ACQUIRE) != self) continue;
+        (void)hc.mmio.rd32(hc.op_off + 4u);
+        for (uint32_t i = 0; i < hc.interrupters; ++i)
+            rp1::msi::acknowledge(kControllers[c].line + i);
+    }
 }
 
 /* RP1 masters reach host RAM only through the RC_BAR4 window at bus 0x10_0000_0000.
@@ -555,6 +586,18 @@ __asm__(
     "  ldp  x29, x30, [sp], #32\n"
     "  b    kpi_AppleUSBXHCIPCI_start + 4\n"
     "1:\n"
+    "  ldp  x29, x30, [sp], #32\n"
+    "  ret\n"
+    "\n"
+    /* AppleUSBXHCI::interruptOccurred(source, count): Apple's body, then the RP1 acknowledge. */
+    ".globl ravyn_apple_usb_interrupt_hook\n"
+    "ravyn_apple_usb_interrupt_hook:\n"
+    "  stp  x29, x30, [sp, #-32]!\n"
+    "  mov  x29, sp\n"
+    "  str  x0, [sp, #16]\n"
+    "  bl   kpi_AppleUSBXHCI_interruptOccurred + 4\n"
+    "  ldr  x0, [sp, #16]\n"
+    "  bl   ravyn_apple_usb_ack_irq\n"
     "  ldp  x29, x30, [sp], #32\n"
     "  ret\n"
     "\n"

@@ -76,6 +76,8 @@ BRANCH_PATCHES = (
     BranchPatch("__ZN12IODMACommand7prepareEyybb", (PACIBSP,), "ravyn_apple_usb_prepare_hook"),
     BranchPatch("__ZN12IODMACommand8completeEbb", (LDR_W8_X0_104,), "ravyn_apple_usb_complete_hook"),
     BranchPatch("__ZN15AppleUSBXHCIPCI5startEP9IOService", (BTI_C, PACIBSP), "ravyn_apple_usb_xhcipci_start_hook"),
+    BranchPatch("__ZN12AppleUSBXHCI17interruptOccurredEP22IOInterruptEventSourcei", (BTI_C, PACIBSP),
+                "ravyn_apple_usb_interrupt_hook"),
     # Ops 1/2 (incoherent IO flush/store) are a bare dsb on this kernel; the hook does real maintenance.
     BranchPatch(PERFORM_OPERATION, (PACIBSP,), "ravyn_apple_usb_perfop_hook"),
     # Virtual, so no GOT slot: AppleUSBXHCITDPool::getTD takes TRB addresses from it.
