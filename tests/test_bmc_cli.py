@@ -59,6 +59,10 @@ class TestPicoCli(unittest.TestCase):
         for line in examples:
             self.run_main(shlex.split(line))
 
+    def test_uart_send_keeps_non_ascii_text(self) -> None:
+        self.run_main(["uart", "send", "caf\u00e9 \u2713\\n"])
+        self.client.rpc.assert_called_with({"cmd": "uart_write", "data": "caf\u00e9 \u2713\n"})
+
     def test_uart_wait_outlasts_its_own_wait(self) -> None:
         self.run_main(["uart", "wait", "root#"])
         self.assertGreater(self.client.timeout, 30.0)

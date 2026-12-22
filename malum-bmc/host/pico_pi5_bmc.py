@@ -199,7 +199,8 @@ def main():
             if args.uop == "clear":
                 print(json.dumps(client.rpc({"cmd": "uart_clear"}), indent=2))
             elif args.uop == "send":
-                text = args.text.encode("utf-8").decode("unicode_escape")
+                # unicode_escape reads Latin-1, so escape what it would garble and let it decode that too.
+                text = args.text.encode("latin-1", "backslashreplace").decode("unicode_escape")
                 print(json.dumps(client.rpc({"cmd": "uart_write", "data": text}), indent=2))
             elif args.uop == "wait":
                 client.timeout = max(client.timeout, args.wait_timeout + 5)  # outlast the BMC's own wait
