@@ -1101,7 +1101,7 @@ OSObject *bt_meta_alloc(const OSMetaClass *) {
 IOReturn bt_acquire_port(void *self, bool sleep) {
     auto *s = static_cast<BtUartService *>(self);
     kpi_IOLockLock(s->lock);
-    while (s->acquired) {
+    while (s->acquired || s->preparing) {
         if (!sleep) {
             kpi_IOLockUnlock(s->lock);
             return kIOReturnExclusiveAccess;
@@ -1133,6 +1133,11 @@ IOReturn bt_acquire_port(void *self, bool sleep) {
         const bool ready = resync_chip(s);
         kpi_IOLockLock(s->lock);
         s->preparing = false;
+        if (!s->acquired) { /* closed meanwhile; whoever waits for the port has waited for this */
+            kpi_IOLockWakeup(s->lock, &s->acquire_chan, false);
+            kpi_IOLockUnlock(s->lock);
+            return kIOReturnAborted;
+        }
         if (!ready) {
             s->acquired = false;
             kpi_IOLockWakeup(s->lock, &s->acquire_chan, false);

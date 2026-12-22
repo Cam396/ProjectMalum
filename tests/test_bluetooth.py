@@ -7,6 +7,13 @@ import unittest
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
+KEXT = TESTS.parent / "malum-kext"
+
+
+def cut(source, start, end="\n}\n"):
+    """The text from start up to and including the next end."""
+    at = source.index(start)
+    return source[at:source.index(end, at) + len(end)]
 
 
 class TestBluetoothHost(unittest.TestCase):
@@ -18,7 +25,10 @@ class TestBluetoothHost(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.dir = Path(tmp.name)
-        for name in ("bluetooth_driver", "bluetooth_uart_driver"):
+        source = (KEXT / "bluetooth_cyw43455.cpp").read_text()
+        (cls.dir / "bluetooth_port.inc").write_text(
+            "".join(cut(source, f) for f in ("IOReturn bt_acquire_port(", "IOReturn bt_release_port(")))
+        for name in ("bluetooth_driver", "bluetooth_uart_driver", "bluetooth_port_driver"):
             subprocess.run(
                 [
                     cxx,
@@ -28,7 +38,9 @@ class TestBluetoothHost(unittest.TestCase):
                     "-Wextra",
                     "-Werror",
                     "-I",
-                    TESTS.parent / "malum-kext",
+                    KEXT,
+                    "-I",
+                    cls.dir,
                     TESTS / f"{name}.cpp",
                     "-o",
                     cls.dir / name,
@@ -44,6 +56,9 @@ class TestBluetoothHost(unittest.TestCase):
                      "hci_voice_route", "hci_truthful", "loopback", "address"):
             with self.subTest(case):
                 self.run_case(case, "bluetooth_uart_driver")
+
+    def test_port_closed_while_opening(self):
+        self.run_case("closed_while_opening", "bluetooth_port_driver")
 
     def test_h4_fragmented(self):
         self.run_case("h4_fragmented")
