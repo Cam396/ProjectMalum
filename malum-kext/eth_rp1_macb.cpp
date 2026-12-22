@@ -1416,6 +1416,7 @@ void eth_worker_thread(void *) {
     /* The port polls first: early in boot the interrupt controller's driver is not there yet. */
     uint32_t tries = irq_arg ? 5u : 0u;
     uint64_t last_phy_us = now_usec(), next_try_us = last_phy_us + 3000000u;
+    uint32_t late_in_a_row = 0u, hits_then = 0u;
     bool timed_out = false;
     for (;;) {
         const uint32_t rx_n = poll_rx_batch();
@@ -1436,10 +1437,17 @@ void eth_worker_thread(void *) {
         const uint64_t now = now_usec();
         if (g_drv->irq_on) {
             follow_rate(rx_n, now);
-            /* The interrupt passed its test, so this counts accidents. If it really has stopped, poll. */
-            if (timed_out && rx_n && ++g_drv->irq_late >= 16u && g_drv->irq_late > g_drv->irq_hits) {
-                g_drv->irq_on = false;
-                klog("[MALUM-ETH] interrupts have stopped; polling\n");
+            /* The interrupt passed its test, so this counts accidents. With no interrupt at all between 16 of
+             * them it really has stopped: poll. */
+            if (timed_out && rx_n) {
+                g_drv->irq_late++;
+                const uint32_t hits = __atomic_load_n(&g_drv->irq_hits, __ATOMIC_RELAXED);
+                late_in_a_row = hits == hits_then ? late_in_a_row + 1u : 1u;
+                hits_then = hits;
+                if (late_in_a_row >= 16u) {
+                    g_drv->irq_on = false;
+                    klog("[MALUM-ETH] interrupts have stopped; polling\n");
+                }
             }
         }
         timed_out = false;
