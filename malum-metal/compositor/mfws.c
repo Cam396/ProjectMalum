@@ -1188,13 +1188,15 @@ static nir_def *stage_input(nir_builder *b, uint64_t key, unsigned s, nir_def *u
         case MFWS_IN_XRG:
             return nir_vec4(b, nir_channel(b, t, 0), nir_channel(b, t, 1), nir_channel(b, t, 2), one);
         case MFWS_IN_SXR:
-            return nir_vec4(b, nir_channel(b, t, 1), nir_channel(b, t, 0), nir_channel(b, t, 3), one);
+            /* fetch() returns RG8 as (r, r, r, g) */
+            const unsigned second = KEY_FMT(key, s) == MFWS_FMT_RG8 ? 3 : 1;
+            return nir_vec4(b, nir_channel(b, t, second), nir_channel(b, t, 0), nir_channel(b, t, 3), one);
         case MFWS_IN_AAAA:
             return splat(b, nir_channel(b, t, 3));
         case MFWS_IN_RRRR:
             return splat(b, nir_channel(b, t, 0));
         case MFWS_IN_GGGG:
-            return splat(b, nir_channel(b, t, 1));
+            return splat(b, nir_channel(b, t, second));
         case MFWS_IN_BBBB:
             return splat(b, nir_channel(b, t, 2));
         case MFWS_IN_INV:
@@ -1209,7 +1211,7 @@ static nir_def *stage_input(nir_builder *b, uint64_t key, unsigned s, nir_def *u
         }
         case MFWS_IN_RRRG: {
             nir_def *r = nir_channel(b, t, 0);
-            return nir_vec4(b, r, r, r, nir_channel(b, t, 1));
+            return nir_vec4(b, r, r, r, nir_channel(b, t, second));
         }
         default:
             return t;

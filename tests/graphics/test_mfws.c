@@ -294,6 +294,8 @@ ref_input(int in, const struct rtex *t, float u, float v, float pu, float pv, fl
    float s[4] = { 1, 1, 1, 1 };
    if (mfws_in_textured(in) && t)
       ref_sample(t, u, v, s);
+   /* RG8 samples are (r, r, r, g): what takes the green channel gets the last one */
+   if (t && t->fmt == MFWS_FMT_RG8 && in != MFWS_IN_TEX) s[1] = s[3];
    float k;
    switch (in) {
    case MFWS_IN_TEX: memcpy(c, s, 16); return;
@@ -1573,6 +1575,7 @@ main(int argc, char **argv)
    s_rg.fmt = MFWS_FMT_RG8; s_rg.normalized = 1; s_rg.linear = 1;
    struct mfws_surface s_r8 = surf(mask, TW, TH, TW, 1);
    s_r8.fmt = MFWS_FMT_R8;
+   /* clang-format off */
    struct stage_case {
       const char *name;
       struct rdraw r;
@@ -1584,6 +1587,8 @@ main(int argc, char **argv)
                        { MFWS_IN_SXR, 0 }, { &rt_rgba, NULL }, 0 }, { s_rgba } },
       { "RRRG rg8 linear", { 100, 300, 164, 364, { { 0, 0, 1, 1 }, { 0 } }, { 1, 1, 1, 1 }, MFWS_OP_IMG,
                              { MFWS_IN_RRRG, 0 }, { &rt_rg, NULL }, 1 }, { s_rg } },
+      { "GGGG rg8", { 420, 300, 484, 364, { { 0, 0, 1, 1 }, { 0 } }, { 1, 1, 1, 1 }, MFWS_OP_IMG,
+                      { MFWS_IN_GGGG, 0 }, { &rt_rg, NULL }, 0 }, { s_rg } },
       { "RRRR r8 replace", { 180, 300, 244, 364, { { 0, 0, TW, TH }, { 0 } }, { 1, .5f, .25f, 1 }, MFWS_OP_IMG,
                              { MFWS_IN_RRRR, 0 }, { &rt_r8, NULL }, 0 }, { s_r8 } },
       { "CIR", { 260, 300, 324, 364, { { -1, -1, 1, 1 }, { 0 } }, { 0, 0, 1, 1 }, MFWS_OP_IMG,
@@ -1599,6 +1604,7 @@ main(int argc, char **argv)
       { "SHADOW bgra", { 260, 390, 324, 454, { { 0, 0, TW, TH }, { 0 } }, { 1, 1, 1, 1 }, MFWS_OP_SHADOW,
                          { MFWS_IN_TEX, 0 }, { &rt_bgra, NULL }, 1 }, { s_bgra } },
    };
+   /* clang-format on */
    const int ncases = (int)(sizeof(cases) / sizeof(cases[0]));
    int squeued = 0;
    for (int i = 0; i < ncases; i++) {
