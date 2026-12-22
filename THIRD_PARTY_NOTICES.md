@@ -51,6 +51,12 @@ build/mip_air_gen malum-air2v3d/runtime/mfcs_copy_bytes.metal malum-air2v3d/runt
 The bytes depend on the macOS Metal compiler version, so review the diff after a
 macOS or Xcode update.
 
+## ggml test kernels
+
+`tests/pi/ggml_mma.metal` holds `kernel_mul_mv_mma_blk` from llama.cpp's ggml Metal backend
+(copyright 2023-2026 The ggml authors, [MIT](tests/pi/ggml_mma.LICENSE)), cut down to compile on its own by
+Jeff Geerling. It is a test input and is not part of any Malum binary.
+
 ## Pectin installer
 
 The guided installer (`malum-install`, `malum-xlate/malum_install.py`, `install_drive.py`,
