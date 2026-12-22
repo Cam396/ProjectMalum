@@ -125,7 +125,7 @@ static int32_t addon_target(uintptr_t owner, addon_scanout *out) {
 }
 
 static int addon_flip(uintptr_t owner, uint32_t index) {
-    return malum::display::scanout_flip(owner, index, nullptr) == malum::display::ScanoutResult::kOk;
+    return malum::display::addon_flip(owner, index) == malum::display::ScanoutResult::kOk;
 }
 
 static void addon_release(uintptr_t owner) {
