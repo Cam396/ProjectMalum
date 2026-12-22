@@ -313,8 +313,8 @@ static id rv_addon_desktop_device(mach_port_t port) {
 }
 - (BOOL)supportsFamily:(NSInteger)family {
     /* Mac1/Mac2 imply BC texture compression (none here: isBCTextureCompressionSupported NO),
-     * Common2 and Common3 more than this device has (counting occlusion queries, indirect
-     * command buffers): applications get Common1 only. Indirect draws and
+     * Common2 and Common3 more than this device has (indirect command buffers):
+     * applications get Common1 only. Indirect draws and
      * dispatches themselves work (read at execution time) */
     if (family == 3001) return YES;
     /* The iOS Simulator's Metal host asks for Apple1 to Apple8 (1001-1008) and gives up on the
@@ -334,9 +334,9 @@ static id rv_addon_desktop_device(mach_port_t port) {
     /* WebKit has no WebGL without Mac2, and asks for nothing between that and none. Of what the family
      * promises, WebKit's two callers use: 4x multisampling, instancing with base vertex and instance,
      * texture swizzles, non-uniform dispatches, passes without attachments, argument buffers of
-     * uniform blocks (all here); block compressed textures (asked separately: NO); and what is not
-     * here and ends the command buffer with an error: occlusion queries, more than four colour
-     * attachments. Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
+     * uniform blocks, occlusion queries (all here); block compressed textures (asked separately: NO); and what is not
+     * here and ends the command buffer with an error: more than four colour attachments.
+     * Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
      * the answer of this device. "webglfam" in malum_off: no WebGL, as before. */
     if (family == 2002 && rv_caller_is_webgl(__builtin_return_address(0)) && !rv_off("webglfam")) {
         static int sLogged = 0;

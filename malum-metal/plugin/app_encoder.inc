@@ -38,6 +38,17 @@
     uint32_t _tileW, _tileH;
     MalumV3DRenderPipelineState *_tilePso;
     MalumV3DComputeCommandEncoder *_tileCE;
+    /* visibilityResultBuffer (kept by rvKeep:), and the places in it the pass names: what
+     * mfrp_pass_count calls an entry is the place's number here. _visMode is the current mode,
+     * _visEntry its entry. */
+    MalumV3DBuffer *_visBuf;
+    BOOL _visAdd; /* MTLVisibilityResultTypeAccumulate */
+    struct rv_visibility {
+        NSUInteger offset;
+        uint64_t samples;
+        BOOL any; /* MTLVisibilityResultModeBoolean */
+    } *_vis;
+    uint32_t _nvis, _capVis, _visEntry;
 }
 - (void)rvResetDrawState;
 @end
@@ -422,8 +433,12 @@ MALUM_COMMAND_ERRORS("render command encoder")
         if (!w || ma->width < w) w = ma->width;
         if (!h || ma->height < h) h = ma->height;
     }
-    if (rv_msg_o(desc, @selector(visibilityResultBuffer)) && !bad) {
-        /* only an error when a draw turns occlusion counting on (setVisibilityResultMode) */
+    /* wrong or missing, it is only an error once a draw counts (setVisibilityResultMode:offset:) */
+    id vis = rv_msg_o(desc, @selector(visibilityResultBuffer));
+    if (vis && malum_is_cls(vis, "MalumV3DBuffer")) {
+        [self rvKeep:vis];
+        _visBuf = (MalumV3DBuffer *)vis;
+        _visAdd = rv_msg_u(desc, @selector(visibilityResultType), 0) == 1;
     }
     /* what the pass descriptor asks for that V3D cannot do - a rasterization rate map (variable
      * rasterization rate), custom sample positions (areProgrammableSamplePositionsSupported NO: V3D's
@@ -494,6 +509,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
     _st.viewport[3] = _rtH;
     _st.viewport[5] = 1.0;
     _visMode = 0;
+    (void)mfrp_pass_count(_pass, MFRP_NOT_COUNTED);
     _tilePso = nil; /* (kept by rvKeep:) */
     if (_tileCE) {
         [_tileCE release];
@@ -512,6 +528,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
     for (NSUInteger i = 0; i < _nkeep; ++i)
         [_keep[i] release];
     free(_keep);
+    free(_vis);
     rv_mirror_free(&_mir);
     if (_label) [_label release];
     [super dealloc];
@@ -623,9 +640,63 @@ MALUM_COMMAND_ERRORS("render command encoder")
     _st.stencil_ref_front = f;
     _st.stencil_ref_back = b;
 }
+/* Occlusion queries. V3D counts the samples that pass depth and stencil; the 64-bit results go into
+ * the buffer when the pass is done (rvStoreVisibility). As on Apple's GPUs, a place that is named and
+ * not drawn for becomes 0, one the pass never names keeps its bytes, and a boolean result is 1.
+ * "occlusion" in malum_off: the first draw that counts fails the command buffer, as before. */
 - (void)setVisibilityResultMode:(NSUInteger)mode offset:(NSUInteger)off {
-    (void)off;
+    if (_failed || _ended) return;
     _visMode = mode;
+    if (!mode) {
+        (void)mfrp_pass_count(_pass, MFRP_NOT_COUNTED);
+        return;
+    }
+    if (rv_off_word("occlusion")) return; /* rvDraw: refuses */
+    if (mode > 2 || !_visBuf || off % 8 || _visBuf->_length < 8 || off > _visBuf->_length - 8) {
+        char m[160];
+        snprintf(m, sizeof(m), "setVisibilityResultMode:%lu offset:%lu: %s", (unsigned long)mode,
+                 (unsigned long)off,
+                 mode > 2  ? "no such mode"
+                 : _visBuf ? "not a multiple of 8 inside the visibilityResultBuffer"
+                           : "the pass has no visibilityResultBuffer");
+        [self rvFail:m];
+        return;
+    }
+    uint32_t i = _nvis;
+    while (i && _vis[i - 1].offset != off)
+        --i;
+    if (!i) {
+        if (_nvis == _capVis) {
+            const uint32_t cap = _capVis ? 2 * _capVis : 16;
+            struct rv_visibility *n = realloc(_vis, cap * sizeof(*n));
+            if (!n) {
+                [self rvFail:"out of memory for occlusion results"];
+                return;
+            }
+            _vis = n;
+            _capVis = cap;
+        }
+        _vis[_nvis++] = (struct rv_visibility){.offset = off};
+        i = _nvis;
+    }
+    _visEntry = i - 1;
+    _vis[_visEntry].any = mode == 1;
+    if (!mfrp_pass_count(_pass, _visEntry)) [self rvFail:"out of memory for occlusion results"];
+}
+- (void)rvStoreVisibility {
+    if (_failed || !_nvis) return;
+    uint8_t *base = (uint8_t *)rv_buf_cpu(_visBuf);
+    if (!base) {
+        [self rvFail:"the visibilityResultBuffer has no memory the CPU can write"];
+        return;
+    }
+    for (uint32_t i = 0; i < _nvis; ++i) {
+        uint64_t was = 0, v = _vis[i].any ? _vis[i].samples != 0 : _vis[i].samples;
+        if (_visAdd) memcpy(&was, base + _vis[i].offset, sizeof(was));
+        v = _vis[i].any ? was | v : was + v;
+        memcpy(base + _vis[i].offset, &v, sizeof(v));
+    }
+    [_visBuf didModifyRange:(NSRange){0, _visBuf->_length}];
 }
 /* ---- resources ---- */
 static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) {
@@ -1084,8 +1155,8 @@ struct rv_indirect {
         [self rvFail:"draw without an application render pipeline"];
         return;
     }
-    if (_visMode != 0) {
-        [self rvFail:"visibility result (occlusion query) counting is not supported"];
+    if (_visMode != 0 && rv_off_word("occlusion")) {
+        [self rvFail:"visibility result (occlusion query) counting is off"];
         return;
     }
     char err[360];
@@ -1313,7 +1384,7 @@ static const void *rv_indirect_args(MalumV3DAppRenderEncoder *e, id b, NSUIntege
 - (void)endEncoding {
     if (_ended) return;
     _ended = YES;
-    (void)[self rvRunPass];
+    if ([self rvRunPass]) [self rvStoreVisibility];
     if (_tileCE) {
         [_tileCE release];
         _tileCE = nil;
@@ -1360,6 +1431,7 @@ RV_TILE_SETTERS
     char err[360];
     _pass = mfrp_pass_begin(&pd, err, sizeof(err));
     if (_pass) mfrp_pass_set_prepare_split(_pass, rv_mirror_prepare_render, &_mir);
+    if (_pass && _visMode && _nvis) (void)mfrp_pass_count(_pass, _visEntry);
     if (!_pass) {
         char m[420];
         snprintf(m, sizeof(m), "render pass after the tile dispatch: %s", err);
@@ -1408,7 +1480,17 @@ RV_TILE_SETTERS
     if (mirOK && _cb && surfOK && !root->_parentBuf && !_resolveTexs[0] && _pd.color[0].store)
         mfrp_enqueue(p, &_cb->_renderTicket);
     uint64_t stored;
+    uint64_t *samples = _nvis ? calloc(_nvis, sizeof(*samples)) : NULL;
+    if (_nvis && !samples) {
+        mfrp_pass_abort(p);
+        [self rvFail:"out of memory for occlusion results"];
+        return NO;
+    }
+    mfrp_pass_counts(p, samples, _nvis);
     const int ok = rv_end_color_pass(p, root, &stored, &us, err, sizeof(err));
+    for (uint32_t i = 0; ok && i < _nvis; ++i)
+        _vis[i].samples += samples[i];
+    free(samples);
     const double t1 = rv_host_seconds();
     /* the pass is still on the GPU (rp_submit_render queued it) */
     const BOOL queued = _cb && __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) != queuedBefore;

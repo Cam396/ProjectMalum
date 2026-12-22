@@ -29,7 +29,7 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   if (argc < 2 || !dlopen(argv[1], RTLD_NOW)) { printf("dlopen failed: %s\n", dlerror()); return 2; }
   id<MTLDevice> dev = (__bridge id)CFBridgingRetain(class_createInstance(objc_getClass(MALUM_DEVICE_CLASS), 0));
   id<MTLCommandQueue> q = [dev newCommandQueue];
-  CHECK(![dev supportsFamily:MTLGPUFamilyCommon2], "Common2 still not claimed (occlusion queries, indirect command buffers)");
+  CHECK(![dev supportsFamily:MTLGPUFamilyCommon2], "Common2 still not claimed (indirect command buffers)");
   id<MTLTexture> arr = tex(dev, MTLTextureType2DArray, MTLPixelFormatRGBA8Unorm, 4);
   id<MTLTexture> cube = tex(dev, MTLTextureTypeCube, MTLPixelFormatRGBA8Unorm, 1);
   id<MTLTexture> t3 = tex(dev, MTLTextureType3D, MTLPixelFormatRGBA8Unorm, 5);
