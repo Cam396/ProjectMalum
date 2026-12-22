@@ -691,6 +691,14 @@ void update_perf_stats() noexcept {
     put_u64("V3DAddressBytes", cur.va_bytes);
     put_u64("V3DAddressHoles", cur.va_holes);
     put_u64("V3DAddressLostBytes", cur.va_lost_bytes);
+    // Totals: a measurement takes the difference of two readings.
+    put_u64("MalumGpuBinUs", cur.bin_us);
+    put_u64("MalumGpuRenderUs", cur.render_us);
+    put_u64("MalumGpuRenderJobs", cur.render_jobs);
+    put_u64("MalumGpuComputeUs", cur.csd_us);
+    put_u64("MalumGpuCopyUs", cur.tfu_us);
+    put_u64("MalumCacheCleanUs", cur.clean_us);
+    put_u64("MalumCacheCleanBytes", cur.clean_bytes);
     put_u64("MalumPrimaryFlipsArmed", display_stats.armed);
     put_u64("MalumPrimaryFlipsConfirmed", display_stats.confirmed);
     put_u64("MalumPrimaryFlipsUncertain", display_stats.uncertain);

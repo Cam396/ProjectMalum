@@ -33,6 +33,8 @@ bool init() noexcept;
 bool is_online() noexcept;
 
 struct PerfStats {
+    uint64_t bin_us, render_us, render_jobs; /* queued render jobs; bin_us leaves out what overlapped the job before */
+    uint64_t clean_us, clean_bytes;          /* CPU cache maintenance for jobs */
     uint64_t cl_us;
     uint64_t csd_us;
     uint64_t tfu_us;

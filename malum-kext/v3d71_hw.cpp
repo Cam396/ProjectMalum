@@ -322,6 +322,7 @@ struct State {
     uint64_t busy_cl_us;
     uint64_t busy_csd_us;
     uint64_t busy_tfu_us;
+    uint64_t bin_us, render_us, clean_us, clean_bytes;
     uint64_t bo_alloc_bytes;
     bool bo_uncached;  /* malum_bo_cache=0 */
     ClearStats clears; /* new buffers; atomic */
@@ -2001,6 +2002,14 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept 
     return md;
 }
 
+/* Cache maintenance on a whole buffer, counted: with large buffers it can cost more than the job. */
+void clean_buffer(void *kvaddr, size_t bytes) noexcept {
+    const uint64_t start = now_usec();
+    cpu_cache_clean_inv(kvaddr, bytes);
+    __atomic_add_fetch(&g.clean_us, now_usec() - start, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g.clean_bytes, bytes, __ATOMIC_RELAXED);
+}
+
 bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
@@ -2021,13 +2030,13 @@ bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept {
     if (bo->pins < 0xffu) {
         ++bo->pins;
         kpi_IOLockUnlock(g.lock);
-        cpu_cache_clean_inv(kvaddr, size_bytes);
+        clean_buffer(kvaddr, size_bytes);
         kpi_IOLockLock(g.lock);
         BoEntry *bo2 = find_bo_locked(handle);
         if (bo2 && bo2->pins) --bo2->pins;
         kpi_IOLockUnlock(g.lock);
     } else {
-        cpu_cache_clean_inv(kvaddr, size_bytes);
+        clean_buffer(kvaddr, size_bytes);
         kpi_IOLockUnlock(g.lock);
     }
     return true;
@@ -2934,7 +2943,7 @@ void worker_thread(void *) noexcept {
                 }
                 kpi_IOLockUnlock(g.lock);
                 for (uint32_t i = 0; i < nspans; ++i) {
-                    cpu_cache_clean_inv(spans[i].kvaddr, spans[i].size);
+                    clean_buffer(spans[i].kvaddr, spans[i].size);
                 }
             }
         }
@@ -3201,6 +3210,8 @@ void worker_thread(void *) noexcept {
                 if (ok) {
                     g.cl_jobs++;
                     __atomic_add_fetch(&g.busy_cl_us, cur_bcl.busy_us + render_us, __ATOMIC_RELAXED);
+                    __atomic_add_fetch(&g.bin_us, cur_bcl.busy_us, __ATOMIC_RELAXED);
+                    __atomic_add_fetch(&g.render_us, render_us, __ATOMIC_RELAXED);
                     if (stats_logs < 8u && (g.cl_jobs == 512ULL || (g.cl_jobs % 4096ULL) == 0ULL)) {
                         ++stats_logs;
                         klog("[malum:gpu] stats cl=%llu pipe=%llu fast=%llu waits=%llu core_irq=%llu "
@@ -3237,7 +3248,7 @@ void worker_thread(void *) noexcept {
 
         for (uint32_t i = 0; i < nspans; ++i) {
             if (spans[i].post_sync) {
-                cpu_cache_clean_inv(spans[i].kvaddr, spans[i].size);
+                clean_buffer(spans[i].kvaddr, spans[i].size);
             }
         }
         kpi_IOLockLock(g.lock);
@@ -3527,6 +3538,11 @@ void query_perf_stats(PerfStats &out) noexcept {
     out.recoveries = __atomic_load_n(&g.recovery.completed, __ATOMIC_RELAXED);
     out.failed_resets = __atomic_load_n(&g.recovery.failed, __ATOMIC_RELAXED);
     out.cl_us = __atomic_load_n(&g.busy_cl_us, __ATOMIC_RELAXED);
+    out.bin_us = __atomic_load_n(&g.bin_us, __ATOMIC_RELAXED);
+    out.render_us = __atomic_load_n(&g.render_us, __ATOMIC_RELAXED);
+    out.render_jobs = g.cl_jobs;
+    out.clean_us = __atomic_load_n(&g.clean_us, __ATOMIC_RELAXED);
+    out.clean_bytes = __atomic_load_n(&g.clean_bytes, __ATOMIC_RELAXED);
     out.csd_us = __atomic_load_n(&g.busy_csd_us, __ATOMIC_RELAXED);
     out.tfu_us = __atomic_load_n(&g.busy_tfu_us, __ATOMIC_RELAXED);
     out.alloc_bytes = __atomic_load_n(&g.bo_alloc_bytes, __ATOMIC_RELAXED);
