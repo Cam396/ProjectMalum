@@ -19,6 +19,10 @@ for t in bundle_host_test texture_bindings inline_data layer_caps_test ycc2p_iva
   xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -I"$ROOT/malum-air2v3d/runtime" -I"$ROOT/malum-metal/v3d" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface -framework CoreVideo -framework QuartzCore "$ROOT/tests/metal/$t.m" -o "$t"
 done
 mkdir -p surfuse; cp surfuse_host_test surfuse/WindowServer
+# WebKit's ANGLE on the plug-in: the library half stands in for the accelerator, so it must be there at launch
+webgl=(-I"$ROOT/malum-kext" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface -framework IOKit "$ROOT/tests/metal/webgl_host_test.m")
+xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebglhost.dylib "${webgl[@]}" -o libwebglhost.dylib
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${webgl[@]}" libwebglhost.dylib -o webgl_host_test
 cp caps_host_test caps/WindowServer; cp caps_host_test caps/iconservicesagent
 mkdir -p surface; cp surface_size_test surface/WindowServer
 SIMHOST="caps/SimMetalHost (Malum Test: render-server)" # CoreSimulator's service name pattern
@@ -44,5 +48,6 @@ run caps_app ./caps_host_test "$B"
 run caps_ws ./caps/WindowServer "$B"
 run caps_isa ./caps/iconservicesagent "$B"
 run sim_metal_host "./$SIMHOST" "$B"
+run webgl ./webgl_host_test "$B"
 run stitch ./stitch_refl_test "$B" "$INPUTS/tests/fisheye_coreimage.ci.metal"
 exit "$failed"
