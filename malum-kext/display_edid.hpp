@@ -33,6 +33,7 @@ struct EdidMode {
     bool valid;
     char manufacturer[4];
     char monitor_name[14];
+    char serial_text[14];
     uint16_t product_id;
     uint32_t serial_number;
     uint8_t week_of_manufacture;

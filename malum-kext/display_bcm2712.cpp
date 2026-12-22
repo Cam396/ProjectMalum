@@ -1228,6 +1228,12 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
         if (OSObject *prod = kpi_OSDictionary_withCapacity(6u)) {
             dict_set_str(prod, "ManufacturerID",
                          (d.has_edid && d.edid_mode.manufacturer[0]) ? d.edid_mode.manufacturer : "RPI");
+            /* The only one that QuartzCore reads, for CGDisplayVendorNumber and the override files. */
+            if (d.has_edid)
+                dict_set_u32(prod, "LegacyManufacturerID",
+                             (static_cast<uint32_t>(d.edid_raw[8]) << 8) | d.edid_raw[9]);
+            if (d.has_edid && d.edid_mode.serial_text[0])
+                dict_set_str(prod, "AlphanumericSerialNumber", d.edid_mode.serial_text);
             dict_set_u32(prod, "ProductID",
                          (d.has_edid && d.edid_mode.product_id) ? d.edid_mode.product_id : 0x2712u);
             dict_set_u32(prod, "SerialNumber",
