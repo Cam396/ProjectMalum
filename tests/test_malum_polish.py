@@ -29,7 +29,8 @@ STUBS = {
     "scutil": 'if [ "$1" = --get ]; then [ "$2" != HostName ] && echo "old-$2"; else log; fi',
     "dscl": 'if [ "$2" = -read ]; then printf "RealName:\\n Old Name\\n"; else log; fi',
     "diskutil": "echo plist",
-    "plutil": f'if [ "$1" != -extract ]; then log; echo new > "${{@: -1}}"; else echo {UUID}; fi',
+    # Reads its input like the real one: diskutil would otherwise die of SIGPIPE now and then, which pipefail reports.
+    "plutil": f'if [ "$1" != -extract ]; then log; echo new > "${{@: -1}}"; else cat > /dev/null; echo {UUID}; fi',
 }
 
 
