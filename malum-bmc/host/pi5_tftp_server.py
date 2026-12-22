@@ -50,6 +50,91 @@ def resolve_file(root: Path, filename: str):
     return None
 
 
+def negotiate(opts: dict, fsize: int):
+    """Limit the options the client asked for. Returns block size, window size and the options to confirm."""
+    blksize = 512
+    windowsize = 1
+    confirm = {}
+    if "blksize" in opts:
+        blksize = confirm["blksize"] = max(512, min(65464, int(opts["blksize"])))
+    if "tsize" in opts:
+        confirm["tsize"] = fsize
+    if "timeout" in opts:
+        confirm["timeout"] = max(1, min(60, int(opts["timeout"])))
+    if "windowsize" in opts:
+        windowsize = confirm["windowsize"] = max(1, min(16, int(opts["windowsize"])))
+    return blksize, windowsize, confirm
+
+
+def send_oack(tsock, client_addr, filename: str, confirm: dict) -> bool:
+    """Confirm the options (RFC 2347) and wait for the client's ACK of block 0."""
+    oack = struct.pack("!H", OP_OACK)
+    for k, v in confirm.items():
+        oack += f"{k}\0{v}\0".encode("ascii")
+    for _ in range(6):
+        tsock.sendto(oack, client_addr)
+        try:
+            resp, raddr = tsock.recvfrom(512)
+        except socket.timeout:
+            continue
+        if raddr == client_addr and len(resp) >= 4:
+            rop, rblk = struct.unpack("!HH", resp[:4])
+            if rop == OP_ACK and rblk == 0:
+                return True
+            if rop == OP_ERROR:
+                return False
+    print(f"[TFTP] {client_addr[0]} '{filename}' OACK timeout", flush=True)
+    return False
+
+
+def wait_for_ack(tsock, client_addr, first: int, end: int):
+    """Wait for the ACK of blocks first..end-1.
+
+    Returns the first block that still has to be sent: end, or less if the client went silent. None: it gave up.
+    """
+    while True:
+        try:
+            resp, raddr = tsock.recvfrom(512)
+        except socket.timeout:
+            return first
+        if raddr != client_addr or len(resp) < 4:
+            continue
+        rop, rblk = struct.unpack("!HH", resp[:4])
+        if rop == OP_ERROR:
+            return None
+        if rop == OP_ACK:
+            # Block numbers are 16 bits and wrap, so look for the number inside this window only. An ACK in the
+            # middle of the window means that the block after it was lost.
+            for bi in range(first, end):
+                if ((bi + 1) & 0xFFFF) == rblk:
+                    first = bi + 1
+                    break
+            if first == end:
+                return end
+
+
+def send_blocks(tsock, client_addr, filename: str, data: bytes, blksize: int, windowsize: int) -> bool:
+    # The client takes a short block as the end, so an exact multiple of blksize needs an empty one after it.
+    total_blocks = (len(data) // blksize) + 1
+    first = 0  # counts from 0; the number on the wire is (first + 1) & 0xFFFF
+    while first < total_blocks:
+        end = min(total_blocks, first + windowsize)
+        for _ in range(8):
+            for bi in range(first, end):
+                chunk = data[bi * blksize : (bi + 1) * blksize]
+                tsock.sendto(struct.pack("!HH", OP_DATA, (bi + 1) & 0xFFFF) + chunk, client_addr)
+            first = wait_for_ack(tsock, client_addr, first, end)
+            if first is None:
+                print(f"[TFTP] {client_addr[0]} aborted '{filename}'", flush=True)
+                return False
+            if first == end:
+                break
+        else:
+            print(f"[TFTP] {client_addr[0]} timeout on '{filename}' @ block {first}", flush=True)
+            return False
+    return True
+
+
 def handle_rrq(root: Path, client_addr, filename: str, opts: dict):
     t0 = time.monotonic()
     path = resolve_file(root, filename)
@@ -65,96 +150,18 @@ def handle_rrq(root: Path, client_addr, filename: str, opts: dict):
 
         data = path.read_bytes()
         fsize = len(data)
-
-        blksize = 512
-        windowsize = 1
-        oack_pairs = []
-
-        if "blksize" in opts:
-            blksize = max(512, min(65464, int(opts["blksize"])))
-            oack_pairs.append(("blksize", str(blksize)))
-        if "tsize" in opts:
-            oack_pairs.append(("tsize", str(fsize)))
-        if "timeout" in opts:
-            to = max(1, min(60, int(opts["timeout"])))
-            tsock.settimeout(float(to))
-            oack_pairs.append(("timeout", str(to)))
-        if "windowsize" in opts:
-            windowsize = max(1, min(16, int(opts["windowsize"])))
-            oack_pairs.append(("windowsize", str(windowsize)))
-
+        blksize, windowsize, confirm = negotiate(opts, fsize)
+        if "timeout" in confirm:
+            tsock.settimeout(float(confirm["timeout"]))
         print(
             f"[TFTP] {client_addr[0]} RRQ '{filename}' -> {path.name} "
             f"({fsize:,} B, blksize={blksize}, win={windowsize})",
             flush=True,
         )
-
-        # Send OACK if any RFC 2347 options were negotiated
-        if oack_pairs:
-            oack = struct.pack("!H", OP_OACK)
-            for k, v in oack_pairs:
-                oack += k.encode("ascii") + b"\x00" + v.encode("ascii") + b"\x00"
-            acked = False
-            for _ in range(6):
-                tsock.sendto(oack, client_addr)
-                try:
-                    resp, raddr = tsock.recvfrom(512)
-                    if raddr == client_addr and len(resp) >= 4:
-                        rop, rblk = struct.unpack("!HH", resp[:4])
-                        if rop == OP_ACK and rblk == 0:
-                            acked = True
-                            break
-                        if rop == OP_ERROR:
-                            return
-                except socket.timeout:
-                    continue
-            if not acked:
-                print(f"[TFTP] {client_addr[0]} '{filename}' OACK timeout", flush=True)
-                return
-
-        # Total blocks (exact multiple of blksize requires trailing 0-byte DATA packet)
-        total_blocks = (fsize // blksize) + 1
-        block_idx = 0  # 0-based index -> TFTP block number is (block_idx + 1) & 0xFFFF
-
-        while block_idx < total_blocks:
-            win_end = min(total_blocks, block_idx + windowsize)
-            retries = 0
-            while retries < 8:
-                for bi in range(block_idx, win_end):
-                    start = bi * blksize
-                    chunk = data[start : start + blksize]
-                    blk_num = (bi + 1) & 0xFFFF
-                    pkt = struct.pack("!HH", OP_DATA, blk_num) + chunk
-                    tsock.sendto(pkt, client_addr)
-
-                expected_blk = win_end & 0xFFFF
-                try:
-                    while True:
-                        resp, raddr = tsock.recvfrom(512)
-                        if raddr != client_addr or len(resp) < 4:
-                            continue
-                        rop, rblk = struct.unpack("!HH", resp[:4])
-                        if rop == OP_ERROR:
-                            print(f"[TFTP] {client_addr[0]} aborted '{filename}'", flush=True)
-                            return
-                        if rop == OP_ACK:
-                            if rblk == expected_blk:
-                                block_idx = win_end
-                                retries = -1
-                                break
-                            # Partial window ACK: advance if it matches inside current window
-                            for bi in range(block_idx, win_end):
-                                if ((bi + 1) & 0xFFFF) == rblk:
-                                    block_idx = bi + 1
-                                    break
-                except socket.timeout:
-                    retries += 1
-                    continue
-                if retries == -1:
-                    break
-            if retries >= 8:
-                print(f"[TFTP] {client_addr[0]} timeout on '{filename}' @ block {block_idx}", flush=True)
-                return
+        if confirm and not send_oack(tsock, client_addr, filename, confirm):
+            return
+        if not send_blocks(tsock, client_addr, filename, data, blksize, windowsize):
+            return
 
         dt = max(0.001, time.monotonic() - t0)
         mbps = (fsize / (1024 * 1024)) / dt
