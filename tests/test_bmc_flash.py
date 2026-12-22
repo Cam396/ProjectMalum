@@ -55,5 +55,14 @@ class TestBeforeTheWipe(unittest.TestCase):
             self.run_main(8, "tmpfs /tmp tmpfs rw 0 0\n")
 
 
+class TestControlPort(unittest.TestCase):
+    def test_a_dropped_connection_is_an_error(self) -> None:
+        sock = mock.Mock()
+        sock.recv.side_effect = [b"half an ans", b""]
+        with mock.patch.object(flash.socket, "create_connection", return_value=sock), \
+                self.assertRaisesRegex(RuntimeError, "closed before"):
+            flash.pi5_exec("sync")
+
+
 if __name__ == "__main__":
     unittest.main()

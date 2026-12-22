@@ -36,6 +36,8 @@ def pi5_exec(cmd_str: str, timeout: int = 120) -> str:
             break
         out += d
     s.close()
+    if m not in out:
+        raise RuntimeError(f"the connection to the Pi closed before the command finished:\n{out[-500:]!r}")
     return out.decode("utf-8", errors="replace").split(marker)[0]
 
 
