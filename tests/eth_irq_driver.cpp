@@ -14,7 +14,8 @@
 #include "link_state.hpp"
 
 namespace eth_tx = malum::eth_tx;
-namespace link = malum::link;
+/* A macro, not a namespace alias: <thread> may declare the system's link() in the global namespace. */
+#define link malum::link
 
 namespace {
 
