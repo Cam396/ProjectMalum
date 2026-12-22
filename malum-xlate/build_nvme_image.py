@@ -47,8 +47,12 @@ DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True
 # the labels com.apple.jetsamproperties.Mac.plist marks DisableAllowed=false, and it's one of them.
 # peakpowermanagerd (battery peak power) exits 1 without an ApplePPM service and launchd retries it every 30
 # minutes; iomfb_fdr_loader (factory calibration of built-in Apple panels) exits 1 when it can't open one.
+# lskdd (FairPlay streaming keys) exits 92 about 300 ms after every start and launchd starts it again 10 seconds
+# later for as long as the system runs; each start makes a window drag hitch (issue #45, geerlingguy). It never gets
+# as far as doing its job, so turning it off takes nothing away that worked. docs/DAEMON-DIET.md has the details.
 IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd",
-                "com.apple.dasd", "com.apple.peakpowermanagerd", "com.apple.iomfb_fdr_loader")
+                "com.apple.dasd", "com.apple.peakpowermanagerd", "com.apple.iomfb_fdr_loader",
+                "com.apple.lskdd")
 # The same for per-user agents, disabled for the first account (uid 501) before it's created. WallpaperAgent's
 # extensions time out without a user keybag, so it only ever shows the fallback still. intelligenceplatformd
 # runs into its own per-process memory limit during first-boot indexing and gets jetsammed.

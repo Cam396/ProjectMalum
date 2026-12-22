@@ -230,10 +230,10 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   average high and starve `malum_gpud`: `rapportd`, `searchpartyd`, `backupd`, `coreduetd`, `dasd`, `duetexpertd`,
   `parsecd`, `axassetsd`, `intelligenceflowd`, `intelligenceplatformd`, `imagent`, `promotedcontentd` and
   `adprivacyd`. It also disables `peakpowermanagerd` and `iomfb_fdr_loader`, which exit with an error
-  because the Pi has no battery and no built-in panel. `mobileactivationd` still aborts on every launch
-  (no SEP, so no OS identity certificate) and leaves crash reports: launchd ignores a disable for it.
-  Re-enable one
-  with `launchctl enable system/<label>` or `launchctl enable gui/501/<label>`; the labels are
+  because the Pi has no battery and no built-in panel, and `lskdd` (FairPlay streaming keys), which exits and
+  restarts every 10 seconds ([details](../docs/DAEMON-DIET.md#lskdd-and-protected-video)). `mobileactivationd` still
+  aborts on every launch (no SEP, so no OS identity certificate) and leaves crash reports: launchd ignores a disable
+  for it. Re-enable one with `launchctl enable system/<label>` or `launchctl enable gui/501/<label>`; the labels are
   `IDLE_DAEMONS` and `IDLE_AGENTS` in `build_nvme_image.py`.
 - disables `WallpaperAgent` (uid 501), leaving WindowServer's plain background: its wallpaper extensions
   time out without a user keybag, so any wallpaper choice falls back to the 8 MB Golden Gate still.

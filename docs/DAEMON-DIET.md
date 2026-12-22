@@ -17,6 +17,35 @@ computer's name, the account's full name and leftover volumes hidden from Finder
 
 To change what is disabled, edit `IDLE_DAEMONS` / `IDLE_AGENTS`; `tests/test_malum_quiet.py` checks that the script targets exactly those lists.
 
+## lskdd and protected video
+
+`com.apple.lskdd` belongs to FairPlay, Apple's copy protection for streamed video. On a Pi it exits with code 92 about
+300 ms after every start, and launchd starts it again 10 seconds later, over and over. geerlingguy found that each start makes
+a window drag hitch for 50 to 100 ms ([issue #45](https://github.com/Cam396/ProjectMalum/issues/45)). Malum turns the
+service off. It doesn't change it or try to make it work.
+
+Known:
+
+- It quits like this on two different Pis. With it off, five 30-second drags had no gap over 50 ms (geerlingguy).
+- Preview, Calculator and an ordinary web video in Safari work with it off (geerlingguy).
+- Safari's built-in HLS player asks for it even for an unprotected stream: with the service on, Apple's HLS test
+  stream never started playing.
+
+Not known:
+
+- Why it exits with 92.
+- How protected video fails. Nobody has tried any. It shouldn't play with the service on or off, because the service
+  quits before it can hand out a key.
+- Whether unprotected HLS in Safari behaves differently with the service off.
+
+New images have it off. On a running install (undo: add `--undo`; reboot after either):
+
+```sh
+sudo ./scripts/malum-quiet.sh --only com.apple.lskdd
+```
+
+`malum-polish.sh` turns it off too. If you ran an older version of that script, use the command above.
+
 ## Labels launchd won't disable
 
 `/System/Library/LaunchDaemons/com.apple.jetsamproperties.Mac.plist` marks some labels `DisableAllowed = false`.

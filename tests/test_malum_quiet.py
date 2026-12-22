@@ -98,6 +98,13 @@ class TestMalumQuiet(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("protected", proc.stderr)
 
+    def test_lskdd_alone_can_be_disabled_and_undone(self) -> None:
+        for extra, action in (((), "disable"), (("--undo",), "enable")):
+            proc = self.run_script("--dry-run", "--only", "com.apple.lskdd", *extra)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual([line for line in proc.stdout.splitlines() if line.startswith("[dry-run]")],
+                             [f"[dry-run] launchctl {action} system/com.apple.lskdd"])
+
     def test_reads_the_given_source_and_refuses_protected_or_missing_lists(self) -> None:
         src = self.tmp / "build_nvme_image.py"
         src.write_text('IDLE_DAEMONS = ("org.example.a",\n                "org.example.b")\n'

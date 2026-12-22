@@ -41,6 +41,21 @@ class TestProvisionDataHost(unittest.TestCase):
     def disabled(self) -> dict:
         return plistlib.loads((self.data / "private/var/db/com.apple.xpc.launchd/disabled.plist").read_bytes())
 
+    def test_lskdd_is_merged_into_launchds_overrides(self) -> None:
+        path = self.data / "private/var/db/com.apple.xpc.launchd/disabled.plist"
+        base = {**bni.DISABLED_SERVICES, **dict.fromkeys(bni.IDLE_DAEMONS, True)}
+        self.assertTrue(base["com.apple.lskdd"])
+        other = {"com.apple.ftpd": True, "org.example.kept": False}
+        for before in (None, {}, other, {**other, "com.apple.lskdd": True}, {**other, "com.apple.lskdd": False}):
+            with self.subTest(before=before), mock.patch("os.chown"):
+                path.unlink(missing_ok=True)
+                if before is not None:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(plistlib.dumps(before, fmt=plistlib.FMT_BINARY))
+                for _ in range(2):  # a second run changes nothing
+                    bni.provision_data(self.data, None, None)
+                    self.assertEqual(self.disabled(), {**(before or {}), **base})
+
     def test_ntp_server_configures_timed_and_netsetup(self) -> None:
         with mock.patch("os.chown"):
             bni.provision_data(self.data, None, None, "malum", "America/Chicago", "time.apple.com")

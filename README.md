@@ -77,6 +77,9 @@ Below, About This Mac on the Pi next to Settings › About on the simulated iPho
 - Don't install macOS updates or Rapid Security Responses. They'd replace the kernel and system files Malum boots
   with, so new images don't fetch them automatically; those fixes come with a new Malum image. XProtect and
   Gatekeeper data still update by themselves.
+- Don't expect copy-protected (FairPlay) streaming video to play. The macOS service behind it, `lskdd`, quits
+  right after every start on a Pi, so new images turn it off.
+  [Details](docs/DAEMON-DIET.md#lskdd-and-protected-video), and how to do the same on a running install.
 - The App Store and Apple ID sign-in are untested and probably won't work.
 
 ## How it works

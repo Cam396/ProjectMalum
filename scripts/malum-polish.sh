@@ -23,7 +23,7 @@ SIDEBAR="${MALUM_POLISH_SIDEBAR:-}"
 SYSTEM_VERSION="${MALUM_POLISH_SYSTEM_VERSION:-/System/Library/CoreServices/SystemVersion}"
 
 # The same values as malum-xlate/build_nvme_image.py and macos_account.py; tests/test_malum_polish.py compares them.
-LABELS="com.apple.peakpowermanagerd com.apple.iomfb_fdr_loader"
+LABELS="com.apple.peakpowermanagerd com.apple.iomfb_fdr_loader com.apple.lskdd"
 UPDATE_OFF="AutomaticDownload AutomaticallyInstallMacOSUpdates CriticalUpdateInstall SplatEnabled"
 UPDATE_ON="ConfigDataInstall DisableSoftwareUpdateBadging"
 SETUP_SEEN="DidSeeAccessibility DidSeeActivationLock DidSeeAppStore DidSeeAppearanceSetup DidSeeApplePaySetup

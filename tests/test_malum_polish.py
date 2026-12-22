@@ -86,7 +86,8 @@ class TestMalumPolish(unittest.TestCase):
                                "--hide-volume", "macOS Base System")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         calls = self.calls()
-        for want in ("launchctl disable system/com.apple.peakpowermanagerd", "scutil --set LocalHostName malum",
+        for want in ("launchctl disable system/com.apple.peakpowermanagerd",
+                     "launchctl disable system/com.apple.lskdd", "scutil --set LocalHostName malum",
                      "dscl . -create /Users/cam RealName Pi User",
                      "defaults write com.apple.SetupAssistant DidSeePrivacy -bool true",
                      "defaults write com.apple.SetupAssistant LastSeenSiriProductVersion -string v-ProductVersion"):
@@ -102,6 +103,7 @@ class TestMalumPolish(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         calls = self.calls()
         self.assertIn("launchctl enable system/com.apple.peakpowermanagerd", calls)
+        self.assertIn("launchctl enable system/com.apple.lskdd", calls)
         self.assertNotIn("launchctl enable system/com.apple.iomfb_fdr_loader", calls)  # it was disabled before
         self.assertIn("scutil --set ComputerName old-ComputerName", calls)
         self.assertIn("scutil --set HostName ", calls)
