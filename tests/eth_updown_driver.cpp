@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 
 #include "eth_tx.hpp"
 
@@ -40,6 +41,12 @@ void kpi_mbuf_freem(mbuf_t) {
 struct IOLock {
     int held;
 };
+void kpi_IOLockLock(IOLock *l) {
+    CHECK(l->held++ == 0);
+}
+void kpi_IOLockUnlock(IOLock *l) {
+    --l->held;
+}
 
 #include "eth_updown_types.inc"
 
@@ -47,7 +54,7 @@ GemDesc64 g_ring[kTxRingSize];
 
 /* The GEM. busy: it takes a frame but does not finish it, as with the cable out. */
 struct Gem {
-    uint32_t ncr, next, sent;
+    uint32_t ncr, next, sent, starts;
     bool busy, tgo;
     uint64_t base;
 } g_gem;
@@ -81,7 +88,7 @@ struct DriverState {
     TxSlotMeta tx_meta[kTxRingSize];
     uint32_t tx_head, tx_tail, raw_used, tx_bytes;
     uint64_t tx_queued, tx_done;
-    bool running, raw_on, tx_kick;
+    bool online, running, raw_on, tx_kick;
     eth_tx::Counters tx_counters;
 };
 IOLock g_lock;
@@ -96,7 +103,10 @@ void MmioRegion::wr32(uint32_t off, uint32_t v) const {
     if (off != kRegNcr) return;
     if (!(v & kNcrTe)) g_gem.next = 0u;
     g_gem.ncr = v & ~(kNcrTstart | kNcrThalt);
-    if (v & kNcrTstart) gem_run();
+    if (v & kNcrTstart) {
+        ++g_gem.starts;
+        gem_run();
+    }
 }
 
 namespace platform {
@@ -122,6 +132,7 @@ template <typename... A> void klog(const char *, A...) {}
 void reset(const char *name) {
     g_case = name;
     g_state = {};
+    g_state.online = true;
     g_state.tx_lock = &g_lock;
     g_state.tx_ring = g_ring;
     g_state.tx_ring_pa = 0x4000u;
@@ -197,12 +208,50 @@ void network_disk() {
     CHECK(send(1u) && g_gem.sent == 2u);
 }
 
+/* What the driver's thread does on each pass. */
+void worker_pass() {
+    platform::ScopedIoLock guard(g_drv->tx_lock);
+    TxFreeBatch batch{};
+    const uint32_t reclaimed = reclaim_tx_locked(batch);
+    batch.flush();
+    restart_stalled_tx_locked(reclaimed);
+}
+
+/* A GEM that went idle with frames queued is started again, but not after shutdown has stopped it. */
+void stopped_for_shutdown() {
+    for (const bool disk : {false, true}) {
+        reset(disk ? "stall without en0" : "stall");
+        if (disk) {
+            g_drv->raw_on = true;
+            set_running(false);
+        }
+        g_gem.busy = true;
+        CHECK(send(1u));
+        g_gem.busy = false;
+        const uint32_t starts = g_gem.starts;
+        worker_pass();
+        CHECK(g_gem.starts == starts + 1u && g_gem.sent == 1u && g_drv->tx_counters.tx_restarts == 1u);
+    }
+    reset("shutdown with frames queued");
+    g_gem.busy = true;
+    for (int i = 0; i < 5; ++i)
+        CHECK(send(1u));
+    quiesce();
+    CHECK(!(g_gem.ncr & (kNcrTe | kNcrRe)));
+    g_gem.busy = false; /* its status register reads idle once TE is off */
+    const uint32_t starts = g_gem.starts;
+    for (int i = 0; i < 10; ++i)
+        worker_pass();
+    CHECK(g_gem.starts == starts && g_drv->tx_counters.tx_restarts == 0u);
+}
+
 } // namespace
 
 int main() {
     down_up();
     down_while_stuck();
     network_disk();
+    stopped_for_shutdown();
     if (g_failures) return 1;
     std::puts("eth down and up: OK");
     return 0;

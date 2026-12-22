@@ -32,8 +32,10 @@ class TestEthUpDown(unittest.TestCase):
         code = "".join(cut(self.source, f) for f in [
             "void ring_tx_doorbell_locked(",
             "uint32_t reclaim_tx_locked(",
+            "void restart_stalled_tx_locked(",
             "void stop_tx_locked(",
             "void set_running(",
+            "void quiesce(",
         ])
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "eth_updown_types.inc").write_text("[[maybe_unused]] " + types.replace(

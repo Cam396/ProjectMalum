@@ -663,8 +663,10 @@ uint32_t reclaim_tx_locked(TxFreeBatch &free_batch) noexcept {
 
 /* Called after a reclaim pass (caller holds tx_lock): restart a GEM that went idle with frames
  * still queued (eth_tx::tx_needs_restart). The cheap ring checks run first so the TSR read only
- * happens when the ring has not moved. Counted in EthTxRestarts. */
+ * happens when the ring has not moved. Counted in EthTxRestarts. quiesce() stops the GEM for good and
+ * leaves the frames in the ring: those are no stall. */
 void restart_stalled_tx_locked(uint32_t reclaimed) noexcept {
+    if (!g_drv->running && !g_drv->raw_on) return;
     if (g_drv->tx_tail == g_drv->tx_head || reclaimed != 0u) return;
     __asm__ volatile("dsb ld" ::: "memory");
     if ((g_drv->tx_ring[g_drv->tx_tail].ctrl & kTxCtrlUsed) != 0u) return;
