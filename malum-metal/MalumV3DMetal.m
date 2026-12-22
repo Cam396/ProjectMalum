@@ -103,6 +103,7 @@ extern uint32_t IOSurfaceGetPixelFormat(void *buffer);
 #include "renderer/display.h"
 #include "texture_choice.h"
 #include "desktop.h"
+#include "../malum-kext/addon_slot.h"
 #include "raster.h"
 #include "arguments.h"
 #include "transfer.h"
@@ -263,6 +264,7 @@ static inline void malum_invoke_block2(id blk, id a1, id a2) {
  * both measured on the M5 Max (host-verify/ycc_oracle). */
 static void rv_ycc_describe(id tex);
 /* Reject unsupported commands using only declared Metal selector encodings. */
+extern void *dlopen(const char *path, int mode);
 extern void *dlsym(void *handle, const char *sym);
 static id rv_app_signature(SEL sel) {
     /* libobjc's protocol lookups, found at run time (the plug-in links against a fixed export list) */
@@ -14263,6 +14265,13 @@ static id rv_sim_retagged_library_data(id data) {
     return dd;
 }
 
+/* An add-on's device for WindowServer (kernel hook: addon_slot.h). Nil without one, or when it declines. */
+static id rv_addon_desktop_device(mach_port_t port) {
+    void *bundle = dlopen(ADDON_DESKTOP_BUNDLE, 5 /* RTLD_LAZY | RTLD_LOCAL */);
+    id (*make)(uint32_t) = bundle ? (id(*)(uint32_t))dlsym(bundle, ADDON_DESKTOP_SYMBOL) : NULL;
+    return make ? make(port) : nil;
+}
+
 @implementation RavynV3DMTLDevice
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
@@ -14285,6 +14294,8 @@ static id rv_sim_retagged_library_data(id data) {
         if (getenv("MALUM_NO_METAL_WS")) {
             return nil;
         }
+        id addon = rv_addon_desktop_device(port);
+        if (addon) return addon;
         gDev.isWindowServer = 1;
         gIsWindowServer = 1;
         /* 2z5: one background compile at a time in WindowServer, set before its first pipeline (a

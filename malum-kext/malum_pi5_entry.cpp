@@ -10,6 +10,7 @@
  *   - Proceeds straight into _IOFindBSDRoot() so APFS mounts the root volume cleanly!
  */
 
+#include "addon_slot.h"
 #include "apple_usb.hpp"
 #include "bluetooth_cyw43455.hpp"
 #include "boot_device.hpp"
@@ -99,6 +100,26 @@ static void publish_board_serial() noexcept {
     ravyn::klog("[RAVYN-ID] Pi serial=%s IOPlatformSerialNumber=%s\n", serial, ok ? "published" : "failed");
 }
 
+/* Volatile: an installer fills the slot in the finished image. */
+extern "C" const volatile addon_slot ravyn_addon_slot;
+
+static const addon_host kAddonHost = {
+    .bytes = sizeof(addon_host),
+    .reserved = 0,
+    .name = "malum",
+    .kext_lock = reinterpret_cast<void *const *>(&kpi_OSKext_sKextLock),
+    .scanout_view = nullptr,
+    .scanout_target = nullptr,
+    .scanout_flip = nullptr,
+    .scanout_release = nullptr,
+};
+
+static void start_addon() noexcept {
+    const uint32_t entry = ravyn_addon_slot.entry;
+    if (entry)
+        reinterpret_cast<addon_entry_t>(reinterpret_cast<uintptr_t>(&ravyn_addon_slot) + entry)(&kAddonHost);
+}
+
 extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                               uint32_t *flags) {
     static bool s_initialized = false;
@@ -140,6 +161,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             ravyn::klog("[RAVYN-PI5] Stage 2b: BCM2712 PCIe1 NVMe 1.4+...\n");
             stages.nvme = ravyn::nvme::register_nvme();
             const uint32_t ms_nvme = elapsed_ms(t0);
+            start_addon();
 
             t0 = ravyn::now_usec();
             ravyn::klog("[RAVYN-PI5] Stage 3: Broadcom VideoCore VII V3D 7.1.7...\n");
