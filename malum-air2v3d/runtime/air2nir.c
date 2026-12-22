@@ -3762,6 +3762,10 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
                     .memory_modes = nir_var_mem_shared | nir_var_mem_ssbo);
         return;
     }
+    /* texture.fence(): the thread's own writes are visible to its later reads. They already are: the
+     * back end reads a texture that the function writes with memory loads, in program order. The need
+     * for it was found by Jeff Geerling (Windfall PR 25). */
+    if (starts(name, "air.fence_texture_")) return;
     if (starts(name, "llvm.lifetime.") || starts(name, "llvm.assume") ||
         starts(name, "llvm.experimental.noalias.scope.decl"))
         return;
@@ -5539,7 +5543,8 @@ static void unroll_private_array_loops(nir_shader *s) {
         NIR_PASS(_, s, nir_opt_constant_folding);
         NIR_PASS(_, s, nir_opt_algebraic);
         NIR_PASS(_, s, nir_opt_constant_folding);
-        NIR_PASS(_, s, nir_opt_cse);
+        /* here texture reads are still nir_tex: merging two of them would skip a write in between */
+        if (!s->info.num_images) NIR_PASS(_, s, nir_opt_cse);
         NIR_PASS(_, s, nir_opt_dce);
         if (!mark_loops(&impl->body, false)) break;
         NIR_PASS(progress, s, nir_opt_loop_unroll);

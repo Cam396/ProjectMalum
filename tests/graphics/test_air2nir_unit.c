@@ -54,6 +54,8 @@ static const struct unit_case cases[] = {
    /* an image write and a uint4 render target 2 */
    { "dp5_image_write", "image_write", NULL, MESA_SHADER_COMPUTE, 0, 0, 0x1, 0, NULL },
    { "dp5_rt2uint", "rt2uint", NULL, MESA_SHADER_FRAGMENT, 0, ANY, 0, 0x4, NULL },
+   /* texture.fence() between a write and the next read */
+   { "texture_fence", "fence_twice", NULL, MESA_SHADER_COMPUTE, 0, 0, 0x1, 0, NULL },
    /* loops with a constant trip count (3x3) and one read from a buffer */
    { "dp5_caploop3x3_pair", "caploop_vs", NULL, MESA_SHADER_VERTEX, 0, ANY, 0, ANY, NULL },
    { "dp5_caploop3x3_pair", "caploop3x3", "caploop_vs", MESA_SHADER_FRAGMENT, 0, ANY, 0x1, 0x1, NULL },

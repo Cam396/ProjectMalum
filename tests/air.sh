@@ -39,7 +39,7 @@ done
 # Cases from darwin-pi5. A draw's vertex and fragment functions are linked into one module, as
 # darwin-pi5 packs them into one library.
 unit="$fixtures/air-unit"
-for name in int64 dp5_as_kernel dp5_as_threadgroup dp5_as_argbuf_constant dp5_image_write dp5_rt2uint; do
+for name in int64 dp5_as_kernel dp5_as_threadgroup dp5_as_argbuf_constant dp5_image_write dp5_rt2uint texture_fence; do
     "$("$llvm" --bindir)/llvm-as" "$unit/$name.ll" -o "$name.bc"
 done
 "$("$llvm" --bindir)/llvm-link" "$unit/dp5_as_vertex.ll" "$unit/dp5_as_fragment.ll" -o dp5_as_pair.bc
