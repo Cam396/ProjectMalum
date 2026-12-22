@@ -452,6 +452,35 @@ def ensure_translated_impdef_inline(kc: bytearray, *, allow_already_patched: boo
     return n
 
 
+# Pointer authentication keys. When XNU signs a user pointer it asks the hypervisor for the process's key before the
+# PAC instruction and to take it away after it (HVC 0xc1000005, two functions). The pager does that for every signed
+# pointer of a shared cache page: 601 on average, so 1202 trips to EL2, which works without caches, for 16 KiB.
+# The A76 has no keys and its PACIA1716 is a NOP; malum_el2.c returns 0 for every call 0xc100xxxx and does nothing
+# else. MOV x0, #0 is the same. On a CPU that has pointer authentication this would sign with the wrong key.
+PAC_KEY_FN_VA = 0xFFFFFE0009ED5128
+PAC_KEY_FN = (
+    0xAA0003E2, 0xF2E00000, 0xF2C00000, 0xF2B82000, 0xF28000A0,  # mov x2, x0; mov x0, #0xc1000005 in four steps
+    0xD2800021, 0xD4000002, 0xB5000000,  # mov x1, #1; hvc #0; cbnz x0, .
+    0xD538D081, 0xF940CC21, 0xF9410420, 0xD65F03C0,  # return the key of the CPU's current thread
+    0xAA0103E2, 0xF2E00000, 0xF2C00000, 0xF2B82000, 0xF28000A0,
+    0xD2800001, 0xD4000002, 0xB5000000, 0xD65F03C0,  # mov x1, #0; hvc #0; cbnz x0, .; ret
+)
+HVC_0 = 0xD4000002
+MOV_X0_0 = 0xD2800000
+
+
+def ensure_pac_key_inline(kc: bytearray, *, allow_already_patched: bool = False) -> bool:
+    """Leave out the hypervisor calls that switch the PAC key; True if patched now."""
+    new = tuple(MOV_X0_0 if w == HVC_0 else w for w in PAC_KEY_FN)
+    got = struct.unpack_from(f"<{len(new)}I", kc, off(PAC_KEY_FN_VA))
+    if got == new and allow_already_patched:
+        return False
+    if got != PAC_KEY_FN:
+        raise RuntimeError(f"unexpected PAC key functions at {PAC_KEY_FN_VA:#x}: {[hex(w) for w in got]}")
+    struct.pack_into(f"<{len(new)}I", kc, off(PAC_KEY_FN_VA), *new)
+    return True
+
+
 # SECURITY: AMFI supplementalVnodeCheckSignature (the check behind F_ADDFILESUPPL, which Rosetta uses to
 # attach an AOT translation to the x86_64 file it came from). When the x86_64 file is in a trust cache, a
 # policy word (read by the function at AMFI_SUPPL_POLICY_FN, set on 26B131) requires the AOT file's CDHash to be
@@ -1016,6 +1045,9 @@ def main(argv: list[str] | None = None) -> None:
     print(f"[EL1-SHIM] EL0 vector fast path (FlagM, FJCVTZS, FRINTTS): {len(flagm_code)} B @ {FLAGM_FAST_VA:#x}, "
           f"EL0 sync vector {'newly patched' if flagm_new else 'already patched'} "
           "(malum_flagm_patch=0 turns it off)")
+    pac_new = ensure_pac_key_inline(kc, allow_already_patched=args.reinject)
+    print(f"[EL1-SHIM] PAC key switches @ {PAC_KEY_FN_VA:#x}: {'newly patched' if pac_new else 'already patched'}")
+
     lse2_new = ensure_lse2(kc, syms, allow_already_patched=args.reinject)
     print(f"[EL1-SHIM] unaligned atomics inside 16 bytes: alignment faults @ {LSE2_CALL_VA:#x} "
           f"{'newly patched' if lse2_new else 'already patched'}")
