@@ -48,6 +48,8 @@ shows the log on the screen. Remove `quiet` to get the full log back; no repack 
 packed with its own `serial=` in `--extra-args` ignores `quiet` and says so when it is packed.
 `console=` in `cmdline.txt` is still ignored; the port is the one chosen at pack time.
 After the edit, `cmdline.txt` no longer matches the hash that `malum-install.json` recorded.
+Stage-1 also mixes numbers from the board's RNG200 into `/chosen/random-seed` at every boot, because the
+packer draws that seed only once per image. One line says whether it did; if not, the packed seed stays.
 
 Verbose output costs boot time, because the kernel waits for the UART at 115200 baud.
 [BOOT_PROFILE.md](BOOT_PROFILE.md) puts the serial traffic in early userspace at about 1.2 to 2.0 s.
