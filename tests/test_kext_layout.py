@@ -125,9 +125,8 @@ class TestKextLayout(unittest.TestCase):
         self.assertTrue(m.COMPACT_OPT_SOURCES.issubset(all_sources))
         self.assertTrue(m.SPEED_OPT_SOURCES.isdisjoint(m.COMPACT_OPT_SOURCES))
 
-        # Block I/O, Ethernet, xHCI, SDHCI, and mailbox stay at -O2
+        # Block I/O, Ethernet, xHCI, and SDHCI stay at -O2
         for hot in (
-            "vc_mailbox.cpp",
             "sdhci_bcm2712.cpp",
             "nvme_bcm2712.cpp",
             "eth_rp1_macb.cpp",
@@ -139,6 +138,7 @@ class TestKextLayout(unittest.TestCase):
 
         # Cold, init-only, and opt-in modules use -Oz
         for cold in (
+            "vc_mailbox.cpp",
             "boot_device.cpp",
             "sysinfo_pi5.cpp",
             "bluetooth_cyw43455.cpp",
