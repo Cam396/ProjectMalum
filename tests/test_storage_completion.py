@@ -1,4 +1,4 @@
-"""The NVMe driver must drop its mapping of a request's buffer before it completes it."""
+"""The SD and NVMe drivers must drop their mapping of a request's buffer before they complete it."""
 
 import shutil
 import subprocess
@@ -22,8 +22,12 @@ class TestStorageCompletion(unittest.TestCase):
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
         request = "IOReturn blk_doAsyncReadWrite("
+        sd = (KEXT / "sdhci_bcm2712.cpp").read_text()
         nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
         with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "sd_request.inc").write_text(
+                cut(sd, "inline constexpr uint32_t kMaxDirectSegs", "\n};\n")
+                + cut(sd, "void log_first_direct(") + cut(sd, request))
             (Path(tmp) / "nvme_request.inc").write_text(
                 cut(nvme, "struct BufferMapping {", "\n};\n") + cut(nvme, request))
             exe = Path(tmp) / "storage_completion_driver"

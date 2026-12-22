@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-/* Host test for the order of unmap and completion in the NVMe driver. It compiles the driver's own
- * request function (cut out of the .cpp file by test_storage_completion.py) against a mock kernel.
+/* Host test for the order of unmap and completion in the SD and NVMe drivers. It compiles the drivers' own
+ * request functions (cut out of the .cpp files by test_storage_completion.py) against a mock kernel.
  *
  * Once a completion runs, the owner may free the buffer's pages. A kernel mapping that is still there then
  * panics XNU: "pmap_recycle_page: page ... is referenced". */
@@ -27,9 +27,10 @@ const char *g_case = "";
 using IOReturn = int32_t;
 using IODirection = uint32_t;
 using IOByteCount = uint64_t;
-constexpr IOReturn kIOReturnSuccess = 0, kIOReturnBadArgument = 1, kIOReturnNoMemory = 2,
-                   kIOReturnIOError = 4;
+constexpr IOReturn kIOReturnSuccess = 0, kIOReturnBadArgument = 1, kIOReturnOffline = 2,
+                   kIOReturnLockedWrite = 3, kIOReturnIOError = 4, kIOReturnNoMemory = 5;
 constexpr IODirection kIODirectionIn = 1u, kIODirectionOut = 2u;
+constexpr size_t kHostPageSize = 16384u;
 
 struct OSObject {};
 struct IOMemoryMap {};
@@ -103,6 +104,76 @@ void check_done(int maps, IOReturn status) {
     CHECK(g_mapped == 0);
 }
 
+namespace sd {
+
+constexpr uint32_t kBlockSize = 512u, kMaxChunkSectors = 1024u;
+constexpr size_t kDmaBufBytes = kMaxChunkSectors * kBlockSize;
+struct PhysSeg {
+    uint64_t pa;
+    uint32_t len;
+};
+struct {
+    IOLock *lock;
+    uint64_t block_count;
+    bool online, read_only, use_adma2, direct;
+    uint8_t *bounce;
+} g_ctl;
+
+void kpi_IOLockLock(IOLock *) {
+    ++g_locked;
+}
+void kpi_IOLockUnlock(IOLock *) {
+    --g_locked;
+}
+template <typename... Args> void klog(const char *, Args...) {}
+bool is_active_instance(void *) {
+    return true;
+}
+void complete_storage(IOStorageCompletion *c, IOReturn status, uint64_t bytes) {
+    c->action(c->target, c->parameter, status, bytes);
+}
+uint64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(IOMemoryDescriptor *md, IOByteCount off,
+                                                          IOByteCount *len, uint32_t) {
+    *len = md->length - off;
+    return 0x40000000u + off;
+}
+IOByteCount kpi_IOMemoryDescriptor_readBytes(IOMemoryDescriptor *, IOByteCount, void *, IOByteCount n) {
+    return n;
+}
+IOByteCount kpi_IOMemoryDescriptor_writeBytes(IOMemoryDescriptor *, IOByteCount, const void *,
+                                              IOByteCount n) {
+    return n;
+}
+bool transfer(uint64_t, uint32_t, bool, uint8_t *, const PhysSeg * = nullptr, uint32_t = 0u) {
+    ++g_io_calls;
+    g_mapped_during_io = g_mapped;
+    return g_io_ok;
+}
+
+#include "sd_request.inc"
+
+void run() {
+    static IOLock lock;
+    static uint8_t bounce[64];
+    g_ctl = {&lock, 1u << 20, true, false, true, true, bounce};
+    IOStorageCompletion done{nullptr, on_complete, nullptr};
+    constexpr uint64_t kBlocks = 2048u; /* two chunks */
+    for (const IODirection dir : {kIODirectionIn, kIODirectionOut}) {
+        for (const bool direct : {true, false}) {
+            for (const bool io_ok : {true, false}) {
+                g_ctl.direct = direct;
+                IOMemoryDescriptor md{dir, kBlocks * kBlockSize};
+                reset(direct ? "sd direct" : "sd bounce", io_ok);
+                CHECK(blk_doAsyncReadWrite(nullptr, &md, 8u, kBlocks, nullptr, &done) == kIOReturnSuccess);
+                check_done(direct ? 1 : 0, io_ok ? kIOReturnSuccess : kIOReturnIOError);
+                CHECK(g_bytes == (io_ok ? md.length : 0u));
+            }
+        }
+    }
+}
+
+} // namespace sd
+
 namespace nvme {
 
 struct NvmeDriver {
@@ -175,6 +246,7 @@ void run() {
 } // namespace
 
 int main() {
+    sd::run();
     nvme::run();
     if (g_failures) return 1;
     std::puts("storage completion order: OK");

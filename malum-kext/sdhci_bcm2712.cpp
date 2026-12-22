@@ -1404,8 +1404,13 @@ struct DirectBuffer {
         md = buffer;
         va = reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(map));
     }
-    ~DirectBuffer() {
+    ~DirectBuffer() { unmap(); }
+    /* Call this before completing the request: its owner may then free the pages, and XNU panics
+     * (pmap_recycle_page) when a freed page is still mapped. */
+    void unmap() noexcept {
         if (map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(map));
+        map = nullptr;
+        va = nullptr;
     }
     DirectBuffer(const DirectBuffer &) = delete;
     DirectBuffer &operator=(const DirectBuffer &) = delete;
@@ -1472,7 +1477,7 @@ IOReturn blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t b
     led::activity();
     uint64_t cur_lba = block;
     uint64_t rem = count;
-    const DirectBuffer direct(buffer);
+    DirectBuffer direct(buffer);
     IOByteCount buf_off = 0;
     bool ok = true;
 
@@ -1507,6 +1512,7 @@ IOReturn blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t b
     }
 
     kpi_IOLockUnlock(g_ctl.lock);
+    direct.unmap();
     complete_storage(completion, ok ? kIOReturnSuccess : kIOReturnIOError, buf_off);
     return kIOReturnSuccess;
 }
