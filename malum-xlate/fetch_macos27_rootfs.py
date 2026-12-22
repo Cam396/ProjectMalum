@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import ctypes
 import hashlib
 import hmac
 import json
@@ -24,6 +23,8 @@ import zlib
 from pathlib import Path
 from typing import Dict, Tuple
 
+from lzfse_decoder import LzfseDecoder
+
 # cryptography is imported where it is used, so malum_install.py can reuse the HPKE key schedule
 # and the WKMS parser on a stock macOS Python (it does ECDH and AES with the system tools).
 
@@ -33,7 +34,6 @@ IPSW_URL = (
     "UniversalMac_27.2.1_26B131_Restore.ipsw"
 )
 DEFAULT_OUT = Path(os.environ.get("MALUM_ROOTFS_DIR", "build/macos27-rootfs"))
-LZFSE_SO = Path(os.environ.get("MALUM_LZFSE_SO", "build/lzfse/liblzfse.so"))
 USER_AGENT = "curl/8.0"
 
 TARGETS = {
@@ -150,33 +150,6 @@ def unwrap_wkms_fcs_key(auth_data: bytes) -> bytes:
     shared = priv.exchange(ec.ECDH(), ephem_pub)
     hpke_key, hpke_nonce = hpke_key_nonce(shared, enc_req, pub_raw)
     return AESGCM(hpke_key).decrypt(hpke_nonce, wrapped, b"")
-
-
-# ---------------------------------------------------------------------------
-# Native liblzfse.so bindings
-# ---------------------------------------------------------------------------
-class LzfseDecoder:
-    def __init__(self, so_path: Path = LZFSE_SO) -> None:
-        self._lib = ctypes.CDLL(str(so_path))
-        self._lib.lzfse_decode_scratch_size.restype = ctypes.c_size_t
-        self._lib.lzfse_decode_buffer.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.c_void_p,
-        ]
-        self._lib.lzfse_decode_buffer.restype = ctypes.c_size_t
-        self._scratch = ctypes.create_string_buffer(self._lib.lzfse_decode_scratch_size())
-
-    def decode(self, src: bytes, expected_len: int) -> bytes:
-        dst = ctypes.create_string_buffer(expected_len + 1)
-        out_n = self._lib.lzfse_decode_buffer(
-            dst, expected_len + 1, src, len(src), self._scratch
-        )
-        if out_n != expected_len:
-            raise RuntimeError(f"LZFSE decode size mismatch: got {out_n}, expected {expected_len}")
-        return dst.raw[:expected_len]
 
 
 # ---------------------------------------------------------------------------

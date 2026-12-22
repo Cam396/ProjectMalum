@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import bz2
-import ctypes
 import lzma
 import os
 import plistlib
@@ -19,25 +18,7 @@ import time
 import zlib
 from pathlib import Path
 
-LZFSE_SO = Path(os.environ.get("MALUM_LZFSE_SO", "build/lzfse/liblzfse.so"))
-
-
-class LzfseDecoder:
-    def __init__(self, so_path: Path = LZFSE_SO) -> None:
-        self._lib = ctypes.CDLL(str(so_path))
-        self._lib.lzfse_decode_scratch_size.restype = ctypes.c_size_t
-        self._lib.lzfse_decode_buffer.argtypes = [
-            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p
-        ]
-        self._lib.lzfse_decode_buffer.restype = ctypes.c_size_t
-        self._scratch = ctypes.create_string_buffer(self._lib.lzfse_decode_scratch_size())
-
-    def decode(self, src: bytes, expected_len: int) -> bytes:
-        dst = ctypes.create_string_buffer(expected_len + 1)
-        n = self._lib.lzfse_decode_buffer(dst, expected_len + 1, src, len(src), self._scratch)
-        if n != expected_len:
-            raise RuntimeError(f"UDIF LZFSE decode mismatch: got {n}, expected {expected_len}")
-        return dst.raw[:expected_len]
+from lzfse_decoder import LzfseDecoder
 
 
 def convert_dmg(src_path: Path, dst_path: Path) -> None:
