@@ -35,7 +35,8 @@ def resolve_file(root: Path, filename: str):
     clean = filename.lstrip("/\\").replace("\\", "/")
     while "//" in clean:
         clean = clean.replace("//", "/")
-    if ".." in clean.split("/"):
+    # A colon makes a Windows drive path, which would replace root altogether.
+    if ".." in clean.split("/") or ":" in clean:
         return None
     p = root / clean
     if p.is_file():
