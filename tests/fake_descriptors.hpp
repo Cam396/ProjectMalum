@@ -178,6 +178,22 @@ void kpi_OSObject_release(const OSObject *self) {
     --fake::g_buffers;
     delete fake::of(self);
 }
+IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(IOOptionBits direction, size_t length,
+                                                                   size_t) {
+    ++fake::g_buffers;
+    auto *d = new fake::Descriptor(fake::general(direction, length, fake::kPhysBase + (56ULL << 20), length));
+    d->type = fake::Type::Buffer;
+    return reinterpret_cast<IOBufferMemoryDescriptor *>(d);
+}
+void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(IOBufferMemoryDescriptor *self) {
+    return fake::at(fake::of(self)->runs[0].first);
+}
+IOReturn kpi_IOGeneralMemoryDescriptor_prepare(IOMemoryDescriptor *, IODirection) {
+    return kIOReturnSuccess;
+}
+IOReturn kpi_IOGeneralMemoryDescriptor_complete(IOMemoryDescriptor *, IODirection) {
+    return kIOReturnSuccess;
+}
 IODirection kpi_IOMemoryDescriptor_getDirection(const IOMemoryDescriptor *self) {
     return fake::of(self)->direction;
 }
