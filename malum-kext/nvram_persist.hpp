@@ -20,7 +20,12 @@ namespace ravyn::nvram {
 void attach_store(const char *root_name, IOService *service) noexcept;
 
 /* The bank macOS just synced. Writes it if a variable changed since the last write; does nothing without a
- * store. The caller serializes calls and keeps `bank` stable. */
+ * store. A write waits while the boot partition is in use, because a file system there could give the file's
+ * clusters to another file at any moment, and for a second after the last write: the save thread then calls
+ * save_again(). The caller serializes calls and keeps `bank` stable. */
 void save(const uint8_t *bank, uint32_t bytes) noexcept;
+
+/* Before the power goes: the last write, if one is waiting, and none after it. Serialized with save(). */
+void finish_saving(const uint8_t *bank, uint32_t bytes) noexcept;
 
 } // namespace ravyn::nvram

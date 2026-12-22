@@ -3,6 +3,7 @@
 #include "nvram_persist.hpp"
 #include "apple_block_raw.hpp"
 #include "malum_platform.hpp"
+#include "nvram_controller.hpp"
 #include "nvram_store.hpp"
 #include "nvram_vars.hpp"
 #include "vma2_kpi.hpp"
@@ -26,9 +27,13 @@ struct Persist {
     apple_block::Disk disk;
     IORegistryEntry *options; /* IODTNVRAM */
     IOService *service;
+    IOService *boot_partition; /* its IOMedia */
+    char boot_name[24];        /* and BSD name */
     uint64_t last_write_us;
     uint32_t saved_crc;
     uint32_t writes;
+    bool waiting; /* a change is not on the disk yet */
+    bool told;
 };
 constinit Persist g{};
 
@@ -63,6 +68,35 @@ bool open_disk(const char *root_name) noexcept {
     }
     release(entry);
     return found;
+}
+
+/* disk0s3 and 1 -> disk0s1 */
+void name_partition(const char *root_name, uint32_t number) noexcept {
+    uint32_t n = 0u;
+    while (n < 4u && root_name[n]) {
+        g.boot_name[n] = root_name[n];
+        ++n;
+    }
+    for (; root_name[n] >= '0' && root_name[n] <= '9' && n < 16u; ++n)
+        g.boot_name[n] = root_name[n];
+    g.boot_name[n++] = 's';
+    if (number >= 100u) g.boot_name[n++] = static_cast<char>('0' + number / 100u % 10u);
+    if (number >= 10u) g.boot_name[n++] = static_cast<char>('0' + number / 10u % 10u);
+    g.boot_name[n++] = static_cast<char>('0' + number % 10u);
+    g.boot_name[n] = '\0';
+}
+
+/* Mounted, or open in some other program. Also when that cannot be told. */
+bool boot_partition_in_use() noexcept {
+    if (!g.boot_partition) {
+        OSDictionary *matching = kpi_IOBSDNameMatching(g.boot_name, nullptr);
+        g.boot_partition = matching ? kpi_IOService_copyMatchingService(matching) : nullptr;
+        release(matching);
+    }
+    OSObject *open = g.boot_partition ? kpi_IORegistryEntry_copyProperty(g.boot_partition, "Open") : nullptr;
+    const bool closed = open && open == *kpi_kOSBooleanFalse;
+    release(open);
+    return !closed;
 }
 
 bool offer(const char *key, OSObject *value) noexcept {
@@ -127,9 +161,10 @@ bool unsaved_changes() noexcept {
 void save_thread(void *) noexcept {
     OSObject *yes = kpi_OSString_withCString("1");
     while (yes && __atomic_load_n(&g.store, __ATOMIC_ACQUIRE)) {
-        kpi_IOSleep(g.writes < kFastWrites ? kPollMs : kSlowPollMs);
+        kpi_IOSleep(__atomic_load_n(&g.writes, __ATOMIC_RELAXED) < kFastWrites ? kPollMs : kSlowPollMs);
         if (unsaved_changes())
             kpi_IORegistryEntry_setPropObj(g.options, "IONVRAM-FORCESYNCNOW-PROPERTY", yes);
+        if (__atomic_load_n(&g.waiting, __ATOMIC_RELAXED)) save_again();
     }
     release(yes);
     kpi_IOExitThread();
@@ -143,6 +178,7 @@ const char *start(const char *root_name, nvram_store::Store *store, uint8_t *scr
     const nvram_store::Disk disk = {&g.disk,    disk_read,         disk_write,
                                     disk_flush, g.disk.block_size, g.disk.total_blocks};
     if (const char *why = nvram_store::open(*store, disk)) return why;
+    name_partition(root_name, store->partition);
     klog("[MALUM-NVRAM] PI5NVRAM.BIN: copy %u, sequence %llu, %u extents, first LBA %llu\n", store->newest,
          store->sequence, store->map.count, store->map.extent[0].lba);
     if (store->blob_bytes > kBankHeader) {
@@ -178,13 +214,25 @@ void attach_store(const char *root_name, IOService *service) noexcept {
     if (why) klog("[MALUM-NVRAM] variables last until the next restart: %s\n", why);
 }
 
-void save(const uint8_t *bank, uint32_t bytes) noexcept {
+namespace {
+
+void save(const uint8_t *bank, uint32_t bytes, bool last) noexcept {
     nvram_store::Store *store = __atomic_load_n(&g.store, __ATOMIC_ACQUIRE);
     if (!store || bytes <= kBankHeader) return;
     const uint32_t crc = nvram_store::crc32(bank + kBankHeader, bytes - kBankHeader);
-    if (crc == g.saved_crc) return;
-    const uint64_t since = now_usec() - g.last_write_us;
-    if (g.writes && since < kMinGapUs) kpi_IOSleep(static_cast<uint32_t>((kMinGapUs - since) / 1000u));
+    if (crc == g.saved_crc) {
+        __atomic_store_n(&g.waiting, false, __ATOMIC_RELAXED);
+        return;
+    }
+    const bool soon = !last && g.writes && now_usec() - g.last_write_us < kMinGapUs;
+    const bool in_use = !soon && boot_partition_in_use();
+    __atomic_store_n(&g.waiting, soon || in_use, __ATOMIC_RELAXED);
+    if (in_use && (last || !g.told)) {
+        g.told = true;
+        klog("[MALUM-NVRAM] %s is in use: %s\n", g.boot_name,
+             last ? "the last changes are lost" : "changes are saved once it is unmounted, or at shutdown");
+    }
+    if (soon || in_use) return;
     const char *why = nvram_store::commit(*store, bank, bytes);
     g.last_write_us = now_usec();
     if (why) {
@@ -195,8 +243,19 @@ void save(const uint8_t *bank, uint32_t bytes) noexcept {
         return;
     }
     g.saved_crc = crc;
-    ++g.writes;
+    __atomic_store_n(&g.writes, g.writes + 1u, __ATOMIC_RELAXED);
     klog("[MALUM-NVRAM] saved, copy %u, sequence %llu\n", store->newest, store->sequence);
+}
+
+} // namespace
+
+void save(const uint8_t *bank, uint32_t bytes) noexcept {
+    save(bank, bytes, false);
+}
+
+void finish_saving(const uint8_t *bank, uint32_t bytes) noexcept {
+    if (g.waiting) save(bank, bytes, true);
+    __atomic_store_n(&g.store, nullptr, __ATOMIC_RELEASE); /* the thread ends at its next look */
 }
 
 } // namespace ravyn::nvram

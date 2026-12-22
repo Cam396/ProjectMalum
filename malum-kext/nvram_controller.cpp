@@ -14,6 +14,7 @@ static_assert(!in_bank(0, 0, 0x4000) && !in_bank(0x4000, 1, 0x4000) && !in_bank(
 
 constexpr char kName[] = "MalumNVRAM";
 constexpr uint32_t kObjectBytes = 512u;
+constexpr uint32_t kFinishMs = 3000u; /* a save takes a few ms */
 
 struct Controller {
     CustomMetaClass meta;
@@ -123,6 +124,30 @@ bool register_controller() noexcept {
 
 void root_device_resolved(const char *root_name) noexcept {
     if (g_nv.service) attach_store(root_name, g_nv.service);
+}
+
+void save_again() noexcept {
+    (void)nv_sync(nullptr);
+}
+
+/* On a thread of its own: a disk that no longer answers must not stop the shutdown. */
+void quiesce() noexcept {
+    static bool done;
+    if (!g_nv.service) return;
+    const auto finish = [](void *) noexcept {
+        {
+            platform::ScopedIoLock guard(g_nv.lock);
+            finish_saving(g_nv.bank, g_nv.bank_size);
+        }
+        __atomic_store_n(&done, true, __ATOMIC_RELEASE);
+        kpi_IOExitThread();
+    };
+    bool ok = kpi_IOCreateThread(finish, nullptr) != nullptr;
+    for (uint32_t ms = 0; ok && !__atomic_load_n(&done, __ATOMIC_ACQUIRE); ms += 5u) {
+        kpi_IOSleep(5u);
+        ok = ms < kFinishMs;
+    }
+    if (!ok) klog("[MALUM-NVRAM] the save before the shutdown did not finish\n");
 }
 
 } // namespace ravyn::nvram

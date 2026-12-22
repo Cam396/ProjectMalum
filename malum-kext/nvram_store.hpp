@@ -9,9 +9,11 @@
  * 4 KiB page, followed by the blob. A commit overwrites the older copy and flushes, so a power cut leaves the
  * newer one intact. An all-zero copy counts as empty.
  *
- * Something else may have the partition mounted. Before each write the file is looked up again on the disk and
- * the copy about to be overwritten must still hold what was last seen there. If not (file deleted, moved or
- * replaced, clusters reused) the store closes itself and writes nothing more until the next open().
+ * Before each write the file is looked up again on the disk and the copy about to be overwritten must still hold
+ * what was last seen there. If not (file deleted, moved or replaced, clusters reused) the store closes itself
+ * and writes nothing more until the next open(). That does not make commit() safe while the partition is
+ * mounted: a file system can give the clusters to another file between the check and the write. The caller
+ * must not commit then.
  *
  * No allocation, no locks, no kernel types: the caller supplies the disk and the memory and serializes calls. */
 
@@ -52,7 +54,8 @@ struct Store {
     Disk disk;
     uint64_t volume_lba; /* the FAT volume the file was found on */
     uint64_t volume_blocks;
-    uint64_t sequence; /* of the newest good copy, 0 = both empty */
+    uint32_t partition; /* its number, from 1 */
+    uint64_t sequence;  /* of the newest good copy, 0 = both empty */
     uint64_t cached_lba;
     uint32_t newest;
     uint32_t seen_crc[2]; /* CRC-32 of each copy's raw bytes on the disk */

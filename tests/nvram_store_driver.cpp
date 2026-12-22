@@ -115,7 +115,7 @@ int report(const nvram_store::Store &s, const char *why) {
     for (uint32_t i = 0; i < s.map.count; ++i)
         std::printf("%s%llu+%u", i ? "," : "", static_cast<unsigned long long>(s.map.extent[i].lba),
                     s.map.extent[i].blocks);
-    std::printf("\n");
+    std::printf(" partition=%u\n", s.partition);
     return 0;
 }
 

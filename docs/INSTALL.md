@@ -367,7 +367,8 @@ creates. An install from before this file existed gets it with
 `sudo scripts/malum-nvram-store.sh` on the Pi, or `scripts/malum-nvram-store.sh <BOOT folder>` with the
 drive in another computer. `--status` shows whether the running kernel uses it and `--reset` empties it.
 
-- A change is on the drive about five seconds later, and at shutdown.
+- A change is on the drive about five seconds later, and at shutdown. While BOOT is mounted or open in
+  another program the kext does not write to it: the change waits until it is unmounted, or for the shutdown.
 - `boot-args`, `csr-active-config` and other variables that change security or how macOS starts are never
   restored. They come from the kernel image and `cmdline.txt`.
 - The kext only overwrites the blocks of this file. If the file is deleted, moved or replaced while macOS

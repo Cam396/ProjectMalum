@@ -8,14 +8,16 @@
  * list only runs once, early, with the type "paging off" and the filesystems still mounted, which
  * must not stop any disk. The service below stays for kernels without the shim's halt_all_cpus().
  *
- * Order: Ethernet and USB first (both quick), NVMe last because its shutdown notification can
- * take seconds. Each step is bounded, so a stuck device delays shutdown but cannot hang it. */
+ * Order: the NVRAM file first, while its disk still works, then Ethernet and USB (both quick), NVMe last
+ * because its shutdown notification can take seconds. Each step is bounded, so a stuck device delays
+ * shutdown but cannot hang it. */
 
 #include "shutdown_pi5.hpp"
 #include "eth_rp1_macb.hpp"
 #include "hdmi_audio_bcm2712.hpp"
 #include "netdisk.hpp"
 #include "nvme_bcm2712.hpp"
+#include "nvram_controller.hpp"
 #include "quiesce_policy.hpp"
 #include "vma2_kpi.hpp"
 #include "xhci_rp1.hpp"
@@ -48,6 +50,7 @@ void quiesce_all(uint32_t type) noexcept {
     const uint64_t t0 = now_usec();
     klog("[MALUM-QUIESCE] %s: stopping DMA masters before PSCI\n",
          type == quiesce::kPeRestartCpu ? "restart" : "halt");
+    nvram::quiesce();
     netdisk::quiesce(); /* the last writes and a flush still need the port */
     eth::quiesce();
     xhci::quiesce();

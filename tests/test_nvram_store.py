@@ -201,6 +201,12 @@ class Store(unittest.TestCase):
                 if checked:
                     self.assertEqual(self.fsck(img), checked)
 
+    def test_partition_number(self):
+        img = self.dir / "number.img"
+        for gpt in (True, False):
+            fat_image(img, gpt=gpt)
+            self.assertIn(" partition=2", self.run_driver("open", img, 512))
+
     def test_power_cuts(self):
         for label in ("fat32", "fat32 fragmented", "fat32 4096-byte blocks", "fat16 mbr fragmented"):
             with self.subTest(label):

@@ -262,6 +262,7 @@ const char *open(Store &s, const Disk &disk) noexcept {
     s.sequence = 0u;
     s.newest = 0u;
     s.blob_bytes = 0u;
+    s.partition = 0u;
     s.cached_lba = kNothingCached;
     if (disk.block_size != 512u && disk.block_size != kPage) return "unsupported block size";
     const char *why = kNoFile;
@@ -274,7 +275,10 @@ const char *open(Store &s, const Disk &disk) noexcept {
         for (uint32_t i = 0; i < 4u; ++i) {
             if (!(b = load(s, 0u))) return kNoTable;
             const uint8_t *e = b + 446u + i * 16u;
-            if (try_volume(s, get(e + 8, 4u), get(e + 12, 4u), why)) break;
+            if (try_volume(s, get(e + 8, 4u), get(e + 12, 4u), why)) {
+                s.partition = i + 1u;
+                break;
+            }
         }
         return why;
     }
@@ -289,8 +293,10 @@ const char *open(Store &s, const Disk &disk) noexcept {
         if (!(b = load(s, table + offset / disk.block_size))) return kNoTable;
         const uint8_t *e = b + offset % disk.block_size;
         const uint64_t first = get64(e + 32), last = get64(e + 40);
-        if (get64(e) && last >= first && last < disk.blocks && try_volume(s, first, last - first + 1u, why))
+        if (get64(e) && last >= first && last < disk.blocks && try_volume(s, first, last - first + 1u, why)) {
+            s.partition = i + 1u;
             break;
+        }
     }
     return why;
 }

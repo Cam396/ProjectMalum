@@ -19,4 +19,10 @@ bool register_controller() noexcept;
 /* After IOFindBSDRoot, before the root file system is mounted: brings saved variables back. */
 void root_device_resolved(const char *root_name) noexcept;
 
+/* Saves the bank once more; for the save thread. */
+void save_again() noexcept;
+
+/* Halt and restart, with every file system unmounted: writes what is waiting, then no more. */
+void quiesce() noexcept;
+
 } // namespace ravyn::nvram
