@@ -4295,7 +4295,8 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         d = nir_fround_even(b, a[0]);
     else if (starts(name, "air.round.")) {
         /* Metal round(): halfway cases round away from zero (exact for f16 & f32,
-       * avoids the 0.49999997 + 0.5 rounding-up pitfall and preserves -0.0). */
+       * avoids the 0.49999997 + 0.5 rounding-up pitfall). A zero result is always +0.0, as on Apple's
+       * GPUs, also for -0.0 and -0.25; rint, trunc and ceil do keep the sign. */
         nir_def *x = a[0];
         nir_def *t = nir_ftrunc(b, x);
         nir_def *rem = nir_fabs(b, nir_fsub(b, x, t));
@@ -4303,11 +4304,11 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         nir_def *one = nir_imm_floatN_t(b, 1.0, x->bit_size);
         const uint64_t sign_bit = 1ull << (x->bit_size - 1);
         nir_def *signed_one = nir_ior(b, one, nir_iand_imm(b, x, (int64_t)sign_bit));
-        d = nir_fadd(b, t,
-                     nir_bcsel(b, nir_fge(b, rem, half), signed_one, nir_imm_floatN_t(b, 0.0, x->bit_size)));
-        /* -0.0 + 0.0 is +0.0: the result has x's sign, set with integer operations so that no float
-         * rule of an optimisation applies to it */
-        d = nir_ior(b, nir_iand_imm(b, d, (int64_t)(sign_bit - 1)), nir_iand_imm(b, x, (int64_t)sign_bit));
+        nir_def *up = nir_bcsel(b, nir_fge(b, rem, half), signed_one, nir_imm_floatN_t(b, 0.0, x->bit_size));
+        const uint32_t ctrl = b->fp_math_ctrl;
+        b->fp_math_ctrl |= nir_fp_preserve_signed_zero; /* -0.0 + 0.0 must not become -0.0 */
+        d = nir_fadd(b, t, up);
+        b->fp_math_ctrl = ctrl;
     } else if (starts(name, "air.fmod."))
         /* Metal fmod(x, y) = x - y * trunc(x / y) (preserves sign of x) */
         d = nir_fsub(b, a[0], nir_fmul(b, a[1], nir_ftrunc(b, nir_fdiv(b, a[0], a[1]))));

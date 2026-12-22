@@ -153,22 +153,29 @@ static void check_bits(const void *bc, size_t bc_size, const char *name, unsigne
     failures += !!bad[0] + !!bad[1] + !!bad[2];
 }
 
-/* x and round(x) as their IEEE encodings */
+/* x and round(x) as their IEEE encodings, read back from an Apple M1's GPU (macOS 27.4, the same with fast and
+ * safe math). A zero result has no sign, unlike C's round(). */
 static const uint32_t round32[][2] = {
     {0x00000000, 0x00000000}, /* +0 */
-    {0x80000000, 0x80000000}, /* -0 */
+    {0x80000000, 0x00000000}, /* -0 */
     {0x3e800000, 0x00000000}, /* 0.25 */
-    {0xbe800000, 0x80000000}, /* -0.25 */
+    {0xbe800000, 0x00000000}, /* -0.25 */
     {0x3effffff, 0x00000000}, /* just below 0.5 */
+    {0xbeffffff, 0x00000000}, /* just above -0.5 */
     {0x3f000000, 0x3f800000}, /* 0.5 */
     {0xbf000000, 0xbf800000}, /* -0.5 */
+    {0x40200000, 0x40400000}, /* 2.5 */
     {0xc0200000, 0xc0400000}, /* -2.5 */
     {0xc0100000, 0xc0000000}, /* -2.25 */
+    {0x4affffff, 0x4b000000}, /* 8388607.5 */
+    {0xcb000001, 0xcb000001}, /* -8388609 */
     {0x7f800000, 0x7f800000}, /* inf */
+    {0xff800000, 0xff800000}, /* -inf */
 };
 static const uint32_t round16[][2] = {
-    {0x0000, 0x0000}, {0x8000, 0x8000}, {0x3400, 0x0000}, {0xb400, 0x8000}, {0x37ff, 0x0000},
-    {0x3800, 0x3c00}, {0xb800, 0xbc00}, {0xc100, 0xc200}, {0xc080, 0xc000}, {0x7c00, 0x7c00},
+    {0x0000, 0x0000}, {0x8000, 0x0000}, {0x3400, 0x0000}, {0xb400, 0x0000}, {0x37ff, 0x0000},
+    {0xb7ff, 0x0000}, {0x3800, 0x3c00}, {0xb800, 0xbc00}, {0x4100, 0x4200}, {0xc100, 0xc200},
+    {0xc080, 0xc000}, {0xe401, 0xe401}, {0x7c00, 0x7c00}, {0xfc00, 0xfc00},
 };
 
 static void check_round(const void *bc, size_t bc_size, const char *name, unsigned bytes, unsigned ncomp,
