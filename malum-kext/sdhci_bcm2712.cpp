@@ -153,6 +153,7 @@ struct Controller {
     bool sdhc;
     bool uhs_1v8;
     bool use_adma2;
+    bool direct; /* malum_sd_direct: DMA into the caller's buffer */
     bool has_cmd23;
     bool read_only;
     bool online;
@@ -534,17 +535,18 @@ bool switch_cmd6_mode(uint32_t access_mode, uint32_t cur_limit) noexcept {
 /* =========================================================================
  * Data Transfer Engines: 64-bit ADMA2 Scatter-Gather Direct DMA + PIO Fallback
  * ========================================================================= */
-bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read) noexcept {
+bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf, const PhysSeg *segs,
+                         uint32_t seg_count) noexcept {
     if (!g_ctl.use_adma2 || !g_ctl.desc_va || count == 0u || count > kMaxChunkSectors) return false;
     if (!wait_inhibit(0x03u, 1000u)) return false;
 
     const uint32_t total_bytes = count * 512u;
-    /* Build 64-bit ADMA2 descriptor chain covering the pre-extracted physical segments of bounce */
+    /* Build 64-bit ADMA2 descriptor chain covering the buffer's physical segments */
     uint32_t rem = total_bytes;
     uint32_t desc_cnt = 0u;
-    for (uint32_t s = 0; s < g_ctl.dma_seg_count && rem > 0u; ++s) {
-        uint64_t pa = g_ctl.dma_segs[s].phys;
-        uint32_t slen = g_ctl.dma_segs[s].len;
+    for (uint32_t s = 0; s < seg_count && rem > 0u; ++s) {
+        uint64_t pa = segs[s].phys;
+        uint32_t slen = segs[s].len;
         if (slen > rem) slen = rem;
         while (slen > 0u) {
             if (desc_cnt >= kMaxAdmaDescs) return false;
@@ -564,7 +566,7 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read) noexcept {
 
     /* Ensure descriptor table & data buffer are coherent with SDHCI DMA master */
     cpu_cache_clean_inv(g_ctl.desc_va, static_cast<size_t>(desc_cnt) * sizeof(Adma2Desc64));
-    cpu_cache_clean_inv(g_ctl.bounce, total_bytes);
+    cpu_cache_clean_inv(buf, total_bytes);
 
     /* Select 64-bit ADMA2 in HOST_CTL1 bits [4:3] = 0b11 (0x18) */
     uint32_t hc1 = g_ctl.mmio.rd32(kRegHostCtl1);
@@ -625,7 +627,7 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read) noexcept {
     }
 
     if (is_read) {
-        cpu_cache_clean_inv(g_ctl.bounce, total_bytes);
+        cpu_cache_clean_inv(buf, total_bytes);
     } else {
         wait_inhibit(0x02u, 1000u);
     }
@@ -846,15 +848,22 @@ bool recover_bus(uint32_t err) noexcept {
     return true;
 }
 
-bool transfer(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf) noexcept {
-    const bool can_adma = g_ctl.use_adma2 && (buf == g_ctl.bounce);
+/* buf is the bounce buffer, any CPU buffer (programmed I/O only), or, with segs, the kernel mapping of a
+ * caller's buffer that ADMA2 reaches directly. Every retry path works on all three. */
+bool transfer(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf, const PhysSeg *segs = nullptr,
+              uint32_t seg_count = 0u) noexcept {
+    if (buf == g_ctl.bounce) {
+        segs = g_ctl.dma_segs;
+        seg_count = g_ctl.dma_seg_count;
+    }
+    const bool can_adma = g_ctl.use_adma2 && segs != nullptr;
     /* Three attempts as before (the last one PIO); each speed step-down earns two more, and the
      * ladder has at most three steps, so the loop stays bounded. */
     uint32_t max_attempts = 3u;
     for (uint32_t attempt = 0; attempt < max_attempts; ++attempt) {
         g_ctl.last_err = 0u;
         if (can_adma && attempt + 1u < max_attempts) {
-            if (transfer_adma2_once(lba, count, is_read)) {
+            if (transfer_adma2_once(lba, count, is_read, buf, segs, seg_count)) {
                 g_ctl.retune.on_success();
                 return true;
             }
@@ -1379,6 +1388,55 @@ IOReturn blk_getWriteCacheState(void *, bool *out) noexcept {
 
 IOReturn blk_setWriteCacheState(void *, bool) noexcept { return kIOReturnUnsupported; }
 
+/* A request's own buffer as an ADMA2 target, so large transfers skip the copy through the bounce buffer.
+ * After Pectin (github.com/Cosmo/pectin, 65ff4fa) by Cosmo; the segment checks and the per-chunk
+ * fallback to the bounce buffer are ours. malum_sd_direct=0 always bounces. */
+inline constexpr uint32_t kMaxDirectSegs = kDmaBufBytes / kHostPageSize + 1u;
+inline constexpr uint64_t kCacheLine = 64ULL;
+
+struct DirectBuffer {
+    IOMemoryDescriptor *md = nullptr;
+    IOMemoryMap *map = nullptr;
+    uint8_t *va = nullptr;
+
+    explicit DirectBuffer(IOMemoryDescriptor *buffer) noexcept {
+        if (!g_ctl.use_adma2 || !g_ctl.direct || !(map = kpi_IOMemoryDescriptor_map(buffer, 0u))) return;
+        md = buffer;
+        va = reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(map));
+    }
+    ~DirectBuffer() {
+        if (map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(map));
+    }
+    DirectBuffer(const DirectBuffer &) = delete;
+    DirectBuffer &operator=(const DirectBuffer &) = delete;
+
+    /* Physical segments of [off, off + bytes), or 0 if the range must be bounced. Segments have to start
+     * and end on cache lines: invalidating a line shared with other data would lose that data. */
+    uint32_t segments(IOByteCount off, IOByteCount bytes, PhysSeg *out) const noexcept {
+        if (!va) return 0u;
+        uint32_t n = 0u;
+        while (bytes > 0u) {
+            IOByteCount len = 0u;
+            const uint64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, off, &len, 0u);
+            if (len > bytes) len = bytes;
+            if (!pa || !len || n == kMaxDirectSegs || ((pa | len) & (kCacheLine - 1u)) != 0u) return 0u;
+            out[n++] = {pa, static_cast<uint32_t>(len)};
+            off += len;
+            bytes -= len;
+        }
+        return n;
+    }
+};
+
+void log_first_direct(bool is_read, IOByteCount bytes, uint32_t seg_count) noexcept {
+    static uint8_t s_logged = 0u; /* bit 0 write, bit 1 read; under g_ctl.lock */
+    const uint8_t bit = is_read ? 2u : 1u;
+    if (s_logged & bit) return;
+    s_logged |= bit;
+    klog("[RAVYN-SDHCI] direct DMA: first %s without the bounce buffer, %llu bytes in %u segments\n",
+         is_read ? "read" : "write", static_cast<unsigned long long>(bytes), seg_count);
+}
+
 IOReturn blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t block, uint64_t count,
                               IOStorageAttributes *, IOStorageCompletion *completion) noexcept {
     if (!buffer || !completion || !completion->action || !g_ctl.lock || count == 0u ||
@@ -1414,6 +1472,7 @@ IOReturn blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t b
     led::activity();
     uint64_t cur_lba = block;
     uint64_t rem = count;
+    const DirectBuffer direct(buffer);
     IOByteCount buf_off = 0;
     bool ok = true;
 
@@ -1421,7 +1480,15 @@ IOReturn blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t b
         const uint32_t chunk = static_cast<uint32_t>((rem > kMaxChunkSectors) ? kMaxChunkSectors : rem);
         const IOByteCount chunk_bytes = static_cast<IOByteCount>(chunk) * kBlockSize;
 
-        if (dir == kIODirectionIn) {
+        PhysSeg segs[kMaxDirectSegs];
+        const uint32_t seg_count = direct.segments(buf_off, chunk_bytes, segs);
+        if (seg_count != 0u) {
+            if (!transfer(cur_lba, chunk, dir == kIODirectionIn, direct.va + buf_off, segs, seg_count)) {
+                ok = false;
+                break;
+            }
+            log_first_direct(dir == kIODirectionIn, chunk_bytes, seg_count);
+        } else if (dir == kIODirectionIn) {
             if (!transfer(cur_lba, chunk, true, g_ctl.bounce) ||
                 kpi_IOMemoryDescriptor_writeBytes(buffer, buf_off, g_ctl.bounce, chunk_bytes) != chunk_bytes) {
                 ok = false;
@@ -1532,6 +1599,9 @@ bool setup_dma_buffers() noexcept {
             if (!no_dma && g_ctl.bounce && g_ctl.desc_va && g_ctl.desc_pa &&
                 tlen >= sizeof(Adma2Desc64) * kMaxAdmaDescs && off == kDmaBufBytes) {
                 g_ctl.use_adma2 = true;
+                int direct = 1;
+                kpi_PE_parse_boot_argn("malum_sd_direct", &direct, sizeof(direct));
+                g_ctl.direct = direct != 0;
                 klog("[RAVYN-SDHCI] ADMA2-64 DMA ready: 512KiB (%u phys segs), desc_pa=0x%llx\n",
                      g_ctl.dma_seg_count, static_cast<unsigned long long>(g_ctl.desc_pa));
                 return true;
