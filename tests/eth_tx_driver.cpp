@@ -121,6 +121,9 @@ bool case_tsr_and_desc_errors() {
     /* Descriptor status checks */
     if (!expect(!record_desc_status(c, kTxCtrlUsed | kTxCtrlLast | 1500u), "clean desc -> false"))
         return false;
+    if (!expect(!record_desc_status(c, 0x8040802au) && !record_desc_status(c, 0x80600036u),
+                "ARP and ping have no TCP checksum to make: not an error"))
+        return false;
     if (!expect(c.hw_desc_err == 0u, "clean desc does not increment hw_desc_err")) return false;
 
     if (!expect(record_desc_status(c, kTxCtrlUsed | kTxCtrlUnd), "TX_UND desc -> true")) return false;
@@ -205,10 +208,10 @@ bool case_burst_reclaim_simulation() {
         const uint32_t need = need_lin ? 1u : 3u;
         uint32_t spins = 0u;
         while (check_submit(head, tail, need, need_lin, pool) != SubmitBlock::Ready &&
-               spins < kTxReclaimWaitMaxSpins) {
+               spins < kTxWaitRounds) {
             reclaim_some(8u);
             spins++;
-            c.submit_wait_spins++;
+            c.submit_waits++;
         }
         const SubmitBlock blk = check_submit(head, tail, need, need_lin, pool);
         if (!expect(blk == SubmitBlock::Ready, "burst frame ready after reclaim")) return false;
@@ -278,6 +281,27 @@ bool case_stalled_tx_restart() {
     return true;
 }
 
+bool case_queue_limit_and_moderation() {
+    if (!expect(queue_limit(1000u) == 250000u && queue_limit(100u) == 25000u, "2 ms on the wire"))
+        return false;
+    if (!expect(queue_limit(10u) >= 10u * 1514u && queue_limit(0u) != 0u, "slow links keep ten frames"))
+        return false;
+    const uint32_t limit = queue_limit(1000u);
+    if (!expect(!queue_long(0u, 1514u, 100u), "an empty queue always takes a frame")) return false;
+    if (!expect(!queue_long(limit - 1514u, 1514u, limit), "exact fit")) return false;
+    if (!expect(queue_long(limit - 1513u, 1514u, limit), "one byte over")) return false;
+    if (!expect(!queue_long(limit * 2u, 66u, limit), "acknowledgements pass")) return false;
+    if (!expect(moderation(0u) == 0u && moderation(2000u) == 0u, "a quiet link is not delayed")) return false;
+    uint32_t before = 0u;
+    for (uint32_t pps = 0; pps < 2000000u; pps += 1000u) {
+        const uint32_t m = moderation(pps);
+        if (!expect(m >= before && m <= 255u, "monotonic, fits the register")) return false;
+        before = m;
+    }
+    /* Smallest frames at line rate: 1.488 million a second must not fill the 512-entry ring in one delay. */
+    return expect(1488095.0 * moderation(1488095u) * 0.8e-6 < 512 / 2, "ring outlasts the delay");
+}
+
 struct CaseEntry {
     const char *name;
     bool (*fn)();
@@ -292,6 +316,7 @@ constexpr CaseEntry kCases[] = {
     {"burst_reclaim_simulation", case_burst_reclaim_simulation},
     {"log_rate_limit", case_log_rate_limit},
     {"stalled_tx_restart", case_stalled_tx_restart},
+    {"queue_limit_and_moderation", case_queue_limit_and_moderation},
 };
 
 } // namespace

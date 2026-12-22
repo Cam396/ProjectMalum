@@ -9,6 +9,8 @@ namespace ravyn::eth {
 
 void register_timesync_ethernet_stub() noexcept;
 void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept;
+/* A counter for the health check, on the en0 controller in the registry. */
+void publish_ethernet_counter(const char *key, uint64_t value) noexcept;
 /* Publish a MAC found after the stub registered (SA1B/SA1T fallback). */
 void update_ethernet_stub_mac(const uint8_t mac[6]) noexcept;
 /* Board MAC from the VideoCore mailbox, else the firmware FDT (ethernet@100000). */

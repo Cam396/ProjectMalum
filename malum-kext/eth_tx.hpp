@@ -23,10 +23,13 @@ inline constexpr uint32_t kTxRawFrames = 128u;
 inline constexpr uint32_t kTxMinFrameLen = 14u;
 inline constexpr uint32_t kTxMaxFrameLen = 1522u;
 
-/* Bounded short spin-reclaim budget when a TCP burst momentarily fills the TX ring:
- * at 1 Gbps a 1514 B frame drains in ~12.1 us, so 250 x 2 us = 500 us absorbs ~40 frames. */
-inline constexpr uint32_t kTxReclaimWaitMaxSpins = 250u;
-inline constexpr uint32_t kTxReclaimWaitStepUs = 2u;
+/* A sender that finds the queue full sleeps this long before it looks again, and gives up after 20 ms. */
+inline constexpr uint32_t kTxWaitUs = 500u;
+inline constexpr uint32_t kTxWaitRounds = 40u;
+/* Below this many descriptors a sender leaves finished frames to the worker. */
+inline constexpr uint32_t kTxLazyReclaim = 64u;
+/* Frames up to this size (acknowledgements, ping) are never held back by the queue limit. */
+inline constexpr uint32_t kTxSmallFrame = 256u;
 
 /* Cadence GEM Transmit Status Register (TSR, offset 0x0014) bits. */
 inline constexpr uint32_t kTsrUbr = (1u << 0);   /* Used bit read */
@@ -64,13 +67,18 @@ enum class SubmitBlock : uint8_t {
     ZeroSegs = 1u,
     RingFull = 2u,
     LinBusy = 3u,
+    QueueLong = 4u,
+    Down = 5u,
 };
 
 struct Counters {
     uint64_t submit_ok;
     uint64_t submit_linear;
     uint64_t submit_wait_ok;
-    uint64_t submit_wait_spins;
+    uint64_t submit_waits;
+    uint64_t gso_frames; /* large frames from macOS, cut into gso_segments */
+    uint64_t gso_segments;
+    uint64_t gso_refused;
     uint64_t linear_too_many_segs;
     uint64_t linear_bad_pa;
     uint64_t linear_page_cross;
@@ -93,7 +101,7 @@ struct Counters {
 
     /* Exact sum of reasons that increment ifnet errors_out (Oerrs). */
     constexpr uint64_t total_drops() const noexcept {
-        return drop_bad_len + drop_zero_segs + drop_ring_full + drop_lin_busy;
+        return drop_bad_len + drop_zero_segs + drop_ring_full + drop_lin_busy + gso_refused;
     }
 
     constexpr uint64_t total_hw_errors() const noexcept {
@@ -150,6 +158,23 @@ constexpr SubmitBlock check_submit(uint32_t head, uint32_t tail, uint32_t need_d
     return SubmitBlock::Ready;
 }
 
+/* How many bytes may wait in the ring: 2 ms on the wire. More only makes everybody else's packets late. */
+constexpr uint32_t queue_limit(uint32_t speed_mbps) noexcept {
+    const uint32_t bytes = speed_mbps * 250u;
+    return bytes > 16384u ? bytes : 16384u;
+}
+
+constexpr bool queue_long(uint32_t queued, uint32_t size, uint32_t limit) noexcept {
+    return size > kTxSmallFrame && queued != 0u && queued + size > limit;
+}
+
+/* Interrupt moderation in the GEM's units of 800 ns, from the receive rate. A quiet link answers at once; at
+ * full speed one interrupt covers several frames. The ring of 512 holds far more than 64 us of traffic. */
+constexpr uint32_t moderation(uint32_t packets_per_second) noexcept {
+    if (packets_per_second < 8000u) return 0u;
+    return packets_per_second < 30000u ? 31u : 80u; /* 25 us, 64 us */
+}
+
 constexpr void record_tsr(Counters &c, uint32_t tsr) noexcept {
     if ((tsr & kTsrUnd) != 0u) c.hw_tsr_und++;
     if ((tsr & kTsrTfc) != 0u) c.hw_tsr_tfc++;
@@ -158,7 +183,10 @@ constexpr void record_tsr(Counters &c, uint32_t tsr) noexcept {
     if ((tsr & kTsrCol) != 0u) c.hw_tsr_col++;
 }
 
+/* Checksum status 4 (not IP: ARP) and 6 (not TCP or UDP: ping) only say that there was nothing to do. */
 constexpr bool record_desc_status(Counters &c, uint32_t ctrl) noexcept {
+    const uint32_t checksum = (ctrl & kTxCtrlCsumErrMask) >> 20;
+    if (checksum == 4u || checksum == 6u) ctrl &= ~kTxCtrlCsumErrMask;
     if ((ctrl & kTxCtrlErrMask) == 0u) return false;
     c.hw_desc_err++;
     return true;

@@ -79,7 +79,8 @@ struct DriverState {
     uint64_t tx_ring_pa;
     eth_tx::BouncePool tx_lin_pool;
     TxSlotMeta tx_meta[kTxRingSize];
-    uint32_t tx_head, tx_tail, raw_used;
+    uint32_t tx_head, tx_tail, raw_used, tx_bytes;
+    uint64_t tx_queued, tx_done;
     bool running, raw_on, tx_kick;
     eth_tx::Counters tx_counters;
 };
@@ -146,6 +147,8 @@ bool send(uint32_t n, bool bounce = false) {
     for (uint32_t i = n; i-- > 0u;)
         g_ring[(head + i) % kTxRingSize].ctrl = 60u | (i == n - 1u ? kTxCtrlLast : 0u);
     g_drv->tx_head = (head + n) % kTxRingSize;
+    g_drv->tx_bytes += 60u;
+    g_drv->tx_queued++;
     ring_tx_doorbell_locked();
     return true;
 }
@@ -158,6 +161,7 @@ void down_up() {
     set_running(false);
     CHECK(!g_drv->running && !(g_gem.ncr & (kNcrTe | kNcrRe)) && (g_gem.ncr & kNcrMpe));
     CHECK(g_freed == 100 && g_gem.base == 0x4000u);
+    CHECK(g_drv->tx_bytes == 0u && g_drv->tx_done == g_drv->tx_queued);
     set_running(true);
     for (int i = 0; i < 3000; ++i)
         if (!send(1u)) {

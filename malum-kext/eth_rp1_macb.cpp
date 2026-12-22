@@ -9,16 +9,20 @@
  *   - Line-rate RP1 AXI pipelining (GEM_AMP = 0x00010808: ar2r=8, aw2w=8, aw2b_fill=1)
  *   - IEEE 802.3x PAUSE hardware flow control + 16-beat AXI bursts + full packet SRAM
  *   - BCM54213PE RGMII-ID PHY MDIO management (1000/100/10 Mbps Full/Half Duplex)
- *   - Adaptive ultra-low-latency NAPI RX/TX batching (up to 64 chained mbufs/call via
- *     ifnet_input_extended) + full BSD ifnet (en0), BPF (tcpdump), & SIOCGIFMEDIA support
+ *   - Interrupts through RP1's MSI-X (malum_eth_irq=0, or a failed test at start: the worker polls), with
+ *     moderation that follows the packet rate
+ *   - TCP segmentation in the driver (eth_gso.hpp; malum_eth_tso=0 turns it off)
+ *   - Full BSD ifnet (en0), BPF (tcpdump), & SIOCGIFMEDIA support
  */
 
 #include "eth_rp1_macb.hpp"
 #include "boot_device.hpp"
+#include "eth_gso.hpp"
 #include "eth_tx.hpp"
 #include "link_state.hpp"
 #include "malum_platform.hpp"
 #include "netdisk.hpp"
+#include "rp1_msi.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
@@ -47,14 +51,18 @@ inline constexpr uint32_t kRegRbqp       = 0x0018u; /* RX Queue Base Lo */
 inline constexpr uint32_t kRegTbqp       = 0x001Cu; /* TX Queue Base Lo */
 inline constexpr uint32_t kRegRsr        = 0x0020u; /* Receive Status */
 inline constexpr uint32_t kRegIsr        = 0x0024u; /* Interrupt Status */
+inline constexpr uint32_t kRegIer = 0x0028u;        /* Interrupt Enable */
 inline constexpr uint32_t kRegIdr        = 0x002Cu; /* Interrupt Disable */
 inline constexpr uint32_t kRegMan        = 0x0034u; /* PHY Maintenance (MDIO) */
 inline constexpr uint32_t kRegAmp        = 0x0054u; /* AXI Max Pipeline */
+inline constexpr uint32_t kRegIntmod = 0x005Cu;     /* Interrupt moderation: RX in bits 7:0, 800 ns units */
 inline constexpr uint32_t kRegHrb        = 0x0080u; /* Multicast Hash Bottom */
 inline constexpr uint32_t kRegHrt        = 0x0084u; /* Multicast Hash Top */
 inline constexpr uint32_t kRegSa1b       = 0x0088u; /* Specific Addr 1 Bottom */
 inline constexpr uint32_t kRegSa1t       = 0x008Cu; /* Specific Addr 1 Top */
 inline constexpr uint32_t kRegMid        = 0x00FCu; /* Module ID */
+inline constexpr uint32_t kRegRxResource = 0x01A0u; /* Frames lost for want of a buffer; cleared by reading */
+inline constexpr uint32_t kRegRxOverrun = 0x01A4u;  /* Frames lost in the GEM; cleared by reading */
 inline constexpr uint32_t kRegDcfg1      = 0x0280u; /* Design Config 1 */
 inline constexpr uint32_t kRegDcfg6      = 0x0294u; /* Design Config 6 */
 inline constexpr uint32_t kRegTbqpQ      = 0x0440u; /* Secondary TX Queue Bases */
@@ -70,6 +78,20 @@ inline constexpr uint32_t kNcrMpe        = (1u << 4);
 inline constexpr uint32_t kNcrClrstat    = (1u << 5);
 inline constexpr uint32_t kNcrTstart     = (1u << 9);
 inline constexpr uint32_t kNcrThalt      = (1u << 10);
+
+/* Interrupt bits (ISR, IER, IDR) */
+inline constexpr uint32_t kIntMdioDone = 1u << 0, kIntRxDone = 1u << 1, kIntRxNoBuffer = 1u << 2,
+                          kIntTxIdle = 1u << 3, kIntTxRetry = 1u << 5, kIntTxCorrupt = 1u << 6,
+                          kIntRxOverrun = 1u << 10, kIntBusError = 1u << 11;
+inline constexpr uint32_t kIntTxError = kIntTxRetry | kIntTxCorrupt | kIntBusError;
+inline constexpr uint32_t kIntRxError = kIntRxNoBuffer | kIntRxOverrun | kIntBusError;
+/* No interrupt per transmitted frame: kIntTxIdle comes when the GEM has run out of frames, and senders reclaim. */
+inline constexpr uint32_t kIntWanted = kIntRxDone | kIntTxIdle | kIntTxError | kIntRxError;
+inline constexpr uint32_t kDcfg1IrqReadClear = 1u << 23;
+
+/* RP1 interrupt 6 (bcm2712-rpi-5-b.dtb, ethernet@100000, level), on MIP0 vector 6. The same number is its index
+ * in the interrupts of /arm-io/rp1-msi, see malum_pack.py. */
+inline constexpr unsigned kMsiLine = 6u;
 
 /* NCFGR bits */
 inline constexpr uint32_t kNcfgrSpd      = (1u << 0);
@@ -129,6 +151,11 @@ inline constexpr uint32_t kIfnetCsumUdp      = 0x00000004u;
 inline constexpr uint32_t kIfnetCsumTcp6     = 0x00000020u;
 inline constexpr uint32_t kIfnetCsumUdp6     = 0x00000040u;
 inline constexpr uint32_t kIfnetVlanMtu      = 0x00020000u;
+inline constexpr uint32_t kIfnetTso4 = 0x00200000u;
+inline constexpr uint32_t kIfnetTso6 = 0x00400000u;
+inline constexpr uint32_t kMbufTso4 = 0x00100000u;
+inline constexpr uint32_t kMbufTso6 = 0x00200000u;
+inline constexpr uint32_t kAfInet = 2u, kAfInet6 = 30u;
 inline constexpr uint32_t kIfnetRxCsum       = 0x20000000u;
 inline constexpr uint32_t kMbufCsumDidIp     = 0x0100u;
 inline constexpr uint32_t kMbufCsumIpGood    = 0x0200u;
@@ -196,6 +223,14 @@ static_assert(eth_tx::kTxLinSlots * eth_tx::kTxLinSlotSize <= kHostPageSize,
 static_assert(eth_tx::kTxMaxFrameLen <= eth_tx::kTxLinSlotSize,
               "TX bounce slot must hold a maximum Ethernet frame");
 
+/* kern_event_msg with net_event_data, for ifnet_event() */
+struct LinkEvent {
+    uint32_t total_size, vendor, event_class, subclass, id, code;
+    uint32_t family, unit;
+    char name[16];
+};
+inline constexpr uint32_t kEvLinkOff = 12u, kEvLinkOn = 13u;
+
 struct TxSlotMeta {
     mbuf_t mbuf;
     uint16_t desc_count;
@@ -257,7 +292,23 @@ struct DriverState {
     bool promisc;
     bool running;
     bool online;
-    bool tx_kick; /* malum_eth_txkick: NCR read-back after TSTART + stalled-TX restart */
+    bool tx_kick;                /* malum_eth_txkick: restart a transmitter that stopped with frames queued */
+    uint32_t tx_bytes;           /* queued by macOS and not sent yet (tx_lock) */
+    uint64_t tx_queued, tx_done; /* frames put into and taken out of the ring (tx_lock) */
+    uint32_t tx_wait;            /* senders sleep on its address */
+    platform::DeviceDmaRegion gso_headers; /* one slot of kMaxHeader for each descriptor */
+
+    bool irq_on;
+    bool isr_read_clears;
+    uint32_t irq_hits; /* the worker sleeps on its address */
+    uint32_t irq_status;
+    uint32_t irq_empty; /* interrupts without a cause */
+    uint32_t irq_late;  /* work that only the time limit found */
+    uint32_t irq_moderation;
+    uint32_t rate_packets;
+    uint64_t rate_start_us;
+    uint64_t wakeups, rx_no_buffer, rx_overruns;
+    uint64_t published_us, published_packets;
     volatile uint64_t last_activity_us;
 
     platform::DeviceDmaRegion raw_frames; /* kTxRawFrames slots of kTxLinSlotSize */
@@ -376,6 +427,12 @@ void apply_mac_link_config(uint32_t speed_mbps, bool fdx, bool promisc) noexcept
     g_drv->mmio.wr32(kRegNcfgr, ncfgr);
 }
 
+/* Tells macOS about the cable. Without it configd keeps the old address and routes when the cable is moved. */
+void post_link_event(bool up) noexcept {
+    LinkEvent ev{sizeof(LinkEvent), 1u, 1u, 2u, 0u, up ? kEvLinkOn : kEvLinkOff, kIfnetFamilyEther, 0u, "en"};
+    (void)kpi_ifnet_event(g_drv->ifp, &ev);
+}
+
 bool poll_phy_link(bool log_changes) noexcept {
     /* Read BMSR twice (link-down bit is latch-low per IEEE 802.3) */
     (void)mdio_read(kPhyAddr, 1u);
@@ -401,6 +458,7 @@ bool poll_phy_link(bool log_changes) noexcept {
          * waits for this thread, so then only the first link up is reported. */
         if (!g_drv->raw_on || (next.state.up && !g_drv->stub_link_told)) {
             update_ethernet_stub_link(next.state.up, g_drv->speed_mbps);
+            if (g_drv->online && next.state.up != prev.up) post_link_event(next.state.up);
             g_drv->stub_link_told = next.state.up;
         }
         if (log_changes && next.log) {
@@ -551,12 +609,12 @@ uint32_t poll_tsr_locked() noexcept {
     return tsr;
 }
 
-/* TX doorbell (caller holds tx_lock). TSTART reaches RP1 as a posted PCIe write, so it can still
- * be in flight when we return. A read of NCR on the same path cannot complete before that write
- * has landed in the GEM, so reading it back guarantees the doorbell was delivered. */
+/* TX doorbell (caller holds tx_lock). NCR always holds these bits while the port runs, so nothing has to be read
+ * over PCIe. The GEM ignores a doorbell that arrives while it is stopping; restart_stalled_tx_locked() finds
+ * that, and the interrupt for the empty queue wakes the worker to look. */
 void ring_tx_doorbell_locked() noexcept {
-    g_drv->mmio.wr32(kRegNcr, g_drv->mmio.rd32(kRegNcr) | kNcrTstart);
-    if (g_drv->tx_kick) (void)g_drv->mmio.rd32(kRegNcr);
+    if (!g_drv->running && !g_drv->raw_on) return;
+    g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrRe | kNcrTe | kNcrTstart);
 }
 
 /* Reclaim hardware-completed TX descriptors (caller MUST hold tx_lock).
@@ -581,7 +639,11 @@ uint32_t reclaim_tx_locked(TxFreeBatch &free_batch) noexcept {
         TxSlotMeta meta = g_drv->tx_meta[idx];
         g_drv->tx_meta[idx] = {nullptr, 0u, 0u, eth_tx::kTxLinNoSlot};
         g_drv->tx_lin_pool.free(meta.tx_lin_slot);
-        if (meta.tx_lin_slot == eth_tx::kTxRawSlot) g_drv->raw_used--;
+        if (meta.tx_lin_slot == eth_tx::kTxRawSlot)
+            g_drv->raw_used--;
+        else
+            g_drv->tx_bytes -= meta.byte_len;
+        g_drv->tx_done++;
         const uint32_t n = meta.desc_count ? meta.desc_count : 1u;
         for (uint32_t k = 0; k < n; ++k) {
             const uint32_t di = (idx + k) & (kTxRingSize - 1u);
@@ -644,6 +706,8 @@ void stop_tx_locked() noexcept {
     free_batch.flush();
     g_drv->tx_head = 0u;
     g_drv->tx_tail = 0u;
+    g_drv->tx_bytes = 0u;
+    g_drv->tx_done = g_drv->tx_queued;
     const uint64_t tx_dma = to_rp1_dma(g_drv->tx_ring_pa);
     g_drv->mmio.wr32(kRegTbqp, static_cast<uint32_t>(tx_dma & 0xFFFFFFFFULL));
     g_drv->mmio.wr32(kRegTbqph, static_cast<uint32_t>(tx_dma >> 32));
@@ -751,7 +815,8 @@ uint32_t poll_rx_batch() noexcept {
     }
 
     /* Clear RSR AFTER refilling descriptors so BNA/RXOVR resumes immediately */
-    const uint32_t rsr = g_drv->mmio.rd32(kRegRsr);
+    const bool look = !g_drv->irq_on || (__atomic_load_n(&g_drv->irq_status, __ATOMIC_RELAXED) & kIntRxError);
+    const uint32_t rsr = look ? g_drv->mmio.rd32(kRegRsr) : 0u;
     if ((rsr & 0x0Fu) != 0u) {
         g_drv->mmio.wr32(kRegRsr, rsr & 0x0Fu);
         if ((rsr & 0x08u) != 0u) {
@@ -769,6 +834,221 @@ uint32_t poll_rx_batch() noexcept {
 /* =========================================================================
  * BSD ifnet Callbacks (output, ioctl)
  * ========================================================================= */
+/* Room for a frame of `size` bytes in `need` descriptors (caller holds tx_lock, which is released while waiting).
+ * When the queue is full the sender sleeps: spinning would burn a core, and a dropped frame costs TCP far more
+ * than half a millisecond. */
+eth_tx::SubmitBlock reserve_locked(uint32_t need, bool linear, uint32_t size, TxFreeBatch &batch) noexcept {
+    const auto check = [&]() noexcept {
+        const auto block =
+            eth_tx::check_submit(g_drv->tx_head, g_drv->tx_tail, need, linear, g_drv->tx_lin_pool);
+        if (block != eth_tx::SubmitBlock::Ready) return block;
+        return eth_tx::queue_long(g_drv->tx_bytes, size, eth_tx::queue_limit(g_drv->speed_mbps))
+                   ? eth_tx::SubmitBlock::QueueLong
+                   : block;
+    };
+    auto block = check();
+    if (block == eth_tx::SubmitBlock::Ready &&
+        eth_tx::ring_used(g_drv->tx_head, g_drv->tx_tail) < eth_tx::kTxLazyReclaim)
+        return block;
+    reclaim_tx_locked(batch);
+    block = check();
+    for (uint32_t i = 0; i < eth_tx::kTxWaitRounds; ++i) {
+        if (block == eth_tx::SubmitBlock::Ready || block == eth_tx::SubmitBlock::ZeroSegs) return block;
+        ring_tx_doorbell_locked();
+        g_drv->tx_counters.submit_waits++;
+        if (batch.count) {
+            kpi_IOLockUnlock(g_drv->tx_lock);
+            batch.flush();
+            kpi_IOLockLock(g_drv->tx_lock);
+        }
+        uint64_t at = 0u, delta = 0u;
+        kpi_clock_get_uptime(&at);
+        kpi_nanoseconds_to_absolutetime(eth_tx::kTxWaitUs * 1000ULL, &delta);
+        (void)kpi_IOLockSleepDeadline(g_drv->tx_lock, &g_drv->tx_wait, at + delta, kThreadUnint);
+        if (!g_drv->running) return eth_tx::SubmitBlock::Down;
+        reclaim_tx_locked(batch);
+        block = check();
+        if (block == eth_tx::SubmitBlock::Ready) g_drv->tx_counters.submit_wait_ok++;
+    }
+    return block;
+}
+
+/* Gives up on a frame that found no room. Releases tx_lock, and frees m unless it is null. */
+errno_t drop_blocked(ifnet_t ifp, mbuf_t m, eth_tx::SubmitBlock block, uint32_t need,
+                     TxFreeBatch &batch) noexcept {
+    auto &count = g_drv->tx_counters;
+    const bool down = block == eth_tx::SubmitBlock::Down;
+    if (down) {
+        count.drop_not_running++;
+    } else {
+        if (block == eth_tx::SubmitBlock::ZeroSegs)
+            count.drop_zero_segs++;
+        else if (block == eth_tx::SubmitBlock::LinBusy)
+            count.drop_lin_busy++;
+        else
+            count.drop_ring_full++;
+        g_drv->tx_drops++;
+    }
+    const uint64_t drops = count.total_drops();
+    const uint32_t used = eth_tx::ring_used(g_drv->tx_head, g_drv->tx_tail), bytes = g_drv->tx_bytes;
+    kpi_IOLockUnlock(g_drv->tx_lock);
+    batch.flush();
+    if (m) kpi_mbuf_freem(m);
+    if (down) return 0;
+    if (eth_tx::should_log_event(drops))
+        klog("[RAVYN-ETH] TX drop: reason=%u need=%u used=%u bytes=%u total_drops=%llu\n",
+             static_cast<unsigned>(block), need, used, bytes, static_cast<unsigned long long>(drops));
+    kpi_ifnet_stat_increment_out(ifp, 0u, 0u, 1u);
+    return 55; /* ENOBUFS */
+}
+
+/* Hands descriptors to the GEM: the first one last, so that it never sees half a frame. */
+void write_descriptors_locked(uint32_t head, const uint64_t *pa, const uint32_t *len, uint32_t n) noexcept {
+    for (uint32_t s = n; s-- > 0u;) {
+        const uint32_t di = (head + s) & (kTxRingSize - 1u);
+        GemDesc64 &d = g_drv->tx_ring[di];
+        d.addr = static_cast<uint32_t>(pa[s]);
+        d.addrh = static_cast<uint32_t>(pa[s] >> 32);
+        d.resvd = 0u;
+        if (s == 0u) __asm__ volatile("dsb st" ::: "memory");
+        d.ctrl = (len[s] & 0x3FFFu) | (s == n - 1u ? kTxCtrlLast : 0u) |
+                 (di == kTxRingSize - 1u ? kTxCtrlWrap : 0u);
+    }
+}
+
+struct MbufCursor {
+    mbuf_t m;
+    size_t off;
+
+    void skip(size_t n) noexcept {
+        while (m && n >= kpi_mbuf_len(m) - off) {
+            n -= kpi_mbuf_len(m) - off;
+            m = kpi_mbuf_next(m);
+            off = 0u;
+        }
+        off += n;
+    }
+    /* The next piece of at most `max` bytes that lies in one page. Zero at the end of the chain. */
+    uint32_t next(uint32_t max, uint8_t *&at) noexcept {
+        skip(0u); /* over empty buffers */
+        if (!m) return 0u;
+        at = static_cast<uint8_t *>(kpi_mbuf_data(m)) + off;
+        size_t n = kpi_mbuf_len(m) - off;
+        const size_t page = kHostPageSize - (reinterpret_cast<uintptr_t>(at) & (kHostPageSize - 1u));
+        if (n > page) n = page;
+        if (n > max) n = max;
+        off += n;
+        return static_cast<uint32_t>(n);
+    }
+};
+
+/* A frame of up to 64 KiB that macOS wants cut into TCP segments. The payload is sent from where it lies; the
+ * frame's buffer belongs to its last segment, because the ring completes in order. */
+errno_t output_large(ifnet_t ifp, mbuf_t m, uint32_t total, bool v6, uint32_t mss) noexcept {
+    uint8_t header[eth_gso::kMaxHeader];
+    const uint32_t have = total < sizeof(header) ? total : static_cast<uint32_t>(sizeof(header));
+    eth_gso::Plan plan{};
+    if (kpi_mbuf_copydata(m, 0u, have, header) != 0 ||
+        !eth_gso::make_plan(header, have, total, v6, mss, g_drv->mtu, plan)) {
+        kpi_IOLockLock(g_drv->tx_lock);
+        const uint64_t n = ++g_drv->tx_counters.gso_refused;
+        kpi_IOLockUnlock(g_drv->tx_lock);
+        if (eth_tx::should_log_event(n))
+            klog("[RAVYN-ETH] cannot segment a frame of %u bytes, mss=%u (count=%llu)\n", total, mss,
+                 static_cast<unsigned long long>(n));
+        kpi_mbuf_freem(m);
+        kpi_ifnet_stat_increment_out(ifp, 0u, 0u, 1u);
+        return 22; /* EINVAL */
+    }
+    kpi_bpf_tap_out(ifp, kDltEn10mb, m, nullptr, 0u);
+    for (mbuf_t cur = m; cur; cur = kpi_mbuf_next(cur))
+        if (const size_t n = kpi_mbuf_len(cur)) cpu_cache_clean_inv(kpi_mbuf_data(cur), n);
+
+    auto *slots =
+        static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(g_drv->gso_headers.desc));
+    MbufCursor cursor{m, 0u};
+    cursor.skip(plan.header);
+    TxFreeBatch batch{};
+    uint64_t mine = 0u; /* tx_queued after this frame's newest segment */
+    uint32_t newest = 0u;
+    kpi_IOLockLock(g_drv->tx_lock);
+    for (uint32_t i = 0; i < plan.segments; ++i) {
+        const uint32_t size = eth_gso::segment_size(plan, i), bytes = plan.header + size;
+        uint64_t pa[kTxMaxSegs];
+        uint32_t len[kTxMaxSegs];
+        uint32_t n = 1u, left = size;
+        bool linear = false;
+        while (left && !linear) {
+            uint8_t *at = nullptr;
+            const uint32_t piece = cursor.next(left, at);
+            const uint64_t phys = piece && n < kTxMaxSegs ? kpi_mbuf_data_to_physical(at) : 0u;
+            linear = phys == 0u;
+            if (linear) {
+                cursor.off -= piece;
+                break;
+            }
+            pa[n] = to_rp1_dma(phys);
+            len[n++] = piece;
+            left -= piece;
+        }
+        if (linear) { /* too many small pieces: copy this segment */
+            cursor.skip(left);
+            n = 1u;
+        }
+
+        const auto block =
+            g_drv->running ? reserve_locked(n, linear, bytes, batch) : eth_tx::SubmitBlock::Down;
+        if (block != eth_tx::SubmitBlock::Ready) {
+            /* Segments already queued still use the buffer: leave it to the newest one, if that is not done. */
+            if (i && g_drv->tx_done < mine) {
+                ring_tx_doorbell_locked();
+                g_drv->tx_meta[newest].mbuf = m;
+                m = nullptr;
+            }
+            return drop_blocked(ifp, m, block, n, batch);
+        }
+
+        const uint32_t head = g_drv->tx_head;
+        uint8_t slot = eth_tx::kTxLinNoSlot;
+        uint8_t *out = slots + head * eth_gso::kMaxHeader;
+        pa[0] = to_rp1_dma(g_drv->gso_headers.phys + head * eth_gso::kMaxHeader);
+        len[0] = plan.header;
+        if (linear) {
+            slot = g_drv->tx_lin_pool.alloc();
+            const uint32_t at = static_cast<uint32_t>(slot) * eth_tx::kTxLinSlotSize;
+            out = g_drv->tx_lin_va + at;
+            pa[0] = to_rp1_dma(g_drv->tx_lin_pa + at);
+            len[0] = bytes;
+            kpi_mbuf_copydata(m, plan.header + i * plan.mss, size, out + plan.header);
+            g_drv->tx_counters.submit_linear++;
+        }
+        eth_gso::write_header(plan, header, i, out);
+        cpu_cache_clean_inv(out, len[0]);
+        write_descriptors_locked(head, pa, len, n);
+        g_drv->tx_meta[head] = {i + 1u == plan.segments ? m : nullptr, static_cast<uint16_t>(n),
+                                static_cast<uint16_t>(bytes), slot};
+        g_drv->tx_head = (head + n) & (kTxRingSize - 1u);
+        g_drv->tx_bytes += bytes;
+        mine = ++g_drv->tx_queued;
+        newest = head;
+        if (i % 16u == 0u || i + 1u == plan.segments) {
+            __asm__ volatile("dsb st" ::: "memory");
+            ring_tx_doorbell_locked();
+        }
+    }
+    g_drv->tx_packets += plan.segments;
+    g_drv->tx_counters.submit_ok += plan.segments;
+    g_drv->tx_counters.gso_frames++;
+    g_drv->tx_counters.gso_segments += plan.segments;
+    eth_tx::record_high_water(g_drv->tx_counters, eth_tx::ring_used(g_drv->tx_head, g_drv->tx_tail),
+                              g_drv->tx_lin_pool.in_use());
+    g_drv->last_activity_us = now_usec();
+    kpi_IOLockUnlock(g_drv->tx_lock);
+    batch.flush();
+    kpi_ifnet_stat_increment_out(ifp, plan.segments, plan.payload + plan.segments * plan.header, 0u);
+    return 0;
+}
+
 errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
     if (!m) return 0;
     if (!g_drv) {
@@ -784,6 +1064,10 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
     }
 
     const size_t total_len = kpi_mbuf_pkthdr_len(m);
+    uint32_t tso = 0u, mss = 0u;
+    if (g_drv->gso_headers.desc && total_len > eth_tx::kTxMinFrameLen &&
+        kpi_mbuf_get_tso_requested(m, &tso, &mss) == 0 && (tso & (kMbufTso4 | kMbufTso6)))
+        return output_large(ifp, m, static_cast<uint32_t>(total_len), (tso & kMbufTso6) != 0u, mss);
     if (total_len < eth_tx::kTxMinFrameLen || total_len > eth_tx::kTxMaxFrameLen) {
         kpi_IOLockLock(g_drv->tx_lock);
         g_drv->tx_counters.drop_bad_len++;
@@ -857,70 +1141,9 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
         return 0;
     }
 
-    uint32_t tsr = poll_tsr_locked();
-    reclaim_tx_locked(free_batch);
-
-    eth_tx::SubmitBlock blk =
-        eth_tx::check_submit(g_drv->tx_head, g_drv->tx_tail, need_descs, need_linear, g_drv->tx_lin_pool);
-
-    /* Absorb brief TCP bursts without dropping: at 1 Gbps a 1514 B frame drains in ~12 us,
-     * so releasing tx_lock for 2 us steps lets GEM finish frames and NAPI reclaim cleanly. */
-    if (blk == eth_tx::SubmitBlock::RingFull || blk == eth_tx::SubmitBlock::LinBusy) {
-        for (uint32_t spin = 0u; spin < eth_tx::kTxReclaimWaitMaxSpins; ++spin) {
-            if ((tsr & eth_tx::kTsrTgo) == 0u && g_drv->tx_tail != g_drv->tx_head) {
-                ring_tx_doorbell_locked();
-            }
-            kpi_IOLockUnlock(g_drv->tx_lock);
-            free_batch.flush();
-            udelay(eth_tx::kTxReclaimWaitStepUs);
-            kpi_IOLockLock(g_drv->tx_lock);
-
-            if (!g_drv->running) {
-                g_drv->tx_counters.drop_not_running++;
-                kpi_IOLockUnlock(g_drv->tx_lock);
-                kpi_mbuf_freem(m);
-                return 0;
-            }
-            tsr = poll_tsr_locked();
-            reclaim_tx_locked(free_batch);
-            g_drv->tx_counters.submit_wait_spins++;
-            blk = eth_tx::check_submit(g_drv->tx_head, g_drv->tx_tail, need_descs, need_linear,
-                                       g_drv->tx_lin_pool);
-            if (blk == eth_tx::SubmitBlock::Ready) {
-                g_drv->tx_counters.submit_wait_ok++;
-                break;
-            }
-        }
-    }
-
-    if (blk != eth_tx::SubmitBlock::Ready) {
-        const char *reason = "unknown";
-        if (blk == eth_tx::SubmitBlock::ZeroSegs) {
-            g_drv->tx_counters.drop_zero_segs++;
-            reason = "zero_segs";
-        } else if (blk == eth_tx::SubmitBlock::RingFull) {
-            g_drv->tx_counters.drop_ring_full++;
-            reason = "ring_full";
-        } else if (blk == eth_tx::SubmitBlock::LinBusy) {
-            g_drv->tx_counters.drop_lin_busy++;
-            reason = "lin_busy";
-        }
-        g_drv->tx_drops++;
-        const uint64_t total_drops = g_drv->tx_counters.total_drops();
-        const uint32_t used = eth_tx::ring_used(g_drv->tx_head, g_drv->tx_tail);
-        const uint32_t avail = eth_tx::ring_avail(g_drv->tx_head, g_drv->tx_tail);
-        const uint32_t lin_used = g_drv->tx_lin_pool.in_use();
-        kpi_IOLockUnlock(g_drv->tx_lock);
-        free_batch.flush();
-        if (eth_tx::should_log_event(total_drops)) {
-            klog("[RAVYN-ETH] TX drop reason=%s need=%u used=%u avail=%u lin=%u/%u total_drops=%llu\n",
-                 reason, need_descs, used, avail, lin_used, eth_tx::kTxLinSlots,
-                 static_cast<unsigned long long>(total_drops));
-        }
-        kpi_mbuf_freem(m);
-        kpi_ifnet_stat_increment_out(ifp, 0u, 0u, 1u);
-        return 55; /* ENOBUFS */
-    }
+    const eth_tx::SubmitBlock blk =
+        reserve_locked(need_descs, need_linear, static_cast<uint32_t>(total_len), free_batch);
+    if (blk != eth_tx::SubmitBlock::Ready) return drop_blocked(ifp, m, blk, need_descs, free_batch);
 
     const uint32_t head0 = g_drv->tx_head;
     if (need_linear) {
@@ -972,6 +1195,8 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
 
     /* Ring GEM hardware TX doorbell immediately (sub-2 us TX latency!) */
     ring_tx_doorbell_locked();
+    g_drv->tx_queued++;
+    g_drv->tx_bytes += static_cast<uint32_t>(total_len);
     g_drv->tx_packets++;
     g_drv->tx_counters.submit_ok++;
     g_drv->last_activity_us = now_usec();
@@ -1050,23 +1275,151 @@ errno_t macb_ioctl(ifnet_t ifp, unsigned long cmd, void *data) noexcept {
 }
 
 /* =========================================================================
- * Adaptive Ultra-Low-Latency NAPI RX/TX Engine Thread
- *   - Active traffic window (5 ms): sub-10 us hot poll -> <0.25 ms RTT & 900+ Mbps
- *   - Idle window: 1 ms sleep -> <0.1% CPU utilization
+ * Interrupt and worker
  * ========================================================================= */
-void napi_worker_thread(void *) {
+
+/* Masks the GEM and wakes the worker, which enables the interrupts again when both rings are empty. Causes that
+ * arrive while masked stay in ISR and raise the interrupt then. */
+void eth_interrupt(OSObject *, void *, IOService *, int) noexcept {
+    g_drv->mmio.wr32(kRegIdr, 0xFFFFFFFFu);
+    const uint32_t status = g_drv->mmio.rd32(kRegIsr);
+    if (!g_drv->isr_read_clears) g_drv->mmio.wr32(kRegIsr, status);
+    if (!status) __atomic_fetch_add(&g_drv->irq_empty, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_or(&g_drv->irq_status, status, __ATOMIC_RELAXED);
+    rp1::msi::acknowledge(kMsiLine);
+    __atomic_fetch_add(&g_drv->irq_hits, 1u, __ATOMIC_RELEASE);
+    (void)kpi_thread_wakeup_prim(&g_drv->irq_hits, true, kThreadAwakened);
+}
+
+/* Registers the interrupt and proves it with the one that ends an MDIO transfer. */
+bool start_interrupt() noexcept {
+    IORegistryEntry *entry = kpi_IOBSDRegistryEntryForDeviceTree(const_cast<char *>("/arm-io/rp1-msi"));
+    if (!entry) return false;
+    auto *nub = reinterpret_cast<IOService *>(const_cast<OSObject *>(
+        kpi_OSMetaClassBase_metaCast(reinterpret_cast<const OSObject *>(entry), "IOService")));
+    constexpr int kIndex = static_cast<int>(kMsiLine);
+    if (nub && rp1::msi::prepare(g_drv->rp1_bar1_pa) &&
+        kpi_IOService_registerInterrupt(nub, kIndex, reinterpret_cast<OSObject *>(nub), eth_interrupt,
+                                        nullptr) == kIOReturnSuccess) {
+        if (kpi_IOService_enableInterrupt(nub, kIndex) == kIOReturnSuccess &&
+            rp1::msi::route(kMsiLine, kMsiLine, rp1::msi::Trigger::level)) {
+            (void)g_drv->mmio.rd32(kRegIsr);
+            if (!g_drv->isr_read_clears) g_drv->mmio.wr32(kRegIsr, 0xFFFFFFFFu);
+            g_drv->mmio.wr32(kRegIer, kIntMdioDone);
+            (void)mdio_read(kPhyAddr, 1u);
+            for (uint32_t ms = 0; ms < 20u; ++ms) {
+                if (__atomic_load_n(&g_drv->irq_hits, __ATOMIC_ACQUIRE))
+                    return true; /* keeps the reference */
+                kpi_IOSleep(1u);
+            }
+            g_drv->mmio.wr32(kRegIdr, 0xFFFFFFFFu);
+        }
+        (void)kpi_IOService_disableInterrupt(nub, kIndex);
+        (void)kpi_IOService_unregisterInterrupt(nub, kIndex);
+    }
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(entry));
+    return false;
+}
+
+/* Sleeps until the GEM has something, or the time is up. True if the time was up. */
+bool wait_for_interrupt(uint64_t us) noexcept {
+    uint64_t at = 0u, delta = 0u;
+    kpi_clock_get_uptime(&at);
+    kpi_nanoseconds_to_absolutetime(us * 1000ULL, &delta);
+    if (kpi_assert_wait_deadline(&g_drv->irq_hits, kThreadUnint, at + delta) != kThreadWaiting) return false;
+    g_drv->mmio.wr32(kRegIer, kIntWanted);
+    __asm__ volatile("dsb sy" ::: "memory");
+    /* A frame that came after the last look and before the enable. The interrupt should find it too. */
+    if ((g_drv->running || g_drv->raw_on) && (g_drv->rx_ring[g_drv->rx_tail].addr & kRxAddrUsed))
+        (void)kpi_thread_wakeup_prim(&g_drv->irq_hits, true, kThreadAwakened);
+    const bool timed_out = kpi_thread_block(nullptr) == kThreadTimedOut;
+    g_drv->mmio.wr32(kRegIdr, 0xFFFFFFFFu);
+    g_drv->wakeups++;
+    return timed_out;
+}
+
+/* Follows the receive rate, measured over at least 10 ms. */
+void follow_rate(uint32_t received, uint64_t now) noexcept {
+    g_drv->rate_packets += received;
+    const uint64_t took = now - g_drv->rate_start_us;
+    if (took < 10000u) return;
+    const uint32_t want = eth_tx::moderation(static_cast<uint32_t>(g_drv->rate_packets * 1000000ULL / took));
+    g_drv->rate_packets = 0u;
+    g_drv->rate_start_us = now;
+    if (want == g_drv->irq_moderation) return;
+    g_drv->irq_moderation = want;
+    g_drv->mmio.wr32(kRegIntmod, want);
+}
+
+/* For scripts: ioreg -r -n ethernet. It allocates memory, so not with a disk behind this port. */
+void publish_counters(uint64_t now) noexcept {
+    const uint64_t packets = g_drv->rx_packets + g_drv->tx_packets;
+    if (g_drv->raw_on || now - g_drv->published_us < 2000000u || packets == g_drv->published_packets) return;
+    g_drv->published_us = now;
+    g_drv->published_packets = packets;
+    g_drv->rx_no_buffer += g_drv->mmio.rd32(kRegRxResource);
+    g_drv->rx_overruns += g_drv->mmio.rd32(kRegRxOverrun);
+    const auto &tx = g_drv->tx_counters;
+    const struct {
+        const char *key;
+        uint64_t value;
+    } all[] = {
+        {"MalumEthInterruptDriven", g_drv->irq_on},    {"MalumEthInterrupts", g_drv->irq_hits},
+        {"MalumEthInterruptsEmpty", g_drv->irq_empty}, {"MalumEthInterruptsLate", g_drv->irq_late},
+        {"MalumEthModeration", g_drv->irq_moderation}, {"MalumEthWakeups", g_drv->wakeups},
+        {"MalumEthRxPackets", g_drv->rx_packets},      {"MalumEthRxDrops", g_drv->rx_drops},
+        {"MalumEthRxNoBuffer", g_drv->rx_no_buffer},   {"MalumEthRxOverruns", g_drv->rx_overruns},
+        {"MalumEthTxPackets", g_drv->tx_packets},      {"MalumEthTxDrops", tx.total_drops()},
+        {"MalumEthTxErrors", tx.total_hw_errors()},    {"MalumEthTxRestarts", tx.tx_restarts},
+        {"MalumEthTxWaits", tx.submit_waits},          {"MalumEthTxLargeFrames", tx.gso_frames},
+        {"MalumEthTxLargeSegments", tx.gso_segments},
+    };
+    for (const auto &c : all)
+        publish_ethernet_counter(c.key, c.value);
+}
+
+/* Without the interrupt: stay awake for 10 ms after a packet, then look every millisecond. */
+void poll_pause(uint64_t now) noexcept {
+    const uint64_t idle_us = now - g_drv->last_activity_us;
+    if (idle_us < 500ULL) {
+        __asm__ volatile("yield");
+    } else if (idle_us < 10000ULL) {
+        udelay(5u);
+    } else if (g_drv->raw_on) {
+        /* As below, but a disk request ends the sleep. A wakeup that comes just before the
+         * wait costs 1 ms. */
+        uint64_t at = 0u, delta = 0u;
+        kpi_clock_get_uptime(&at);
+        kpi_nanoseconds_to_absolutetime(1000000ULL, &delta);
+        __atomic_store_n(&g_drv->worker_asleep, true, __ATOMIC_SEQ_CST);
+        if (kpi_assert_wait_deadline(&g_drv->worker_asleep, kThreadUnint, at + delta) == kThreadWaiting)
+            (void)kpi_thread_block(nullptr);
+        __atomic_store_n(&g_drv->worker_asleep, false, __ATOMIC_SEQ_CST);
+    } else {
+        kpi_IOSleep(1u);
+    }
+}
+
+void eth_worker_thread(void *) {
     // Same starvation as the Wi-Fi worker under a saturated userspace: run on the real-time policy.
     const int rt = make_current_thread_realtime(2000u, 500u);
-    klog("[RAVYN-ETH] napi worker real-time policy %s (kr=%d)\n", rt == 0 ? "on" : "FAILED", rt);
-    uint64_t last_phy_us = now_usec();
+    klog("[RAVYN-ETH] worker real-time policy %s (kr=%d)\n", rt == 0 ? "on" : "FAILED", rt);
+    uint32_t irq_arg = 1u;
+    kpi_PE_parse_boot_argn("malum_eth_irq", &irq_arg, sizeof(irq_arg));
+    /* The port polls first: early in boot the interrupt controller's driver is not there yet. */
+    uint32_t tries = irq_arg ? 5u : 0u;
+    uint64_t last_phy_us = now_usec(), next_try_us = last_phy_us + 3000000u;
+    bool timed_out = false;
     for (;;) {
         const uint32_t rx_n = poll_rx_batch();
+        const uint32_t status = __atomic_exchange_n(&g_drv->irq_status, 0u, __ATOMIC_RELAXED);
 
         uint32_t tx_n = 0u;
-        if (g_drv->tx_tail != g_drv->tx_head) {
+        if (__atomic_load_n(&g_drv->tx_tail, __ATOMIC_RELAXED) !=
+            __atomic_load_n(&g_drv->tx_head, __ATOMIC_RELAXED)) {
             TxFreeBatch free_batch{};
             kpi_IOLockLock(g_drv->tx_lock);
-            (void)poll_tsr_locked();
+            if (!g_drv->irq_on || (status & kIntTxError)) (void)poll_tsr_locked();
             tx_n = reclaim_tx_locked(free_batch);
             if (g_drv->tx_kick) restart_stalled_tx_locked(tx_n);
             kpi_IOLockUnlock(g_drv->tx_lock);
@@ -1074,44 +1427,45 @@ void napi_worker_thread(void *) {
         }
 
         const uint64_t now = now_usec();
+        if (g_drv->irq_on) {
+            follow_rate(rx_n, now);
+            /* The interrupt passed its test, so this counts accidents. If it really has stopped, poll. */
+            if (timed_out && rx_n && ++g_drv->irq_late >= 16u && g_drv->irq_late > g_drv->irq_hits) {
+                g_drv->irq_on = false;
+                klog("[RAVYN-ETH] interrupts have stopped; polling\n");
+            }
+        }
+        timed_out = false;
         if (rx_n > 0u || tx_n > 0u) {
             g_drv->last_activity_us = now;
-            if (rx_n >= kNapiBatchMax) {
-                /* Saturated Gigabit stream: immediately drain next batch! */
-                continue;
-            }
             __asm__ volatile("yield");
             continue;
         }
 
-        /* Poll BCM54213PE PHY link rapidly while negotiating, then every 2 s once up. */
         if (now - last_phy_us >= link::poll_interval_us(g_drv->link_up)) {
             last_phy_us = now;
             poll_phy_link(true);
         }
-
-        /* 3-tier adaptive NAPI polling:
-         *   0..500 us after packet  -> yield-poll (sub-100 us RTT, 940 Mbps line-rate!)
-         *   500 us..10 ms           -> 5 us pause (keeps interactive flows snappy)
-         *   > 10 ms idle            -> 1 ms IOSleep (<0.1% idle CPU) */
-        const uint64_t idle_us = now - g_drv->last_activity_us;
-        if (idle_us < 500ULL) {
-            __asm__ volatile("yield");
-        } else if (idle_us < 10000ULL) {
-            udelay(5u);
-        } else if (g_drv->raw_on) {
-            /* As below, but a disk request ends the sleep. A wakeup that comes just before the
-             * wait costs 1 ms. */
-            uint64_t at = 0u, delta = 0u;
-            kpi_clock_get_uptime(&at);
-            kpi_nanoseconds_to_absolutetime(1000000ULL, &delta);
-            __atomic_store_n(&g_drv->worker_asleep, true, __ATOMIC_SEQ_CST);
-            if (kpi_assert_wait_deadline(&g_drv->worker_asleep, kThreadUnint, at + delta) == kThreadWaiting)
-                (void)kpi_thread_block(nullptr);
-            __atomic_store_n(&g_drv->worker_asleep, false, __ATOMIC_SEQ_CST);
-        } else {
-            kpi_IOSleep(1u);
+        publish_counters(now);
+        if (tries && now >= next_try_us) {
+            --tries;
+            next_try_us = now + 2000000u;
+            if (start_interrupt()) {
+                tries = 0u;
+                g_drv->rate_start_us = now;
+                g_drv->irq_on = true;
+                klog("[RAVYN-ETH] interrupt-driven (RP1 line %u, INTID %u)\n", kMsiLine,
+                     rp1::msi::intid(kMsiLine));
+            } else {
+                klog("[RAVYN-ETH] no interrupt yet; polling (%u tries left)\n", tries);
+            }
+            continue;
         }
+
+        if (g_drv->irq_on)
+            timed_out = wait_for_interrupt(100000u);
+        else
+            poll_pause(now);
     }
 }
 
@@ -1398,9 +1752,13 @@ bool register_ethernet() noexcept {
     kpi_ifnet_set_flags(g_drv->ifp,
                         kIffBroadcast | kIffSimplex | kIffMulticast | kIffRunning,
                         0xFFFFu);
-    kpi_ifnet_set_offload(g_drv->ifp,
-                          kIfnetCsumIp | kIfnetCsumTcp | kIfnetCsumUdp |
-                          kIfnetCsumTcp6 | kIfnetCsumUdp6 | kIfnetVlanMtu | kIfnetRxCsum);
+    uint32_t tso_arg = 1u;
+    kpi_PE_parse_boot_argn("malum_eth_tso", &tso_arg, sizeof(tso_arg));
+    const bool tso =
+        tso_arg != 0u && g_drv->gso_headers.alloc(kTxRingSize * eth_gso::kMaxHeader, kHostPageSize);
+    kpi_ifnet_set_offload(g_drv->ifp, kIfnetCsumIp | kIfnetCsumTcp | kIfnetCsumUdp | kIfnetCsumTcp6 |
+                                          kIfnetCsumUdp6 | kIfnetVlanMtu | kIfnetRxCsum |
+                                          (tso ? kIfnetTso4 | kIfnetTso6 : 0u));
 
     sockaddr_dl sdl{};
     sdl.sdl_len = sizeof(sockaddr_dl);
@@ -1417,25 +1775,27 @@ bool register_ethernet() noexcept {
         return false;
     }
     kpi_bpfattach(g_drv->ifp, kDltEn10mb, 14u);
+    if (tso && (kpi_ifnet_set_tso_mtu(g_drv->ifp, kAfInet, 65535u) != 0 ||
+                kpi_ifnet_set_tso_mtu(g_drv->ifp, kAfInet6, 65535u) != 0))
+        klog("[RAVYN-ETH] macOS refused the segmentation size; it uses its default\n");
 
-    /* malum_eth_txkick=0 restores the bare TSTART write with no read-back or stall restart. */
+    /* malum_eth_txkick=0: no restart of a transmitter that stopped with frames queued. */
     uint32_t kick_arg = 1u;
     kpi_PE_parse_boot_argn("malum_eth_txkick", &kick_arg, sizeof(kick_arg));
     g_drv->tx_kick = kick_arg != 0u;
 
-    /* Enable GEM RX + TX hardware engines & launch adaptive ultra-low-latency NAPI thread! */
+    g_drv->isr_read_clears = (dcfg1 & kDcfg1IrqReadClear) != 0u;
     g_drv->running = true;
     g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrRe | kNcrTe);
     g_drv->online = true;
     update_ethernet_stub_link(g_drv->link_up, g_drv->speed_mbps);
     g_drv->last_activity_us = now_usec();
-    kpi_IOCreateThread(napi_worker_thread, nullptr);
+    kpi_IOCreateThread(eth_worker_thread, nullptr);
 
-    klog("[RAVYN-ETH] ONLINE! en0 (RP1 Cadence GEM 64-bit DMA, %u/%u uncached rings, HW CSUM, AMP=0x10808) "
-         "link=%s %uMbps %s\n",
-         kRxRingSize, kTxRingSize,
-         g_drv->link_up ? "UP" : "NEGOTIATING", g_drv->speed_mbps,
-         g_drv->full_duplex ? "FD" : "HD");
+    klog("[RAVYN-ETH] ONLINE! en0 (RP1 Cadence GEM 64-bit DMA, %u/%u uncached rings, HW CSUM, TSO %s, "
+         "AMP=0x10808) link=%s %uMbps %s\n",
+         kRxRingSize, kTxRingSize, tso ? "on" : "off", g_drv->link_up ? "UP" : "NEGOTIATING",
+         g_drv->speed_mbps, g_drv->full_duplex ? "FD" : "HD");
     return true;
 }
 
@@ -1506,6 +1866,7 @@ bool raw_tx(const void *head, uint32_t head_len, const void *body, uint32_t body
         d.ctrl = len | kTxCtrlLast | ((at == kTxRingSize - 1u) ? kTxCtrlWrap : 0u);
         g_drv->tx_meta[at] = {nullptr, 1u, static_cast<uint16_t>(len), eth_tx::kTxRawSlot};
         g_drv->tx_head = (at + 1u) & (kTxRingSize - 1u);
+        g_drv->tx_queued++;
     }
     kpi_IOLockUnlock(g_drv->tx_lock);
     free_batch.flush();

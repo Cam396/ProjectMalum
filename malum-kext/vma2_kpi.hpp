@@ -478,6 +478,7 @@ ravyn::errno_t kpi_ifnet_set_flags(ravyn::ifnet_t interface, uint16_t new_flags,
 ravyn::errno_t kpi_ifnet_set_eflags(ravyn::ifnet_t interface, uint32_t new_flags, uint32_t mask);
 ravyn::errno_t kpi_ifnet_set_offload(ravyn::ifnet_t interface, ravyn::ifnet_offload_t offload);
 ravyn::errno_t kpi_ifnet_set_mtu(ravyn::ifnet_t interface, uint32_t mtu);
+ravyn::errno_t kpi_ifnet_set_tso_mtu(ravyn::ifnet_t interface, uint32_t family, uint32_t mtu);
 ravyn::errno_t kpi_ifnet_set_addrlen(ravyn::ifnet_t interface, uint8_t addrlen);
 ravyn::errno_t kpi_ifnet_set_hdrlen(ravyn::ifnet_t interface, uint8_t hdrlen);
 ravyn::errno_t kpi_ifnet_set_baudrate(ravyn::ifnet_t interface, uint64_t baudrate);
@@ -511,6 +512,7 @@ ravyn::errno_t kpi_mbuf_pkthdr_setrcvif(ravyn::mbuf_t mbuf, ravyn::ifnet_t ifp);
 void kpi_mbuf_pkthdr_setheader(ravyn::mbuf_t mbuf, void *header);
 ravyn::errno_t kpi_mbuf_set_csum_performed(ravyn::mbuf_t mbuf, ravyn::mbuf_csum_performed_flags_t flags,
                                            uint32_t value);
+ravyn::errno_t kpi_mbuf_get_tso_requested(ravyn::mbuf_t mbuf, uint32_t *request, uint32_t *value);
 ravyn::errno_t kpi_mbuf_copydata(const ravyn::mbuf_t mbuf, size_t offset, size_t length, void *out_data);
 void kpi_bpfattach(ravyn::ifnet_t ifp, uint32_t dlt, uint32_t hdrlen);
 void kpi_bpf_tap_in(ravyn::ifnet_t ifp, uint32_t dlt, ravyn::mbuf_t packet, void *header, size_t header_len);
@@ -991,6 +993,6 @@ struct alignas(8) CustomMetaClass {
 
 /* Forward bridge for the Ravyn -> Malum rename (chore/rename-malum-2): the clean-room HDMI audio sources
  * (hdmi_audio_*) are already written against malum::. Drop this block when the rename lands. */
-namespace malum {
+namespace ravyn {
 using namespace ravyn;
-} // namespace malum
+} // namespace ravyn

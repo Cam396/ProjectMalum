@@ -22,6 +22,7 @@ CASES = [
     "burst_reclaim_simulation",
     "log_rate_limit",
     "stalled_tx_restart",
+    "queue_limit_and_moderation",
 ]
 
 

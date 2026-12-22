@@ -186,4 +186,8 @@ void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept {
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkSpeed", p.speed_bps, 64u);
 }
 
+void publish_ethernet_counter(const char *key, uint64_t value) noexcept {
+    if (g_eth_ctrl_instance) kpi_IORegistryEntry_setPropU64(g_eth_ctrl_instance, key, value, 64u);
+}
+
 } // namespace ravyn::eth
