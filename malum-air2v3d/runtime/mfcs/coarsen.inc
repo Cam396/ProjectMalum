@@ -44,6 +44,7 @@ struct coarsen_ctx {
     uint32_t nphi_vars, cap_phi_vars;
     uint32_t nsegs;
     nir_variable *k_var;
+    bool bounded; /* threads past PARAM_GRID do not run */
     bool failed;
 };
 
@@ -478,6 +479,44 @@ static void coarsen_rewrite_sysvals(struct coarsen_ctx *cc, struct exec_list *li
     }
 }
 
+static nir_def *in_grid(nir_builder *b, nir_def *gid) {
+    nir_def *lim = param(b, PARAM_GRID, 3);
+    return nir_iand(b,
+                    nir_iand(b, nir_ult(b, nir_channel(b, gid, 0), nir_channel(b, lim, 0)),
+                             nir_ult(b, nir_channel(b, gid, 1), nir_channel(b, lim, 1))),
+                    nir_ult(b, nir_channel(b, gid, 2), nir_channel(b, lim, 2)));
+}
+
+/* Whether virtual thread vidx exists; NULL: every one does. */
+static nir_def *coarsen_thread_runs(const struct coarsen_ctx *cc, nir_builder *b, nir_def *vidx) {
+    nir_def *runs = cc->N % V3D_MAX_WG ? nir_ult_imm(b, vidx, cc->N) : NULL;
+    if (!cc->bounded) return runs;
+    nir_def *row = nir_udiv_imm(b, vidx, cc->L[0]);
+    nir_def *id = nir_vec3(b, nir_umod_imm(b, vidx, cc->L[0]), nir_umod_imm(b, row, cc->L[1]),
+                           nir_udiv_imm(b, row, cc->L[1]));
+    nir_def *size = nir_imm_ivec3(b, (int)cc->L[0], (int)cc->L[1], (int)cc->L[2]);
+    nir_def *in = in_grid(b, nir_iadd(b, nir_imul(b, nir_load_workgroup_id(b), size), id));
+    return runs ? nir_iand(b, runs, in) : in;
+}
+
+/* A hardware thread takes the branch around a barrier, and flushes an imageblock, with the values of its
+ * first virtual thread: that one has to run even when it is past the grid. */
+static bool coarsen_needs_first_thread(struct exec_list *list) {
+    foreach_list_typed(nir_cf_node, node, node, list) {
+        if (node->type == nir_cf_node_if) {
+            nir_if *nif = nir_cf_node_as_if(node);
+            if (cf_list_has_wg_barrier(&nif->then_list, NULL, false, NULL) ||
+                cf_list_has_wg_barrier(&nif->else_list, NULL, false, NULL))
+                return true;
+        } else if (node->type == nir_cf_node_loop) {
+            if (cf_list_has_wg_barrier(&nir_cf_node_as_loop(node)->body, NULL, true, NULL)) return true;
+        } else {
+            nir_foreach_instr(instr, nir_cf_node_as_block(node)) if (is_parallel_ib_flush(instr)) return true;
+        }
+    }
+    return false;
+}
+
 struct cf_piece {
     bool is_if;
     bool is_collective;
@@ -665,9 +704,8 @@ static void coarsen_wrap_list(struct coarsen_ctx *cc, struct exec_list *list) {
 
         nir_def *hw_tid = nir_load_local_invocation_index(&b);
         nir_def *vidx = nir_iadd(&b, nir_imul_imm(&b, k, V3D_MAX_WG), hw_tid);
-        const bool guard = (cc->N % V3D_MAX_WG) != 0;
-        nir_if *guard_if = NULL;
-        if (guard) guard_if = nir_push_if(&b, nir_ult_imm(&b, vidx, cc->N));
+        nir_def *guard = coarsen_thread_runs(cc, &b, vidx);
+        nir_if *guard_if = guard ? nir_push_if(&b, guard) : NULL;
 
         /* Load any cross-segment inputs needed by instructions or barrier-free ifs in this segment. */
         for (uint32_t di = 0; di < cc->ndemotes; di++) {
@@ -872,7 +910,7 @@ static void coarsen_split_leading_bar_free_ifs(struct exec_list *list) {
     }
 }
 
-static bool coarsen_workgroup(nir_shader *s, const uint32_t logical[3]) {
+static bool coarsen_workgroup(nir_shader *s, const uint32_t logical[3], bool bounded) {
     const uint32_t N = logical[0] * logical[1] * logical[2];
     if (N <= V3D_MAX_WG || N > MFCS_MAX_COARSEN_WG) return false;
     NIR_PASS(_, s, nir_lower_vars_to_ssa);
@@ -898,6 +936,8 @@ static bool coarsen_workgroup(nir_shader *s, const uint32_t logical[3]) {
     /* Lower any phis around barrier-containing ifs and loops into per-slot temps. */
     coarsen_lower_bar_phis(&cc, &impl->body, false);
     if (!cc.failed) coarsen_split_leading_bar_free_ifs(&impl->body);
+    cc.bounded = bounded && !coarsen_needs_first_thread(&impl->body);
+    if (bounded && !cc.bounded) logf_("mfcs: %s: threads past the grid run too", s->info.name);
 
     /* Hoist constants, undefs, and uniform workgroup-id/num-workgroups loads to
     * the entry block so they dominate every coarsened segment with zero spilling. */
@@ -969,12 +1009,7 @@ static void guard_grid(nir_shader *s) {
     nir_cf_extract(&body, nir_before_impl(impl), nir_after_impl(impl));
     nir_builder b = nir_builder_at(nir_before_impl(impl));
     nir_def *gid = nir_load_global_invocation_id(&b, 32);
-    nir_def *lim = param(&b, PARAM_GRID, 3);
-    nir_def *in = nir_iand(&b,
-                           nir_iand(&b, nir_ult(&b, nir_channel(&b, gid, 0), nir_channel(&b, lim, 0)),
-                                    nir_ult(&b, nir_channel(&b, gid, 1), nir_channel(&b, lim, 1))),
-                           nir_ult(&b, nir_channel(&b, gid, 2), nir_channel(&b, lim, 2)));
-    nir_push_if(&b, in);
+    nir_push_if(&b, in_grid(&b, gid));
     nir_cf_reinsert(&body, b.cursor);
     nir_pop_if(&b, NULL);
     nir_progress(true, impl, nir_metadata_none);

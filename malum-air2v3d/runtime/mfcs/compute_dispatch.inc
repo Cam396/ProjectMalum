@@ -191,7 +191,7 @@ static struct variant *get_variant(struct mfcs_pipeline *p, const struct variant
     }
     if (key->bounded && !key->coarsened) guard_grid(s);
     if (key->coarsened) {
-        if (!coarsen_workgroup(s, key->local)) {
+        if (!coarsen_workgroup(s, key->local, key->bounded)) {
             snprintf(err, err_size, "%s: workgroup coarsening failed (local %ux%ux%u)", p->name,
                      key->local[0], key->local[1], key->local[2]);
             ralloc_free(s);
