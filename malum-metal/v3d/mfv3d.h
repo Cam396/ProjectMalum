@@ -560,6 +560,9 @@ struct mf_job {
     bool general;
     uint32_t nrt; /* slots 0..nrt-1 (some may be empty) */
     struct mf_rt_target rt[MF_MAX_RTS];
+    /* a general single-sample job that stores all of target 0 stores it here too, in the layout the
+     * TMU samples (bo NULL: no). Same size and format. */
+    struct mf_surface rt0_copy;
     /* 4x multisampled tile buffer (general passes): rasterises the four standard sample
     * positions (Metal's: (0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875)), keeps
     * every sample of every target and of depth/stencil; loads and stores move all samples
@@ -605,6 +608,9 @@ bool mf_job_begin(struct mf_device *dev, struct mf_job *job, const struct mf_sur
 /* The next draws come from another render pass that goes on in this job: what the draws so far left in
  * the binner's state, and later ones only set when they use it, is as at the start of a job. */
 void mf_job_new_part(struct mf_job *job);
+/* Before mf_job_end: target 0 goes to 'dst' (UIF) as well. False: this job does not write every pixel of
+ * it, or dst does not fit; nothing changed. */
+bool mf_job_copy_rt0(struct mf_job *job, const struct mf_surface *dst);
 /* pixel rectangles (x1, y1 exclusive) of the draw just encoded. 'touch' holds every pixel the draw can
  * write; each 'full' rectangle is written completely, with every channel, whatever was there before. */
 void mf_job_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntouch,

@@ -1083,7 +1083,7 @@ static struct mfrp_pass *rp_unkeep_locked(unsigned i) {
 
 /* Submits a kept pass. Its copies are queued and its uploads done, and the shadows of its target
  * were dropped when it ended: newer ones belong to passes that come after it. */
-static bool rp_run_kept_locked(unsigned i, enum mfrp_run_reason why) {
+static bool rp_run_kept_locked(unsigned i, enum mfrp_run_reason why, uint64_t *receipt) {
     struct mfrp_pass *ps = rp_unkeep_locked(i);
     struct mfrp_ticket *ticket = ps->ticket;
     struct mf_submit_cl sub;
@@ -1099,13 +1099,14 @@ static bool rp_run_kept_locked(unsigned i, enum mfrp_run_reason why) {
         __atomic_store_n(&ticket->failed, 1, __ATOMIC_RELEASE);
     }
     __atomic_sub_fetch(&ticket->kept, 1u, __ATOMIC_RELEASE);
+    if (receipt) *receipt = ps->receipt;
     if (!ps->receipt) rp_pass_free_locked(ps);
     return ok;
 }
 
 static void rp_run_all_kept_locked(enum mfrp_run_reason why) {
     while (kept_count)
-        (void)rp_run_kept_locked(0, why);
+        (void)rp_run_kept_locked(0, why, NULL);
 }
 
 static bool rp_same_memory(const struct mf_bo *a, const struct mf_bo *b) {
@@ -1135,14 +1136,44 @@ static enum mfrp_run_reason rp_depends(const struct mfrp_pass *ps, const struct 
     return why;
 }
 
+/* ps samples the target of kept pass 'on' through a tiled copy that has not been made yet: the job makes
+ * it, instead of a copy job that reads the picture back. Only the last pass to write there can be kept,
+ * so the copy job would have read exactly what this one stores. */
+static struct rp_shadow *rp_store_shadow_locked(struct mfrp_pass *ps, struct mfrp_pass *on) {
+    const struct mf_surface *t = &on->rts[0].surf;
+    if (!(__atomic_load_n(&g_rp_merge, __ATOMIC_RELAXED) & MFRP_MERGE_STORES) || !rp_ordered()) return NULL;
+    /* its own format conversion: what the TLB packs is not proven to be what it was given */
+    if (t->format == MF_FORMAT_BGR10_XR) return NULL;
+    for (uint32_t i = ps->nshadow_copied; i < ps->nshadow; i++) {
+        struct rp_shadow *sh = &ps->shadow[i];
+        const struct mf_bo *src = sh->src.bo;
+        if (sh->needs_copy && sh->levels == 1 && sh->dst.bo->no_sync && src && src->handle == t->bo->handle &&
+            src->offset + sh->src.offset == t->bo->offset + t->offset && sh->src.stride == t->stride &&
+            sh->src.format == t->format && mf_job_copy_rt0(&on->job, &sh->dst))
+            return sh;
+    }
+    return NULL;
+}
+
 /* The kept passes that have to run before 'ps' copies its textures and runs or is kept itself. */
 static void rp_run_needed_locked(struct mfrp_pass *ps) {
     for (unsigned i = 0; i < kept_count;) {
         const enum mfrp_run_reason why = rp_depends(ps, kept[i]);
         if (why == MFRP_RUN_REASONS)
             i++;
-        else
-            (void)rp_run_kept_locked(i, why);
+        else {
+            struct rp_shadow *sh = why == MFRP_RUN_READ ? rp_store_shadow_locked(ps, kept[i]) : NULL;
+            uint64_t receipt = 0;
+            if (!rp_run_kept_locked(i, why, &receipt) || !sh) continue;
+            sh->needs_copy = false;
+            if (sh->cache_ent) {
+                sh->cache_ent->dirty_levels &= ~1u;
+                sh->cache_ent->valid = true;
+            }
+            /* the job writes the copy: should ps be given up, its memory is free after this */
+            if (receipt) ps->copy_receipt = receipt;
+            g_merge.copies_saved++;
+        }
     }
 }
 
@@ -1170,7 +1201,7 @@ static enum mfrp_alone_reason rp_alone(const struct mfrp_pass *ps, bool mips) {
 }
 
 static void rp_keep_locked(struct mfrp_pass *ps) {
-    if (kept_count == RP_MAX_KEPT) (void)rp_run_kept_locked(0, MFRP_RUN_FULL);
+    if (kept_count == RP_MAX_KEPT) (void)rp_run_kept_locked(0, MFRP_RUN_FULL, NULL);
     ps->prepare_split = NULL; /* its encoder goes */
     ps->prepare_ctx = NULL;
     __atomic_add_fetch(&ps->ticket->kept, 1u, __ATOMIC_RELEASE);
@@ -1211,7 +1242,7 @@ struct mfrp_pass *mfrp_pass_resume(const struct mfrp_pass_desc *d, const struct 
             kept[i]->height != d->height)
             continue;
         if (rp_full(kept[i])) {
-            (void)rp_run_kept_locked(i, MFRP_RUN_FULL);
+            (void)rp_run_kept_locked(i, MFRP_RUN_FULL, NULL);
             break;
         }
         ps = rp_unkeep_locked(i);

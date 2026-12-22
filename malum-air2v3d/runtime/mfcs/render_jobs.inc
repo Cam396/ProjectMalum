@@ -238,11 +238,11 @@ void mfrp_pass_note_range(struct mfrp_pass *ps, uint32_t handle, uint64_t lo, ui
         }
 }
 
-static bool rp_run_kept_locked(unsigned i, enum mfrp_run_reason why);
+static bool rp_run_kept_locked(unsigned i, enum mfrp_run_reason why, uint64_t *receipt);
 static void rp_run_users_locked(uint32_t handle, uint64_t lo, uint64_t hi, enum mfrp_run_reason why) {
     for (unsigned i = 0; i < kept_count;)
         if (rp_pass_reads(kept[i], handle, lo, hi))
-            (void)rp_run_kept_locked(i, why);
+            (void)rp_run_kept_locked(i, why, NULL);
         else
             i++;
 }
@@ -310,7 +310,7 @@ void mfrp_wait_cpu(uint32_t handle, int reads_stay) {
             for (uint32_t b = 0; b < c->used; ++b)
                 if (c->bo[b].handle == handle) *(c->bo[b].copied ? &copied : &read) = true;
         if (target || (read && !reads_stay)) {
-            (void)rp_run_kept_locked(i, MFRP_RUN_CPU);
+            (void)rp_run_kept_locked(i, MFRP_RUN_CPU, NULL);
             continue;
         }
         if (copied && ps->copy_receipt && g_kio_used) (void)mf_iokit_wait_seqno(g_kio_used, ps->copy_receipt);
@@ -380,7 +380,7 @@ int mfrp_finish(struct mfrp_ticket *ticket) {
         pthread_mutex_lock(&g_lock);
         for (unsigned i = 0; i < kept_count;)
             if (kept[i]->ticket == ticket)
-                (void)rp_run_kept_locked(i, MFRP_RUN_FINISH);
+                (void)rp_run_kept_locked(i, MFRP_RUN_FINISH, NULL);
             else
                 i++;
         while (in_flight_count && __atomic_load_n(&ticket->outstanding, __ATOMIC_RELAXED))
@@ -1110,7 +1110,7 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
         if (in_flight_count)
             rp_retire_locked();
         else if (kept_count)
-            (void)rp_run_kept_locked(0, MFRP_RUN_FULL);
+            (void)rp_run_kept_locked(0, MFRP_RUN_FULL, NULL);
         else
             rp_finish_held_locked(1);
         ps->pool = rp_pool_get(rp_compact(d, nrt));

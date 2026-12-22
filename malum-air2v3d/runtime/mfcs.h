@@ -546,7 +546,7 @@ void mfrp_pass_note_range(struct mfrp_pass *pass, uint32_t handle, uint64_t lo, 
  *     end of its command buffer (mfrp_finish).
  * Only passes with one plain colour target qualify, without depth, samples, layers, counters,
  * shader stores or draws that read the target. */
-enum { MFRP_MERGE_PASSES = 1 };
+enum { MFRP_MERGE_PASSES = 1, MFRP_MERGE_STORES = 2 };
 void mfrp_set_merge(int flags);
 /* A kept pass of this ticket on the same target that 'desc' can go on in, or NULL
  * (mfrp_pass_begin then). Its prepare_split callback has to be set again. */

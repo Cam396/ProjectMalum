@@ -1971,6 +1971,19 @@ static bool zs_needs_tile_clear(const struct mf_job *job) {
 
 /* Generic tile list of a general pass: per target load / store; of layer 'layer' of a layered
  * pass (each target's memory layer_stride bytes per layer further on) */
+bool mf_job_copy_rt0(struct mf_job *job, const struct mf_surface *dst) {
+    const struct mf_rt_target *rt = &job->rt[0];
+    if (job->failed || !job->general || job->msaa || job->layers > 1 || job->nrt != 1 ||
+        job->render_bbox_only || !rt->surf.bo || !rt->store || rt->load == MF_LOAD_LOAD ||
+        dst->tiling == MF_TILING_RASTER || !dst->bo || dst->format != rt->surf.format ||
+        dst->width != rt->surf.width || dst->height != rt->surf.height || dst->width != job->width ||
+        dst->height != job->height || job->bo_count >= MF_MAX_JOB_BOS)
+        return false;
+    mf_job_add_bo(job, dst->bo);
+    job->rt0_copy = *dst;
+    return !job->failed;
+}
+
 static void emit_general_tile_list(struct mf_job *job, uint32_t layer) {
     struct mf_cl *cl = &job->indirect;
     mf_cl_align(cl, 32);
@@ -2032,6 +2045,20 @@ static void emit_general_tile_list(struct mf_job *job, uint32_t layer) {
             }
             has_store = true;
         }
+    }
+    if (job->rt0_copy.bo) {
+        const struct mf_surface *s = &job->rt0_copy;
+        mf_cl_emit(cl, STORE_TILE_BUFFER_GENERAL, store) {
+            store.buffer_to_store = RENDER_TARGET_0;
+            store.address = mf_addr(s->bo, s->offset);
+            store.clear_buffer_being_stored = false;
+            store.output_image_format = rt_img_format(s->format);
+            store.r_b_swap = swap_rb(s->format);
+            store.memory_format = mem_format(s->tiling);
+            store.height_in_ub_or_stride = s->padded_height_ub;
+            store.decimate_mode = V3D_DECIMATE_MODE_SAMPLE_0;
+        }
+        has_store = true;
     }
     if (!has_store) {
         mf_cl_emit(cl, STORE_TILE_BUFFER_GENERAL, store) {

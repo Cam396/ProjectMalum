@@ -329,7 +329,9 @@ static void rv_dump_attachment(MalumV3DTexture *t, NSUInteger level, NSUInteger 
 /* passmerge (malum_off: off, a job per pass as before): passes that continue an earlier one on the
  * same target share its job (mfrp_pass_resume). */
 static void rv_merge_set(void) {
-    mfrp_set_merge(gIsWindowServer || rv_off_word("passmerge") ? 0 : MFRP_MERGE_PASSES);
+    mfrp_set_merge(gIsWindowServer || rv_off_word("passmerge") ? 0
+                   : rv_off_word("mergestore")                 ? MFRP_MERGE_PASSES
+                                                               : MFRP_MERGE_PASSES | MFRP_MERGE_STORES);
 }
 
 @implementation MalumV3DAppRenderEncoder
