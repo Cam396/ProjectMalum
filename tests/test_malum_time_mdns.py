@@ -399,6 +399,18 @@ class TestMalumTimeMdns(unittest.TestCase):
         self.assertIn("launchctl disable system/local.malum.time-mdns", self._log_lines())
 
 
+    def test_the_installed_copy_can_install_again(self) -> None:
+        _make_mock_id_root(self.bin_dir)
+        _make_recorder(self.bin_dir, "launchctl", self.log_file)
+        self.assertEqual(self._run("--install-daemon").returncode, 0)
+        installed = self.data_root / "usr/local/libexec/malum-time-mdns.sh"
+        res = subprocess.run(["bash", str(installed), "--system-root", str(self.sys_root), "--data-root",
+                              str(self.data_root), "--install-daemon", "--hostname", "again"],
+                             env=self._env(), capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        plist = self.data_root / "Library/LaunchDaemons/local.malum.time-mdns.plist"
+        self.assertIn("again", plistlib.loads(plist.read_bytes())["ProgramArguments"])
+
     def test_apply_kickstart_sip_rc150_is_non_fatal_and_continues_to_mdns(self) -> None:
         _make_mock_id_root(self.bin_dir)
         for tool in ("systemsetup", "networksetup", "sntp", "scutil", "dscacheutil", "killall"):

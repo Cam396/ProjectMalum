@@ -574,7 +574,8 @@ do_install_daemon() {
     fi
 
     mkdir -p "$dest_dir" "$plist_dir"
-    cp "$self_path" "$dest_script"
+    # Run again from the installed copy, there is nothing to copy (and cp would fail).
+    [ "$self_path" -ef "$dest_script" ] || cp "$self_path" "$dest_script"
     chmod 0755 "$dest_script"
 
     cat > "$plist_path" <<EOF
