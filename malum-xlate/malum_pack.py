@@ -370,6 +370,10 @@ def main():
                     assert len(cdh) == 20, f"Invalid 20-byte CDHash hex: {hx}"
                     by_hash[cdh] = cdh + bytes([2, 0, 0, 0])
                     print(f"[PI5-M27] Added raw TrustCache CDHash: {cdh.hex()}")
+            # Spare entries that an add-on's installer swaps for its own hashes (addon_slot.h).
+            for i in range(32):
+                cdh = b"ADDON SPARE HASH" + struct.pack(">I", i)
+                by_hash[cdh] = cdh + bytes([2, 0, 0, 0])
             sorted_entries = [by_hash[k] for k in sorted(by_hash.keys())]
             merged = struct.pack("<I", 2) + base_uuid + struct.pack("<I", len(sorted_entries)) + b"".join(sorted_entries)
             tc_blob = struct.pack("<II", 1, 8) + merged

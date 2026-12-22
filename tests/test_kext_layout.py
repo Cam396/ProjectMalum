@@ -36,7 +36,7 @@ class TestKextLayout(unittest.TestCase):
     def test_region_constants_aligned_non_overlapping_and_inside_fairplay(self):
         m = self.mod
         self.assertEqual(m.KEXT_RO_VA, 0xfffffe0008d00000)
-        self.assertEqual(m.KEXT_RO_MAX, 0x7f000)
+        self.assertEqual(m.KEXT_RO_MAX, 0x6f000)
         self.assertEqual(m.KEXT_RX_VA, 0xfffffe0008d88000)
         self.assertEqual(m.KEXT_RX_MAX, 0x6f000)
         self.assertEqual(m.KEXT_RW_VA, 0xfffffe000ad1e000)
@@ -47,7 +47,9 @@ class TestKextLayout(unittest.TestCase):
 
         # RO and RX stay strictly inside FairPlayIOKit __TEXT_EXEC and do not touch the EL1 shim
         self.assertGreaterEqual(m.KEXT_RO_VA, FAIRPLAY_TEXT_EXEC_START)
-        self.assertLessEqual(m.KEXT_RO_VA + m.KEXT_RO_MAX, EL1_SHIM_START)
+        self.assertEqual(m.ADDON_SLOT_VA, m.KEXT_RO_VA + m.KEXT_RO_MAX)
+        self.assertLessEqual(m.ADDON_SLOT_VA + m.ADDON_SLOT_BYTES, EL1_SHIM_START)
+        self.assertEqual(len(m.empty_addon_slot()), m.ADDON_SLOT_BYTES)
         self.assertGreaterEqual(m.KEXT_RX_VA, EL1_SHIM_END)
         self.assertLessEqual(m.KEXT_RX_VA + m.KEXT_RX_MAX, FAIRPLAY_TEXT_EXEC_END)
 

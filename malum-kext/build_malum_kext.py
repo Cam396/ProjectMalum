@@ -27,7 +27,7 @@ from pathlib import Path
 
 VIRT_BASE = 0xfffffe0007004000
 KEXT_RO_VA = 0xfffffe0008d00000
-KEXT_RO_MAX = 0x7f000
+KEXT_RO_MAX = 0x6f000
 KEXT_RX_VA = 0xfffffe0008d88000
 KEXT_RX_MAX = 0x6f000
 KEXT_RW_VA = 0xfffffe000ad1e000
@@ -35,6 +35,16 @@ KEXT_RW_MAX = 0x6000
 HOOK_BL_VA = 0xfffffe000a474e8c
 HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
 BRK_DEAD_INSN = 0xd429a980  # brk #0x4d4c
+
+# The end of the driver data region holds the add-on slot (addon_slot.h), empty as built.
+ADDON_SLOT_BYTES = 0x10000
+ADDON_SLOT_VA = KEXT_RO_VA + KEXT_RO_MAX
+
+
+def empty_addon_slot() -> bytes:
+    """struct addon_slot with no entry; the zeros replace Apple's unused code."""
+    return struct.pack("<16sII", b"PI5 ADDON SLOT 1", ADDON_SLOT_BYTES, 0).ljust(ADDON_SLOT_BYTES, b"\0")
+
 
 SOURCES = [
     "boot_device.cpp",
@@ -208,6 +218,7 @@ def generate_linker_script(
         return f"""
 INCLUDE "{kpi_ld_path}"
 ENTRY(ravyn_pi5_before_find_bsd_root)
+ravyn_addon_slot = {ADDON_SLOT_VA:#x};
 SECTIONS {{
   . = {ro_va:#x};
   _ro_end = .;
@@ -242,6 +253,7 @@ SECTIONS {{
     return f"""
 INCLUDE "{kpi_ld_path}"
 ENTRY(ravyn_pi5_before_find_bsd_root)
+ravyn_addon_slot = {ADDON_SLOT_VA:#x};
 SECTIONS {{
   . = {ro_va:#x};
   .rodata : ALIGN(16) {{
@@ -496,6 +508,8 @@ def main() -> None:
     # 5. Inject RO+RX payloads, zero+write RW payload, and patch bsd_init BL -> entry
     kc = bytearray(args.kc_in.read_bytes())
     inject_kext_regions(kc, ro_bytes, rx_bytes, rw_bytes, rw_span, brk_test_ro=args.brk_test_ro)
+    slot_off = ADDON_SLOT_VA - VIRT_BASE
+    kc[slot_off : slot_off + ADDON_SLOT_BYTES] = empty_addon_slot()
 
     hook_off = HOOK_BL_VA - VIRT_BASE
     cur_insn = struct.unpack_from("<I", kc, hook_off)[0]
