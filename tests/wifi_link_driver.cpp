@@ -560,7 +560,7 @@ void some_random(void *out, uint32_t bytes) {
     }
 }
 
-constexpr uint8_t kOwn[6]{2, 1, 2, 3, 4, 5}, kSsid[]{'P', 'i', '5'};
+constexpr uint8_t kOwn[6]{2, 1, 2, 3, 4, 5}, kSsid[]{'P', 'i', '5'}, kPmk[32]{1, 2, 3};
 
 ByteView text(const char *s) {
     return {reinterpret_cast<const uint8_t *>(s), std::strlen(s)};
@@ -687,11 +687,22 @@ void test_wpa3(ControlLink &radio, SaeJoin &sae) {
 
 } // namespace
 
+// A password is not a key, even when it is 32 characters long.
+void test_wpa2_key(ControlLink &radio) {
+    StationBss bss{};
+    chip.joins = 0;
+    CHECK(!radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, true));
+    CHECK(!radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 9, false));
+    CHECK(!chip.joins && radio.station() == ControlLink::Station::Idle);
+    CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, false));
+    CHECK(chip.joins == 1 && radio.fw_supplicant() && radio.disconnect());
+}
+
 // Message 4 leaves before its keys are used, a repeated message 3 is answered the same way, and a key in use is never
 // installed again.
 void test_key_order(ControlLink &radio) {
     StationBss bss{};
-    CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kOwn, 6, false));
+    CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, false));
     chip.event(kSetSsidEvent, kEventSuccess, {}, 0);
     CHECK(radio.service() && radio.station() == ControlLink::Station::Associated);
 
@@ -758,6 +769,7 @@ int main() {
     test_send_size(radio);
     test_link_reports(radio);
     test_join_retries(radio);
+    test_wpa2_key(radio);
     test_key_order(radio);
     test_wpa3(radio, sae);
     std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late "

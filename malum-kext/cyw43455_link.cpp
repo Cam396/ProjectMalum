@@ -585,10 +585,9 @@ bool ControlLink::join_personal(ByteView ssid, ByteView rsn, const uint8_t *want
 }
 
 bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted_bssid, StationBss &bss,
-                              bool sae, bool open, const uint8_t *pmk, unsigned pmk_len,
-                              bool /*pmk_passphrase*/, CandidateRank rank, void *rank_context,
-                              ScanReport on_selected, void *selected_context, const JoinScan *scans,
-                              unsigned scan_count) noexcept {
+                              bool sae, bool open, const uint8_t *pmk, unsigned pmk_len, bool pmk_passphrase,
+                              CandidateRank rank, void *rank_context, ScanReport on_selected,
+                              void *selected_context, const JoinScan *scans, unsigned scan_count) noexcept {
     last_join_fail_step_ = 0;
     if (!ssid.count || ssid.count > 32 || !ssid.bytes) {
         last_join_fail_step_ = 1;
@@ -607,6 +606,12 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
     if (station_ != Station::Idle) (void)disconnect();
     sae_ = !open && sae;
     open_ = open;
+    if (!open && !sae && pmk && pmk_len && (pmk_passphrase || pmk_len != 32)) {
+        last_join_fail_step_ = 10;
+        klog("[RAVYN-WIFI-NATIVE] WPA2 join without a usable key (len=%u pass=%u)\n", pmk_len,
+             pmk_passphrase);
+        return false;
+    }
     fw_supplicant_ = !open && pmk && pmk_len > 0;
     sae_started_ = false;
     sae_event_logs_ = 0;

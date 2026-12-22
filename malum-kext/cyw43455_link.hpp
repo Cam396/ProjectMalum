@@ -56,6 +56,7 @@ class ControlLink {
     bool prepare_station(ReceiveData receive, ExternalAuth auth, RoamStarted roam, void *context) noexcept;
     bool join_personal(ByteView ssid, ByteView rsn, const uint8_t *wanted_bssid, StationBss &bss, bool sae,
                        CandidateRank rank = nullptr, void *rank_context = nullptr) noexcept;
+    // WPA2 needs the finished key. `pmk_passphrase` says that `pmk` is a password: only WPA3 can use one.
     bool join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted_bssid, StationBss &bss, bool sae,
                      bool open, const uint8_t *pmk, unsigned pmk_len, bool pmk_passphrase,
                      CandidateRank rank = nullptr, void *rank_context = nullptr,

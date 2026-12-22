@@ -371,7 +371,8 @@ void service_roam(NativeStation &station, ControlLink::Station &prev_state) noex
     uint8_t old_bssid[6];
     bool have_pmk = false;
     kpi_IOLockLock(endpoint.lock);
-    if (endpoint.cached_pmk_len == sizeof(pmk)) {
+    if (endpoint.cached_pmk_len == sizeof(pmk) && !endpoint.cached_pmk_passphrase &&
+        !endpoint.cached_sae_password) {
         mem_copy(pmk, endpoint.cached_pmk, sizeof(pmk));
         have_pmk = true;
     }
@@ -549,7 +550,7 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
     size_t beacon_len = 0;
     bool submitted =
         begin_wcl_native_join(station.radio, {request, sizeof(request)}, pmk_len ? pmk : nullptr, pmk_len,
-                              pmk_pass, selected, beacon, &beacon_len, &endpoint.channels);
+                              pmk_pass || sae_password, selected, beacon, &beacon_len, &endpoint.channels);
     if (submitted) {
         uint8_t active_mac[6];
         kpi_IOLockLock(endpoint.lock);
@@ -563,7 +564,7 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
                 klog("[RAVYN-WIFI-NATIVE] WPA3 join without a password\n");
                 (void)station.radio.disconnect();
             }
-        } else if (station.radio.fw_supplicant() && pmk_len == 32u && !sae_password) {
+        } else if (station.radio.fw_supplicant()) {
             (void)station.wpa2.arm(pmk, selected.bssid, active_mac, station.radio.last_assoc_rsn(),
                                    now_usec());
         }
