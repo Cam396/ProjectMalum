@@ -15,6 +15,10 @@ inline constexpr uint32_t kTxMaxSegs = 24u;
 inline constexpr uint32_t kTxLinSlots = 8u;
 inline constexpr uint32_t kTxLinSlotSize = 2048u;
 inline constexpr uint8_t kTxLinNoSlot = 0xFFu;
+/* The frame lies in the raw transmit pool (raw_tx, for the network disk). The ring completes in
+ * order, so that pool needs only a fill count. */
+inline constexpr uint8_t kTxRawSlot = 0xFEu;
+inline constexpr uint32_t kTxRawFrames = 128u;
 
 inline constexpr uint32_t kTxMinFrameLen = 14u;
 inline constexpr uint32_t kTxMaxFrameLen = 1522u;

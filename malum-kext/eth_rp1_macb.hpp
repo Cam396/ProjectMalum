@@ -22,4 +22,13 @@ eth_tx::Counters get_tx_counters() noexcept;
 /* Halt/restart path only: stop GEM TX/RX DMA (THALT, then TE/RE off). */
 void quiesce() noexcept;
 
+/* For the network disk (netdisk.hpp), which shares the port with en0. raw_prepare() reserves a
+ * pool of transmit frames; from then on the hardware stays on while macOS takes en0 down, and
+ * every received frame is offered to netdisk::receive() first. raw_tx() copies one complete
+ * Ethernet frame into the pool (false: no room now), raw_kick() starts the transmitter. */
+bool raw_prepare() noexcept;
+bool raw_tx(const void *head, uint32_t head_len, const void *body, uint32_t body_len) noexcept;
+void raw_kick() noexcept;
+bool link_is_up() noexcept;
+
 } // namespace ravyn::eth

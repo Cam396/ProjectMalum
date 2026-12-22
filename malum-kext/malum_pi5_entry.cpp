@@ -22,6 +22,7 @@
 #include "wifi_native.hpp"
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
+#include "netdisk.hpp"
 #include "nvme_bcm2712.hpp"
 #include "header_rp1.hpp"
 #include "pcie2_diag_log.hpp"
@@ -181,6 +182,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             t0 = ravyn::now_usec();
             ravyn::klog("[RAVYN-PI5] Stage 5: RP1 Cadence GEM Gigabit Ethernet (en0)...\n");
             stages.ethernet = ravyn::eth::register_ethernet();
+            ravyn::netdisk::start();
             const uint32_t ms_eth = elapsed_ms(t0);
 
             t0 = ravyn::now_usec();
@@ -265,6 +267,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         ravyn::usb_stor::root_device_resolved();
         ravyn::sdhci::root_device_resolved();
         ravyn::nvme::root_device_resolved();
+        ravyn::netdisk::root_device_resolved();
     }
     return status;
 }

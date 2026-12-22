@@ -18,6 +18,7 @@
 #include "eth_tx.hpp"
 #include "link_state.hpp"
 #include "malum_platform.hpp"
+#include "netdisk.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
@@ -259,6 +260,13 @@ struct DriverState {
     bool tx_kick; /* malum_eth_txkick: NCR read-back after TSTART + stalled-TX restart */
     volatile uint64_t last_activity_us;
 
+    platform::DeviceDmaRegion raw_frames; /* kTxRawFrames slots of kTxLinSlotSize */
+    uint32_t raw_next;
+    uint32_t raw_used;   /* under tx_lock */
+    bool raw_on;         /* the network disk uses the port: RX/TX stay on without en0 */
+    bool worker_asleep;  /* raw_kick() must wake the worker */
+    bool stub_link_told; /* the TimeSync stub has seen link up */
+
     uint64_t rx_packets;
     uint64_t tx_packets;
     uint64_t rx_drops;
@@ -389,7 +397,12 @@ bool poll_phy_link(bool log_changes) noexcept {
             kpi_ifnet_set_baudrate(
                 g_drv->ifp, next.state.up ? static_cast<uint64_t>(g_drv->speed_mbps) * 1000000ULL : 0ULL);
         }
-        update_ethernet_stub_link(next.state.up, g_drv->speed_mbps);
+        /* This allocates memory. With a disk behind this port that could wait for a write which
+         * waits for this thread, so then only the first link up is reported. */
+        if (!g_drv->raw_on || (next.state.up && !g_drv->stub_link_told)) {
+            update_ethernet_stub_link(next.state.up, g_drv->speed_mbps);
+            g_drv->stub_link_told = next.state.up;
+        }
         if (log_changes && next.log) {
             if (next.fault)
                 klog(
@@ -568,6 +581,7 @@ uint32_t reclaim_tx_locked(TxFreeBatch &free_batch) noexcept {
         TxSlotMeta meta = g_drv->tx_meta[idx];
         g_drv->tx_meta[idx] = {nullptr, 0u, 0u, eth_tx::kTxLinNoSlot};
         g_drv->tx_lin_pool.free(meta.tx_lin_slot);
+        if (meta.tx_lin_slot == eth_tx::kTxRawSlot) g_drv->raw_used--;
         const uint32_t n = meta.desc_count ? meta.desc_count : 1u;
         for (uint32_t k = 0; k < n; ++k) {
             const uint32_t di = (idx + k) & (kTxRingSize - 1u);
@@ -609,7 +623,7 @@ void restart_stalled_tx_locked(uint32_t reclaimed) noexcept {
 
 /* Drain up to kNapiBatchMax ready RX frames in ONE batched ifnet_input_extended() call! */
 uint32_t poll_rx_batch() noexcept {
-    if (!g_drv->running || !g_drv->ifp) return 0u;
+    if (!(g_drv->running || g_drv->raw_on) || !g_drv->ifp) return 0u;
 
     mbuf_t head = nullptr;
     mbuf_t tail = nullptr;
@@ -632,11 +646,23 @@ uint32_t poll_rx_batch() noexcept {
         const uint32_t flen = ctrl & 0x1FFFu;
 
         uint64_t new_pa = 0;
-        mbuf_t repl = (valid_frame && flen >= 14u && flen <= (kRxBufSize - kRxBufOffset))
-                          ? alloc_rx_mbuf(&new_pa)
-                          : nullptr;
+        const bool good = valid_frame && flen >= 14u && flen <= (kRxBufSize - kRxBufOffset);
+        /* Disk frames are copied out and their buffer goes straight back into the ring: this path
+         * must work when there is no memory for a new mbuf. */
+        bool taken = false;
+        if (g_drv->raw_on) {
+            if (good) {
+                auto *raw = static_cast<uint8_t *>(kpi_mbuf_data(m));
+                cpu_cache_clean_inv(raw, flen + kRxBufOffset);
+                taken = netdisk::receive(raw + kRxBufOffset, flen);
+            }
+            taken = taken || !g_drv->running;
+        }
+        mbuf_t repl = good && !taken ? alloc_rx_mbuf(&new_pa) : nullptr;
         if (!repl) {
-            if (valid_frame) {
+            if (taken) {
+                /* not for macOS */
+            } else if (valid_frame) {
                 g_drv->rx_drops++;
                 stats.dropped++;
             } else {
@@ -929,7 +955,7 @@ errno_t macb_ioctl(ifnet_t ifp, unsigned long cmd, void *data) noexcept {
                 kpi_ifnet_set_flags(ifp, kIffRunning, kIffRunning);
             } else if (!want_up && g_drv->running) {
                 g_drv->running = false;
-                g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrThalt);
+                if (!g_drv->raw_on) g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrThalt);
                 kpi_ifnet_set_flags(ifp, 0u, kIffRunning);
             }
             return 0;
@@ -948,6 +974,7 @@ errno_t macb_ioctl(ifnet_t ifp, unsigned long cmd, void *data) noexcept {
         }
         case kSiocSifLladdr: {
             if (!data) return 22;
+            if (g_drv->raw_on) return 16; /* EBUSY: the disk server knows this address */
             const auto *req = static_cast<const IfReqLladdr *>(data);
             mem_copy(g_drv->mac, req->sa_data, 6u);
             write_mac_hw(g_drv->mac);
@@ -1030,6 +1057,16 @@ void napi_worker_thread(void *) {
             __asm__ volatile("yield");
         } else if (idle_us < 10000ULL) {
             udelay(5u);
+        } else if (g_drv->raw_on) {
+            /* As below, but a disk request ends the sleep. A wakeup that comes just before the
+             * wait costs 1 ms. */
+            uint64_t at = 0u, delta = 0u;
+            kpi_clock_get_uptime(&at);
+            kpi_nanoseconds_to_absolutetime(1000000ULL, &delta);
+            __atomic_store_n(&g_drv->worker_asleep, true, __ATOMIC_SEQ_CST);
+            if (kpi_assert_wait_deadline(&g_drv->worker_asleep, kThreadUnint, at + delta) == kThreadWaiting)
+                (void)kpi_thread_block(nullptr);
+            __atomic_store_n(&g_drv->worker_asleep, false, __ATOMIC_SEQ_CST);
         } else {
             kpi_IOSleep(1u);
         }
@@ -1388,6 +1425,61 @@ void *get_ifnet() noexcept {
     return (g_drv && g_drv->online) ? static_cast<void *>(g_drv->ifp) : nullptr;
 }
 
+bool link_is_up() noexcept {
+    return g_drv && g_drv->link_up;
+}
+
+bool raw_prepare() noexcept {
+    if (!is_online() ||
+        !g_drv->raw_frames.alloc(eth_tx::kTxRawFrames * eth_tx::kTxLinSlotSize, kHostPageSize))
+        return false;
+    g_drv->raw_on = true;
+    return true;
+}
+
+bool raw_tx(const void *head, uint32_t head_len, const void *body, uint32_t body_len) noexcept {
+    const uint32_t len = head_len + body_len;
+    if (len > eth_tx::kTxMaxFrameLen) return false;
+    TxFreeBatch free_batch{};
+    kpi_IOLockLock(g_drv->tx_lock);
+    if (g_drv->raw_used == eth_tx::kTxRawFrames) reclaim_tx_locked(free_batch);
+    const uint32_t at = g_drv->tx_head;
+    const bool ok = g_drv->raw_on && g_drv->raw_used < eth_tx::kTxRawFrames &&
+                    eth_tx::ring_avail(at, g_drv->tx_tail) != 0u;
+    if (ok) {
+        const uint32_t off = g_drv->raw_next * eth_tx::kTxLinSlotSize;
+        g_drv->raw_next = (g_drv->raw_next + 1u) % eth_tx::kTxRawFrames;
+        g_drv->raw_used++;
+        uint8_t *dst =
+            static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(g_drv->raw_frames.desc)) + off;
+        kpi_memcpy(dst, head, head_len);
+        if (body_len) kpi_memcpy(dst + head_len, body, body_len);
+        cpu_cache_clean_inv(dst, len);
+        const uint64_t dma = to_rp1_dma(g_drv->raw_frames.phys + off);
+        GemDesc64 &d = g_drv->tx_ring[at];
+        d.addr = static_cast<uint32_t>(dma);
+        d.addrh = static_cast<uint32_t>(dma >> 32);
+        d.resvd = 0u;
+        __asm__ volatile("dsb st" ::: "memory");
+        d.ctrl = len | kTxCtrlLast | ((at == kTxRingSize - 1u) ? kTxCtrlWrap : 0u);
+        g_drv->tx_meta[at] = {nullptr, 1u, static_cast<uint16_t>(len), eth_tx::kTxRawSlot};
+        g_drv->tx_head = (at + 1u) & (kTxRingSize - 1u);
+    }
+    kpi_IOLockUnlock(g_drv->tx_lock);
+    free_batch.flush();
+    return ok;
+}
+
+void raw_kick() noexcept {
+    kpi_IOLockLock(g_drv->tx_lock);
+    __asm__ volatile("dsb st" ::: "memory");
+    if (g_drv->raw_on) ring_tx_doorbell_locked();
+    g_drv->last_activity_us = now_usec();
+    kpi_IOLockUnlock(g_drv->tx_lock);
+    if (__atomic_load_n(&g_drv->worker_asleep, __ATOMIC_SEQ_CST))
+        (void)kpi_thread_wakeup_prim(&g_drv->worker_asleep, true, kThreadAwakened);
+}
+
 uint64_t rp1_bar1_phys() noexcept {
     return (g_drv && g_drv->rp1_bar1_pa) ? g_drv->rp1_bar1_pa : 0x1c00000000ULL;
 }
@@ -1408,6 +1500,7 @@ void quiesce() noexcept {
     if (!g_drv || !g_drv->online || !g_drv->tx_lock) return;
     kpi_IOLockLock(g_drv->tx_lock);
     g_drv->running = false;
+    g_drv->raw_on = false;
     const uint32_t ncr = g_drv->mmio.rd32(kRegNcr);
     g_drv->mmio.wr32(kRegNcr, ncr | kNcrThalt);
     const bool idle = platform::wait_us_until(

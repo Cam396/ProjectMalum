@@ -16,10 +16,18 @@
 
 #include "block_io.hpp"
 #include "boot_device.hpp"
+#include "netdisk.hpp"
 #include "partition_map.hpp"
 #include "usb_attachment.hpp"
 #include "usb_bulk_storage.hpp"
 #include "vma2_kpi.hpp"
+
+namespace {
+bool g_network_root = false; // malum_netdisk=2
+}
+bool ravyn::netdisk::is_root() noexcept {
+    return g_network_root;
+}
 
 namespace {
 
@@ -347,6 +355,15 @@ void test_bootdev_partuuid() {
     assert(ravyn::bootdev::copy_root_media_matching(label, sizeof(label)) != nullptr);
     assert(std::strcmp(label, "PARTUUID=12345678-9ABC-DEF0-1234-56789ABCDEF0") == 0);
     assert(g_last_uuid_str == "12345678-9ABC-DEF0-1234-56789ABCDEF0");
+
+    // malum_netdisk=2: only the network disk may become root, whatever the firmware booted from.
+    g_network_root = true;
+    ravyn::bootdev::init();
+    assert(ravyn::bootdev::boot_transport() == T::Net);
+    assert(ravyn::bootdev::publish_before_root(T::Net, true, true, "net-root"));
+    for (const T other : {T::Sd, T::Usb, T::Nvme})
+        assert(!ravyn::bootdev::publish_before_root(other, true, true, "clone"));
+    g_network_root = false;
 
     std::free(buf);
 }

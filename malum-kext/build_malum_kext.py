@@ -81,6 +81,7 @@ SOURCES = [
     "display_edid.cpp",
     "eth_registry.cpp",
     "eth_rp1_macb.cpp",
+    "netdisk.cpp",
     "usb_storage_rp1.cpp",
     "xhci_rp1.cpp",
     "sdio_bcm2712.cpp",
@@ -177,6 +178,7 @@ COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
     "trap_census.cpp",
     "malum_pi5_entry.cpp",
     "eth_registry.cpp",
+    "netdisk.cpp",
     "display_edid.cpp",
     "hdmi_kms_bcm2712.cpp",
 })

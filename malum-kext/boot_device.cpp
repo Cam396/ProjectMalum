@@ -5,6 +5,7 @@
 
 #include "boot_device.hpp"
 #include "firmware_fdt.hpp"
+#include "netdisk.hpp"
 #include "partition_map.hpp"
 #include "rp1_interrupts.hpp"
 #include "vma2_kpi.hpp"
@@ -157,6 +158,8 @@ const char *transport_name(Transport t) noexcept {
         return "USB";
     case Transport::Nvme:
         return "NVMe";
+    case Transport::Net:
+        return "network";
     case Transport::Other:
         return "other";
     default:
@@ -588,6 +591,7 @@ void init() noexcept {
     } else if (g.fdt_ok) {
         klog("[RAVYN-BOOT] firmware device tree has no /chosen/bootloader boot-mode\n");
     }
+    if (netdisk::is_root()) g.transport = Transport::Net;
     if (g.have_usb) {
         klog("[RAVYN-BOOT] firmware USB boot device: usb-version %u, root-hub-port %u, route 0x%x, "
              "lun %u\n",
@@ -643,8 +647,7 @@ bool publish_before_root(Transport transport, bool has_apfs, bool holds_recorded
     if (!g.enabled) return true;
     bool early = false;
     const char *why = nullptr;
-    const bool known =
-        g.transport == Transport::Sd || g.transport == Transport::Usb || g.transport == Transport::Nvme;
+    const bool known = g.transport != Transport::Unknown && g.transport != Transport::Other;
     if (g.recorded) {
         if (!holds_recorded_root) {
             why = "does not hold the recorded startup partition";

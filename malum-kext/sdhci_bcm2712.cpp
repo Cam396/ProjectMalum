@@ -15,6 +15,7 @@
 #include "board_info.hpp"
 #include "boot_device.hpp"
 #include "led_bcm2712.hpp"
+#include "netdisk.hpp"
 #include "partition_map.hpp"
 #include "sd_cid.hpp"
 #include "sd_reader_info.hpp"
@@ -1879,6 +1880,14 @@ bool setup_hardware() noexcept {
 
 bool register_service() noexcept {
     if (g_ctl.online) return true;
+    /* With the network disk as startup disk, and on request, the slot is never powered or read. The
+     * hot-plug monitor needs setup_hardware(), so it stays off too: no card can appear later. */
+    int wanted = 1;
+    kpi_PE_parse_boot_argn("malum_sdhci", &wanted, sizeof(wanted));
+    if (!wanted || netdisk::is_root()) {
+        klog("[RAVYN-SDHCI] microSD off (%s)\n", wanted ? "malum_netdisk=2" : "malum_sdhci=0");
+        return false;
+    }
     if (!setup_hardware()) return false;
 
     kpi_IOLockLock(g_ctl.lock);

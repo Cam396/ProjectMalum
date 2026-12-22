@@ -14,6 +14,7 @@
 #include "shutdown_pi5.hpp"
 #include "eth_rp1_macb.hpp"
 #include "hdmi_audio_bcm2712.hpp"
+#include "netdisk.hpp"
 #include "nvme_bcm2712.hpp"
 #include "quiesce_policy.hpp"
 #include "vma2_kpi.hpp"
@@ -47,6 +48,7 @@ void quiesce_all(uint32_t type) noexcept {
     const uint64_t t0 = now_usec();
     klog("[MALUM-QUIESCE] %s: stopping DMA masters before PSCI\n",
          type == quiesce::kPeRestartCpu ? "restart" : "halt");
+    netdisk::quiesce(); /* the last writes and a flush still need the port */
     eth::quiesce();
     xhci::quiesce();
     malum::hdmi_audio::quiesce();
