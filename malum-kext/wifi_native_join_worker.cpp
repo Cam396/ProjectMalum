@@ -5,18 +5,11 @@
 
 namespace ravyn::wifi_native::native {
 
-namespace {
-struct BeaconCapture {
-    uint8_t *buffer;
-    size_t *length;
-};
-
 void capture_selected_beacon(void *context, const ScanBss &bss) noexcept {
     auto *cap = static_cast<BeaconCapture *>(context);
     if (!cap || !cap->buffer || !cap->length) return;
     *cap->length = write_wcl_beacon(bss, cap->buffer, kWclBeaconBytesMax);
 }
-} // namespace
 
 bool begin_wcl_personal_join(ControlLink &radio, ByteView wire, StationBss &selected) noexcept {
     return begin_wcl_native_join(radio, wire, nullptr, 0, false, selected);

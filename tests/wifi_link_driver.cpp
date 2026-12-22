@@ -64,6 +64,8 @@ struct Firmware {
     bool hidden = false;
     Bytes counters; // The answer to "counters". Empty: refused.
     Bytes ies{kRsn, kRsn + sizeof(kRsn)};
+    uint8_t ap[6]{kAp[0], kAp[1], kAp[2], kAp[3], kAp[4], kAp[5]}; // Its address.
+    Bytes asked_ies; // What the last association request held. Empty: the WPA3 ones.
     std::map<std::string, uint32_t> values;
     uint32_t tries[2]{7, 6}; // The firmware's retry limits, short and long.
     // WPA3: the other end of the exchange, and what goes wrong.
@@ -104,21 +106,18 @@ struct Firmware {
         be32(m + 4, type);
         be32(m + 8, status);
         be32(m + 20, static_cast<uint32_t>(payload.size()));
-        std::memcpy(m + 24, kAp, 6);
+        std::memcpy(m + 24, ap, 6);
         if (!payload.empty()) std::memcpy(m + 48, payload.data(), payload.size());
         send(kSdpcmEventChannel, b, delay);
     }
 
-    void beacon(uint16_t token, bool named, uint64_t delay) {
+    Bytes bss_info(bool named) {
         const auto bss_size = static_cast<unsigned>(128 + ies.size());
-        Bytes e(12 + bss_size);
-        store_le32(e.data(), static_cast<uint32_t>(e.size()));
-        store_le16(e.data() + 8, token);
-        store_le16(e.data() + 10, 1);
-        uint8_t *b = e.data() + 12;
+        Bytes info(bss_size);
+        uint8_t *b = info.data();
         store_le32(b, 109);
         store_le32(b + 4, bss_size);
-        std::memcpy(b + 8, kAp, 6);
+        std::memcpy(b + 8, ap, 6);
         if (named) {
             b[18] = 3;
             std::memcpy(b + 19, "Pi5", 3);
@@ -129,6 +128,16 @@ struct Firmware {
         store_le16(b + 116, 128);
         store_le32(b + 120, static_cast<uint32_t>(ies.size()));
         std::memcpy(b + 128, ies.data(), ies.size());
+        return info;
+    }
+
+    void beacon(uint16_t token, bool named, uint64_t delay) {
+        const Bytes info = bss_info(named);
+        Bytes e(12);
+        store_le32(e.data(), static_cast<uint32_t>(12 + info.size()));
+        store_le16(e.data() + 8, token);
+        store_le16(e.data() + 10, 1);
+        e.insert(e.end(), info.begin(), info.end());
         event(kEscanEvent, kEventPartial, e, delay);
     }
 
@@ -228,12 +237,23 @@ struct Firmware {
             }
             if (set.back() == "mgmt_frame") station_frame(value);
             if (set.back() == "auth_status") verdict.assign(value, value + 60);
+        } else if (command == 23) {
+            std::memcpy(reply.data() + 16, ap, 6);
+        } else if (command == 136) {
+            const Bytes info = bss_info(true);
+            reply.resize(20);
+            store_le32(reply.data() + 16, static_cast<uint32_t>(4 + info.size()));
+            reply.insert(reply.end(), info.begin(), info.end());
         } else if (command == 32 || command == 34) {
             tries[command == 34] = load_le32(c + 16);
         } else if (command == 31 || command == 33) {
             store_le32(reply.data() + 16, tries[command == 33]);
         } else if (command == kGetIovar && !std::strcmp(name, "extsae_pwe")) {
             store_le32(reply.data() + 16, values["extsae_pwe"]);
+        } else if (command == kGetIovar && !std::strcmp(name, "assoc_info") && !asked_ies.empty()) {
+            store_le32(reply.data() + 16, static_cast<uint32_t>(asked_ies.size()));
+        } else if (command == kGetIovar && !std::strcmp(name, "assoc_req_ies") && !asked_ies.empty()) {
+            std::memcpy(reply.data() + 16, asked_ies.data(), asked_ies.size());
         } else if (command == kGetIovar && !std::strcmp(name, "assoc_info")) {
             store_le32(reply.data() + 16, sizeof(kRsnSae) + sizeof(kRsnxe));
         } else if (command == kGetIovar && !std::strcmp(name, "assoc_req_ies")) {
@@ -698,6 +718,40 @@ void test_wpa2_key(ControlLink &radio) {
     CHECK(chip.joins == 1 && radio.fw_supplicant() && radio.disconnect());
 }
 
+// After a roam everything macOS can ask about describes the new access point.
+unsigned roams = 0;
+void test_roam(ControlLink &radio) {
+    StationBss bss{};
+    CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, false));
+    chip.event(kSetSsidEvent, kEventSuccess, {}, 0);
+    CHECK(radio.service());
+    CHECK(radio.set_ccmp_key(true, 0, kPmk, nullptr) && radio.set_ccmp_key(false, 1, kPmk, nullptr) &&
+          radio.authorize());
+    chip.ap[5] ^= 1;
+    chip.channel = 0xd028;
+    chip.ies = {0, 3, 'P', 'i', '5'};
+    chip.ies.insert(chip.ies.end(), kRsnMixed, kRsnMixed + sizeof(kRsnMixed));
+    chip.asked_ies.assign(kRsn, kRsn + sizeof(kRsn));
+    chip.event(kRoamEvent, kEventSuccess, {}, 0);
+    CHECK(radio.service() && roams == 1 && radio.station() == ControlLink::Station::Roaming);
+
+    uint8_t beacon[kWclBeaconBytesMax], rsn[kRsnIeMax];
+    size_t beacon_bytes = 0;
+    unsigned rsn_bytes = 0;
+    BeaconCapture capture{beacon, &beacon_bytes};
+    CHECK(radio.confirm_wpa2_roam(bss, rsn, rsn_bytes, capture_selected_beacon, &capture));
+    CHECK(!std::memcmp(bss.bssid, chip.ap, 6) && !std::memcmp(radio.bssid(), chip.ap, 6));
+    CHECK(rsn_bytes == sizeof(kRsn) && !std::memcmp(rsn, kRsn, sizeof(kRsn)));
+    CHECK(beacon_bytes == kWclBeaconHeaderBytes + chip.ies.size() && load_le16(beacon + 4) == 0xd028 &&
+          !std::memcmp(beacon + 0x29, chip.ap, 6) &&
+          !std::memcmp(beacon + kWclBeaconHeaderBytes, chip.ies.data(), chip.ies.size()));
+    CHECK(radio.disconnect());
+    chip.ap[5] ^= 1;
+    chip.channel = 0xd024;
+    chip.ies.assign(kRsn, kRsn + sizeof(kRsn));
+    chip.asked_ies.clear();
+}
+
 // Message 4 leaves before its keys are used, a repeated message 3 is answered the same way, and a key in use is never
 // installed again.
 void test_key_order(ControlLink &radio) {
@@ -759,7 +813,7 @@ int main() {
                                 [](void *context, unsigned what, ByteView frame) {
                                     static_cast<SaeJoin *>(context)->event(what, frame);
                                 },
-                                nullptr, &sae));
+                                [](void *) { ++roams; }, &sae));
     CHECK(chip.tries[0] == 15 && chip.tries[1] == 15 && counters.short_tries == 15 &&
           counters.long_tries == 15);
     test_joins(radio);
@@ -771,8 +825,9 @@ int main() {
     test_join_retries(radio);
     test_wpa2_key(radio);
     test_key_order(radio);
+    test_roam(radio);
     test_wpa3(radio, sae);
     std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late "
               "replies, link reports, join retries, "
-              "key order, WPA3");
+              "key order, roaming, WPA3");
 }

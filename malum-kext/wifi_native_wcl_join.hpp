@@ -48,6 +48,13 @@ struct JoinChannels {
 void plan_join_channels(const WclJoinRequest &request, const FirmwareScanChannels &allowed,
                         JoinChannels &out) noexcept;
 
+// Writes the beacon of the access point in use the way macOS asks for it. `buffer` holds kWclBeaconBytesMax bytes.
+struct BeaconCapture {
+    uint8_t *buffer;
+    size_t *length;
+};
+void capture_selected_beacon(void *context, const ScanBss &bss) noexcept;
+
 // Runs on the radio worker. Success means the firmware accepted the join
 // command. Association and authorization arrive separately.
 bool begin_wcl_personal_join(ControlLink &radio, ByteView wire, StationBss &selected) noexcept;

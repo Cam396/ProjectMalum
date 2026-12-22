@@ -362,6 +362,32 @@ void on_roam_started(void *context) noexcept {
     if (context) static_cast<NativeStation *>(context)->roam_pending = true;
 }
 
+// What macOS may ask about the access point in use. Called with the lock held.
+void remember_access_point(StationEndpoint &endpoint, const StationBss &selected, ByteView beacon,
+                           ByteView rsn) noexcept {
+    const int16_t noise = endpoint.cached_noise;
+    mem_copy(&endpoint.active_bss, &selected, sizeof(selected));
+    if (beacon.count && beacon.count <= sizeof(endpoint.active_beacon)) {
+        mem_copy(endpoint.active_beacon, beacon.bytes, beacon.count);
+        if (load_le16(endpoint.active_beacon + 0x34) == 0 && noise < 0 && noise >= -127) {
+            store_le16(endpoint.active_beacon + 0x34, static_cast<uint16_t>(noise));
+            if (selected.rssi < 0 && selected.rssi >= -127)
+                store_le16(endpoint.active_beacon + 0x36,
+                           static_cast<uint16_t>(selected.rssi > noise ? selected.rssi - noise : 0));
+        }
+        endpoint.active_beacon_len = beacon.count;
+    } else {
+        endpoint.active_beacon_len = 0;
+    }
+    if (rsn.bytes && rsn.count && rsn.count <= sizeof(endpoint.active_rsn)) {
+        mem_copy(endpoint.active_rsn, rsn.bytes, rsn.count);
+        endpoint.active_rsn_len = rsn.count;
+    } else {
+        endpoint.active_rsn_len = 0;
+    }
+    endpoint.cached_rssi = selected.rssi;
+}
+
 void service_roam(NativeStation &station, ControlLink::Station &prev_state) noexcept {
     if (!station.roam_pending) return;
     station.roam_pending = false;
@@ -383,14 +409,18 @@ void service_roam(NativeStation &station, ControlLink::Station &prev_state) noex
     StationBss new_bss{};
     uint8_t rsn[kRsnIeMax];
     unsigned rsn_len = 0;
-    if (have_pmk && station.radio.confirm_wpa2_roam(new_bss, rsn, rsn_len)) {
+    uint8_t beacon[kWclBeaconBytesMax];
+    size_t beacon_len = 0;
+    BeaconCapture capture{beacon, &beacon_len};
+    if (have_pmk &&
+        station.radio.confirm_wpa2_roam(new_bss, rsn, rsn_len, capture_selected_beacon, &capture)) {
         erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
         station.wpa2.reset();
         const bool armed = station.wpa2.arm(pmk, new_bss.bssid, active_mac, {rsn, rsn_len}, now_usec());
         erase_secret(pmk, sizeof(pmk));
         if (armed) {
             kpi_IOLockLock(endpoint.lock);
-            mem_copy(&endpoint.active_bss, &new_bss, sizeof(new_bss));
+            remember_access_point(endpoint, new_bss, {beacon, beacon_len}, {rsn, rsn_len});
             endpoint.connected = false;
             kpi_IOLockUnlock(endpoint.lock);
             prev_state = ControlLink::Station::Associated;
@@ -593,30 +623,10 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
     const bool got_noise = station.radio.read_noise(live_noise);
     kpi_IOLockLock(endpoint.lock);
     if (got_noise) endpoint.cached_noise = live_noise;
-    const int16_t noise = endpoint.cached_noise;
-    mem_copy(&endpoint.active_bss, &selected, sizeof(selected));
-    if (beacon_len && beacon_len <= sizeof(endpoint.active_beacon)) {
-        mem_copy(endpoint.active_beacon, beacon, beacon_len);
-        if (load_le16(endpoint.active_beacon + 0x34) == 0 && noise < 0 && noise >= -127) {
-            store_le16(endpoint.active_beacon + 0x34, static_cast<uint16_t>(noise));
-            if (selected.rssi < 0 && selected.rssi >= -127)
-                store_le16(endpoint.active_beacon + 0x36,
-                           static_cast<uint16_t>(selected.rssi > noise ? selected.rssi - noise : 0));
-        }
-        endpoint.active_beacon_len = beacon_len;
-    } else {
-        endpoint.active_beacon_len = 0;
-    }
-    if (assoc_rsn.bytes && assoc_rsn.count && assoc_rsn.count <= sizeof(endpoint.active_rsn)) {
-        mem_copy(endpoint.active_rsn, assoc_rsn.bytes, assoc_rsn.count);
-        endpoint.active_rsn_len = assoc_rsn.count;
-    } else {
-        endpoint.active_rsn_len = 0;
-    }
+    remember_access_point(endpoint, selected, {beacon, beacon_len}, assoc_rsn);
     endpoint.associated = false;
     endpoint.connected = false;
     endpoint.connect_complete_sent = false;
-    endpoint.cached_rssi = selected.rssi;
     endpoint.cached_rate_mbps = (selected.chanspec & 0xc000u) == 0xc000u ? 433u : 72u;
     endpoint.rate_word = 0;
     station.telemetry_refused = 0;

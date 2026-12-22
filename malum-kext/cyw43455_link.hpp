@@ -75,7 +75,9 @@ class ControlLink {
     bool set_ccmp_key(bool pairwise, unsigned index, const uint8_t *key, const uint8_t *rsc) noexcept;
     bool clear_keys() noexcept;
     bool authorize() noexcept;
-    bool confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsigned &request_bytes) noexcept;
+    // `on_selected` gets the new access point's beacon.
+    bool confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsigned &request_bytes,
+                           ScanReport on_selected = nullptr, void *selected_context = nullptr) noexcept;
     const uint8_t *eapol_peer() const noexcept { return station_ == Station::Roaming ? roam_peer_ : bssid_; }
     const uint8_t *bssid() const noexcept { return bssid_; }
     unsigned association_generation() const noexcept { return association_generation_; }

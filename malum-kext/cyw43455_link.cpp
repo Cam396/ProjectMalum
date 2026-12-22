@@ -855,7 +855,8 @@ bool ControlLink::read_bssid(uint8_t *current) noexcept {
     return exchange(get_bssid, false, nullptr, current, 6, false) && unicast_bssid(current);
 }
 
-bool ControlLink::confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsigned &request_bytes) noexcept {
+bool ControlLink::confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsigned &request_bytes,
+                                    ScanReport on_selected, void *selected_context) noexcept {
     if (station_ != Station::Roaming || sae_) return false;
     uint8_t peer[6]{};
     if (!read_bssid(peer) || !same_bytes(peer, roam_peer_, 6)) {
@@ -887,6 +888,7 @@ bool ControlLink::confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsig
         return false;
     }
     copy_personal_bss(current, find_ie(current.information_elements, 48), bss);
+    if (on_selected) on_selected(selected_context, current);
     mem_copy(bssid_, peer, sizeof(bssid_));
     station_ = Station::Associated;
     klog("[RAVYN-WIFI-NATIVE] WPA2 roam verified (bssid=%04x channel=%u chanspec=%04x generation=%u)\n",
