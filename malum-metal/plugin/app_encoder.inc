@@ -672,9 +672,10 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
     struct mfcs_buffer *mb = &rv_stage(self, s)->buffers[idx];
     mb->attr_stride = 0;
     if (!mb->handle) return;
-    const uint32_t end = mb->offset + mb->size;
+    /* from the buffer, not from the last offset: that may have been past the end */
+    const MalumV3DBuffer *b = _bufObj[s ? 1 : 0][idx];
     mb->offset = (uint32_t)off;
-    mb->size = off < end ? end - (uint32_t)off : 0;
+    mb->size = off < b->_length ? (uint32_t)(b->_length - off) : 0;
 }
 - (void)rvSetBytes:(const void *)bytes length:(NSUInteger)len index:(NSUInteger)idx stage:(int)s {
     if (idx >= MFCS_MAX_BUFFERS) return;
