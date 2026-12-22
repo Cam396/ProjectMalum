@@ -165,6 +165,37 @@ void direct_swaps_wait_for_their_flip() {
     assert(q.used == 3u);
 }
 
+void a_left_out_swap_goes_with_the_next_flip() {
+    SwapQueue q{};
+    Swap s{};
+    uint64_t time = 0u;
+    const uint64_t t0 = 100u * kPeriod;
+    // Swap 1 is accepted but left out, because the picture of swap 2 is being drawn already.
+    q.add(swap(1u, t0), 51u);
+    q.add(swap(2u, t0), 51u);
+    q.flipped_to(102u, 51u);
+    // From then on every swap is told at its own frame start, not one flip late.
+    for (uint32_t id = 3u; id < 40u; ++id) {
+        const uint64_t frame = 48u + id, start = t0 + (frame - 50u) * kPeriod;
+        const FrameClock c = at_frame(frame, start);
+        if (id == 3u) assert(q.take(c, start, s, time) && s.id == 1u && time == start);
+        assert(q.take(c, start, s, time) && s.id == id - 1u && time == start);
+        assert(!q.used);
+        q.add(swap(id, start), frame + 1u);
+        q.flipped_to(100u + id, frame + 1u);
+    }
+    // Two swaps of one picture share its flip. A newer picture still waits for its own.
+    q.used = 0u;
+    q.add(swap(1u, t0), 51u);
+    Swap again = swap(2u, t0);
+    again.surface = 101u;
+    q.add(again, 51u);
+    q.flipped_to(101u, 51u);
+    q.add(swap(3u, t0), 51u);
+    q.flipped_to(101u, 52u); // nothing of that surface waits any more
+    assert(q.swaps[0].frame == 51u && q.swaps[1].frame == 51u && !q.swaps[2].frame);
+}
+
 void nothing_waits_for_ever() {
     SwapQueue q{};
     Swap s{};
@@ -267,6 +298,7 @@ int main() {
     clock_with_a_wrong_rate();
     swaps_are_told_once_shown();
     direct_swaps_wait_for_their_flip();
+    a_left_out_swap_goes_with_the_next_flip();
     nothing_waits_for_ever();
     pointer_moves_do_not_push_a_picture_out();
     messages();

@@ -3090,7 +3090,8 @@ uint32_t scanout_busy_locked(DisplayState &d) noexcept {
                          ((frcnt - d.list_frcnt) & 0x3fu) >= 2u});
 }
 
-void scanout_arm_locked(DisplayState &d, uint32_t idx, Raster layout = {}) noexcept {
+/* `shown`: the surface whose picture the buffer holds, if a client's swap asked for it. */
+void scanout_arm_locked(DisplayState &d, uint32_t idx, Raster layout = {}, uint32_t shown = 0u) noexcept {
     d.scan_layout = layout;
     const uint64_t pa = scan_phys(d, idx);
     d.hvs_primary[5] =
@@ -3103,8 +3104,8 @@ void scanout_arm_locked(DisplayState &d, uint32_t idx, Raster layout = {}) noexc
     d.scan_stats.settle();
     d.scan_arm_frcnt = hvs_frame_count(d);
     d.scan_pending = true;
-    if (frame_info_sample_locked(d)) {
-        d.info.queue.flipped(d.info.clock.frame + 1u);
+    if (shown && frame_info_sample_locked(d)) {
+        d.info.queue.flipped_to(shown, d.info.clock.frame + 1u);
         frame_info_wake();
     }
 }
@@ -3319,8 +3320,8 @@ static ScanoutResult scanout_acquire_for_display(DisplayState &d, uintptr_t owne
 
 // `surface`: whose picture the buffer holds (0: not a known surface's), for a later acquire to prefer.
 static ScanoutResult scanout_flip_for_display(DisplayState &d, uintptr_t owner, uint32_t index,
-                                              uint32_t *out_frame, Raster layout = {},
-                                              uint32_t surface = 0u) noexcept {
+                                              uint32_t *out_frame, Raster layout = {}, uint32_t surface = 0u,
+                                              uint32_t shown = 0u) noexcept {
     if (index >= ring::kMaxBuffers || !d.fb_lock) return ScanoutResult::kUnavailable;
     kpi_IOLockLock(d.fb_lock);
     if (d.scan_broken || !d.scan1.valid()) {
@@ -3343,7 +3344,7 @@ static ScanoutResult scanout_flip_for_display(DisplayState &d, uintptr_t owner, 
         d.scan_stats.gap(now - d.scan_arm_us < 500000ULL ? (hvs_frame_count(d) - d.scan_arm_frcnt) & 0x3fu
                                                          : UINT32_MAX);
     d.scan_arm_us = now;
-    scanout_arm_locked(d, index, layout);
+    scanout_arm_locked(d, index, layout, shown);
     d.flips.surface[index] = surface;
     d.scan_stats.arm();
     if (out_frame) *out_frame = d.scan_arm_frcnt;
@@ -3476,7 +3477,8 @@ void direct_show_locked(DisplayState &d, bool good) noexcept {
     __atomic_store_n(&d.direct_seq, 0ULL, __ATOMIC_SEQ_CST);
     if (!good) d.conversions.failed();
     if (good && current && owner &&
-        scanout_flip_for_display(d, owner, d.direct_index, nullptr, {}, d.direct_sid) == ScanoutResult::kOk) {
+        scanout_flip_for_display(d, owner, d.direct_index, nullptr, {}, d.direct_sid, d.direct_sid) ==
+            ScanoutResult::kOk) {
         d.direct_shown = d.direct_sid;
         if (d.direct_finished) {
             __atomic_fetch_add(&d.direct_stats.frames, 1ULL, __ATOMIC_RELAXED);
@@ -3602,7 +3604,8 @@ IOReturn present_display_swap(MfbUcState *st, uint32_t sid) noexcept {
                                                  now_usec() - copying);
         d.conversions.copy_attempt(rejected);
         if (blit == CopyResult::Done) {
-            const ScanoutResult flip = scanout_flip_for_display(d, owner, back.index, nullptr, layout);
+            const ScanoutResult flip =
+                scanout_flip_for_display(d, owner, back.index, nullptr, layout, 0u, sid);
             if (flip == ScanoutResult::kOk) {
                 ret = kIOReturnSuccess;
                 d.direct_shown = 0u;

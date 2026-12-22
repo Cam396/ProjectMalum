@@ -119,6 +119,17 @@ struct SwapQueue {
         }
     }
 
+    /* Flipped to the picture on `surface`: its newest waiting swap is done, and so is every older one. Those
+     * were left out for this picture, showed the same one, or their GPU job failed: no flip of their own
+     * will come. */
+    void flipped_to(uint32_t surface, uint64_t next) noexcept {
+        uint32_t n = used;
+        while (n && (swaps[n - 1u].frame || swaps[n - 1u].surface != surface))
+            --n;
+        for (uint32_t i = 0u; i < n; ++i)
+            if (!swaps[i].frame) swaps[i].frame = next;
+    }
+
     void all_flipped(uint64_t next) noexcept {
         for (uint32_t i = 0u; i < used; ++i)
             if (!swaps[i].frame) swaps[i].frame = next;
