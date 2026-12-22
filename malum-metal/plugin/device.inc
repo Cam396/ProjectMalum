@@ -386,6 +386,36 @@ static id rv_addon_desktop_device(mach_port_t port) {
     if (!ptr || !length) return [self newBufferWithLength:(length ? length : 4096) options:options];
     return [[MalumV3DBuffer alloc] initNoCopyWithDevice:self bytes:ptr length:length deallocator:dealloc];
 }
+/* Every pair of sizes once, outside the trace limit of MALUM_TRACE. Diagnostic builds also write them to a
+ * file of their own, started anew by each WindowServer. */
+static void rv_log_size_pair(const struct malum_size_pair *pair, uint32_t sid, NSUInteger pf) {
+    static rv_sd_lock_t lock;
+    static struct malum_size_pair seen[MALUM_SIZE_PAIRS];
+    static unsigned count;
+    os_unfair_lock_lock(&lock);
+    const bool first = malum_size_first(seen, &count, pair);
+    const unsigned n = count;
+    os_unfair_lock_unlock(&lock);
+    if (!first) return;
+    char b[200];
+    snprintf(b, sizeof(b), "IOSurface texture %u of %u: asked %ux%u, surface %ux%u, pf %lu, sid %u (%s)", n,
+             MALUM_SIZE_PAIRS, pair->asked_w, pair->asked_h, pair->surface_w, pair->surface_h,
+             (unsigned long)pf, sid, pair->used ? "asked size used" : "surface size kept");
+    malum_public_log(b);
+    if (MALUM_GRAPHICS_DIAGNOSTICS) {
+        static MalumLog sizes = {"/private/tmp/malum_surface_sizes.log",
+                                 -1,
+                                 MALUM_LOG_REPLACE,
+                                 0644,
+                                 MALUM_SIZE_PAIRS,
+                                 240,
+                                 false,
+                                 false};
+        os_unfair_lock_lock(&lock);
+        malum_record(&sizes, b);
+        os_unfair_lock_unlock(&lock);
+    }
+}
 /* Keep IOSurface failures visible to every client, including WindowServer. */
 static void rv_iosurface_refused(uint32_t sid, const char *why) {
     static int sLogs = 0;
@@ -796,21 +826,18 @@ static BOOL rv_x420_layout(uintptr_t root, uintptr_t base, size_t alloc, size_t 
     {
         /* A Metal texture over an IOSurface has the descriptor's size, which may be smaller
          * than the surface: CoreImage renders a 60x44 intermediate into a pooled 64x64 surface
-         * and relies on clamp-to-edge at 60x44. Applications get the descriptor's size;
-         * WindowServer keeps the surface size for now and logs any mismatch. */
-        NSUInteger dw = desc ? [desc width] : 0, dh = desc ? [desc height] : 0;
-        if (dw && dh && dw <= sw && dh <= sh && (dw != sw || dh != sh)) {
-            if (!gDev.isWindowServer) {
-                tex->_width = dw;
-                tex->_height = dh;
-            } else {
-                static int sMis = 0;
-                if (sMis < 40) {
-                    ++sMis;
-                    MALUM_TRACE("newTexIO sid=%u desc %lux%lu < surface %lux%lu pf=%lu (surface size kept)",
-                                sid, (unsigned long)dw, (unsigned long)dh, (unsigned long)sw,
-                                (unsigned long)sh, (unsigned long)tex->_pixelFormat);
-                }
+         * and relies on clamp-to-edge at 60x44. The rows stay the surface's (_pitch). Off-word
+         * surfacesize: WindowServer gets the surface's size. */
+        struct malum_size_pair pair = {desc ? (uint32_t)[desc width] : 0, desc ? (uint32_t)[desc height] : 0,
+                                       (uint32_t)sw, (uint32_t)sh, 1};
+        if (malum_size_smaller(&pair)) {
+            if (gIsWindowServer) {
+                pair.used = !rv_off_word("surfacesize");
+                rv_log_size_pair(&pair, sid, tex->_pixelFormat);
+            }
+            if (pair.used) {
+                tex->_width = pair.asked_w;
+                tex->_height = pair.asked_h;
             }
         }
     }
