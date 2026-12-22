@@ -350,6 +350,22 @@ class TestMalumTimeMdns(unittest.TestCase):
         self.assertFalse(any(line.startswith("sntp ") for line in logs))
         self.assertFalse(any("mDNSResponder" in line for line in logs))
 
+    def test_a_link_local_address_is_not_online(self) -> None:
+        _make_mock_id_root(self.bin_dir)
+        for tool in ("launchctl", "systemsetup", "networksetup", "sntp", "scutil"):
+            _make_recorder(self.bin_dir, tool, self.log_file)
+        _make_recorder(
+            self.bin_dir,
+            "ifconfig",
+            self.log_file,
+            "en0: flags=8863<UP,BROADCAST,RUNNING> mtu 1500\n\tinet6 fe80::1%en0 prefixlen 64\n"
+            "\tinet 169.254.7.7 netmask 0xffff0000",
+        )
+
+        res = self._run("--apply", "--ntp-only", "--wait-timeout", "0")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(any(line.startswith("sntp ") for line in self._log_lines()))
+
     def test_install_and_uninstall_daemon(self) -> None:
         _make_mock_id_root(self.bin_dir)
         _make_recorder(self.bin_dir, "launchctl", self.log_file)

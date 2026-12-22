@@ -229,15 +229,9 @@ iface_is_online() {
     out="$(ifconfig "$ifname" 2>/dev/null || true)"
     [ -n "$out" ] || return 1
     printf '%s\n' "$out" | grep -Eq 'flags=.*<.*UP.*RUNNING.*>|flags=.*<.*RUNNING.*UP.*>' || return 1
-    if printf '%s\n' "$out" | grep -Eq '^[[:space:]]+inet[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'; then
-        if ! printf '%s\n' "$out" | grep -Eq '^[[:space:]]+inet[[:space:]]+127\.'; then
-            return 0
-        fi
-    fi
-    if printf '%s\n' "$out" | grep -Eq '^[[:space:]]+inet6[[:space:]]+[0-9a-fA-F:]+'; then
-        return 0
-    fi
-    return 1
+    # A link-local address is there before DHCP answers and reaches no time server.
+    printf '%s\n' "$out" | grep -E '^[[:space:]]+inet6?[[:space:]]' |
+        grep -Evq '^[[:space:]]+inet6?[[:space:]]+(127\.|169\.254\.|[fF][eE]80:|::1[[:space:]])'
 }
 
 wait_for_iface() {
