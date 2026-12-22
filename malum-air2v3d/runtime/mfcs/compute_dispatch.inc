@@ -726,6 +726,8 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
             sc_off = (sc_off + bb->bytes_len + 255u) & ~255u;
         } else if (bb->handle) {
             bo = wrap_bo_ex(&bos[i], bb->handle, bb->va, bb->size, false, false);
+            bo->touch_va = bb->va + bb->offset;
+            bo->touch_bytes = bb->touch_bytes;
             off = bb->offset;
             sz = bb->size;
         } else if (!(p->buf_write_mask & (1u << i)) &&
@@ -752,7 +754,10 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
         d.ssbo_bo[i] = bo;
         d.ssbo_offset[i] = off;
         d.ssbo_size[i] = sz;
-        if ((bo == scratch || later) && i < 64) d.ssbo_readonly_mask |= 1ull << i;
+        /* what the kernel does not write needs no cache maintenance after it (one BO with a written and a read
+         * binding counts as written, see csd_add_bo) */
+        const bool reads = mf_iokit_cleans_reads() && !p->writes_unknown && !(p->buf_write_mask & (1u << i));
+        if ((bo == scratch || later || reads) && i < 64) d.ssbo_readonly_mask |= 1ull << i;
     }
     for (unsigned t = 0; t < MFCS_MAX_TEXTURES && ok; t++) {
         if (!((p->tex_read_mask | p->tex_write_mask) & (1u << t))) continue;
@@ -763,7 +768,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
                                                        bt->gpu_clean != 0, bt->no_post_sync != 0);
         d.ssbo_offset[MFCS_TEX_SSBO_BASE + t] = bt->offset;
         d.ssbo_size[MFCS_TEX_SSBO_BASE + t] = span;
-        if (!(p->tex_write_mask & (1u << t)) && (MFCS_TEX_SSBO_BASE + t) < 64)
+        if (!(p->tex_write_mask & (1u << t)) && !p->writes_unknown && (MFCS_TEX_SSBO_BASE + t) < 64)
             d.ssbo_readonly_mask |= 1ull << (MFCS_TEX_SSBO_BASE + t);
     }
     struct cs_shadow_ref cs_sh[MF_CS_MAX_TEXTURES];

@@ -172,6 +172,13 @@ void mfrp_set_bin_window(int on) {
     __atomic_store_n(&g_rp_bin_window, on != 0, __ATOMIC_RELAXED);
 }
 
+void mfcs_set_cleaning(int ranges, int reads) {
+    mf_iokit_set_cleaning(ranges != 0, reads != 0);
+}
+void mfcs_clean(uint32_t conn, uint32_t handle, uint32_t va, uint32_t bytes, int app) {
+    (void)mf_iokit_clean(conn, handle, va, bytes, app ? MF_CLEAN_APP : MF_CLEAN_BLIT);
+}
+
 /* Search newest first, including earlier aliases after a matching read.
  * Only two reads of one owned allocation may pass each other. CPU access,
  * destruction and unknown bindings require exclusive access. */
@@ -866,11 +873,29 @@ static bool rp_fold_locked(struct mfrp_pass *ps) {
     return true;
 }
 
+/* The buffers of the job that it cannot write: the CPU's cached lines of them are still right when it is done. A shader
+ * that stores anywhere, by whatever way it got the address, may have reached all of them. Otherwise only targets are
+ * written, and they are wrapped like every other use of client memory: one handle stands for all buffers of a heap
+ * and all textures in a buffer, and each use of it must be a proven read of an allocation with no other handle. What
+ * is not client memory stays as it is. */
+static void rp_mark_reads(const struct mfrp_pass *ps, struct mf_submit_cl *sub) {
+    sub->bo_reads_mask = 0;
+    if (ps->writes_memory || !mf_iokit_cleans_reads()) return;
+    for (uint32_t i = 0; i < sub->bo_handle_count && i < 64; i++) {
+        bool found = false, reads = true;
+        for (const struct rp_chunk *c = ps->wraps; c && reads; c = c->next)
+            for (uint32_t b = 0; b < c->used; ++b)
+                if (c->bo[b].handle == sub->bo_handles[i]) found = true, reads &= c->bo[b].shared_read;
+        if (found && reads) sub->bo_reads_mask |= 1ull << i;
+    }
+}
+
 /* The pass can submit intermediate jobs while recording a draw. Every store
  * needs to participate, even if the encoder is discarded before pass_end.
  * 'last': the pass ends with this job. Only that one can be queued: a queued pass is freed when its job is
  * done, and after a job between two draws the encoder goes on with it. */
 static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, bool last) {
+    rp_mark_reads(ps, sub);
     // All client allocations are in wraps. Recheck here because another
     // encoder can submit between two draws. Job-private allocations remain
     // in the pool and are never handed out until the receipt is complete.

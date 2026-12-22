@@ -491,6 +491,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
     } else {
         mfrp_set_async(rv_async_passes()); /* its draws make the texture copies (rp_shadow) */
         rv_merge_set();
+        rv_set_cleaning();
         /* the pass before on the same target may go on (passmerge) */
         err[0] = 0;
         _pass = cb && !gIsWindowServer ? mfrp_pass_resume(&pd, &cb->_renderTicket) : NULL;

@@ -323,6 +323,7 @@ struct State {
     uint64_t busy_csd_us;
     uint64_t busy_tfu_us;
     uint64_t bin_us, render_us, clean_us, clean_bytes;
+    CleanStats clean[kCleanCallers];
     uint64_t bo_alloc_bytes;
     bool bo_uncached;  /* malum_bo_cache=0 */
     ClearStats clears; /* new buffers; atomic */
@@ -2003,40 +2004,48 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept 
 }
 
 /* Cache maintenance on a whole buffer, counted: with large buffers it can cost more than the job. */
-void clean_buffer(void *kvaddr, size_t bytes) noexcept {
+void clean_buffer(void *kvaddr, size_t bytes, size_t buffer_bytes, CleanCaller caller) noexcept {
     const uint64_t start = now_usec();
     cpu_cache_clean_inv(kvaddr, bytes);
-    __atomic_add_fetch(&g.clean_us, now_usec() - start, __ATOMIC_RELAXED);
+    const uint64_t us = now_usec() - start;
+    __atomic_add_fetch(&g.clean_us, us, __ATOMIC_RELAXED);
     __atomic_add_fetch(&g.clean_bytes, bytes, __ATOMIC_RELAXED);
+    CleanStats &by = g.clean[caller];
+    __atomic_add_fetch(&by.us, us, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&by.calls, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&by.bytes[clean_size_class(buffer_bytes)], bytes, __ATOMIC_RELAXED);
 }
 
-bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept {
+bool cache_sync_bo(uint32_t handle, uintptr_t owner, uint64_t address, uint64_t bytes) noexcept {
     if (!g.online) return false;
     kpi_IOLockLock(g.lock);
     BoEntry *bo = find_bo_locked(handle);
-    const bool ok = (bo != nullptr && bo->owner == owner && bo->kvaddr != nullptr);
+    uint64_t first = 0u, count = bo ? bo->size_bytes : 0u;
+    const bool ok = (bo != nullptr && bo->owner == owner && bo->kvaddr != nullptr) &&
+                    (!bytes || malum_sync_range(bo->gpu_va, bo->size_bytes, address, bytes, &first, &count));
     if (!ok) {
         kpi_IOLockUnlock(g.lock);
         return false;
     }
     if (g.d4_opt_enabled && !bo->cpu_mapped) {
         g.d4_skipped_syncs++;
-        g.d4_skipped_bytes += bo->size_bytes;
+        g.d4_skipped_bytes += count;
         kpi_IOLockUnlock(g.lock);
         return true;
     }
-    void *const kvaddr = bo->kvaddr;
+    void *const kvaddr = static_cast<uint8_t *>(bo->kvaddr) + first;
     const size_t size_bytes = bo->size_bytes;
+    const CleanCaller caller = bytes ? kCleanRange : kCleanCall;
     if (bo->pins < 0xffu) {
         ++bo->pins;
         kpi_IOLockUnlock(g.lock);
-        clean_buffer(kvaddr, size_bytes);
+        clean_buffer(kvaddr, count, size_bytes, caller);
         kpi_IOLockLock(g.lock);
         BoEntry *bo2 = find_bo_locked(handle);
         if (bo2 && bo2->pins) --bo2->pins;
         kpi_IOLockUnlock(g.lock);
     } else {
-        clean_buffer(kvaddr, size_bytes);
+        clean_buffer(kvaddr, count, size_bytes, caller);
         kpi_IOLockUnlock(g.lock);
     }
     return true;
@@ -2281,6 +2290,7 @@ struct QueuedJob {
         TfuJobReq tfu;
         CsdJobReq csd;
     };
+    uint64_t reads; /* bit n: the job cannot write bo_handles[n] (MALUM_JOB_READS) */
     uint32_t bo_handles[kV2MaxJobBos];
 };
 
@@ -2906,10 +2916,12 @@ void worker_thread(void *) noexcept {
                 for (uint32_t i = 0; i < job.bo_count; ++i) {
                     BoEntry *bo = find_bo_locked(job.bo_handles[i]);
                     if (!bo || !bo->kvaddr || !bo->size_bytes) continue;
+                    const bool written = !((job.reads >> i) & 1u);
                     bool dup = false;
                     for (uint32_t j = 0; j < nspans; ++j) {
                         if (spans[j].kvaddr == bo->kvaddr) {
                             dup = true;
+                            spans[j].post_sync |= written; /* one mention that may write is enough */
                             break;
                         }
                     }
@@ -2938,12 +2950,12 @@ void worker_thread(void *) noexcept {
                     }
                     spans[nspans].kvaddr = bo->kvaddr;
                     spans[nspans].size = bo->size_bytes;
-                    spans[nspans].post_sync = true;
+                    spans[nspans].post_sync = written;
                     ++nspans;
                 }
                 kpi_IOLockUnlock(g.lock);
                 for (uint32_t i = 0; i < nspans; ++i) {
-                    clean_buffer(spans[i].kvaddr, spans[i].size);
+                    clean_buffer(spans[i].kvaddr, spans[i].size, spans[i].size, kCleanBefore);
                 }
             }
         }
@@ -3248,7 +3260,7 @@ void worker_thread(void *) noexcept {
 
         for (uint32_t i = 0; i < nspans; ++i) {
             if (spans[i].post_sync) {
-                clean_buffer(spans[i].kvaddr, spans[i].size);
+                clean_buffer(spans[i].kvaddr, spans[i].size, spans[i].size, kCleanAfter);
             }
         }
         kpi_IOLockLock(g.lock);
@@ -3308,7 +3320,8 @@ bool include_endpoint(QueuedJob &job, uint32_t address, uint32_t bytes, bool dis
 
 V2Result queue_job(QueuedJob &job, uint64_t *seqno) noexcept {
     if (!g.online) return V2Result::kOffline;
-    if (job.bo_count > kV2MaxJobBos || (job.flags & ~kV2FlagCacheSync)) return V2Result::kBadArgs;
+    const uint32_t known = kV2FlagCacheSync | (job.type == kJobCl ? kV2FlagMarksReads : 0u);
+    if (job.bo_count > kV2MaxJobBos || (job.flags & ~known)) return V2Result::kBadArgs;
     if (!ensure_queue()) return V2Result::kOffline;
 
     /* 1. validate addresses + BO list and pin, under the V3D lock */
@@ -3396,8 +3409,13 @@ V2Result submit_cl_v2(const ClJobReqV2 &req, uintptr_t owner, uint64_t *seqno) n
     job.bo_count = req.bo_count;
     job.owner = owner;
     mem_copy(&job.cl, &req.cl, sizeof(job.cl));
-    for (uint32_t i = 0; i < req.bo_count && i < kV2MaxJobBos; ++i)
+    for (uint32_t i = 0; i < req.bo_count && i < kV2MaxJobBos; ++i) {
         job.bo_handles[i] = req.bo_handles[i];
+        if ((req.flags & kV2FlagMarksReads) && (req.bo_handles[i] & MALUM_JOB_READS)) {
+            job.bo_handles[i] &= ~MALUM_JOB_READS;
+            job.reads |= 1ull << i;
+        }
+    }
     return queue_job(job, seqno);
 }
 
@@ -3543,6 +3561,12 @@ void query_perf_stats(PerfStats &out) noexcept {
     out.render_jobs = g.cl_jobs;
     out.clean_us = __atomic_load_n(&g.clean_us, __ATOMIC_RELAXED);
     out.clean_bytes = __atomic_load_n(&g.clean_bytes, __ATOMIC_RELAXED);
+    for (uint32_t i = 0; i < kCleanCallers; ++i) {
+        out.clean[i].us = __atomic_load_n(&g.clean[i].us, __ATOMIC_RELAXED);
+        out.clean[i].calls = __atomic_load_n(&g.clean[i].calls, __ATOMIC_RELAXED);
+        for (uint32_t s = 0; s < kCleanSizes; ++s)
+            out.clean[i].bytes[s] = __atomic_load_n(&g.clean[i].bytes[s], __ATOMIC_RELAXED);
+    }
     out.csd_us = __atomic_load_n(&g.busy_csd_us, __ATOMIC_RELAXED);
     out.tfu_us = __atomic_load_n(&g.busy_tfu_us, __ATOMIC_RELAXED);
     out.alloc_bytes = __atomic_load_n(&g.bo_alloc_bytes, __ATOMIC_RELAXED);

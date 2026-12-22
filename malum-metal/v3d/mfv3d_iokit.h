@@ -58,6 +58,28 @@ extern bool mf_iokit_seq_cache;
 /* a job that finds the kernel's queue full waits for room (default), whoever filled it */
 extern bool mf_iokit_wait_room;
 
+/* CPU cache maintenance. "ranges": where a job uses a known part of a buffer, only that part. "reads": none after a
+ * job for buffers it cannot write. Both need a kernel that knows them, which is asked once. */
+void mf_iokit_set_cleaning(bool ranges, bool reads);
+bool mf_iokit_cleans_reads(void);
+/* who asks, for the frame log */
+enum mf_clean_caller {
+    MF_CLEAN_RENDER,
+    MF_CLEAN_COMPUTE_BEFORE,
+    MF_CLEAN_COMPUTE_AFTER,
+    MF_CLEAN_TILING, /* texture copies for sampling */
+    MF_CLEAN_BLIT,   /* buffer and texture copies of the blit encoder */
+    MF_CLEAN_APP,    /* didModifyRange: and buffers made from bytes */
+    MF_CLEAN_CALLERS
+};
+struct mf_clean_total {
+    uint64_t calls, ns, bytes; /* bytes: of ranges, what a whole buffer has is the kernel's to say */
+};
+void mf_clean_totals(struct mf_clean_total out[MF_CLEAN_CALLERS]);
+/* The buffer's lines with [va, va + bytes), or all of them (0 bytes, or the range was refused). */
+uint32_t mf_iokit_clean(uint32_t conn, uint32_t handle, uint32_t va, uint32_t bytes,
+                        enum mf_clean_caller who);
+
 extern const struct mf_backend_ops mf_iokit_ops;
 
 /* Use a user client someone else opened (e.g. the Metal stand-in's), so BO

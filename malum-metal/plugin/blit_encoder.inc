@@ -109,32 +109,37 @@ MALUM_COMMAND_ERRORS("blit command encoder")
     } else {
         mfws_flush();
         if (src->_boHandle && dst->_boHandle && src->_gpuVa && dst->_gpuVa) {
-            uint64_t sh1 = src->_boHandle, sh2 = dst->_boHandle;
-            IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh1, 1, NULL, NULL);
-            IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh2, 1, NULL, NULL);
-            if ((srcOff & 3u) == 0 && (dstOff & 3u) == 0 && (size & 3u) == 0 && size >= 1024) {
-                uint32_t pixels = (uint32_t)(size >> 2);
-                uint32_t w = (pixels >= 1024 && (pixels % 1024) == 0) ? 1024u
-                             : (pixels >= 256 && (pixels % 256) == 0) ? 256u
-                                                                      : 64u;
-                uint32_t h = pixels / w;
-                if (h > 0 && h <= 16384 && (uint64_t)w * h == pixels) {
-                    MalumTfuJob tfu;
-                    memset(&tfu, 0, sizeof(tfu));
-                    tfu.iia = src->_gpuVa + (uint32_t)srcOff;
-                    tfu.iis = w;
-                    tfu.ioa = dst->_gpuVa + (uint32_t)dstOff;
-                    tfu.ios = (h << 16) | w;
-                    tfu.ioc = (w << 16);
-                    tfu.icfg = (101u << 16);
-                    uint64_t dtUs = 0;
-                    uint32_t oc = 1;
-                    if (IOConnectCallMethod(_cb->_conn, MALUM_SUBMIT_TFU, NULL, 0, &tfu, sizeof(tfu), &dtUs,
-                                            &oc, NULL, NULL) == KERN_SUCCESS) {
-                        _cb->_gpuDurationSec += (double)dtUs / 1e6;
-                        IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh2, 1, NULL, NULL);
-                        return;
-                    }
+            const uint32_t from = src->_gpuVa + (uint32_t)srcOff, to = dst->_gpuVa + (uint32_t)dstOff;
+            const uint32_t pixels = (uint32_t)(size >> 2);
+            const uint32_t w = (pixels >= 1024 && (pixels % 1024) == 0) ? 1024u
+                               : (pixels >= 256 && (pixels % 256) == 0) ? 256u
+                                                                        : 64u;
+            const uint32_t h = pixels / w;
+            const BOOL tfuTakes = (srcOff & 3u) == 0 && (dstOff & 3u) == 0 && (size & 3u) == 0 &&
+                                  size >= 1024 && h > 0 && h <= 16384 && (uint64_t)w * h == pixels;
+            rv_set_cleaning();
+            /* The kernel copy below cleans what it uses itself, right before its job ("cleanonce": here as well, all
+             * of both buffers, as before). */
+            if (tfuTakes || rv_off_word("cleanonce")) {
+                mfcs_clean(_cb->_conn, src->_boHandle, from, tfuTakes ? (uint32_t)size : 0, 0);
+                mfcs_clean(_cb->_conn, dst->_boHandle, to, tfuTakes ? (uint32_t)size : 0, 0);
+            }
+            if (tfuTakes) {
+                MalumTfuJob tfu;
+                memset(&tfu, 0, sizeof(tfu));
+                tfu.iia = from;
+                tfu.iis = w;
+                tfu.ioa = to;
+                tfu.ios = (h << 16) | w;
+                tfu.ioc = (w << 16);
+                tfu.icfg = (101u << 16);
+                uint64_t dtUs = 0;
+                uint32_t oc = 1;
+                if (IOConnectCallMethod(_cb->_conn, MALUM_SUBMIT_TFU, NULL, 0, &tfu, sizeof(tfu), &dtUs, &oc,
+                                        NULL, NULL) == KERN_SUCCESS) {
+                    _cb->_gpuDurationSec += (double)dtUs / 1e6;
+                    mfcs_clean(_cb->_conn, dst->_boHandle, to, (uint32_t)size, 0);
+                    return;
                 }
             }
         }
@@ -222,8 +227,8 @@ MALUM_COMMAND_ERRORS("blit command encoder")
             if (src->_iosurface || dst->_iosurface) mfrp_desktop_barrier(); /* or under another handle */
             mfrp_wait_resource(src->_boHandle);
             mfrp_wait_resource(dst->_boHandle);
-            IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh1, 1, NULL, NULL);
-            IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh2, 1, NULL, NULL);
+            mfcs_clean(_cb->_conn, (uint32_t)sh1, 0, 0, 0);
+            mfcs_clean(_cb->_conn, (uint32_t)sh2, 0, 0, 0);
             MalumTfuJob tfu;
             memset(&tfu, 0, sizeof(tfu));
             tfu.iia = plan.iia;
@@ -237,7 +242,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
             if (IOConnectCallMethod(_cb->_conn, MALUM_SUBMIT_TFU, NULL, 0, &tfu, sizeof(tfu), &dtUs, &oc,
                                     NULL, NULL) == KERN_SUCCESS) {
                 _cb->_gpuDurationSec += (double)dtUs / 1e6;
-                IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh2, 1, NULL, NULL);
+                mfcs_clean(_cb->_conn, (uint32_t)sh2, 0, 0, 0);
                 rv_tex_mark_gpu_wrote(dst, 0);
                 return;
             }

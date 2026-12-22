@@ -308,11 +308,12 @@ static int rv_set_owner(uint32_t identity) {
 }
 - (uint32_t)boHandle { return _boHandle; }
 - (void)didModifyRange:(NSRange)range {
-    (void)range;
-    if (_boHandle && _conn) {
-        uint64_t sh = _boHandle;
-        IOConnectCallScalarMethod(_conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
-    }
+    if (!_boHandle || !_conn) return;
+    /* -synchronizeResource: comes with an empty range and means all of it, as does a range that is not one */
+    const BOOL part = range.length && range.location < _length && range.length <= _length - range.location;
+    rv_set_cleaning();
+    mfcs_clean(_conn, _boHandle, _gpuVa + (uint32_t)(part ? range.location : 0),
+               part ? (uint32_t)range.length : 0, 1);
 }
 - (id)device { return _device; }
 - (BOOL)conformsToProtocol:(Protocol *)aProtocol {

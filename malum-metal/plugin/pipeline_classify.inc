@@ -53,6 +53,11 @@ static int rv_off_word(const char *word) {
 static int rv_on_word(const char *word) {
     return malum_switch_word(rv_on_buf(), word) ? 1 : 0;
 }
+/* "cleanrange", "cleanread" in malum_off: cache maintenance of whole buffers, and after a job also of the buffers
+ * it only reads (mfcs_set_cleaning). "cleanonce": see -copyFromBuffer:. */
+static void rv_set_cleaning(void) {
+    mfcs_set_cleaning(!rv_off_word("cleanrange"), !rv_off_word("cleanread"));
+}
 /* "mergestat" in malum_on: at a commit, at most once a second, what passmerge did so far. */
 static void rv_merge_log(void) {
     static double last;

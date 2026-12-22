@@ -45,6 +45,8 @@ struct mf_bo {
     bool shared_read;   /* render wrapper only, all bindings proven read-only on an owned BO */
     bool binning;    /* render wrapper only: a vertex stage reads it, while the job before may still render */
     bool gpu_writes; /* wrapper of a queued compute job only: the job stores to it */
+    /* compute binding only: the job uses no other bytes of the BO through it (GPU address; 0 bytes: unknown) */
+    uint32_t touch_va, touch_bytes;
     char name[32];
     uint32_t surface_id; /* IOSurface aliases can have distinct GPU handles. */
     uint32_t alias;      /* the IOSurface behind it, in any process; 0: none */
@@ -58,6 +60,11 @@ struct mf_bo {
 /* Mirrors struct drm_v3d_submit_cl (Linux include/uapi/drm/v3d_drm.h) so the
  * kernel interface can follow the Linux uAPI one-to-one. */
 #define MF_MAX_JOB_BOS 64
+/* a range of GPU addresses */
+struct mf_touch {
+    uint32_t va, bytes;
+};
+
 struct mf_submit_cl {
     uint32_t bcl_start, bcl_end; /* bcl_start == bcl_end: no binning job */
     uint32_t rcl_start, rcl_end;
@@ -66,6 +73,7 @@ struct mf_submit_cl {
     uint32_t bo_handles[MF_MAX_JOB_BOS];
     uint32_t bo_handle_count;
     uint64_t bo_nosync_mask;
+    uint64_t bo_reads_mask;     /* the job cannot write these: no cache maintenance after it. 0: not known */
     bool prefer_userspace_sync; /* v2: bypass K_V2_FLAG_CACHE_SYNC for large mapped no_sync BOs */
 };
 
@@ -104,6 +112,7 @@ struct mf_submit_csd {
     uint32_t bo_handle_count;
     uint64_t bo_pre_nosync_mask;
     uint64_t bo_post_nosync_mask;
+    struct mf_touch bo_touch[MF_MAX_JOB_BOS]; /* cache maintenance of these bytes only (0 bytes: all) */
 };
 
 struct mf_backend_ops {
