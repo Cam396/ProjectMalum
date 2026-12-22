@@ -321,9 +321,16 @@ bool alloc_dma_buffer(DmaBuffer &buf, uint32_t want_bytes) noexcept {
     return false;
 }
 
-/* Every exit of a bulk transport ends any readiness probe still pending on it (Pectin release_bulk_memory). */
-void release_bulk_memory(BulkTransportCtx &b) noexcept {
+/* Every exit of a bulk transport ends any readiness probe still pending on it (Pectin release_bulk_memory).
+ * Memory the controller may still use (idle = false) is given up, not reused. */
+void release_bulk_memory(BulkTransportCtx &b, bool idle = true) noexcept {
     b.probe.cancel();
+    if (!idle) {
+        b.in_ring = {};
+        b.out_ring = {};
+        b.xfer_buf = {};
+        return;
+    }
     free_dma_page(b.in_ring);
     free_dma_page(b.out_ring);
     free_dma_buffer(b.xfer_buf);
@@ -806,11 +813,20 @@ bool wait_event_type(XhciController &hc, uint32_t want_type, uint32_t timeout_ms
 bool submit_cmd(XhciController &hc, uint32_t p0, uint32_t p1, uint32_t status, uint32_t ctrl,
                 Trb &out_comp) noexcept {
     auto *ring = reinterpret_cast<Trb *>(hc.cmd_ring.nc_va);
-    ring_push(ring, to_rp1_dma(hc.cmd_ring.pa), hc.cmd_enq, hc.cmd_pcs, p0, p1, status, ctrl);
+    const auto cmd = static_cast<uint32_t>(
+        ring_push(ring, to_rp1_dma(hc.cmd_ring.pa), hc.cmd_enq, hc.cmd_pcs, p0, p1, status, ctrl));
     ring_db(hc, 0u, 0u);
-    if (!wait_event_type(hc, kTrbCmdCompEvt, 250u, out_comp)) return false;
-    const uint32_t cc = (out_comp.status >> 24) & 0xFFu;
-    return cc == 1u; /* Success */
+    /* An earlier command that timed out can still complete now. The event names the command it is for: do not
+     * take another one's result (or slot number) for ours. The ring is one page: the low word is enough. */
+    const uint64_t deadline = now_usec() + 250000ULL;
+    for (uint64_t now = now_usec(); now < deadline; now = now_usec()) {
+        if (!wait_event_type(hc, kTrbCmdCompEvt, static_cast<uint32_t>((deadline - now + 999u) / 1000u),
+                             out_comp))
+            break;
+        if (out_comp.p0 == cmd) return ((out_comp.status >> 24) & 0xFFu) == usb::kCompSuccess;
+    }
+    out_comp = {}; /* completion code 0: the controller did not answer */
+    return false;
 }
 
 /* Halted endpoint -> Stopped, and skip to our enqueue pointer (xHCI 4.6.8, 4.6.10). */
@@ -858,6 +874,14 @@ bool usb_control_xfer(XhciController &hc, uint8_t slot_id, uint8_t bmReq, uint8_
     Trb ev{};
     if (!wait_event_type(hc, kTrbXferEvt, 300u, ev, slot_id, 1u)) {
         g_last_ctrl_cc = 0xFFFFu; /* timeout */
+        /* The controller still owns the transfer. Take it back: a late data stage would write into ctrl_buf,
+         * which every device shares, and the next request would take this one's event for its own. */
+        Trb comp{};
+        if (submit_cmd(hc, 0u, 0u, 0u,
+                       (usb::kTrbStopEp << 10) | (1u << 16) | (static_cast<uint32_t>(slot_id) << 24), comp) ||
+            comp.ctrl != 0u)
+            reset_halted_ep_locked(hc, slot_id, 1u, hc.ep0_ring[slot_id].pa, hc.ep0_enq[slot_id],
+                                   hc.ep0_pcs[slot_id]);
         return false;
     }
     const uint32_t cc = (ev.status >> 24) & 0xFFu;
@@ -1170,9 +1194,20 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
     Trb comp{};
     (void)submit_cmd(hc, 0u, 0u, 0u, (usb::kTrbDisableSlot << 10) | (static_cast<uint32_t>(slot_id) << 24),
                      comp);
-    auto *dcbaa = reinterpret_cast<volatile uint64_t *>(hc.dcbaa.nc_va);
-    dcbaa[slot_id] = 0ULL;
-    __asm__ volatile("dsb st" ::: "memory");
+    /* Any completion will do: an error means the slot was not enabled. Without one the controller may still
+     * use this memory, so leave it alone for good. */
+    const bool idle = comp.ctrl != 0u;
+    auto retire_page = [idle](DmaPage &pg) noexcept {
+        if (idle) free_dma_page(pg);
+        pg = {};
+    };
+    if (idle) {
+        auto *dcbaa = reinterpret_cast<volatile uint64_t *>(hc.dcbaa.nc_va);
+        dcbaa[slot_id] = 0ULL;
+        __asm__ volatile("dsb st" ::: "memory");
+    } else {
+        klog("[RAVYN-USB] xHCI%u slot=%u: Disable Slot not confirmed, keeping its memory\n", hc.idx, slot_id);
+    }
 
     usb_stor::detach_slot(hc.idx, slot_id);
     for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
@@ -1187,19 +1222,19 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
                 kpi_OSObject_release(reinterpret_cast<const OSObject *>(h.report_md));
                 h.report_md = nullptr;
             }
-            free_dma_page(h.ep_ring);
-            free_dma_page(h.report_buf);
+            retire_page(h.ep_ring);
+            retire_page(h.report_buf);
         }
     }
     for (uint32_t i = 0; i < kMaxBulkDevs; ++i) {
         BulkTransportCtx &b = g_usb->bulk[i];
         if (b.active && b.hc_idx == hc.idx && b.slot_id == slot_id) {
             b.active = false;
-            release_bulk_memory(b);
+            release_bulk_memory(b, idle);
         }
     }
-    free_dma_page(hc.dev_ctx[slot_id]);
-    free_dma_page(hc.ep0_ring[slot_id]);
+    retire_page(hc.dev_ctx[slot_id]);
+    retire_page(hc.ep0_ring[slot_id]);
 }
 
 void teardown_port_slot_locked(XhciController &hc, uint32_t port_idx) noexcept {
