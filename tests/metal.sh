@@ -24,6 +24,7 @@ webgl=(-I"$ROOT/malum-kext" -fobjc-arc -g -framework Foundation -framework Metal
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebglhost.dylib "${webgl[@]}" -o libwebglhost.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${webgl[@]}" libwebglhost.dylib -o webgl_host_test
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/metal/minecraft_host_test.m" libwebglhost.dylib -o minecraft_host_test
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/metal/heap_alias_host_test.m" libwebglhost.dylib -o heap_alias_host_test
 # Merged render passes against separate ones, on a model of the hardware's loads, stores and copies
 G="$ROOT/build/graphics"
 model=(-I"$ROOT/malum-kext" -I"$ROOT/malum-metal" -I"$ROOT/malum-metal/freestanding" -I"$G/out/generated" -I"$G/mesa/src" -I"$G/mesa/include" -I"$G/out/mesa-build/src/broadcom/cle" -I"$G/out/mesa-build/src/broadcom" -I"$G/out/mesa-build/src")
@@ -68,6 +69,7 @@ run sim_metal_host "./$SIMHOST" "$B"
 run webgl ./webgl_host_test "$B"
 run web_jobs web_jobs
 run minecraft ./minecraft_host_test "$B"
+run heap_alias ./heap_alias_host_test "$B"
 stitch_input="$INPUTS/tests/fisheye_coreimage.ci.metal"
 if [[ -f "$stitch_input" ]]; then
     run stitch ./stitch_refl_test "$B" "$stitch_input"
