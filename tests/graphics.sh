@@ -49,6 +49,12 @@ for name in mip_cache depth_stencil async_pass; do
     "./$name"
 done
 
+# A full kernel queue, with a user client that answers from this process.
+xcrun clang $CFLAGS -Wl,-dead_strip -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$root/tests/graphics/test_queue.c" -o queue "$out/lib/libmfv3d.a" libdiagnostics.a \
+    "$out/lib/libmalum_mesa.a" "${libs[@]}" -framework IOKit
+./queue
+
 # The passes held for the compositor's job, from several threads.
 xcrun clang $CFLAGS -Wl,-dead_strip -fsanitize=thread "$root/tests/graphics/test_async_pass.c" -o async_pass_threads \
     "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" libdiagnostics.a "$out/lib/libmalum_mesa.a" "${libs[@]}" \

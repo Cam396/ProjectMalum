@@ -36,7 +36,11 @@ struct mf_iokit {
     bool queued_compute;     /* extended queue statistics and CSD2 */
     unsigned render_pending; /* retained AIR passes on this connection */
     bool csd_queue;          /* queue compute (CSD2) behind earlier jobs even without retained passes */
-    bool borrowed;           /* conn belongs to someone else (mf_iokit_attach) */
+    /* csasync: the next queued compute job that needs no cache maintenance after it is not waited for;
+     * csd_seqno is its number, 0 if it has run */
+    bool csd_async;
+    uint64_t csd_seqno;
+    bool borrowed; /* conn belongs to someone else (mf_iokit_attach) */
     uint64_t last_seqno;
     uint32_t wait_timeout_us; /* WAIT_SEQNO timeout for synchronous submits (default 2 s) */
     struct mf_wait_note last_wait;
@@ -47,6 +51,12 @@ struct mf_iokit {
 
 /* "; ..." describing k->last_wait for an error message, or "" (always NUL-terminated). */
 void mf_iokit_describe_wait(const struct mf_iokit *k, char *buf, size_t size);
+
+/* seqcache: a wait for a job that an earlier wait saw retired asks the kernel only if a later or the same
+ * job failed (after Pectin's completed-job cache by Cosmo, MIT). Off by default. */
+extern bool mf_iokit_seq_cache;
+/* a job that finds the kernel's queue full waits for room (default), whoever filled it */
+extern bool mf_iokit_wait_room;
 
 extern const struct mf_backend_ops mf_iokit_ops;
 

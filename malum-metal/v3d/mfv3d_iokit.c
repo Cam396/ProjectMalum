@@ -119,10 +119,30 @@ void mf_iokit_describe_wait(const struct mf_iokit *k, char *buf, size_t size) {
     if (len >= size) buf[size - 1] = 0;
 }
 
+/* What the last answers said: every job up to 'done' has retired, and none after 'failed' has failed.
+ * 'failed' is written first and read last, so a pair of two answers is only more careful. */
+bool mf_iokit_seq_cache;
+static uint64_t g_seq_done, g_seq_failed;
+static bool seq_known(uint64_t seqno) {
+    return mf_iokit_seq_cache && seqno <= __atomic_load_n(&g_seq_done, __ATOMIC_ACQUIRE) &&
+           seqno > __atomic_load_n(&g_seq_failed, __ATOMIC_ACQUIRE);
+}
+static void seq_note(uint64_t done, uint64_t failed) {
+    uint64_t had = __atomic_load_n(&g_seq_failed, __ATOMIC_RELAXED);
+    while (had < failed && !__atomic_compare_exchange_n(&g_seq_failed, &had, failed, false, __ATOMIC_RELEASE,
+                                                        __ATOMIC_RELAXED)) {
+    }
+    had = __atomic_load_n(&g_seq_done, __ATOMIC_RELAXED);
+    while (had < done &&
+           !__atomic_compare_exchange_n(&g_seq_done, &had, done, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+    }
+}
+
 /* v2: wait for a seqno; true if it retired and did not fail on the GPU. */
 static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
     uint64_t in[3] = {seqno, k->wait_timeout_us, MALUM_WAIT_RELEASE}, out[5] = {0};
     uint32_t no = 5;
+    if (seq_known(seqno)) return true;
     const uint64_t t0 = mf_perf_now_ns();
     kern_return_t kr =
         IOConnectCallScalarMethod(k->conn, MALUM_WAIT_SEQNO, in, k->queued_compute ? 3 : 2, out, &no);
@@ -139,6 +159,7 @@ static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
         note_failed_wait(k, seqno, (kern_return_t)0xe00002ca, waited_ns);
         return false;
     }
+    if (no >= 3) seq_note(out[0], out[2]);
     return true;
 }
 
@@ -294,6 +315,48 @@ static void census_bin(struct mf_iokit *k, const struct mf_submit_cl *s) {
         k->census_bin_us = (uint32_t)us;
 }
 
+/* Waits until half of the queued jobs have ended, whoever sent them: the queue is shared by all clients, and the
+ * GPU still has work while the next jobs arrive. A failed job is up to its own client. False: no progress. */
+static bool wait_for_room(struct mf_iokit *k) {
+    uint64_t q[MALUM_QUEUE_WORDS] = {0}; /* [0] completed, [1] submitted */
+    uint32_t n = MALUM_QUEUE_WORDS;
+    if (IOConnectCallScalarMethod(k->conn, MALUM_QUERY_QUEUE, NULL, 0, q, &n) != KERN_SUCCESS || n < 2)
+        return false;
+    if (q[1] <= q[0]) return true;
+    const uint64_t in[2] = {q[0] + (q[1] - q[0] + 1) / 2, k->wait_timeout_us}, t0 = mf_perf_now_ns();
+    uint64_t out[5];
+    uint32_t no = 5;
+    const kern_return_t kr = IOConnectCallScalarMethod(k->conn, MALUM_WAIT_SEQNO, in, 2, out, &no);
+    const uint64_t waited_ns = mf_perf_now_ns() - t0;
+    mf_perf_record_kcall(MF_PERF_K_WAIT, waited_ns, 0);
+    mf_waitstat_add(MF_WAIT_QUEUE_FULL, waited_ns);
+    return kr == KERN_SUCCESS || kr == kIOReturnIOError;
+}
+
+/* Submits one job, waiting while the queue is full: a refused job is missing from the picture. Without
+ * mf_iokit_wait_room, as before: one more attempt, after this client's own last job if it has one. */
+bool mf_iokit_wait_room = true;
+static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const void *request, size_t bytes,
+                                   uint64_t *seqno) {
+    const uint64_t start = mf_perf_now_ns();
+    for (unsigned attempt = 0;; attempt++) {
+        uint32_t oc = 1;
+        *seqno = 0;
+        const kern_return_t kr =
+            IOConnectCallMethod(k->conn, method, NULL, 0, request, bytes, seqno, &oc, NULL, NULL);
+        if (kr != kIOReturnBusy) return kr;
+        mf_perf_record_kcall(MF_PERF_K_BUSY, 0, 0);
+        if (mf_iokit_wait_room) {
+            if (mf_perf_now_ns() - start >= (uint64_t)k->wait_timeout_us * 1000u || !wait_for_room(k))
+                return kr;
+        } else {
+            if (attempt || !k->last_seqno) return kr;
+            MF_WAIT_SCOPE(MF_WAIT_QUEUE_FULL);
+            (void)v2_wait(k, k->last_seqno);
+        }
+    }
+}
+
 uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl *s,
                                   bool *out_need_post_sync) {
     if (out_need_post_sync) *out_need_post_sync = false;
@@ -321,23 +384,9 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
     memcpy(r2.bo_handles, s->bo_handles, s->bo_handle_count * sizeof(uint32_t));
     const bool census = census_drain(k);
     uint64_t seq = 0;
-    uint32_t oc = 1;
-    uint64_t t0 = mf_perf_now_ns();
-    kern_return_t kr =
-        IOConnectCallMethod(k->conn, MALUM_SUBMIT_CL2, NULL, 0, &r2, sizeof(r2), &seq, &oc, NULL, NULL);
+    const uint64_t t0 = mf_perf_now_ns();
+    const kern_return_t kr = submit_queued(k, MALUM_SUBMIT_CL2, &r2, sizeof(r2), &seq);
     mf_perf_record_kcall(MF_PERF_K_CL_SUBMIT, mf_perf_now_ns() - t0, 0);
-    if (kr == kIOReturnBusy && k->last_seqno) {
-        mf_perf_record_kcall(MF_PERF_K_BUSY, 0, 0);
-        /* the kernel caps an application's queued jobs (WindowServer keeps reserved slots):
-       * wait for this client's last job, then submit once more */
-        MF_WAIT_SCOPE(MF_WAIT_QUEUE_FULL);
-        (void)v2_wait(k, k->last_seqno);
-        oc = 1;
-        seq = 0;
-        t0 = mf_perf_now_ns();
-        kr = IOConnectCallMethod(k->conn, MALUM_SUBMIT_CL2, NULL, 0, &r2, sizeof(r2), &seq, &oc, NULL, NULL);
-        mf_perf_record_kcall(MF_PERF_K_CL_SUBMIT, mf_perf_now_ns() - t0, 0);
-    }
     if (kr != KERN_SUCCESS || !seq) {
         k->last_kr = kr;
         return 0;
@@ -385,19 +434,8 @@ uint64_t mf_iokit_submit_tfu_async(struct mf_iokit *k, const struct mf_submit_tf
     };
     const bool census = census_drain(k);
     uint64_t seq = 0;
-    uint32_t oc = 1;
-    uint64_t t0 = mf_perf_now_ns();
-    kern_return_t kr =
-        IOConnectCallMethod(k->conn, MALUM_SUBMIT_TFU2, NULL, 0, &r2, sizeof(r2), &seq, &oc, NULL, NULL);
-    if (kr == kIOReturnBusy && k->last_seqno) {
-        mf_perf_record_kcall(MF_PERF_K_BUSY, 0, 0);
-        MF_WAIT_SCOPE(MF_WAIT_QUEUE_FULL);
-        (void)v2_wait(k, k->last_seqno); /* the queue is full: let it drain, as for CL */
-        oc = 1;
-        seq = 0;
-        t0 = mf_perf_now_ns();
-        kr = IOConnectCallMethod(k->conn, MALUM_SUBMIT_TFU2, NULL, 0, &r2, sizeof(r2), &seq, &oc, NULL, NULL);
-    }
+    const uint64_t t0 = mf_perf_now_ns();
+    const kern_return_t kr = submit_queued(k, MALUM_SUBMIT_TFU2, &r2, sizeof(r2), &seq);
     mf_perf_record_kcall(MF_PERF_K_TFU, mf_perf_now_ns() - t0, 0);
     if (kr != KERN_SUCCESS || !seq) {
         k->last_kr = kr;
@@ -480,6 +518,7 @@ static bool io_submit_tfu(void *ctx, const struct mf_submit_tfu *s) {
 static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
     struct mf_iokit *k = ctx;
     k->last_wait.seqno = 0;
+    k->csd_seqno = 0;
     if (!sync_handles(k, s->bo_handles, s->bo_handle_count, s->bo_pre_nosync_mask)) return false;
     MalumCsdJob req;
     memcpy(req.cfg, s->cfg, sizeof(req.cfg));
@@ -495,7 +534,15 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
         if (!q.bo_count || q.bo_count > MALUM_JOB_BUFFERS) return false;
         memcpy(q.bo_handles, s->bo_handles, q.bo_count * sizeof(q.bo_handles[0]));
         uint64_t seq = 0;
-        kr = IOConnectCallMethod(k->conn, MALUM_SUBMIT_CSD2, NULL, 0, &q, sizeof(q), &seq, &oc, NULL, NULL);
+        kr = submit_queued(k, MALUM_SUBMIT_CSD2, &q, sizeof(q), &seq);
+        bool later = k->csd_async && kr == KERN_SUCCESS && seq;
+        for (uint32_t i = 0; i < s->bo_handle_count && later; i++)
+            later = !s->bo_handles[i] || mf_skip_pre_sync(s->bo_post_nosync_mask, i);
+        if (later) {
+            k->last_seqno = k->csd_seqno = seq;
+            mf_perf_record_kcall(MF_PERF_K_CSD, mf_perf_now_ns() - t0, 0);
+            return true;
+        }
         if (kr == KERN_SUCCESS) {
             MF_WAIT_SCOPE(MF_WAIT_COMPUTE);
             if (!seq || !mf_iokit_wait_seqno(k, seq)) return false;
