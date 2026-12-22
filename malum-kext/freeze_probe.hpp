@@ -33,6 +33,7 @@ inline constexpr uint64_t kDefaultTimerFreqHz = 54000000ULL;
 inline constexpr uint32_t kSleepMs = 100u;
 inline constexpr uint32_t kLateMs = 1000u;
 inline constexpr uint32_t kTimerOverdueUs = 20000u;
+inline constexpr uint32_t kPublishLoops = 10u;           /* "MalumInterrupts" every second */
 inline constexpr uint32_t kMaxEventLogs = 40u;           /* LATE + NOIRQ + TMR lines in total */
 inline constexpr uint64_t kReportPeriodUs = 60000000ULL; /* HB summary every 60 s */
 inline constexpr uint32_t kNoIrqReads = 3u;
@@ -103,6 +104,22 @@ inline void collect_sample(const GicdReg &gicd, const GiccReg &gicc, SysRegs &&s
     s.cntv_ctl = static_cast<uint32_t>(ctl & 7u);
     s.timer_overdue_us = compute_timer_overdue_us(ctl, cval, now, freq);
 }
+
+/* The "MalumInterrupts" property of RavynPi5Status (OSData, native-endian). tests/pi/irqbench.c reads it. */
+struct InterruptStats {
+    static constexpr uint32_t kCpus = 4u;
+    uint64_t uptime_us;
+    struct Cpu {
+        uint64_t mode;    /* IRQ_MODE_* in malum-xlate/malum_el2.c: 1 native, 2 relay forced, 4/8/16 checks */
+        uint64_t relayed; /* interrupts EL2 had to pass on */
+        uint64_t wfi_traps;
+        uint64_t irqs; /* sleh_irq entries */
+    } cpu[kCpus];
+    uint64_t
+        usb_lost[2]; /* xHCI interrupts the 50 ms safety net raised again; ~0 = controller has no MSI-X */
+    uint64_t noirq, late, overdue; /* Tracker's NOIRQ, LATE and TMR counts */
+};
+static_assert(sizeof(InterruptStats) == 22u * sizeof(uint64_t));
 
 struct StepResult {
     uint32_t slept_ms;

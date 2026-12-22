@@ -16,6 +16,9 @@
 #include <vector>
 
 #include "freeze_probe.hpp"
+#include "apple_usb.hpp"
+#include "status_bcm2712.hpp"
+#include "trap_census.hpp"
 #include "vma2_kpi.hpp"
 
 namespace {
@@ -267,8 +270,22 @@ void test_start_and_boot_args() {
 
 } // namespace
 
-extern "C" {
+ravyn::trap_census::Abi ravyn_trap_census_abi = {};
 
+namespace ravyn {
+uint64_t apple_usb::lost_interrupts(unsigned) noexcept {
+    return ~0ULL;
+}
+bool status::set_object(const char *, OSObject *) noexcept {
+    return true;
+}
+} // namespace ravyn
+
+extern "C" {
+ravyn::OSData *kpi_OSData_withBytes(const void *, unsigned int) {
+    return nullptr;
+}
+void kpi_OSObject_release(const ravyn::OSObject *) {}
 void ravyn_darwin_iolog_tramp(const char *fmt, const uint64_t *, size_t) {
     if (fmt) g_logs.emplace_back(fmt);
 }

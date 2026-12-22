@@ -1,4 +1,5 @@
-/* Stage-1 check for the "quiet" word in the firmware's /chosen/bootargs (BOOT/cmdline.txt).
+/* Stage-1 check for the words Malum knows in the firmware's /chosen/bootargs (BOOT/cmdline.txt): "quiet", and
+ * "malum_native_irq=0", so that one image can boot with and without the EL2 interrupt relay.
  *
  * Stage-1 runs at EL2 with the MMU off, where every data access is Device memory and an
  * unaligned access faults. Build with -mstrict-align and read the tree one byte at a time.
@@ -17,7 +18,8 @@
 #define FDT_NOP 4u
 #define FDT_END 9u
 
-int malum_stage1_quiet(const uint8_t *fdt, uint64_t size);
+/* Bit n is set when WORDS[n] is there; malum_pack.py tests the same bits. */
+int malum_stage1_words(const uint8_t *fdt, uint64_t size);
 
 static uint32_t be32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
@@ -36,9 +38,18 @@ static int equals(const uint8_t *s, const uint8_t *end, const char *word) {
     return !*word && s < end && *s == 0;
 }
 
-/* True if the property value holds "quiet" as a whole, whitespace-separated word. */
-static int has_quiet(const uint8_t *v, uint32_t len) {
-    static const char word[] = "quiet";
+static int same(const uint8_t *v, uint32_t len, const char *word) {
+    while (len && *word && *v == (uint8_t)*word) {
+        ++v;
+        ++word;
+        --len;
+    }
+    return !len && !*word;
+}
+
+/* Which known words the property value holds as whole, whitespace-separated words. */
+static int find_words(const uint8_t *v, uint32_t len) {
+    int found = 0;
     uint32_t i = 0;
     while (i < len) {
         if (is_space(v[i])) {
@@ -48,17 +59,13 @@ static int has_quiet(const uint8_t *v, uint32_t len) {
         uint32_t begin = i;
         while (i < len && !is_space(v[i]))
             ++i;
-        if (i - begin == sizeof(word) - 1) {
-            uint32_t k = 0;
-            while (k < sizeof(word) - 1 && v[begin + k] == (uint8_t)word[k])
-                ++k;
-            if (k == sizeof(word) - 1) return 1;
-        }
+        if (same(v + begin, i - begin, "quiet")) found |= 1;
+        if (same(v + begin, i - begin, "malum_native_irq=0")) found |= 2;
     }
-    return 0;
+    return found;
 }
 
-int malum_stage1_quiet(const uint8_t *fdt, uint64_t size) {
+int malum_stage1_words(const uint8_t *fdt, uint64_t size) {
     if (!fdt || size < 40 || size > 0x100000 || be32(fdt) != FDT_MAGIC) return 0;
     uint32_t total = be32(fdt + 4), off_struct = be32(fdt + 8), off_strings = be32(fdt + 12);
     uint32_t size_strings = be32(fdt + 32), size_struct = be32(fdt + 36);
@@ -92,7 +99,7 @@ int malum_stage1_quiet(const uint8_t *fdt, uint64_t size) {
             if (len > end - pos) return 0;
             if (in_chosen && depth == 2 && name < size_strings &&
                 equals(strings + name, strings_end, "bootargs"))
-                return has_quiet(fdt + pos, len);
+                return find_words(fdt + pos, len);
             pos = (pos + len + 3) & ~3u;
             if (pos > end) return 0;
         } else if (token != FDT_NOP) {

@@ -112,6 +112,32 @@ To test on a board, pack with `--console debug` and capture J14 at 115200 8N1. L
 time a sleep against an external clock. Host tests can't tell you the physical rate, how responsive the desktop
 is, or whether it boots.
 
+## Interrupts
+
+XNU runs at EL1 and takes GIC-400 interrupts directly. Before each core enters XNU, `malum_el2.c` makes a timer
+interrupt (PPI 27), an SGI and, on CPU0, an SPI pending and checks that the core sees them. The result is on the
+UART, once per core:
+
+```
+[EL2 IRQ] cpu=0 ppi=1 sgi=1 spi=1 -> native
+```
+
+A core that fails goes to the relay instead: EL2 traps its WFI, polls the GIC for up to 2 ms and raises a virtual
+interrupt when something is pending that the core can't see. The check only covers the moment it runs. If something
+silences the interrupt line later, as the vma2 IOSurface mapper did about 1.4 s into the boot until
+`malum_pack.py` dropped its node, nothing switches over. Use the relay for such a boot:
+
+- Add `malum_native_irq=0` to `cmdline.txt` on the boot partition. Stage-1 then changes the packed
+  `malum_native_irq=1`, so the same image can boot either way.
+- Or pack the image with `--extra-args "... malum_native_irq=0"`.
+
+With the relay, a core never sleeps for more than 2 ms, so it also hides a wakeup that software forgot to send. With
+native interrupts that core sleeps until its next interrupt. `malum_hb=1` publishes the counters of both modes as
+`MalumInterrupts` on `RavynPi5Status`; `tests/pi/irqbench.c` compares them. `tests/test_el2_irq.py` runs both modes
+and the fallback under QEMU.
+
+The check and the native mode follow Pectin (ef7a2d3, 039e2a3, d31ba9e, adf68d7) by Cosmo.
+
 ## Preserving the userspace corecrypto self-test on 26B131
 
 With the original `cc_fips_test` on an SD install, rewriting instructions in `libcorecrypto.dylib` changes

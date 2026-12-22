@@ -59,6 +59,12 @@ struct Abi {
     RecordFn record; /* nullptr until start() has enabled the census */
     uint64_t flags;  /* set once by configure_shim(), before userland runs */
     uint64_t *flagm_kept; /* kFlagmKeptSlots words, or nullptr; set before kFlagFlagmNop */
+    uint64_t reserved[4];
+    /* Interrupts. EL2 writes no_relay before XNU starts (and clears it if a later CPU needs the relay), so it
+     * has a cache line that nothing in EL1 writes. sleh_irq counts every interrupt entry in irqs. */
+    uint64_t no_relay;
+    uint64_t no_relay_line[7];
+    uint64_t irqs[4]; /* TRAP_ABI_IRQ_CPUS */
 };
 
 /* Trap fast-path policy from malum_flagm_patch, a bit mask; absent = kFlagmPatchDefault, 0 = all off:

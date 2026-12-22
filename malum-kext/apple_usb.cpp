@@ -343,6 +343,10 @@ bool selected() noexcept {
     return parse_mode() != Mode::off;
 }
 
+uint64_t lost_interrupts(unsigned c) noexcept {
+    return c < kFunctions && g_hc[c].online && g_hc[c].msi ? g_hc[c].pends : ~0ULL;
+}
+
 } // namespace ravyn::apple_usb
 
 using namespace ravyn;

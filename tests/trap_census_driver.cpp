@@ -556,8 +556,8 @@ void test_start_and_abi() {
     /* The slot the shim reads is switched off until start() succeeds. */
     assert(ravyn_trap_census_abi.magic == kAbiMagic && ravyn_trap_census_abi.record == nullptr);
     assert(ravyn_trap_census_abi.flags == 0u);
-    assert(sizeof(Abi) == 32 && offsetof(Abi, record) == 8 && offsetof(Abi, flags) == 16 &&
-           offsetof(Abi, flagm_kept) == 24);
+    assert(sizeof(Abi) == 160 && offsetof(Abi, record) == 8 && offsetof(Abi, flags) == 16 &&
+           offsetof(Abi, flagm_kept) == 24 && offsetof(Abi, no_relay) == 64 && offsetof(Abi, irqs) == 128);
 
     reset_stubs();
     assert(!start());

@@ -12,13 +12,19 @@
  *  - TMR: this CPU's virtual timer has been firing (CNTV_CTL enable=1, imask=0, istatus=1) for
  *    more than 20 ms although the thread ran with IRQs unmasked until the sample.
  *  - HB: a summary every 60 s.
+ *  - The "MalumInterrupts" property (InterruptStats), every second.
  *
  * Opt-in only (malum_hb=1 or pi5_hb=1) so normal boots pay zero runtime or UART overhead.
  * All GIC-400 registers read here are side-effect free; GICC_IAR is never read.
  */
 
 #include "freeze_probe.hpp"
+#include "apple_usb.hpp"
+#include "status_bcm2712.hpp"
+#include "trap_census.hpp"
 #include "vma2_kpi.hpp"
+
+extern "C" ravyn::trap_census::Abi ravyn_trap_census_abi;
 
 namespace ravyn::freeze_probe {
 
@@ -93,6 +99,41 @@ void log_event(const char *what, uint32_t n, uint32_t up_s, uint32_t detail, con
          s.pmr, s.cntv_ctl, s.timer_overdue_us);
 }
 
+/* EL2's counters for one CPU (MALUM_HVC_IRQ_STATS in malum-xlate/malum_el2.c); zeros from an older EL2. */
+void read_el2(uint32_t cpu, InterruptStats::Cpu &out) noexcept {
+#if defined(__aarch64__)
+    register uint64_t x0 __asm__("x0") = 0x77770020ULL;
+    register uint64_t x1 __asm__("x1") = cpu;
+    register uint64_t x2 __asm__("x2") = 0u;
+    register uint64_t x3 __asm__("x3") = 0u;
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : : "memory");
+    if (x0 != 0u) return;
+    out.mode = x1;
+    out.relayed = x2;
+    out.wfi_traps = x3;
+#else
+    (void)cpu, (void)out;
+#endif
+}
+
+void publish_interrupts(const Tracker &t) noexcept {
+    InterruptStats st{};
+    st.uptime_us = now_usec();
+    for (uint32_t i = 0u; i < InterruptStats::kCpus; ++i) {
+        read_el2(i, st.cpu[i]);
+        st.cpu[i].irqs = __atomic_load_n(&ravyn_trap_census_abi.irqs[i], __ATOMIC_RELAXED);
+    }
+    st.usb_lost[0] = apple_usb::lost_interrupts(0u);
+    st.usb_lost[1] = apple_usb::lost_interrupts(1u);
+    st.noirq = t.noirq;
+    st.late = t.late;
+    st.overdue = t.tmr;
+    auto *data = reinterpret_cast<OSObject *>(kpi_OSData_withBytes(&st, sizeof(st)));
+    if (!data) return;
+    (void)status::set_object("MalumInterrupts", data);
+    kpi_OSObject_release(data);
+}
+
 void probe_thread(void *) {
     Tracker tracker{};
     tracker.last_report_us = now_usec();
@@ -105,6 +146,7 @@ void probe_thread(void *) {
         sample_this_cpu(s);
 
         const StepResult r = tracker.step(t0, t1, s);
+        if (tracker.loops % kPublishLoops == 0u) publish_interrupts(tracker);
         if (r.log_late) log_event("LATE", tracker.late, r.up_s, r.slept_ms, s);
         if (r.log_noirq) log_event("NOIRQ", tracker.noirq, r.up_s, s.hppir, s);
         if (r.log_tmr) log_event("TMR", tracker.tmr, r.up_s, s.timer_overdue_us / 1000u, s);

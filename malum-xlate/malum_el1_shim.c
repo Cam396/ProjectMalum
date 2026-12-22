@@ -175,8 +175,16 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
  * flagm_fast.S in the EL0 vector; NOP makes flagm_site_rewrite() below replace dead FlagM instructions. The
  * fourth word is then the kept-site table, TRAP_ABI_FLAGM_KEPT_SLOTS words that both of them read.
  * Bits 15:8 (TRAP_ABI_ROSETTA_CPU_MASK): malum_rosetta_cpu + 1, the CPU bind_translated_thread() uses; 0 leaves
- * TRANSLATED_CPU. */
+ * TRANSLATED_CPU.
+ *
+ * Byte 64 is the interrupt relay switch: malum_el2.c writes 1 when no CPU uses the relay, so sleh_irq can skip
+ * the acknowledge call. Bytes 128 up are one interrupt counter per CPU, written by the shim. */
+#ifndef TRAP_ABI_VA /* tests/early_irq_qemu.c has its own */
 #define TRAP_ABI_VA 0xfffffe000ad1e000ULL
+#endif
+#define TRAP_ABI_NO_RELAY 8u /* word index */
+#define TRAP_ABI_IRQS 16u
+#define TRAP_ABI_IRQ_CPUS 4u
 #define TRAP_ABI_MAGIC 0x32534e4350415254ULL /* "TRAPCNS2" */
 #define TRAP_ABI_FLAG_CORECRYPTO_RW 1ULL
 #define TRAP_ABI_FLAG_FLAGM_FAST 2ULL
@@ -593,6 +601,8 @@ uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
 #define VMA2_RTCLOCK_INTR 0xfffffe000a0b17e4ULL
 #define VMA2_G_INT_CTRL 0xfffffe000ac7d8d0ULL
 #endif
+/* Both groups on, FIQEn off, firmware's bypass-disable bits 5 and 6 kept. */
+#define GICC_CTLR_ON(gicc) (((gicc)[0] & 0x60u) | 7u)
 
 static inline void hvc_crumb(uint64_t id, uint64_t a0, uint64_t a1) {
     register uint64_t x0 __asm__("x0") = 0x77770003ULL;
@@ -627,7 +637,7 @@ int ravyn_gicv2_pe_fiq_init(void) {
     gicd[0x100 / 4] = 0x0800ffffu;      /* GICD_ISENABLER0: SGIs 0..15 + PPI 27 (vtimer) */
     gicc[0x008 / 4] = 3u;               /* GICC_BPR */
     gicc[0x004 / 4] = 0xffu;            /* GICC_PMR = 0xff */
-    gicc[0x000 / 4] = 7u;               /* GICC_CTLR = EnableGrp0 | EnableGrp1 (FIQEn=0!) */
+    gicc[0x000 / 4] = GICC_CTLR_ON(gicc); /* GICC_CTLR = EnableGrp0 | EnableGrp1 (FIQEn=0!) */
     __asm__ volatile("dsb sy\nisb" ::: "memory");
     hvc_crumb(0x6100ULL, ((uint64_t)gicd[0] << 32) | gicd[0x100/4], ((uint64_t)gicc[0] << 32) | gicc[1]);
     return 1;
@@ -694,7 +704,7 @@ void ravyn_gicv2_init_cpu(uint8_t *self) {
     if (gicc) {
         gicc[0x008 / 4] = 3u;                 /* GICC_BPR */
         gicc[0x004 / 4] = 0xffu;              /* GICC_PMR */
-        gicc[0x000 / 4] = 7u;                 /* GICC_CTLR = EnableGrp0 | EnableGrp1 (FIQEn=0!) */
+        gicc[0x000 / 4] = GICC_CTLR_ON(gicc); /* GICC_CTLR = EnableGrp0 | EnableGrp1 (FIQEn=0!) */
     }
     __asm__ volatile("dsb sy\nisb" ::: "memory");
 }
@@ -720,9 +730,16 @@ uint64_t ravyn_gicv2_sleh_irq_hook(void) {
     }
     const uint64_t published = ic != 0ULL;
     if (published && *(volatile uint64_t *)(ic + PASSTHRU_HANDLER_OFF) == 0ULL) ic = 0ULL;
-    /* Clear any EL2 WFX virtual-IRQ relay pulse (HCR_EL2.IMO|VI) on entry to sleh_irq.
-     * Harmless no-op on QEMU; guarantees IMO|VI never leaks past sleh_irq on Pi 5. */
-    {
+    volatile uint64_t *abi = (volatile uint64_t *)TRAP_ABI_VA;
+    const int have_abi = abi[0] == TRAP_ABI_MAGIC;
+    if (have_abi) {
+        uint64_t mp = 0;
+        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mp));
+        abi[TRAP_ABI_IRQS + (mp & (TRAP_ABI_IRQ_CPUS - 1u))]++; /* own slot, IRQs masked */
+    }
+    /* Clear any EL2 WFX virtual-IRQ relay pulse (HCR_EL2.IMO|VI) on entry to sleh_irq, unless EL2 said that
+     * every CPU takes its interrupts natively. */
+    if (!have_abi || abi[TRAP_ABI_NO_RELAY] != 1ULL) {
         register uint64_t r0 __asm__("x0") = 0x77770007ULL;
         __asm__ volatile("hvc #0" : "+r"(r0) :: "memory");
     }

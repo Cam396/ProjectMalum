@@ -94,6 +94,15 @@ class TestTrapCensus(unittest.TestCase):
         default = int(re.search(r"kRosettaCpuDefault = (\d+)u;", header).group(1))
         self.assertEqual(_define(shim, "TRANSLATED_CPU"), default)
 
+        # Interrupt words: the shim uses word indices, EL2 a physical address.
+        self.assertEqual(_define(shim, "TRAP_ABI_NO_RELAY"), 64 // 8)
+        self.assertEqual(_define(shim, "TRAP_ABI_IRQS"), 128 // 8)
+        self.assertIn(f"uint64_t irqs[{_define(shim, 'TRAP_ABI_IRQ_CPUS')}];", header)
+        el2 = (REPO / "malum-xlate" / "malum_el2.c").read_text()
+        self.assertIn(f"(0x43004000ULL + (0x{build.KEXT_RW_VA & 0xffffffff:08x}ULL - 0x07004000ULL))", el2)
+        self.assertRegex(el2, rf"#define SHIM_ABI_MAGIC +{magic:#x}ULL")
+        self.assertIn("(SHIM_ABI_PA + 64ULL)", el2)
+
         # Outcome numbers: the shim's CENSUS_* values are the Disp enumerators, in order.
         census = re.findall(r"^#define (CENSUS_\w+) (\d+)u", shim, re.M)
         self.assertEqual(

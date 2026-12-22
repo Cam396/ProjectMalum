@@ -72,7 +72,7 @@ DRIVER = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-int malum_stage1_quiet(const uint8_t *fdt, uint64_t size);
+int malum_stage1_words(const uint8_t *fdt, uint64_t size);
 /* stdin: records of <u32 blob length, u64 size passed in, blob>; prints one result per record. */
 int main(void) {
     uint32_t n;
@@ -80,7 +80,7 @@ int main(void) {
     while (fread(&n, 4, 1, stdin) == 1 && fread(&size, 8, 1, stdin) == 1) {
         uint8_t *blob = malloc(n ? n : 1);
         if (!blob || fread(blob, 1, n, stdin) != n) return 2;
-        printf("%d\n", malum_stage1_quiet(blob, size));
+        printf("%d\n", malum_stage1_words(blob, size));
         free(blob);
     }
     return 0;
@@ -133,6 +133,9 @@ class HostReader(unittest.TestCase):
             b"": 0,
             b"quie\0t\0": 0,
             b"root=x\0quiet\0": 1,  # a NUL ends one word like a space does
+            b"console=serial0,115200 malum_native_irq=0\0": 2,
+            b"malum_native_irq=0 quiet\0": 3,
+            b"malum_native_irq=1 malum_native_irq=00 xmalum_native_irq=0 malum_native_irq=\0": 0,
         }
         for args, want in cases.items():
             with self.subTest(args=args):
@@ -188,7 +191,7 @@ class HostReader(unittest.TestCase):
             records.append((bytes(truncated), cut))
         results = self.run_many(records)
         self.assertEqual(len(results), len(records))
-        self.assertTrue(set(results) <= {0, 1})
+        self.assertTrue(set(results) <= {0, 1, 2, 3})
 
 
 class Aarch64Build(unittest.TestCase):
@@ -233,7 +236,7 @@ class Aarch64Build(unittest.TestCase):
 _start:
     adr     x0, fdt
     ldr     x1, ={fdt.stat().st_size}
-    bl      malum_stage1_quiet
+    bl      malum_stage1_words
     mov     x8, #93
     svc     #0
 .balign 8
@@ -249,7 +252,7 @@ fdt: .incbin "{fdt}"
 
     def test_stage1_link_keeps_entry_first(self) -> None:
         pack = _load_pack()
-        asm = '.section .text.boot, "ax"\n.global _start\n_start:\n    bl malum_stage1_quiet\n    b .\n'
+        asm = '.section .text.boot, "ax"\n.global _start\n_start:\n    bl malum_stage1_words\n    b .\n'
         blob = pack.build_stage1(asm, 0x2000)
         self.assertEqual(blob[3] & 0xFC, 0x94, "Stage-1 must start with its own code, then the reader")
         self.assertLess(len(blob) + pack.STAGE1_STACK, 0x2000)
@@ -274,12 +277,22 @@ class QuietPatch(unittest.TestCase):
         off = pack.quiet_patch_offset(b"xserial=3 serial=3")
         self.assertEqual(off, 0x6C + len(b"xserial=3 serial=3") - 1)
 
+    def test_native_irq_digit(self) -> None:
+        pack = _load_pack()
+        cmd = b"serial=3 -v malum_native_irq=1 rd=disk0s3"
+        off = pack.digit_patch_offset(cmd, pack.NATIVE_IRQ_ARG)
+        self.assertEqual(cmd[off - 0x6C - 17 : off - 0x6C + 1], b"malum_native_irq=1")
+        self.assertIsNone(pack.digit_patch_offset(b"serial=3 malum_native_irq=0", pack.NATIVE_IRQ_ARG))
+        self.assertEqual(pack.digit_patch_asm(1, None, "relay"), "")
+        self.assertIn(f"tbz     x15, #1, relay_done\n    ldr     x0, ={hex(pack.BA_PA + off)}",
+                      pack.digit_patch_asm(1, off, "relay"))
+
     def test_stage1_calls_the_reader_and_patches_after_boot_args(self) -> None:
         text = PACK_PATH.read_text()
-        call = text.index("bl      malum_stage1_quiet")
+        call = text.index("bl      malum_stage1_words")
         record = text.index("str     wzr, [x9, #12]")
         copy_ba = text.index("/* Copy boot_args -> ")
-        patch = text.index("{quiet_asm}")
+        patch = text.index("{words_asm}")
         self.assertLess(record, call)
         self.assertLess(call, copy_ba)
         self.assertLess(copy_ba, patch)

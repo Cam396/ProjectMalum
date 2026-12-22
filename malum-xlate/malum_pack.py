@@ -179,25 +179,46 @@ def set_panic_region(dt: DeviceTree, panic_pa: int) -> None:
 
 
 SERIAL_ARG = b"serial=3"
+NATIVE_IRQ_ARG = b"malum_native_irq=1"
 
 
-def quiet_patch_offset(cmdline: bytes) -> int | None:
-    """Offset in boot_args of the digit Stage-1 turns into 0 when BOOT/cmdline.txt says quiet.
+def digit_patch_offset(cmdline: bytes, arg: bytes) -> int | None:
+    """Offset in boot_args of the last digit of `arg`, which Stage-1 can turn into 0.
 
-    Returns None when the command line does not hold exactly one serial= word, the packer's
-    serial=3. A serial= that the caller added through --extra-args then wins as before.
+    Returns None when the command line does not hold that key exactly once, with that value.
     """
     words = cmdline.split()
-    if words.count(SERIAL_ARG) != 1 or sum(w.startswith(b"serial=") for w in words) != 1:
+    key = arg[: arg.index(b"=") + 1]
+    if words.count(arg) != 1 or sum(w.startswith(key) for w in words) != 1:
         return None
     start = 0
     while True:
-        i = cmdline.index(SERIAL_ARG, start)
+        i = cmdline.index(arg, start)
         before_ok = i == 0 or cmdline[i - 1 : i].isspace()
-        after = i + len(SERIAL_ARG)
+        after = i + len(arg)
         if before_ok and (after == len(cmdline) or cmdline[after : after + 1].isspace()):
             return 0x6C + after - 1
         start = i + 1
+
+
+def quiet_patch_offset(cmdline: bytes) -> int | None:
+    """The digit of the packer's serial=3, for BOOT/cmdline.txt's quiet. A serial= that the caller added
+    through --extra-args wins: then there is nothing to patch."""
+    return digit_patch_offset(cmdline, SERIAL_ARG)
+
+
+def digit_patch_asm(bit: int, offset: int | None, name: str) -> str:
+    """Stage-1 code that writes '0' over one boot_args digit when bit `bit` of malum_stage1_words() is set."""
+    if offset is None:
+        return ""
+    return f"""    tbz     x15, #{bit}, {name}_done
+    ldr     x0, ={hex(BA_PA + offset)}
+    mov     w1, #0x30
+    strb    w1, [x0]
+    adr     x0, msg_{name}
+    bl      puts
+{name}_done:
+"""
 
 
 STAGE1_CONSOLE_C = SRC / "stage1_console.c"
@@ -580,6 +601,8 @@ def main():
         parts.append(f"cpus={args.cpus}")
     if args.extra_args:
         parts.append(args.extra_args.strip())
+    if "malum_native_irq=" not in (args.extra_args or ""):
+        parts.append(NATIVE_IRQ_ARG.decode())  # EL2 reads it; BOOT/cmdline.txt can turn it into 0
     if args.root_dev and args.root_dev != "system":
         parts.append(f"rd={args.root_dev}")
     elif rd_sz:
@@ -605,18 +628,10 @@ def main():
     radio_off = kc_off + align64(len(kc_blob)) + radio_firmware.HEADER_BYTES
     total_sz = radio_off + radio_firmware.SLOT_BYTES
     assert STAGE_ADDR + total_sz < MBOX_BUF_PA, f"Image overlaps MBOX_BUF_PA: {hex(STAGE_ADDR + total_sz)}"
-    quiet_asm = (
-        f"""    /* BOOT/cmdline.txt said quiet: boot_args serial=3 -> serial=0 (no XNU serial console) */
-    cbz     x15, quiet_done
-    ldr     x0, ={hex(BA_PA + quiet_off)}
-    mov     w1, #0x30
-    strb    w1, [x0]
-    adr     x0, msg_quiet
-    bl      puts
-quiet_done:
-"""
-        if quiet_off is not None else ""
-    )
+    # BOOT/cmdline.txt said quiet: boot_args serial=3 -> serial=0 (no XNU serial console).
+    # It said malum_native_irq=0: malum_native_irq=1 -> 0, so EL2 relays interrupts.
+    words_asm = digit_patch_asm(0, quiet_off, "quiet") + digit_patch_asm(
+        1, digit_patch_offset(cmdline, NATIVE_IRQ_ARG), "relay")
 
     asm = f"""
 .section .text.boot, "ax"
@@ -633,7 +648,7 @@ _start:
 
 real_start:
     mov     x17, x0                     /* save Pi firmware FDT pointer (Linux arm64 boot ABI) */
-    mov     x15, #0                     /* 1 once the firmware bootargs say quiet */
+    mov     x15, #0                     /* malum_stage1_words() of the firmware bootargs */
     msr     daifset, #0xf
     ldr     x20, ={hex(uart_pa)}
     adr     x0, msg_banner
@@ -701,14 +716,14 @@ real_start:
     str     w7, [x9, #4]
     str     w5, [x9, #8]
     str     wzr, [x9, #12]
-    /* Does /chosen/bootargs (BOOT/cmdline.txt) hold the word quiet? The C reader needs a
+    /* Which words Malum knows does /chosen/bootargs (BOOT/cmdline.txt) hold? The C reader needs a
      * stack: use the free top of this 0x2000-byte Stage-1 slot. */
     adr     x0, _start
     add     x0, x0, #{hex(stage1_sz)}
     mov     sp, x0
     mov     x0, x17
     uxtw    x1, w5
-    bl      malum_stage1_quiet
+    bl      malum_stage1_words
     mov     x15, x0
     adr     x0, msg_fdt_ok
     bl      puts
@@ -725,7 +740,7 @@ fdt_done:
     ldr     x1, ={hex(BA_PA)}
     ldr     x2, ={hex(align64(len(ba)))}
     bl      copy64
-{quiet_asm}
+{words_asm}
     /* Copy vma2_arm64_e.img (81.67 MB) -> {hex(KC_PA)} */
     adr     x0, msg_copy_kc
     bl      puts
@@ -901,6 +916,7 @@ msg_fdt_ok:  .asciz "[PI5-SILICON-M27] Firmware FDT recorded in /chosen/firmware
 msg_fdt_none: .asciz "[PI5-SILICON-M27] No firmware FDT in x0 (leaving /chosen/firmware-fdt empty)\\r\\n"
 msg_fb_ok:   .asciz "[PI5-SILICON-M27] VideoCore HDMI 1024x768x32 Framebuffer Active!\\r\\n"
 msg_jump:    .asciz "[PI5-SILICON-M27] Flushing caches & jumping to Pure-EL1 EL2 Stub @ 0x40080000...\\r\\n"
+msg_relay:   .asciz "[PI5-SILICON-M27] cmdline.txt says malum_native_irq=0: EL2 relays interrupts\\r\\n"
 msg_quiet:   .asciz "[PI5-SILICON-M27] cmdline.txt says quiet: XNU serial console off (serial=0)\\r\\n"
 .balign 4
 """
