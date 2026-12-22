@@ -1214,6 +1214,14 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
     return kIOReturnSuccess;
 }
 
+/* malum_edid_colors=1: macOS gets the display's own colours. Off, because our compositor converts video and
+ * RGBA16Float pictures to them, but not 8-bit windows: on a display with many colours those would be too strong. */
+[[gnu::cold]] bool edid_colors_wanted() noexcept {
+    uint32_t wanted = 0u;
+    (void)kpi_PE_parse_boot_argn("malum_edid_colors", &wanted, sizeof(wanted));
+    return wanted == 1u;
+}
+
 [[gnu::cold, clang::minsize]] void publish_iomfb_display_attributes(DisplayState &d,
                                                                     IOService *mfb) noexcept {
     if (!mfb) return;
@@ -1254,25 +1262,15 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
             dict_set_subdict(disp_attr, "ProductAttributes", prod);
         }
 
-        /* Publish fixed sRGB primaries regardless of EDID. WindowServer can still
-         * choose RGBA16Float (115) for composition with these display attributes. */
-        const uint32_t rx = 41943u;
-        const uint32_t ry = 21627u;
-        const uint32_t gx = 19661u;
-        const uint32_t gy = 39322u;
-        const uint32_t bx = 9830u;
-        const uint32_t by = 3932u;
-        const uint32_t wx = 20493u;
-        const uint32_t wy = 21561u;
-
+        const auto c = mbox::published_colors(d.has_edid ? &m : nullptr, edid_colors_wanted());
         if (OSObject *chroma = kpi_OSDictionary_withCapacity(3u)) {
-            dict_set_subdict(chroma, "Red", make_color_point_dict(rx, ry, 0x10000u));
-            dict_set_subdict(chroma, "Green", make_color_point_dict(gx, gy, 0x10000u));
-            dict_set_subdict(chroma, "Blue", make_color_point_dict(bx, by, 0x10000u));
+            dict_set_subdict(chroma, "Red", make_color_point_dict(c.xy[0], c.xy[1], 0x10000u));
+            dict_set_subdict(chroma, "Green", make_color_point_dict(c.xy[2], c.xy[3], 0x10000u));
+            dict_set_subdict(chroma, "Blue", make_color_point_dict(c.xy[4], c.xy[5], 0x10000u));
             dict_set_subdict(disp_attr, "Chromaticity", chroma);
         }
-        dict_set_subdict(disp_attr, "DefaultWhitePoint", make_color_point_dict(wx, wy, 0x10000u));
-        dict_set_bool(disp_attr, "DefaultColorSpaceIsSRGB", true);
+        dict_set_subdict(disp_attr, "DefaultWhitePoint", make_color_point_dict(c.xy[6], c.xy[7], 0x10000u));
+        dict_set_bool(disp_attr, "DefaultColorSpaceIsSRGB", c.srgb);
         dict_set_bool(disp_attr, "SupportsStandby", true);
         dict_set_bool(disp_attr, "SupportsPQEOTF", false);
         dict_set_u32(disp_attr, "ContinuousFrequencySupport", 0u);
