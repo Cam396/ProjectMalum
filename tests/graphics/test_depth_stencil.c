@@ -64,8 +64,48 @@ static void transfers(struct mfrp_pass_desc pd, unsigned load, unsigned store, u
    CHECK(*p == (load == 3 ? V3D71_END_OF_TILE_MARKER_opcode : V3D71_CLEAR_RENDER_TARGETS_opcode));
 }
 
+/* Where sample (x, y) of a UIF S8 image is: 8 x 8 samples in a microtile, 2 x 2 microtiles in a
+ * block, columns of 4 blocks. In XOR images odd columns swap their halves of the page cache. */
+static size_t s8_at(unsigned x, unsigned y, unsigned block_rows)
+{
+   const unsigned column = x / 64;
+   unsigned row = y / 16;
+   if (block_rows % 32 == 0 && column % 2)
+      row ^= 16;
+   return ((size_t)column * block_rows + row) * 1024 + x / 16 % 4 * 256 + (y / 8 % 2 * 2 + x / 8 % 2) * 64 + y % 8 * 8 + x % 8;
+}
+
+/* Linear rows go into a Stencil8 image and come back, and nothing around the region changes. */
+static void s8_rows(unsigned width, unsigned height, unsigned block_rows, unsigned x0, unsigned y0, unsigned w, unsigned h)
+{
+   const size_t size = (size_t)mfrp_s8_pitch(width, height) * height, pitch = w + 5;
+   uint8_t *image = malloc(size), *want = malloc(size), *in = malloc(pitch * h), *out = malloc(pitch * h);
+   CHECK(image && want && in && out);
+   memset(image, 0xa5, size);
+   memset(want, 0xa5, size);
+   memset(in, 0x11, pitch * h);
+   memset(out, 0x11, pitch * h);
+   for (unsigned y = 0; y < h; y++)
+      for (unsigned x = 0; x < w; x++)
+         want[s8_at(x0 + x, y0 + y, block_rows)] = in[y * pitch + x] = (uint8_t)(x * 7 + y * 13 + 1);
+   mfrp_s8_move(image, width, height, x0, y0, w, h, in, (uint32_t)pitch, false);
+   CHECK(!memcmp(image, want, size));
+   mfrp_s8_move(image, width, height, x0, y0, w, h, out, (uint32_t)pitch, true);
+   CHECK(!memcmp(out, in, pitch * h) && !memcmp(image, want, size));
+   free(image);
+   free(want);
+   free(in);
+   free(out);
+}
+
 int main(void)
 {
+   s8_rows(131, 156, 10, 0, 0, 131, 156);
+   s8_rows(131, 156, 10, 3, 5, 90, 77);
+   s8_rows(131, 156, 10, 130, 155, 1, 1);
+   s8_rows(200, 512, 32, 0, 0, 200, 512);
+   s8_rows(200, 512, 32, 61, 250, 71, 23);
+   s8_rows(1, 1, 1, 0, 0, 1, 1);
    mf_offline_init(&gpu);
    CHECK(mf_device_init(&g_dev, &mf_offline_ops, &gpu));
    g_ok = true;

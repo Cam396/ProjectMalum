@@ -421,6 +421,20 @@ uint32_t mfrp_s8_pitch(uint32_t width, uint32_t height) {
     return ((row > width ? row : width) + 63) & ~63u;
 }
 
+void mfrp_s8_move(void *image, uint32_t width, uint32_t height, uint32_t x, uint32_t y, uint32_t w,
+                  uint32_t h, void *rows, uint32_t pitch, int load) {
+    struct mf_surface s;
+    mf_surface_init_uif(&s, NULL, 0, width, height, MF_FORMAT_S8);
+    const enum v3d_tiling_mode tiling =
+        s.tiling == MF_TILING_UIF_XOR ? V3D_TILING_UIF_XOR : V3D_TILING_UIF_NO_XOR;
+    const uint32_t padded = s.padded_height_ub * 2 * v3d_utile_height(1);
+    const struct pipe_box box = {.x = x, .y = y, .width = w, .height = h, .depth = 1};
+    if (load)
+        v3d_load_tiled_image(rows, pitch, image, s.stride, tiling, 1, padded, &box);
+    else
+        v3d_store_tiled_image(image, s.stride, rows, pitch, tiling, 1, padded, &box);
+}
+
 void mfcs_bind_depth_plane(struct mfcs_texture *tex) {
     /* Each mip starts with D32F. Preserve its offset past all preceding
     * planes. Array slices need a separate image stride to skip stencil. A 4x

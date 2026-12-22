@@ -35,6 +35,8 @@
 #include "util/hash_table.h"
 #include "util/mesa-blake3.h"
 #include "util/blend.h"
+#include "broadcom/common/v3d_tiling.h"
+#include "util/box.h"
 #include "util/half_float.h"
 
 #define MFCS_PARAM_UBO 31     /* NIR UBO index of mfcs' parameter block */
