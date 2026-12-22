@@ -411,6 +411,7 @@ def main() -> None:
     # Block-copy the OS image's container (sealed System volume intact) into an APFS partition of the
     # same size followed by free space, which resizeContainer then grows into.
     os_ents = attach(args.rootfs_dir / OS_DMG, "-readonly", "-nomount")
+    disk = None
     try:
         src = apfs_partition(whole_disk(os_ents))
         src_bytes = plist("diskutil", "info", "-plist", src)["TotalSize"]
@@ -425,15 +426,16 @@ def main() -> None:
         run("diskutil", "unmountDisk", "force", disk)
         subprocess.run(["dd", f"if={raw(src)}", f"of={raw(target)}", "bs=4m", "status=progress"], check=True)
     finally:
+        if disk:
+            run("hdiutil", "detach", disk)
         run("hdiutil", "detach", whole_disk(os_ents))
-    run("hdiutil", "detach", disk)
     with args.out.open("r+b") as f:  # apfs_boot_util aborts mount-phase-1 without an iSC container
         isc_first, isc_last = gpt.add_partition(f, ISC_BYTES, ISC_TYPE, "iSC")
 
     ents = attach(args.out, "-imagekey", "diskimage-class=CRawDiskImage", "-nomount")
     disk = whole_disk(ents)
-    store = apfs_partition(disk)
     try:
+        store = apfs_partition(disk)
         run("diskutil", "apfs", "resizeContainer", store, "0")
         xart_volume = make_isc(disk)
         c = container_for_store(store)
