@@ -481,6 +481,51 @@ def ensure_pac_key_inline(kc: bytearray, *, allow_already_patched: bool = False)
     return True
 
 
+# The same keys at a context switch: when the next thread has another key than this CPU had last, XNU tells the
+# hypervisor (0xc1000003 return addresses, 0xc1000004 pointers). Four copies of one block, 40 words each. The answer
+# must be 0 and is dropped: x0 to x3 come back from the stack. An HVC also synchronises the CPU like an ISB, but
+# nothing here can need that, because the block skips both calls when the keys are equal.
+PAC_SWITCH_BLOCKS = (  # address; registers of the next thread, the CPU data, the new key, the old key, the ISB flag
+    (0xFFFFFE0009ED44D0, 0, 3, 1, 2, 4),
+    (0xFFFFFE0009ED45B0, 4, 7, 5, 6, 20),
+    (0xFFFFFE0009ED47F0, 2, 5, 3, 4, 6),
+    (0xFFFFFE0009ED4B08, 0, 3, 1, 2, 4),
+)
+
+
+def pac_switch_block(thread: int, cpu: int, new: int, old: int, flag: int) -> tuple[int, ...]:
+    """XNU's words for one block."""
+    words = [0xF940CC00 | thread << 5 | cpu, 0x52800000 | flag]  # ldr cpu, [thread, #408]; mov flag, #0
+    for i in (0, 1):
+        words += [
+            0xF940D400 + (i << 10) | thread << 5 | new,  # ldr new, [thread, #424 or #432]
+            0xF9410000 + (i << 10) | cpu << 5 | old,  # ldr old, [cpu, #512 or #520]
+            0xEB00001F | old << 16 | new << 5, 0x540001C0,  # cmp new, old; b.eq behind this half
+            0xA9BF07E0, 0xA9BF0FE2,  # push x0 to x3
+            0xF2E00000, 0xF2C00000, 0xF2B82000, 0xF2800060 + (i << 5),  # x0 = 0xc1000003 or 0xc1000004
+            0xAA0003E1 | new << 16, HVC_0, 0xB5000000,  # mov x1, new; hvc #0; cbnz x0, .
+            0xA8C10FE2, 0xA8C107E0,  # pop
+            0xF9010000 + (i << 10) | cpu << 5 | new, 0x52800000 | flag,  # str new, [cpu, #512 or #520]; mov flag, #0
+        ]
+    # cbnz flag, isb; b over it; isb; strb wzr, [cpu, #107]
+    return (*words, 0x35000040 | flag, 0x14000002, 0xD5033FDF, 0x3901AC1F | cpu << 5)
+
+
+def ensure_pac_switch_inline(kc: bytearray, *, allow_already_patched: bool = False) -> bool:
+    """Leave out the hypervisor calls for PAC keys at a context switch; True if patched now."""
+    old = [pac_switch_block(*regs) for _, *regs in PAC_SWITCH_BLOCKS]
+    new = [tuple(MOV_X0_0 if w == HVC_0 else w for w in block) for block in old]
+    got = [struct.unpack_from("<40I", kc, off(va)) for va, *_ in PAC_SWITCH_BLOCKS]
+    if got == new and allow_already_patched:
+        return False
+    if got != old:
+        at = [hex(va) for (va, *_), g, o in zip(PAC_SWITCH_BLOCKS, got, old, strict=True) if g != o]
+        raise RuntimeError(f"unexpected PAC key switch at {', '.join(at)}")
+    for (va, *_), block in zip(PAC_SWITCH_BLOCKS, new, strict=True):
+        struct.pack_into("<40I", kc, off(va), *block)
+    return True
+
+
 # SECURITY: AMFI supplementalVnodeCheckSignature (the check behind F_ADDFILESUPPL, which Rosetta uses to
 # attach an AOT translation to the x86_64 file it came from). When the x86_64 file is in a trust cache, a
 # policy word (read by the function at AMFI_SUPPL_POLICY_FN, set on 26B131) requires the AOT file's CDHash to be
@@ -1047,6 +1092,9 @@ def main(argv: list[str] | None = None) -> None:
           "(malum_flagm_patch=0 turns it off)")
     pac_new = ensure_pac_key_inline(kc, allow_already_patched=args.reinject)
     print(f"[EL1-SHIM] PAC key switches @ {PAC_KEY_FN_VA:#x}: {'newly patched' if pac_new else 'already patched'}")
+    switch_new = ensure_pac_switch_inline(kc, allow_already_patched=args.reinject)
+    print(f"[EL1-SHIM] PAC keys at a context switch, {len(PAC_SWITCH_BLOCKS)} places: "
+          f"{'newly patched' if switch_new else 'already patched'}")
 
     lse2_new = ensure_lse2(kc, syms, allow_already_patched=args.reinject)
     print(f"[EL1-SHIM] unaligned atomics inside 16 bytes: alignment faults @ {LSE2_CALL_VA:#x} "
