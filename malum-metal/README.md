@@ -42,14 +42,15 @@ the path to the comma-separated list. Repack every time you change or re-sign th
 
 The bundle belongs in `/System/Library/Extensions/RavynV3DMetal.bundle` on the target's System volume. The
 installer's `--metal-bundle` puts it there on a new drive. On an installed one, the running system can't write its
-own System volume: attach the drive to a Mac, or boot the Base System image, and mount the volume read-write there.
-Replace the copy on the System volume first, and only then remove `/Library/GPUBundles/RavynV3DMetal.bundle` from
-the Data volume. Drives set up by hand often have an old build on the System volume, and that one loads as soon as
-the `/Library` copy is gone. Keep a working image and its matching bundle together so you can roll back.
+own System volume: attach the drive to a Mac and run
+`sudo malum-xlate/update_metal_bundle.py /dev/diskN RavynV3DMetal.bundle` there. It replaces the copy on the System
+volume first and only then removes `/Library/GPUBundles/RavynV3DMetal.bundle` from the Data volume. Drives set up by
+hand often have an old build on the System volume, and that one loads as soon as the `/Library` copy is gone. Keep a
+working image and its matching bundle together so you can roll back.
 
-**Not for release yet.** Builds up to 174c422f leave Safari's pages blank from this location: their first
-accelerated draw compiles QuartzCore's generic shader for longer than WebKit waits. Only install a build here once
-Safari has drawn pages with it on a Pi (`malum-plugin-try.sh` below tests that without installing anything).
+Don't put a build older than the configuration folding (`mfrp_pipeline_config`) here. Safari loads the plug-in from
+this location, and those builds leave its pages blank: the first accelerated draw compiles QuartzCore's generic
+shader for longer than WebKit waits. `malum-plugin-try.sh` below tests a build in Safari without installing it.
 
 Metal looks in `/Library/GPUBundles` first, so a copy there hides the other one. Safari can't use that copy: the
 sandbox of `com.apple.WebKit.GPU` lets the process read the directory and not map code from it. The log then says

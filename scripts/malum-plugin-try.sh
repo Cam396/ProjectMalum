@@ -24,7 +24,14 @@ covered() { /sbin/mount | grep -qF " on $1 (tmpfs"; }
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 uncover() {
     covered "$1" || return 0
-    umount "$1" || die "$1 is in use: quit Safari and other Metal apps, or restart the Mac"
+    # a process that has just quit can hold it a few seconds longer
+    for _ in 1 2 3 4 5; do
+        if umount "$1" 2>/dev/null; then return 0; fi
+        sleep 2
+    done
+    echo "still using a plug-in:" >&2
+    lsof 2>/dev/null | awk '/RavynV3DMetal/ { print "  " $1 " (" $2 ")" }' | sort -u >&2
+    die "$1 is in use: quit Safari and other Metal apps, or restart the Mac"
 }
 
 case "${1:-}" in
