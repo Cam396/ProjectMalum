@@ -1068,6 +1068,86 @@ static void rv_glass_trace(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
                  vw, vh, s, g, fetch, pso->_rvBlend, pso->_rvSrcRGB, pso->_rvDstRGB,
                  sm ? sm->_rvNormalized : -1, sm ? sm->_rvLinear : -1, sm ? (int)sm->_rvMip : -1, b);
 }
+/* "glassdump" (malum_on): what a glass_background draw reads and writes, to /private/tmp/malum_glassdump.
+ * NN.txt has the draw's bindings; NN-t3, NN-t4 (backdrop, shape) and NN-before, NN-after (the target
+ * inside the scissor) are raw rows without padding. The last 32 draws are kept, 600 draws at most.
+ * Called before the draw with slot -1 it returns the slot to pass again after it. Synchronous. */
+static void rv_glass_dump_rows(int slot, const char *name, MalumV3DTexture *t, MTLScissorRect c) {
+    uint8_t *p = NULL;
+    NSUInteger pitch = 0, w = 0, h = 0;
+    if (!t) return;
+    rv_tex_sync_for_cpu(t);
+    if (!malum_tex_level(t, 0, &p, &pitch, &w, &h) || c.x >= w || c.y >= h) return;
+    if (c.width > w - c.x) c.width = w - c.x;
+    if (c.height > h - c.y) c.height = h - c.y;
+    char path[120];
+    snprintf(path, sizeof(path), "/private/tmp/malum_glassdump/%02d-%s-%lux%lu-f%lu.raw", slot, name,
+             (unsigned long)c.width, (unsigned long)c.height, (unsigned long)t->_pixelFormat);
+    const int fd = open(path, 0x0601, 0644);
+    if (fd < 0) return;
+    const NSUInteger bpp = malum_bpp(t->_pixelFormat);
+    for (NSUInteger y = 0; y < c.height; ++y)
+        (void)write(fd, p + (c.y + y) * pitch + c.x * bpp, c.width * bpp);
+    close(fd);
+}
+static void rv_glass_dump_hex(int fd, const char *name, int i, const uint8_t *p, NSUInteger n) {
+    char b[1100];
+    if (!p || !n) return;
+    if (n > 512) n = 512;
+    int k = snprintf(b, sizeof(b), "%s%d ", name, i);
+    for (NSUInteger j = 0; j < n; ++j)
+        k += snprintf(b + k, sizeof(b) - (size_t)k, "%02x", p[j]);
+    b[k++] = '\n';
+    (void)write(fd, b, (size_t)k);
+}
+static int rv_glass_dump(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipelineState *pso, int slot) {
+    static int sDraws;
+    MalumV3DTexture *dst = e->_colorTex;
+    if (!MALUM_GRAPHICS_DIAGNOSTICS || !gIsWindowServer || !dst || !e->_hasScissor) return -1;
+    if (slot < 0) {
+        if (sDraws >= 600 || !pso->_fragName || !rv_on_word("glassdump")) return -1;
+        if (![pso->_fragName hasPrefix:@"glass_background"]) return -1;
+    }
+    rv_ws_air_pass_end(e);
+    mfws_flush();
+    mfrp_desktop_barrier();
+    const MTLScissorRect all = {0, 0, 4096, 4096};
+    if (slot >= 0) {
+        rv_glass_dump_rows(slot, "after", dst, e->_scissor);
+        return slot;
+    }
+    slot = sDraws++ % 32;
+    (void)mkdir("/private/tmp/malum_glassdump", 0755);
+    rv_glass_dump_rows(slot, "before", dst, e->_scissor);
+    rv_glass_dump_rows(slot, "t3", e->_textures.fragment[3], all);
+    rv_glass_dump_rows(slot, "t4", e->_textures.fragment[4], all);
+    char b[400];
+    snprintf(b, sizeof(b), "/private/tmp/malum_glassdump/%02d.txt", slot);
+    const int fd = open(b, 0x0601, 0644);
+    if (fd < 0) return slot;
+    int n = snprintf(
+        b, sizeof(b), "draw %d %.60s target %lux%lu scissor %lu %lu %lu %lu viewport %g %g %g %g\n",
+        sDraws - 1, [pso->_fragName UTF8String], (unsigned long)dst -> _width, (unsigned long)dst -> _height,
+        (unsigned long)e -> _scissor.x, (unsigned long)e->_scissor.y, (unsigned long)e->_scissor.width,
+        (unsigned long)e->_scissor.height, e->_vp.originX, e->_vp.originY, e->_vp.width, e->_vp.height);
+    if (n > 0) (void)write(fd, b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
+    for (int i = 0; i < 12; ++i) {
+        MalumV3DBuffer *f = e->_fbufs[i];
+        if (e->_fragmentData[i].length)
+            rv_glass_dump_hex(fd, "f", i, malum_inline_bytes(&e->_fragmentData[i]),
+                              e->_fragmentData[i].length);
+        else if (f && f->_contents && e->_foffs[i] < f->_length)
+            rv_glass_dump_hex(fd, "f", i, (const uint8_t *)f->_contents + e->_foffs[i],
+                              f->_length - e->_foffs[i]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        NSUInteger len = 0;
+        const uint8_t *v = rv_enc_vbuf(e, (NSUInteger)i, &len);
+        rv_glass_dump_hex(fd, "v", i, v, len);
+    }
+    close(fd);
+    return slot;
+}
 static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
     if (!e->_airPass) return;
     struct mfrp_pass *pass = (struct mfrp_pass *)e->_airPass;

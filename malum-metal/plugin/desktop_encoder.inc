@@ -168,6 +168,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
 static int rv_ws_air_allows(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipelineState *pso,
                             BOOL dynamicShader);
 static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e);
+static int rv_glass_dump(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipelineState *pso, int slot);
 static void rv_glass_trace(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipelineState *pso,
                            const char *route, NSUInteger vstart, NSUInteger cnt, BOOL indexed, id ibObj,
                            NSUInteger ibo, NSUInteger it, NSInteger bv);
@@ -249,8 +250,10 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             if (malum_end_pass(&gDev.hwCtx, &fUs) && _cb) _cb->_gpuDurationSec += (double)fUs / 1e6;
             _wsHwPassActive = NO;
         }
+        const int dumped = rv_glass_dump(self, pso, -1);
         if (rv_ws_air_draw(self, pso, pt, vstart, cnt, indexed, ibObj, ibo, it, bv, dynamicShader)) {
             ++gRvStatDraws;
+            if (dumped >= 0) (void)rv_glass_dump(self, pso, dumped);
             if (rv_glass_trace_on())
                 rv_glass_trace(self, pso, "air", vstart, cnt, indexed, ibObj, ibo, it, bv);
             return YES;
