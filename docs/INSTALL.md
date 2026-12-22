@@ -349,6 +349,10 @@ the console means repacking the kernel; `cmdline.txt` does not select it, but `q
 the macOS serial log off. To capture a boot log,
 see [UART debugging](uart.md).
 
+Some older installs also run a root shell on the serial console (`com.ravyn.serialconsole`). It delays every
+shutdown by several seconds. On the Pi, `sudo ./scripts/malum-serial-shell.sh` fixes that and keeps the shell;
+`--undo` puts the old file back.
+
 ## Changing BOOT later
 
 BOOT is a FAT32 partition. Mount it on a Mac or Linux machine to replace the kernel or edit
