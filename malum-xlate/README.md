@@ -253,7 +253,7 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   rewrites PAC instructions in user code pages, and launchd panics on that.
 - disables WindowServer and DumpPanic, which crash-loop until the GPU bundle is installed.
 - disables background daemons and per-user agents (for uid 501, the first account) that keep the load
-  average high and starve `malum_gpud`: `rapportd`, `searchpartyd`, `backupd`, `coreduetd`, `dasd`, `duetexpertd`,
+  average high and slow the desktop: `rapportd`, `searchpartyd`, `backupd`, `coreduetd`, `dasd`, `duetexpertd`,
   `parsecd`, `axassetsd`, `intelligenceflowd`, `intelligenceplatformd`, `imagent`, `promotedcontentd` and
   `adprivacyd`. It also disables `peakpowermanagerd` and `iomfb_fdr_loader`, which exit with an error
   because the Pi has no battery and no built-in panel, and `lskdd` (FairPlay streaming keys), which exits and

@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> **Active Flagship Track (December 2026 — WIP):** Bare-metal **Apple macOS 27.2.1 Golden Gate (`26B131`)** on physical 4-core **Raspberry Pi 5 (`BCM2712`, `HCR_EL2.VM = 0`)** has reached a full, unscrambled 16:9 Aqua desktop with 0 crashes and 0 Metal stubs (Boot 56). See **[macos27-pi5/README.md](macos27-pi5/README.md)**, **[../MACOS-27-PI5-PORTING-GUIDE.md](../MACOS-27-PI5-PORTING-GUIDE.md)**, and **[../ROADMAP.md](../ROADMAP.md)**.
+> **Active Flagship Track (December 2026 — WIP):** Bare-metal **Apple macOS 27.2.1 Golden Gate (`26B131`)** on physical 4-core **Raspberry Pi 5 (`BCM2712`, `HCR_EL2.VM = 0`)** has reached a full, unscrambled 16:9 Aqua desktop with 0 crashes and 0 Metal stubs (Boot 56). See **[../malum-xlate/README.md](../malum-xlate/README.md)**, **[../docs/MACOS-27-PI5-PORTING-GUIDE.md](../docs/MACOS-27-PI5-PORTING-GUIDE.md)**, and **[../ROADMAP.md](../ROADMAP.md)**.
 >
 > *The sections below preserve the earlier Darwin 19.6 / Big Sur (`11.6` / `20G165`) QEMU bring-up track for historical reference.*
 

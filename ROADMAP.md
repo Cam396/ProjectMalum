@@ -10,12 +10,11 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
   on all 4 Cortex-A76 cores at full speed.
 - `malum-kext`: the C++20 BCM2712 drivers. Boots an APFS root from the SD card over SDHCI (`Macintosh HD` +
   `Data` + System Cryptex), talks to the VideoCore mailbox, negotiates `1920×1080` over HDMI, and drives the
-  `V3D 7.1.7` GPU (`4 GiB` MMU, `2,048` BOs, coalescing VA free list, `2 MiB` OOM tile pool, zero-copy
+  `V3D 7.1.7` GPU (`4 GiB` MMU, `8,192` BOs, coalescing VA free list, `2 MiB` OOM tile pool, zero-copy
   `IOSurface` import, single-syscall `SUBMIT_CL_BATCH`).
 - The macOS 27.2.1 desktop with `WindowServer`, `Finder`, `Dock` and `WallpaperAgent`: 4K Golden Gate wallpaper,
   transparent menu bar, 20 Dock icons and the Trash in the Liquid Glass pill, Notification Center, and
-  anti-aliased Finder shadows on plane 1. Glass and blur are broken again on the GPU path
-  ([known problems](README.md#known-problems)), and the NVMe image now turns `WallpaperAgent` off.
+  anti-aliased Finder shadows on plane 1. The NVMe image now turns `WallpaperAgent` off.
 - `malum-metal`: Metal 3D, 2D and compute on the V3D's 16 QPUs.
   - 29 shaders compiled with Mesa for 16-QPU SIMD16 (4× occupancy, 0 spills): 3D Blinn-Phong lit, 3D Blinn-Phong
     textured, 2D bilinear BGRA8, 2D bilinear `RGBA16Float`→sRGB, 2D 2-plane `RGB10A8_2P_XR10`, 2D 5-tap Liquid
@@ -79,7 +78,7 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
 
 ### 7. PCIe Gen 3 NVMe boot
 
-- [x] macOS boots from NVMe over Pi 5 PCIe (Gen 1 to 3, and `config.pi5.txt` already sets
+- [x] macOS boots from NVMe over Pi 5 PCIe (Gen 1 to 3, and `malum-xlate/config.pi5.txt` already sets
   `dtparam=pciex1_gen=3`), through `malum-kext`'s own NVMe block driver rather than `IONVMeFamily`.
 - [ ] Speed. It does about 90 MB/s read and 40 MB/s write at Gen 3. The target is 800+ MB/s.
 

@@ -8,7 +8,7 @@ This ledger tracks verified engineering milestones, reproducible validation evid
 
 | Audit Item | Baseline State | Action Taken | Verification |
 |---|---|---|---|
-| Root engineering instructions | Missing | Added [`AGENTS.md`](../AGENTS.md) | Tracked, referenced in `README.md` |
+| Root engineering instructions | Missing | Added [`AGENTS.md`](../AGENTS.md) | Tracked |
 | Governance & security disclosure | Missing | Added [`CONTRIBUTING.md`](../CONTRIBUTING.md), [`SECURITY.md`](../SECURITY.md), [`.github/CODEOWNERS`](../.github/CODEOWNERS), [`.github/PULL_REQUEST_TEMPLATE.md`](../.github/PULL_REQUEST_TEMPLATE.md), [`.github/FUNDING.yml`](../.github/FUNDING.yml) | Tracked |
 | Shared formatting configs | Missing | Added `.editorconfig`, `.clang-format` (C/C++/ObjC), `pyproject.toml` (`ruff`) | Enforced in `./scripts/check.sh` |
 | Hardcoded host/scratch paths | 15 active files contained personal host/build paths | Replaced with repo-relative paths and environment overrides (`MALUM_WORK_DIR`, `MALUM_KC_REF`, `MESA_BUILD_DIR`, `BUILD_DIR`); enforced by `scripts/audit_repo.py` | `./scripts/check.sh` (`[AUDIT] PASS`) |
@@ -16,7 +16,7 @@ This ledger tracks verified engineering milestones, reproducible validation evid
 | `NDEBUG`-elided C++ tests | `malum-air2v3d/tests/test_air2v3d.cpp` used bare `assert()` under `-DCMAKE_BUILD_TYPE=Release` | Replaced with always-active `MALUM_CHECK()`; guarded in `scripts/audit_repo.py` & `tests/test_repo_portability.py` | `./scripts/check.sh` |
 | EL2 RWX linker segment warning | Default linker layout produced an RWX `PT_LOAD` segment | Added canonical `malum-xlate/malum_el2.ld` separating `R E` / `RW` `PHDRS` + CPU0 `.bss` zero-loop + `-Wl,--fatal-warnings` + `readelf -lW` zero-RWX assertion | `./scripts/check.sh` & CI |
 | Proprietary-free CI builds | `malum-kext` required Apple kernelcache to link | Added `--synthetic` mode in `malum-kext/gen_vma2_kpi.py` and `--synthetic-kpi --compile-only` in `malum-kext/build_malum_kext.py` (refuses to emit deployable `.bin`/`.elf`) | `clang++ --target=aarch64-none-elf -std=c++20 -Wall -Wextra -Werror` passes cleanly |
-| Automated CI & host tests | Missing from tracked tree | Added `scripts/check.sh` (8 stages), `tests/` (18 deterministic unit & mutation tests), and `.github/workflows/ci.yml` (`ubuntu-24.04`: `host-verify` + cached LLVM/Mesa `air2v3d-ctest`) | Live GitHub Actions CI green |
+| Automated CI & host tests | Missing from tracked tree | Added `scripts/check.sh` (8 stages), `tests/` (host unit and mutation tests), and `.github/workflows/ci.yml` (`ubuntu-24.04`: `host-verify` + cached LLVM/Mesa `air2v3d-ctest`) | Live GitHub Actions CI green |
 
 ---
 
@@ -28,9 +28,9 @@ Command: `MESA_SRC_DIR=... MESA_BUILD_DIR=... ./scripts/check.sh`
 
 - `scripts/audit_repo.py`: scans all tracked files for Mach-O/IPSW/DMG/metallib/kernelcache artifacts and secrets, plus generalized private workstation paths, misplaced shebangs, stale `vma2_el2` paths, and bare `assert()` in `malum-air2v3d/tests/`.
 - `git diff --check`, `ruff check`, and `clang-format --dry-run --Werror`: enforce clean whitespace, Python linting, and C/C++/ObjC formatting on changed ranges.
-- `python3 -m unittest discover -s tests -v`: 18 deterministic unit and mutation tests covering `malum-xlate/malum_xlate.py`, `malum-kext/gen_vma2_kpi.py`, `scripts/audit_repo.py` negative mutation checks, and active Python syntax compilation.
+- `python3 -m unittest discover -s tests -v`: host unit and mutation tests, including `malum-xlate/malum_xlate.py`, `malum-kext/gen_vma2_kpi.py`, `scripts/audit_repo.py` negative mutation checks, and active Python syntax compilation.
 - Freestanding AArch64 EL2 build (`aarch64-linux-gnu-gcc -ffreestanding -nostdlib -Os -Wall -Wextra -Werror -mcpu=cortex-a76 -Wl,--build-id=none -Wl,--fatal-warnings`): verifies Pi 5 (`-DTARGET_PI5`, `8,296 B <= 10,944 B`) and QEMU (`7,720 B <= 10,944 B`) with zero RWX `PT_LOAD` segments.
-- Freestanding C++20 `malum-kext` cross-compile (`clang++ --target=aarch64-none-elf -std=c++20 -Wall -Wextra -Werror --synthetic-kpi --compile-only`): verifies all 10 freestanding drivers compile cleanly (`RX = 104,216 B`, `RW = 3,961 B` when linked against real macOS 27.2.1 KPIs).
+- Freestanding C++20 `malum-kext` cross-compile (`clang++ --target=aarch64-none-elf -std=c++20 -Wall -Wextra -Werror --synthetic-kpi --compile-only`): verifies the freestanding drivers compile cleanly.
 - `malum-air2v3d` CMake + CTest (`test_air2v3d`): validates AIR -> NIR -> V3D 7.1.7 QPU lowering and negative IR diagnostics across LLVM 18–23.
 
 ### B. Physical Raspberry Pi 5 Silicon Verified (`BCM2712` + `RP1`, macOS 27.2.1 `26B131`)
@@ -64,11 +64,11 @@ Tracked explicitly per `AGENTS.md §4` and `§2`:
 ### Completed in Stage 1 & Milestone B v2
 - **Resolved — `IOAccelV3DUserClient` BO ownership, isolation, and 64-bit job validation (`malum-kext/malum_v3d_service.cpp`, `v3d71_hw.cpp`):** Enforced per-client BO ownership, protected kernel OOM/framebuffer BOs from userspace free/use, freed client BOs on close, reset V3D SMS after failed/timed-out jobs, enforced 64-bit overflow-safe VA span validation and strict sync handle/count checks, and stopped leaking raw `fb.phys_addr` in `GET_FB_INFO`.
 - **Resolved — EL1 shim page-table validation, corecrypto translation, and EL2 PSCI forwarding (`malum-xlate/`):** Added `AT S1E0R/W` translation checks before emulated user loads/stores, fixed `FJCVTZS` and GICv2 spurious IRQ handling, translated 11 previously missed corecrypto instructions, and forwarded PSCI `SYSTEM_OFF`/`SYSTEM_RESET` to firmware.
-- **Resolved — Display teardown, `IOSurface` bounds, Clock bounds, Ethernet TX lock, and SD flasher safety:** Safe `IOLockFree` teardown and 64-bit `IOSurface` overflow checks in `display_bcm2712.cpp`; 64-bit clock clamping and thermal protection in `clock_bcm2712.cpp`; TX bounce lock in `eth_rp1_macb.cpp`; mandatory full-card `BLKZEROOUT` in `pi5_flash_apfs_to_sd.py`.
+- **Resolved — Display teardown, `IOSurface` bounds, Clock bounds, Ethernet TX lock, and SD flasher safety:** Safe `IOLockFree` teardown and 64-bit `IOSurface` overflow checks in `display_bcm2712.cpp`; 64-bit clock clamping and thermal protection in `clock_bcm2712.cpp` (since removed); TX bounce lock in `eth_rp1_macb.cpp`; mandatory full-card `BLKZEROOUT` in `pi5_flash_apfs_to_sd.py`.
 
 ### Remaining Backlog
 1. **P1 Compiler — Live on-device `malum-air2v3d` runtime pipeline (`malum-metal/` + `malum-air2v3d/`)**
-   - Connect `malum-air2v3d` (`AIR -> NIR -> V3D 7.1.7 QPU`) into `malum-metal`'s runtime shader library loader so arbitrary third-party `.metallib` binaries compile on-device rather than relying on the built-in 32-shader library.
+   - Connect `malum-air2v3d` (`AIR -> NIR -> V3D 7.1.7 QPU`) into `malum-metal`'s runtime shader library loader so arbitrary third-party `.metallib` binaries compile on-device rather than relying on the built-in shader library.
 2. **P1 Networking & Metal Polish — Multi-user `en0` auto-DHCP & third-party `MTLCreateSystemDefaultDevice()`**
    - Wire `IONetworkController` interface-up / `configd` activation so `en0` auto-acquires a DHCP lease on multi-user boot without requiring manual `ifconfig en0 up`.
    - Investigate why third-party ad-hoc CLI processes (`malum_swift_test` / `malum_metal_info`) see `MTLCreateSystemDefaultDevice() == nil` in multi-user mode while `WindowServer` and TrustCache binaries attach cleanly to `RavynV3DAccelerator`.
@@ -77,12 +77,11 @@ Tracked explicitly per `AGENTS.md §4` and `§2`:
    - Keep `malum-bmc` HTTP/UDP bench scripts bound to explicit lab interfaces and documented as unauthenticated test tooling.
 4. **P2 Maintainability — Incremental decomposition of >1,000-line handwritten files**
    - Current oversized handwritten files (tracked; do not split without functional motivation per `AGENTS.md §2`):
-     - `malum-metal/MalumV3DMetal.m` (4,646 lines — planned boundary: resources / pipelines / encoders / command submission)
-     - `malum-kext/sdhci_bcm2712.cpp` (1,330 lines)
-     - `malum-kext/eth_rp1_macb.cpp` (1,100+ lines)
-     - `malum-kext/v3d71_hw.cpp` (1,100+ lines)
-     - `malum-metal/v3d71_hw_engine.h` (1,070 lines)
-   - Exempt Mesa-generated files: `malum-metal/v3d_packet_v71_pack.h` (5,442 lines), `malum-metal/v3d71_shaders_gen.h` (808 lines).
+     - `malum-metal/MalumV3DMetal.m` (planned boundary: resources / pipelines / encoders / command submission)
+     - `malum-kext/sdhci_bcm2712.cpp`
+     - `malum-kext/eth_rp1_macb.cpp`
+     - `malum-kext/v3d71_hw.cpp`
+   - Exempt Mesa-generated file: `malum-metal/v3d_packet_v71_pack.h`.
 
 ---
 

@@ -7,15 +7,15 @@
 > The 54 MHz measurements below describe earlier boots with stock firmware.
 > For the current Pi 5 kernel, build and install the [24 MHz armstub](../malum-xlate/README.md#pi-5-system-counter).
 
-> **Status: Active Work in Progress (WIP — Boot 56, `RavynV3DMetal v32`)**
+> **Status at Boot 56 (`RavynV3DMetal v32`), kept as a record. For the current state see [ROADMAP.md](../ROADMAP.md).**
 >
-> - **FULL LIVE MACOS 27.2.1 GOLDEN GATE (`26B131`) AQUA GRAPHICAL DESKTOP ON PHYSICAL 4-CORE RASPBERRY PI 5 (`BCM2712`, 8 GB, `HCR_EL2.VM = 0` — Boot 56, `RavynV3DMetal v32`):** Stock Apple **macOS 27.2.1 (`26B131`)** (`Darwin Kernel Version 27.2.0 / RELEASE_ARM64_VMAPPLE`) verified booting **LIVE ON BARE-METAL BCM2712 SILICON** all the way to the **genuine, unscrambled 16:9 Aqua desktop** (`WindowServer` 125–131 MB RSS, `Finder` 84 MB, `ControlCenter` 85 MB, `SystemUIServer` 74 MB, `MenuBarAgent` 61 MB, `Dock` 43 MB + `com.apple.dock.extra` 71 MB, `WallpaperAgent` 55–93 MB + `WallpaperImageExtension` 20 MB, `WindowManager` 36 MB, `NotificationCenter`, `loginwindow` 62 MB) with **ZERO crashes** (`/tmp/ravyn_crash.log` absent), **ZERO unimplemented Metal stubs OS-wide** (`/tmp/ravyn_stubs.log` absent), **Stage-2 virtualization OFF (`HCR_EL2.VM = 0`, ZERO microKVM)**, genuine **4K (`3840×2160`) Golden Gate sunset wallpaper** rendered natively by `WallpaperAgent` + `WallpaperImageExtension`, crisp transparent Menu Bar (` Finder File Edit View Go Window Help ... Search ControlCenter Clock`), crisp Finder volume icons with real Plane-1 anti-aliased shadows, properly positioned NotificationCenter cards below the Menu Bar, and **all 20 pixel-perfect Dock icons + Trash** inside a real frosted Liquid Glass pill blurring the live wallpaper ([`docs/assets/pi5-macos27-desktop.png`](docs/assets/pi5-macos27-desktop.png), `1,326,097` bytes lossless 16:9 `1280×720` PNG).
+> - **FULL LIVE MACOS 27.2.1 GOLDEN GATE (`26B131`) AQUA GRAPHICAL DESKTOP ON PHYSICAL 4-CORE RASPBERRY PI 5 (`BCM2712`, 8 GB, `HCR_EL2.VM = 0` — Boot 56, `RavynV3DMetal v32`):** Stock Apple **macOS 27.2.1 (`26B131`)** (`Darwin Kernel Version 27.2.0 / RELEASE_ARM64_VMAPPLE`) verified booting **LIVE ON BARE-METAL BCM2712 SILICON** all the way to the **genuine, unscrambled 16:9 Aqua desktop** (`WindowServer` 125–131 MB RSS, `Finder` 84 MB, `ControlCenter` 85 MB, `SystemUIServer` 74 MB, `MenuBarAgent` 61 MB, `Dock` 43 MB + `com.apple.dock.extra` 71 MB, `WallpaperAgent` 55–93 MB + `WallpaperImageExtension` 20 MB, `WindowManager` 36 MB, `NotificationCenter`, `loginwindow` 62 MB) with **ZERO crashes** (`/tmp/ravyn_crash.log` absent), **ZERO unimplemented Metal stubs OS-wide** (`/tmp/ravyn_stubs.log` absent), **Stage-2 virtualization OFF (`HCR_EL2.VM = 0`, ZERO microKVM)**, genuine **4K (`3840×2160`) Golden Gate sunset wallpaper** rendered natively by `WallpaperAgent` + `WallpaperImageExtension`, crisp transparent Menu Bar (` Finder File Edit View Go Window Help ... Search ControlCenter Clock`), crisp Finder volume icons with real Plane-1 anti-aliased shadows, properly positioned NotificationCenter cards below the Menu Bar, and **all 20 pixel-perfect Dock icons + Trash** inside a real frosted Liquid Glass pill blurring the live wallpaper ([`assets/pi5-macos27-desktop.png`](assets/pi5-macos27-desktop.png), `1,326,097` bytes lossless 16:9 `1280×720` PNG).
 > - **Hardware Bring-Up Verified:** `2.7 GHz` ARM Cortex-A76 4-core SMP (`pmap_startup` 8–20 ms), `1.0 GHz` Broadcom VideoCore VII `V3D 7.1.7` (`3,185–3,435 MB/s` TFU blit, `123.2 GFLOPS` CSD FP32 compute), `7.45 GB` RAM (`447k` 16 KiB pages), `50 MHz` SDHCI microSDXC (`160 GiB` APFS Volume Group `Macintosh HD` + `Data` + `Preboot` + `VM`), native `ARM,gicv2` + `54 MHz` Virtual Timer IRQs, RP1 PL011 UART0, and 1-module merged TrustCache v2 (`18,870` entries).
-> - **What's Still WIP:** Live runtime `air2v3d` QPU execution inside `WindowServer` (currently CPU-coherent 2D Metal compositor while `air2v3d` compiles 33/33 SkyLight shaders offline), RP1 USB xHCI keyboard/mouse, native `1920×1080` HDMI flip, RP1 Ethernet/Wi-Fi, audio, and real RTC/NTP clock sync. See **[ROADMAP.md](ROADMAP.md)**.
+> - **What's Still WIP:** Live runtime `air2v3d` QPU execution inside `WindowServer` (currently CPU-coherent 2D Metal compositor while `air2v3d` compiles 33/33 SkyLight shaders offline), RP1 USB xHCI keyboard/mouse, native `1920×1080` HDMI flip, RP1 Ethernet/Wi-Fi, audio, and real RTC/NTP clock sync. See **[ROADMAP.md](../ROADMAP.md)**.
 >
 > **Bonus Bare-Metal Discovery:** `kernelcache.release.vma2` already ships with a built-in native **`AppleARMGICv2` (`ARM,gicv2`)** driver — meaning Raspberry Pi 5 (`BCM2712` GIC-400) needs **ZERO GIC virtualization or bridge**!
 
-![macOS 27.2.1 Golden Gate Desktop on Bare-Metal Raspberry Pi 5 (Boot 56)](docs/assets/pi5-macos27-desktop.png)
+![macOS 27.2.1 Golden Gate Desktop on Bare-Metal Raspberry Pi 5 (Boot 56)](assets/pi5-macos27-desktop.png)
 
 ---
 
@@ -40,7 +40,7 @@ Inside Apple's Universal IPSW (`UniversalMac_27.2.1_26B131_Restore.ipsw`, 25.60 
 
 A core design rule of this port is **Stage-2 virtualization stays OFF (`HCR_EL2.VM = 0`)**:
 - **Why?** Enabling Stage-2 on Cortex-A76/A72/A55 forces **2-dimensional nested page table walks** on every TLB miss (5–15% slowdown on WindowServer, browsers, and Geekbench) and turns EL2 into a microKVM.
-- **Tiny EL2 Firmware Boot Stub (`vma2_el2.S` + `vma2_el2.c`, ~9 KB):** Only configures `CNTVOFF_EL2=0`, drops CPUs 0..N-1 into native EL1, forwards `PSCI_CPU_ON`, and answers the 3 Apple `vma2` boot HVCs (`0xc1000000/1/f0`). Every kernel and userspace instruction runs directly on the CPU with single-stage hardware page tables.
+- **Tiny EL2 Firmware Boot Stub (`malum_el2.S` + `malum_el2.c`, ~9 KB):** Only configures `CNTVOFF_EL2=0`, drops CPUs 0..N-1 into native EL1, forwards `PSCI_CPU_ON`, and answers the 3 Apple `vma2` boot HVCs (`0xc1000000/1/f0`). Every kernel and userspace instruction runs directly on the CPU with single-stage hardware page tables.
 
 ### Kernel `arm64e` → ARMv8.2-A (Static 1-to-1 Same-PC Rewrite — 0% Overhead)
 `malum-xlate/malum_xlate.py` rewrites all **538,696** ARMv8.3/8.4/8.5 instructions in `vma2`'s `__TEXT_EXEC` statically in place in ~1.5 seconds (0 `LDRAA`, 0 trampolines):
@@ -53,7 +53,7 @@ A core design rule of this port is **Stage-2 virtualization stays OFF (`HCR_EL2.
 - Two surgical kext-init patches: `corecrypto` FIPS `__TEXT_EXEC` hash check (`0xfffffe0009d25118`, actual AES/SHA/ECDSA self-tests still PASS) and `FairPlayIOKit::start` (`0xfffffe0008c62a60`, unguarded `FEAT_SHA3 EOR3`).
 
 ### Userspace `arm64e` → ARMv8.2-A (Pure-EL1 2.5 KiB `(e)` Shim — ~0–1% Overhead!)
-Instead of modifying APFS disk images or turning on EL2 Stage-2, we inject **`ravyn_arm64e_el1_shim.c` (`2,552 bytes` of pure RX `.text`, zero `.data`/`.bss`)** into the permanently executable (`PXN=0`) dead cipher body of the disabled `FairPlayIOKit` kext (`0xfffffe0008d80000`, avoiding the post-init `PXN=1` tail of `__TEXT_EXEC`) and hook XNU's own `sleh_synchronous` `ESR_EC == 0` handler at `0xfffffe000a0a450c` (5 instructions!):
+Instead of modifying APFS disk images or turning on EL2 Stage-2, we inject **`malum_el1_shim.c` (`2,552 bytes` of pure RX `.text`, zero `.data`/`.bss`)** into the permanently executable (`PXN=0`) dead cipher body of the disabled `FairPlayIOKit` kext (`0xfffffe0008d80000`, avoiding the post-init `PXN=1` tail of `__TEXT_EXEC`) and hook XNU's own `sleh_synchronous` `ESR_EC == 0` handler at `0xfffffe000a0a450c` (5 instructions!):
 - **Syscalls (`SVC`), Page Faults, Interrupts, Plain `arm64` Apps:** Literally **0 extra instructions** (the hook only triggers on `ESR_EC == 0`!).
 - **Tier 1 (Page-Once Fast Path):** On the very first `arm64e` PAC instruction executed in a 16 KiB EL0 code page (after AMFI/CodeSigning has already validated the stock Apple page!), the shim translates `pc → PA` in 1 cycle with `AT S1E0R`, gets the RW kernel direct-map alias via XNU's own `phystokv` (`0xfffffe000a09e740`), rewrites all 1-to-1 PAC instructions in that 16 KiB page in ~2 µs, cleans D-cache (`dc cvau`) + invalidates I-cache (`ic ialluis`), and returns `0` with `pc` unchanged. That 16 KiB page **never traps again** and runs at **100% native CPU speed**!
 - **Tier 3 (Single-Instruction Fallback):** Non-1:1 ARMv8.3/8.4 instructions (`LDRAA`/`LDRAB`, `LDAPUR`/`STLUR`) are emulated directly in EL1 via `AT S1E0R/W` + `phystokv` with `pc += 4`.
@@ -94,10 +94,10 @@ Because `vma2` uses standard ARM architecture (`EL1`, `PSCI`, `GICv3`, `PL011`, 
    - If `0x1` (Cortex-A55/A72/A76/A78/X1, Pi 5, Orange Pi 5 / RK3588, Banana Pi M5/M7): **Zero MMU changes!** XNU runs natively with hardware 16 KiB page tables (`HCR_EL2.VM = 0`).
    - If `0x0` (4 KiB-only CPUs like Galaxy Tab S3 `MSM8996` Kryo, Snapdragon X Elite): You must either run a 16K→4K shadow MMU (`Snapintosh-latest/probes/shadowmmu.c`) OR patch XNU's `pmap` to emit 4×4 KiB leaf PTEs per 16 KiB logical page.
 2. **Check `ID_AA64ISAR1_EL1` (`APA`/`API`, PAC) & `ID_AA64ISAR0_EL1` (`Atomic` LSE):**
-   - ARMv8.3+ with PAC: Skip `xlate_vma2_kc.py` PAC rewrites and the `(e)` shim — `vma2` runs `arm64e` natively!
-   - ARMv8.2-A without PAC (Pi 5, RK3588, Banana Pi): Run `xlate_vma2_kc.py` + `inject_el1_shim.py` (already done, board-independent!).
-   - ARMv8.0-A (Galaxy Tab S3 `MSM8996`, Pi 3 Cortex-A53): Also add ARMv8.1 `LSE` (`LDADD`/`CAS`/`SWP`/`LDSET`) translation in `xlate_vma2_kc.py` and Tier 3 of `ravyn_arm64e_el1_shim.c` (using `LDAXR`/`STLXR` loops).
-3. **Wire the Board's GIC & SMP (`vma2_el2.c` + DeviceTree):**
+   - ARMv8.3+ with PAC: Skip `malum_xlate.py` PAC rewrites and the `(e)` shim — `vma2` runs `arm64e` natively!
+   - ARMv8.2-A without PAC (Pi 5, RK3588, Banana Pi): Run `malum_xlate.py` + `inject_el1_shim.py` (already done, board-independent!).
+   - ARMv8.0-A (Galaxy Tab S3 `MSM8996`, Pi 3 Cortex-A53): Also add ARMv8.1 `LSE` (`LDADD`/`CAS`/`SWP`/`LDSET`) translation in `malum_xlate.py` and Tier 3 of `malum_el1_shim.c` (using `LDAXR`/`STLXR` loops).
+3. **Wire the Board's GIC & SMP (`malum_el2.c` + DeviceTree):**
    - **Boards with GICv3 + ATF PSCI (Orange Pi 5 / RK3588, Banana Pi M7, Galaxy Tab S3):** Just put your board's real `GICD` and `GICR` physical addresses into `/device-tree/arm-io/gic` `reg` (relative to `/arm-io/ranges`) and forward `PSCI_CPU_ON` straight to ATF via `smc #0`! Literally ~20 lines of DT config!
    - **Boards with GIC-400 / GICv2 (Raspberry Pi 5, S905X3):** `kernelcache.release.vma2` already includes Apple's native **`AppleARMGICv2`** driver (`IONameMatch = "ARM,gicv2"`)! Simply set `/device-tree/arm-io/gic` `compatible = "ARM,gicv2\0"` and `reg = <GICD_OFF, 0x1000, GICC_OFF, 0x2000>` — **ZERO EL2 GIC bridge required!** However, Apple never tested `AppleARMGICv2.cpp` in production, so our universal `3.2 KiB` Pure-EL1 shim auto-detects GICv2 vs GICv3 at runtime (`ID_AA64PFR0_EL1[27:24] == 0`) and fixes **5 real Apple GICv2 bugs** automatically:
      1. **`pe_fiq_init` (`0xfffffe000a7f7b24`):** Hardcodes GICv3 `GICR`/`ICC_*_EL1` system registers (`find_gicr_pe_base @pe_fiq.c:67`). Redirected to MMIO `GICD`/`GICC` init (`GICD_IGROUPR0 = 0xffffffff`, `GICD_ISENABLER0 = 0x0800ffff`, `GICC_CTLR = 7` = `EnableGrp0|EnableGrp1|AckCtl` with `FIQEn = 0`!).
@@ -121,20 +121,20 @@ Because `vma2` uses standard ARM architecture (`EL1`, `PSCI`, `GICv3`, `PL011`, 
 
 ---
 
-## 5. Repository Layout ([`arm64/macos27-pi5/`](arm64/macos27-pi5/README.md))
+## 5. Repository Layout ([`malum-xlate/`](../malum-xlate/README.md))
 - `probe_macos27_ipsw.py` — Range-downloads kernelcaches, DeviceTrees, Restore Ramdisk & TrustCache from Apple's official CDN.
-- `audit_vma2.py` — Automated ISA/PAC/SPTM/sysreg census across `vma2`, `mac13g`, `mac17p`, `mac18g`.
-- `xlate_vma2_kc.py` — Static 1-to-1 `arm64e` → ARMv8.2-A kernelcache rewriter (538,696 insns in 1.5s) + `corecrypto`/`FairPlay` init fixes.
-- `ravyn_arm64e_el1_shim.c` & `inject_el1_shim.py` — 5.1 KiB Universal Pure-EL1 `(e)` + GICv2/GICv3 shim (Tier 1 page-once 1:1 rewriter, Tier 3 `LDRAA`/`LDAPUR`/`STLUR`/`SHA3`/`JSCVT` emulator, and all 5 `AppleARMGICv2` fixes; zero Stage-2).
-- `vma2_el2.S` & `vma2_el2.c` — 9.8 KB 4-core SMP EL2 boot stub (`HCR_EL2.VM = 0`, GICv2/GICv3 auto-detect, `-DTARGET_PI5` for RP1 PL011 `0x1c00030000` + BCM2712 Aff1 `target << 8` PSCI).
-- `pack_pi5_vma2.py` — Bare-metal Raspberry Pi 5 (`BCM2712`) netboot packer (`kernel_2712.img`, 64-byte `ARM\x64` header, VideoCore HDMI framebuffer mailbox query, BCM2712 `54 MHz` timer, `pl031-rtc` → `SYS_TIMER 0x10_7c00_3000`, full 4-core SMP & 7 GiB RAM).
-- `pi5_kext/` — Freestanding C++20 Raspberry Pi 5 (`BCM2712`) driver suite (VideoCore mailbox + thermal watchdog, 50 MHz SDHCI, V3D 7.1.7 `IOGPU`, `IOBootFramebuffer`).
-- `air2v3d/` — Clean-room C++20 Apple Metal AIR → Mesa NIR → V3D 7.1.7 QPU shader compiler (`33/33` SkyLight shaders compiled offline).
+- `malum_audit.py` — Automated ISA/PAC/SPTM/sysreg census across `vma2`, `mac13g`, `mac17p`, `mac18g`.
+- `malum_xlate.py` — Static 1-to-1 `arm64e` → ARMv8.2-A kernelcache rewriter (538,696 insns in 1.5s) + `corecrypto`/`FairPlay` init fixes.
+- `malum_el1_shim.c` & `inject_el1_shim.py` — 5.1 KiB Universal Pure-EL1 `(e)` + GICv2/GICv3 shim (Tier 1 page-once 1:1 rewriter, Tier 3 `LDRAA`/`LDAPUR`/`STLUR`/`SHA3`/`JSCVT` emulator, and all 5 `AppleARMGICv2` fixes; zero Stage-2).
+- `malum_el2.S` & `malum_el2.c` — 9.8 KB 4-core SMP EL2 boot stub (`HCR_EL2.VM = 0`, GICv2/GICv3 auto-detect, `-DTARGET_PI5` for RP1 PL011 `0x1c00030000` + BCM2712 Aff1 `target << 8` PSCI).
+- `malum_pack.py` — Bare-metal Raspberry Pi 5 (`BCM2712`) netboot packer (`kernel_2712.img`, 64-byte `ARM\x64` header, VideoCore HDMI framebuffer mailbox query, BCM2712 `54 MHz` timer, `pl031-rtc` → `SYS_TIMER 0x10_7c00_3000`, full 4-core SMP & 7 GiB RAM).
+- `malum-kext/` — Freestanding C++20 Raspberry Pi 5 (`BCM2712`) driver suite (VideoCore mailbox + thermal watchdog, 50 MHz SDHCI, V3D 7.1.7 `IOGPU`, `IOBootFramebuffer`).
+- `malum-air2v3d/` — Clean-room C++20 Apple Metal AIR → Mesa NIR → V3D 7.1.7 QPU shader compiler (`33/33` SkyLight shaders compiled offline).
 - `boot_vma2_qemu.py` & `boot_vma2_pcie.py` — Reproducible QEMU `-cpu cortex-a76` boot & test harnesses (supports both default GICv3 and `--gicv2` Pi 5 GIC-400 mode).
 
 ### Bare-Metal Raspberry Pi 5 Hardware Notes (Empirically Verified!)
 - **RTC Requirement (`pl031-rtc`):** Dropping `/arm-io/pl031-rtc` stalls `bsd_init` waiting for `IORTC` before `mbinit`. Pointing `pl031-rtc` to BCM2712's read-only 1 MHz `SYS_TIMER` (`0x10_7c00_3000`) immediately unblocks `mbinit`, `dlil_init`, `APFS`, and `IOSurfaceRoot`.
-- **BCM2712 `MPIDR_EL1` Aff1 (`i << 8`):** Setting `VMPIDR_EL2 = 0x80000000 | cpu_idx` keeps XNU's stock `/cpus/cpu0..3/reg = 0..3` topology while `vma2_el2.c` shifts `target << 8` (`0x100/0x200/0x300`) when forwarding `PSCI_CPU_ON` to Pi 5 `atf@0` via `smc #0`.
+- **BCM2712 `MPIDR_EL1` Aff1 (`i << 8`):** Setting `VMPIDR_EL2 = 0x80000000 | cpu_idx` keeps XNU's stock `/cpus/cpu0..3/reg = 0..3` topology while `malum_el2.c` shifts `target << 8` (`0x100/0x200/0x300`) when forwarding `PSCI_CPU_ON` to Pi 5 `atf@0` via `smc #0`.
 - **Pi 5 EEPROM TFTP Timeout:** Pi 5's built-in TFTP client enforces a 30-second per-file timeout (~96 MiB max at 3.2 MiB/s). The 78 MiB `kernel_2712.img` transfers cleanly in ~24s; larger rootfs/RAMDisk images (358 MiB+) should be loaded from microSD/NVMe/USB or HTTP/UDP instead of single-file TFTP.
 
 ---
@@ -154,7 +154,7 @@ hw.ncpu: 4
 
 ### Portable Bring-Up Fixes Required on Non-Apple ARM64 Platforms (QEMU / Pi 5 / RK3588 / Snapdragon)
 
-When booting `vma2` (`26B131`) outside Apple's Virtualization.framework, four platform-independent bugs/assumptions in stock macOS 27.2.1 must be addressed (all cleanly implemented in `arm64/macos27-pi5/inject_el1_shim.py` and `ravyn_arm64e_el1_shim.c`):
+When booting `vma2` (`26B131`) outside Apple's Virtualization.framework, four platform-independent bugs/assumptions in stock macOS 27.2.1 must be addressed (all cleanly implemented in `malum-xlate/inject_el1_shim.py` and `malum_el1_shim.c`):
 
 1. **Standard ARM GICv2m `MSI_TYPER` Bit 31 (`patch 3h`, `0xfffffe0008aaca64`)**
    - `AppleVirtualPlatformPCIEMSIController` tests custom bit 31 (`kTypeRegisterValidMask`) on `MSI_TYPER (+0x08)`, whereas standard ARM GICv2m hardware (QEMU `v2m`, BCM2712/RK3588 MSI frames) leaves bit 31 clear while using the exact same `[28:16]` SPI base and `[12:0]` count layout. NOPing the bit-31 panic check enables native MSI/MSI-X on any standard GICv2m controller.
@@ -164,13 +164,12 @@ When booting `vma2` (`26B131`) outside Apple's Virtualization.framework, four pl
    - Setting `csr_active_config = 0x1ff7` (all 13 SIP bits except `CSR_ALLOW_KERNEL_DEBUGGER` `0x8`, which hangs boot when `debug=0x14e` is active; configurable via `inject_el1_shim.py --csr-config`) and NOPing `csr_bootstrap`'s zero-store at `0xfffffe000a84a814`, plus returning `0` from `_is_root_hash_authentication_required` and skipping the mandatory sealed-snapshot lookup in `_apfs_vfsop_mount`, allows mounting both `macOS Base System` (`basesystem.raw`) and the full 13.6 GiB `Macintosh HD` (`141-12228-174.dmg`) without an iBoot ARV auth blob.
 4. **`AppleImage4` Ignition Blob Infinite Sleep (`patch 3k`, `0xfffffe000844c74c`)**
    - In `dyld`'s `Darwin Ignition Sequence 1.0.0`, PID 1 queries `sysctl("security.mac.img4.ignition_blob")` (`__darwin_trap_ignition_get_blob`). Without Apple's AVP/SEP daemon, that sysctl sleeps forever in `while (!ready) iosleep(1)`. Returning `ENOENT (2)` causes `libignition` to log `ignition blob not available` and continue directly into `launchd`.
-5. **ARMv8.6 `FEAT_ECV` Self-Synchronizing Counter (`ravyn_arm64e_el1_shim.c`)**
+5. **ARMv8.6 `FEAT_ECV` Self-Synchronizing Counter (`malum_el1_shim.c`)**
    - macOS 27.2.1 `dyld` emits `MRS Xt, CNTVCTSS_EL0` (`0xd53be0c0`) and `CNTPCTSS_EL0` (`0xd53be0a0`). Rewriting them 1-to-1 in Tier 1 to standard ARMv8.0 `CNTVCT_EL0` (`0xd53be040`) and `CNTPCT_EL0` (`0xd53be020`) keeps ARMv8.2-A cores (Cortex-A76, Cortex-A72, Kryo) at 100% native speed.
 
 ### Helper Tools Added
-- `arm64/macos27-pi5/dmg_to_raw.py` — Clean UDIF `.dmg` (ZLIB / LZFSE / RAW / ZERO) to raw GPT/APFS converter.
-- `arm64/macos27-pi5/wrap_apfs_gpt.py` — Wraps raw APFS container images (`NXSB`, such as decrypted `141-12228-174.dmg` OS rootfs and `141-12293-176.dmg` `Cryptex1,SystemOS`) in a valid 4 KiB-aligned GPT disk image.
-- `arm64/macos27-pi5/boot_vma2_pcie.py` — Reproducible PCIe ECAM + GICv2m + `AppleVirtIOBlockStorageDevice` macOS 27.2.1 boot harness.
+- `malum-xlate/dmg_to_raw.py` — Clean UDIF `.dmg` (ZLIB / LZFSE / RAW / ZERO) to raw GPT/APFS converter.
+- `malum-xlate/boot_vma2_pcie.py` — Reproducible PCIe ECAM + GICv2m + `AppleVirtIOBlockStorageDevice` macOS 27.2.1 boot harness.
 
 ---
 
@@ -190,9 +189,9 @@ Verified directly against stock Apple macOS 27.2.1 `System/Library/PrivateFramew
 
 ---
 
-## Milestone 9 — Clean-Room C++20 Raspberry Pi 5 (`BCM2712`) Native Driver Suite (`pi5_kext`) Verified Live on Bare-Metal Silicon
+## Milestone 9 — Clean-Room C++20 Raspberry Pi 5 (`BCM2712`) Native Driver Suite (`malum-kext`) Verified Live on Bare-Metal Silicon
 
-We built a modular, zero-warning (`-std=c++20 -O2 -Wall -Wextra -Werror`) freestanding C++20 kernel driver suite (`malum-kext/`) that auto-resolves 50 macOS 27.2.1 KPIs and 38 IOKit vtable slots directly from `vma2_arm64.img` (`gen_vma2_kpi.py`), injects cleanly into dead `FairPlayIOKit` cipher space (`508 KiB RO @ 0xfffffe0008d00000`, `444 KiB RX @ 0xfffffe0008d88000`, `24 KiB RW @ 0xfffffe000ad1e000`, leaving `com.apple.filesystems.udf` untouched), and initializes right before `_IOFindBSDRoot` (no-op on QEMU/non-Pi5 unless `ravyn_pi5=1` is passed):
+We built a modular, zero-warning (`-std=c++20 -O2 -Wall -Wextra -Werror`) freestanding C++20 kernel driver suite (`malum-kext/`) that auto-resolves 391 macOS 27.2.1 KPIs and 196 IOKit vtable slots directly from `vma2_arm64.img` (`gen_vma2_kpi.py`), injects cleanly into dead `FairPlayIOKit` cipher space (`256 KiB RO @ 0xfffffe0008d00000`, `188 KiB RX2 @ 0xfffffe0008d40000`, `444 KiB RX @ 0xfffffe0008d88000`, `24 KiB RW @ 0xfffffe000ad1e000`, leaving `com.apple.filesystems.udf` untouched), and initializes right before `_IOFindBSDRoot` (no-op on QEMU/non-Pi5 unless `ravyn_pi5=1` is passed):
 
 - **Darwin ARM64 Variadic Trampoline (`ravyn::klog`):** Marshals ELF-compiled C++20 variadic arguments onto the stack (`[sp + 0..]`) to match Darwin ARM64 PCS `_IOLog`.
 - **VideoCore Property Mailbox (`vc_mailbox.{hpp,cpp}`):** Live BCM2712 silicon verified (`rev=0xd04170`, `temp=33.9 C`, `ARM=2700/2700 MHz`, `V3D=1000/1000 MHz`, `CORE=910/910 MHz`) plus automatic thermal protection watchdog (`82 C` step-down / `72 C` restore).
@@ -232,9 +231,9 @@ hw.memsize: 7449083904
 
 ### Four Bare-Metal BCM2712 Breakthroughs Verified on Silicon
 
-1. **Secondary-CPU Non-Cacheable Boot Handoff PoC Flush (`el2_flush_xnu_smp_handoff` in `vma2_el2.c`):**
+1. **Secondary-CPU Non-Cacheable Boot Handoff PoC Flush (`el2_flush_xnu_smp_handoff` in `malum_el2.c`):**
    - On physical Cortex-A76 silicon (unlike QEMU or Apple Silicon FWB hypervisors), secondary cores enter `_start_cpu` (`0x45ed0000`) with `SCTLR_EL1.M = 0` (Non-Cacheable) and bypass CPU 0's L1/L2 write-back D-cache. Cleaning `ResetHandlerData` (`0x43890000`), `CpuDataEntries`, each `cpu_data_t`, `const_boot_args` (`0x438a4c40`), `bootstrap_pagetables` (`0x438a8000`), and `cpu_ttep` (`0x43930000`) to PoC (`dc civac` + `dsb sy`) inside `PSCI_CPU_ON` brings **all 4 Cortex-A76 cores (`hw.ncpu: 4`)** cleanly online into XNU EL1 with live 54 MHz virtual timer interrupts.
-2. **SMP-Safe, DAIF.I-Safe EL2 `WFx` Timer/SGI Relay (`vma2_el2.S`, `vma2_el2.c`, `ravyn_arm64e_el1_shim.c`):**
+2. **SMP-Safe, DAIF.I-Safe EL2 `WFx` Timer/SGI Relay (`malum_el2.S`, `malum_el2.c`, `malum_el1_shim.c`):**
    - Fixed `VBAR_EL2` vector slot alignment (`b el2_sync_a64` strictly at `+0x400`, `b el2_irq_a64` strictly at `+0x480`).
    - With `HCR_EL2.VM = 0` preserved, setting `HCR_EL2.TWI | TWE` traps idle `WFI`/`WFE` per-CPU (crucially *without* bailing out when `PSTATE.I == 1`, since XNU's `machine_idle()` executes `WFx` with `DAIF.I = 1` and unmasks IRQs on the next instruction). When GIC-400 holds a pending PPI 27 (`CNTV_CTL == 5`) or SGI (`HPPIR < 16`) while `ISR_EL1.I == 0`, EL2 pulses `HCR_EL2.IMO | VI`; EL1 clears it immediately on `sleh_irq` entry via `HVC #0` (`0x77770007`), and `el2_irq_a64` clears it if a physical IRQ arrives first.
    - This is now the fallback. Cores take GIC-400 interrupts natively and WFI isn't trapped unless the delivery check fails or `malum_native_irq=0` is set; see "Interrupts" in `malum-xlate/README.md`.
@@ -250,10 +249,10 @@ hw.memsize: 7449083904
 
 We transitioned from `BaseSystem` (`disk0s2`) to booting the **full 160 GiB macOS 27.2.1 Golden Gate (`26B131`) `Macintosh HD` APFS Volume Group (`disk0s3`)** natively on bare-metal 4-core Raspberry Pi 5 (`BCM2712`):
 
-1. **50 MHz High-Speed SDHCI (`pi5_kext/sdhci_bcm2712.cpp`):**
+1. **50 MHz High-Speed SDHCI (`malum-kext/sdhci_bcm2712.cpp`):**
    - Implemented SD `CMD6` High-Speed switch + low-latency `yield` PIO polling (`clk=50MHz ro=0`), verified clean full-volume APFS writes and 2.7 GiB `Cryptex1,SystemOS` copies.
    - **Porting Lesson (`CarbonCore` `FSNode_FillIOKitProperties`):** Never publish `"Protocol Characteristics"` as an `OSString` on an `IOBlockStorageDevice` — `CarbonCore` calls `[dict objectForKey:]` expecting an `OSDictionary`, throwing `-[NSTaggedPointerString objectForKey:]` across `CoreServices`/`Metal`/`WindowServer`.
-2. **1-Module Merged TrustCache v2 + Custom Mach-O CDHash Injection (`pack_pi5_vma2.py`):**
+2. **1-Module Merged TrustCache v2 + Custom Mach-O CDHash Injection (`malum_pack.py`):**
    - XNU skips external TrustCache indices `>= 2` as engineering trustcaches. Merging all 4 Apple TrustCache v2 files (`BaseSystem`, `Macintosh HD`, `Cryptex1,SystemOS`, `Cryptex1,AppOS`) into **one sorted Module 0** (`18,868` entries, `452 KiB`) loads 100% of Apple binaries cleanly (`loaded external trust cache module: 0`).
    - Clearing TrustCache v2 byte 22 (`constraint_category = 0`) eliminates `AMFI: Launch Constraint Violation` for binaries running from an unsealed `Macintosh HD` while preserving full platform trust.
    - `--extra-bins` parses both thin (`0xFEEDFACF`) and Universal Fat (`arm64` + `arm64e`) Mach-O binaries, extracts every slice's 20-byte SHA-256 CDHash from `LC_CODE_SIGNATURE`, and injects them into Module 0 so our native tools (`apfs_grow`, `metal_probe`, `fb_inspect`) and Universal `RavynV3DMetal.bundle` execute as first-class platform binaries under stock RELEASE AMFI/Hardened Runtime.
@@ -266,7 +265,7 @@ We transitioned from `BaseSystem` (`disk0s2`) to booting the **full 160 GiB macO
 4. **Live `1024×768×32` HDMI / Fallback Framebuffer (`display_bcm2712.{hpp,cpp}` + `vc_mailbox.cpp`):**
    - Reserves a 4 MiB fallback framebuffer at top of DRAM (`0x1feb04000`, `1024×768`, stride `4096`, `32 bpp`) in `boot_args->Video` + `memory-map/Framebuffer`, automatically upgraded via BCM2712 VideoCore Property Mailbox (`mbox::alloc_framebuffer`) whenever an HDMI display is connected.
    - Attaches Apple's built-in `IOBootFramebuffer` (`registered, matched, active`) to `RavynPi5Display` and exposes zero-copy framebuffer mapping (`clientMemoryForType(0xFB00)`) + `GET_FB_INFO` (selector `9`) via `IOAccelV3DUserClient`, verified live with `fb_inspect` (`786432/786432` pixels active).
-5. **`IOGPU` Inheritance & Universal `arm64+arm64e` `RavynV3DMetal.bundle` (`build_metal_bundle.py`, `ravyn_v3d_service.cpp`):**
+5. **`IOGPU` Inheritance & Universal `arm64+arm64e` `RavynV3DMetal.bundle` (`malum-metal/build_malum_metal.py`, `malum_v3d_service.cpp`):**
    - Upgraded `RavynV3DAccelerator` to subclass `IOGPU` (`sizeof=0x338`, `322` vtable slots, auto-resolved by `gen_vma2_kpi.py`) so macOS 27 `Metal.framework` discovers it via both `IOGPU` and `IOAccelerator` matching.
    - Cross-compiled a Universal Fat (`arm64` + `arm64e`) `RavynV3DMetal.bundle` (`426 KiB`, valid SHA-256 ad-hoc signatures on both slices, installed in `/Library/GPUBundles/` and `/System/Library/Extensions/`) with `WindowServer` enabled by default.
 
@@ -301,7 +300,7 @@ We brought up the complete multi-process **macOS 27.2.1 Golden Gate (`26B131`)**
    - **Rule:** When subclassing `_MTLDevice` (rather than `IOGPUMetalDevice`), keep `featureProfile = 10001`, empty `initFeatureQueries`, `argumentBuffersSupport = 1` (Tier 1), `readWriteTextureSupport = 1`, `supportIndirectCommandBuffers = NO`, and `supportsFamily:` `Apple1..4` (`1001..1004`) + `Mac1..2` (`2001..2002`) + `Common1..3` (`3001..3003`). Advertising Tier-2 argument buffers, indirect command buffers, or `Apple5+`/`Metal3` triggers `-[_MTLDevice initLimits]` assertion `_limits.maxIndirectBuffers > 0` (`SIGABRT`).
    - Zero-filling `NSInvocation`'s return buffer (256 bytes) inside `RAVYN_RESOLVE_FALLBACK`'s `forwardInvocation:`, implementing `RavynV3DMTLArchitecture` (`applegpu_g13g`), lazy `-[RavynV3DMTLCommandBuffer userDictionary]`, per-class `conformsToProtocol:`, `buffer`/`makeAliasable`, `setImageblockWidth:height:`, and CPU-coherent texture pass-through in `RavynV3DMTLComputeCommandEncoder` achieved **0 crashes and 0 missing Metal stubs OS-wide** across `WindowServer`, `MPSCore`, `SecurityAgent`, `Dock`, `Finder`, `ControlCenter`, and `WallpaperAgent`.
 4. **QuartzCore / SkyLight 2D Metal Compositor Accuracy & Real 4K Golden Gate Wallpaper (`RavynV3DMetal v26–v32`, Boots 47–56):**
-   - **Genuine macOS 27 App Icons (Client CPU Fallback):** Returning `nil` from `initWithAcceleratorPort:options:` (without calling `[self release]` before `[super init]`) for non-`WindowServer` processes unless `RAVYN_METAL_APP` is set allows `IconServices`, `Dock`, `CoreImage`, and `NotificationCenter` to render crisp icons via macOS's native CPU CoreGraphics/CoreImage paths instead of writing corrupted shaderless `RGBA16Float` textures into `/Library/Caches/com.apple.iconservices.store`.
+   - **Genuine macOS 27 App Icons (Client CPU Fallback):** Returning `nil` from `initWithAcceleratorPort:options:` (without calling `[self release]` before `[super init]`) for non-`WindowServer` processes unless `MALUM_METAL_APP` is set allows `IconServices`, `Dock`, `CoreImage`, and `NotificationCenter` to render crisp icons via macOS's native CPU CoreGraphics/CoreImage paths instead of writing corrupted shaderless `RGBA16Float` textures into `/Library/Caches/com.apple.iconservices.store`.
    - **Real 4K Golden Gate Wallpaper (`WallpaperImageExtension`):** macOS 27's default `"Provider" => "default"` selects `WallpaperSonomaExtension` / `WallpaperAerialsExtension` (`AVFoundation` `.mov` playback). Configuring `/Users/ravyn/Library/Application Support/com.apple.wallpaper/Store/Index.plist` with `"Provider" => "com.apple.wallpaper.choice.image"` (`Type = "individual"`, `Configuration = bplist({"type": "imageFile", "url": {"relative": "file:///System/Library/Wallpapers/.default/DefaultAerial.jpg"}})`) switches `WallpaperAgent` to pure-CPU `WallpaperImageExtension` (`AppKit` + `ImageIO` + `CoreGraphics`), rendering macOS 27's genuine `3840×2160` Golden Gate sunset wallpaper directly into `WindowServer`.
    - **Per-Layer Geometry, Offscreen Origin Subtraction & Scissor Clipping:** Decoded QuartzCore's `_vbufs[1]` `(originX, originY, z, 1.0)` — top-down for Menu Bar glyphs/icons (`y = 0..14`), bottom-up (`dy = dstH - origY - dh`) for window/Dock surfaces, 2× Retina downscale (`128×128` → `64×64` for Dock icons; `64×64` → `38×38` for notification icons), strict scissor clipping (never squishing layers into dirty rects), and persistent screen-space origin tracking (`_offX`, `_offY`) on `RavynV3DMTLTexture` so offscreen backing stores (`448×256` NotificationCenter cards) subtract `(1500, 824)` cleanly across split render encoders and sit cleanly below the Menu Bar.
    - **Crisp Bilinear Multi-Format Pixel Pipeline & Real Liquid Glass:** Replaced nearest-neighbor scaling with 2×2 bilinear interpolation (`ravyn_blit_tex_clipped`), proper linear→sRGB gamma for `RGBA16Float` (`pf=115`), real Plane-1 8-bit alpha (`IOSurfaceGetBaseAddressOfPlane(iosurface, 1)`) for 2-plane `RGB10A8_2P_XR10` (`pf=550/551`), filtered unexecuted `TmuaBpld*` / `TdkfBvcm*` / unpositioned widget skeleton passes, added `-[RavynV3DMTLHeap protectionOptions]` (0 stubs), and rendered genuine separable frosted Liquid Glass blur (`render_liquid_glass_panel`) over the live 4K wallpaper behind the Dock pill and NotificationCenter card.

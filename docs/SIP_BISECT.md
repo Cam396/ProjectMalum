@@ -9,7 +9,7 @@ System Integrity Protection (SIP) on Raspberry Pi 5 (macOS 27.2.1 `26B131`).
 
 ## 1. CSR Bit-by-Bit Table (`0x1ff7` Baseline -> Minimal Mask)
 
-Every candidate mask must pass all Phase 1.D gates on the Pi 5 via `scripts/pi_bench.sh`:
+Every candidate mask must pass all Phase 1.D gates on the Pi 5 (with `pi_bench.sh`, a bench harness that isn't in this repository):
 - **boot**: cold boot to multi-user desktop with 0 panics
 - **desktop**: `WindowServer`, `loginwindow`, `Finder`, `Dock` active
 - **wifi**: CYW43455 (`en1` / `malum_wifi=native`) up and scanning/working
@@ -28,7 +28,7 @@ Every candidate mask must pass all Phase 1.D gates on the Pi 5 via `scripts/pi_b
 | 7 | `0x0080` | `CSR_ALLOW_DEVICE_CONFIGURATION` | **PENDING** | Expected **CAN_CLEAR** | *PENDING* |
 | 8 | `0x0100` | `CSR_ALLOW_ANY_RECOVERY_OS` | **PENDING** | Expected **CAN_CLEAR** | *PENDING* |
 | 9 | `0x0200` | `CSR_ALLOW_UNAPPROVED_KEXTS` | **PENDING** | Expected **CAN_CLEAR** (prelinked kext) | *PENDING* |
-| 10 | `0x0400` | `CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE` | **PENDING** | Verify TrustCache covers `RavynV3DMetal.bundle`, `malum_gpud`, and helper tools without override | *PENDING* |
+| 10 | `0x0400` | `CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE` | **PENDING** | Verify TrustCache covers `RavynV3DMetal.bundle` and helper tools without override | *PENDING* |
 | 11 | `0x0800` | `CSR_ALLOW_UNAUTHENTICATED_ROOT` | **PENDING** | Expected **REQUIRED** for unsealed APFS root (`Macintosh HD`) unless sealed snapshot is used | *PENDING* |
 | 12 | `0x1000` | `CSR_ALLOW_RESEARCH_GUESTS` | **PENDING** | Expected **CAN_CLEAR** | *PENDING* |
 
@@ -53,7 +53,7 @@ python3 scripts/sip_bisect_helper.py stage \
   --out-dir /tmp/sip-bisect \
   --masks all-single-bit
 
-# 4. Pack each candidate with malum_pack.py and run scripts/pi_bench.sh (TFTP baseline auto-restored)
+# 4. Pack each candidate with malum_pack.py and boot it on the bench, then restore the TFTP baseline
 # 5. Record results in sip_results.json and regenerate this table + minimal mask:
 python3 scripts/sip_bisect_helper.py summarize --results /tmp/sip-bisect/sip_results.json
 ```
@@ -68,7 +68,7 @@ If the bisect confirms only `CSR_ALLOW_UNRESTRICTED_FS` (`0x0002`) and
 `CSR_ALLOW_UNAUTHENTICATED_ROOT` (`0x0800`) block `0x0000`, reaching full SIP ON requires:
 
 1. **GPU Plug-in & Helper Trust (`0x0002` / `0x0400`):**
-   - Place `RavynV3DMetal.bundle`, `malum_gpud`, and Malum CLI helpers in a properly generated
+   - Place `RavynV3DMetal.bundle` and Malum CLI helpers in a properly generated
      static TrustCache loaded at boot (or signed with an accepted local certificate + TrustCache
      CDHash entry) so `Metal.framework` and AMFI accept them without `CSR_ALLOW_UNRESTRICTED_FS`
      or `CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE`.

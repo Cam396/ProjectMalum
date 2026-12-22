@@ -107,7 +107,7 @@ python host/pico_pi5_bmc.py --usb COM5 power cycle
 python host/pico_pi5_bmc.py --usb COM5 uart tail --follow
 
 # copy the kernel into the TFTP root, hard reboot, wait for "RAVYN-" (bail on panic)
-python host/pico_pi5_bmc.py --usb COM5 boot-test --tftp-src kernel8.img --tftp-dst \\wsl$\Ubuntu\srv\tftp\kernel8.img --wait "RAVYN-" --stop-on-panic --log-out pi5-boot.log
+python host/pico_pi5_bmc.py --usb COM5 boot-test --tftp-src kernel_2712.img --tftp-dst \\wsl$\Ubuntu\srv\tftp\kernel_2712.img --wait "RAVYN-" --stop-on-panic --log-out pi5-boot.log
 
 # Blink a Morse message on the Pico WH LED (USB or Wi-Fi HTTP)
 python host/pico_pi5_bmc.py --usb COM5 morse "OK"

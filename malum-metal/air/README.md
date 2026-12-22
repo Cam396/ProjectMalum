@@ -1,6 +1,7 @@
 # AIR tools: reading macOS's Metal shaders offline
 
-The plug-in has no Metal compiler yet. These tools are the first step towards one: they read the Metal
+These are old offline tools and aren't part of the build (the plug-in now compiles AIR through
+[`malum-air2v3d/runtime/`](../../malum-air2v3d/runtime/)). They read the Metal
 libraries WindowServer actually uses on macOS 27 and translate them to Mesa NIR, which Mesa's V3D compiler
 can take.
 

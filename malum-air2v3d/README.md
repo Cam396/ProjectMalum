@@ -36,5 +36,5 @@ disassembly.
 
 ```bash
 ./malum-air2v3d/build_air2v3d.sh
-./build/test_air2v3d
+./malum-air2v3d/build/test_air2v3d
 ```

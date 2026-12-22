@@ -5,7 +5,7 @@ targeting `boot2_s < 200 s` on Raspberry Pi 5 (macOS 27.2.1 `26B131`).
 
 > **Honesty / Status Notice:** All figures below come from existing 2026-12-16 Pi 5 UART logs
 > (`desk-uart-20261216-*.log`) and host-side code analysis. Stacked 3-boot median Pi runs on
-> `perf/boot-200s` are **PENDING** hardware execution by the Pi driver via `scripts/pi_bench.sh`.
+> `perf/boot-200s` are **PENDING** hardware execution by the Pi driver (its `pi_bench.sh` harness isn't in this repository).
 
 ## 1. End-to-End Timestamp Waterfall (Firmware -> Kernel -> launchd -> loginwindow -> Desktop)
 
@@ -43,7 +43,7 @@ audits:
 | Rank | Stall | Measured / Est. Cost | Phase | Evidence / Root Cause | Owning Branch / Mitigation |
 |---:|---|---:|---|---|---|
 | 1 | `imagent` runnable-thread storm (386–396 `R` threads, ~240% CPU) | **60–350 s** (drives `boot2_s` variance 245->669 s) | Desktop / Userspace | `desk-20261215-153618-load.txt` (`loadavg 663.47`, `r 396 imagent`); starves `hook.sh` and desktop | `feat/daemon-diet` (`imagent` in tier 1) |
-| 2 | `malum_gpud` cold GPU pipeline warmup (AIR->NIR + V3D QPU compile for 155 pipelines) | **~49.0 s** (cold first desktop) | Desktop / GPU | `GEMINI_ROUND3.md` 1.C `warm-cache` & `docs/GPU-PIPELINE-CACHE.md` | `perf/pipeline-cache` (warm disk cache / prebuilt cache in image) |
+| 2 | Cold GPU pipeline warmup in the since-retired `malum_gpud` (AIR->NIR + V3D QPU compile for 155 pipelines) | **~49.0 s** (cold first desktop) | Desktop / GPU | 1.C `warm-cache` | `perf/pipeline-cache` (warm disk cache / prebuilt cache in image) |
 | 3 | `VTDecoderXPCService` / `WallpaperAerialsExtension` animated wallpaper decode (~85–115% CPU) | **20–45 s** (CPU contention) | Desktop / Userspace | `desk-20261215-153618-load.txt` (`VTDecoderXPCService` 109.4% CPU) | `feat/daemon-diet` + static wallpaper / disable aerials |
 | 4 | Apple Silicon ML / Continuity / iCloud background daemons (`rapportd`, `duetexpertd`, `intelligenceflowd`, `mediaanalysisd`, `photoanalysisd`, `hybridsearchd`) | **15–40 s** (CPU & I/O contention) | Desktop / Userspace | `docs/DAEMON-DIET.md` & `desk-20261215-154356-load.txt` (`hybridsearchd 49.8%`) | `feat/daemon-diet` (`malum-quiet.sh` / image-time `IDLE_DAEMONS`) |
 | 5 | Pi 5 EEPROM + DHCP/TFTP netboot discovery | **16.3–23.1 s** | Firmware | `16.35 MESS: boardrev d04170` (every netboot) | Bench-only (local SD/NVMe boot avoids all ~27 s netboot) |
@@ -75,7 +75,7 @@ Branch `perf/boot-200s` (worktree `/mnt/build/ProjectMalum/wt-r3-boot200`, branc
 
 ## 4. Pi Driver 3-Boot Median Bench Plan (Target: `boot2_s < 200 s`)
 
-Run **3 cold boots per configuration** via `scripts/pi_bench.sh` (reporting median `boot2_s` and
+Run **3 cold boots per configuration** (reporting median `boot2_s` and
 run IDs). Parse all groups together with `scripts/boot_profile.py --group ...`:
 
 | Step | Configuration / Branch | Expected Delta vs `main` (245–290 s) | 3-Boot Run IDs | Median `boot2_s` | Status |

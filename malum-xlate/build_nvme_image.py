@@ -41,7 +41,7 @@ EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
 RECEIPT_NAME = "malum-install.json"
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
-# Background daemons that keep the Pi's load average high and starve malum_gpud; coreduetd and dasd also
+# Background daemons that keep the Pi's load average high and slow the desktop; coreduetd and dasd also
 # flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd isn't listed
 # although it aborts on every launch (no SEP, so no OS identity certificate): launchd ignores an override for
 # the labels com.apple.jetsamproperties.Mac.plist marks DisableAllowed=false, and it's one of them.
