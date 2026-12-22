@@ -320,8 +320,10 @@ class OverlayDisk:
 
 
 class Server:
-    def __init__(self, disk, sock: socket.socket, client_ip: str, name: str, reserve: int) -> None:
-        self.disk, self.sock, self.client_ip, self.reserve = disk, sock, client_ip, reserve
+    IDLE_REBIND_S = 5
+
+    def __init__(self, disk, address: tuple[str, int], client_ip: str, name: str, reserve: int) -> None:
+        self.disk, self.address, self.client_ip, self.reserve = disk, address, client_ip, reserve
         self.name = name.encode("ascii", "replace")[:23]
         self.epoch = secrets.randbits(31) | 1
         self.session = 0
@@ -333,8 +335,12 @@ class Server:
         self.count = dict.fromkeys(("read", "write", "flush", "repeat", "bad"), 0)
         self.reported = dict(self.count)
         self.report_at = time.monotonic() + 10
+        self.open()
+
+    def open(self) -> None:
+        self.sock = bind(*self.address)
         try:
-            sock.setsockopt(*UDP_SEND_SEGMENT, DATAGRAM)
+            self.sock.setsockopt(*UDP_SEND_SEGMENT, DATAGRAM)
             self.segments = True
         except OSError:
             self.segments = False
@@ -502,11 +508,20 @@ class Server:
             self.reported = dict(c)
 
     def run(self) -> None:
+        idle = 0
         while True:
             try:
                 packet, addr = self.sock.recvfrom(2048)
+                idle = 0
             except TimeoutError:
                 self.report()
+                idle += 1
+                if idle == self.IDLE_REBIND_S:
+                    # The link drops at every Pi boot, and Windows then takes the address away for a
+                    # moment. A fresh socket is sure to be on the address that came back.
+                    self.sock.close()
+                    self.open()
+                    idle = 0
                 continue
             except OSError:  # Windows reports a client that went away, or a pulled cable, here
                 time.sleep(0.01)
@@ -602,7 +617,7 @@ def main() -> None:
         import ctypes
 
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
-    server = Server(disk, bind(args.bind, args.port), args.client, args.image.stem, args.reserve)
+    server = Server(disk, (args.bind, args.port), args.client, args.image.stem, args.reserve)
     log(f"{args.image} ({disk.size / 1e9:.1f} GB, {'read-only' if disk.read_only else 'overlay' if args.overlay else 'DIRECT'})"
         f" on {args.bind}:{args.port} for {args.client}, epoch {server.epoch:08x}")
     try:
