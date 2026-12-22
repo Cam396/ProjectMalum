@@ -257,7 +257,10 @@ static id rv_addon_desktop_device(mach_port_t port) {
 - (BOOL)isLowPower { return NO; }
 - (BOOL)isHeadless { return NO; }
 - (BOOL)isRemovable { return NO; }
-- (uint64_t)recommendedMaxWorkingSetSize { return 4ULL * 1024ULL * 1024ULL * 1024ULL; }
+/* three quarters of the memory, at most the 4 GB that the V3D can address */
+- (uint64_t)recommendedMaxWorkingSetSize {
+    return [self sharedMemorySize];
+}
 /* an eighth of the memory: 1 GB (the kernel's limit) with 8 GB, 512 MB with 4 GB */
 - (NSUInteger)maxBufferLength {
     extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
