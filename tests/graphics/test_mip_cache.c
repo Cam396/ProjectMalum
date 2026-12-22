@@ -100,30 +100,36 @@ static void readers(void)
    struct mfrp_ticket ticket = {0};
    g_kio_used = &g_kio;
    for (unsigned i = 0; i < 3; ++i) {
-      rp_wait_access_locked(22, 4096, true);
-      CHECK(in_flight_count == i);
-      queue_reader(&ticket, true);
+       rp_wait_access_locked(22, 4096, true, 0);
+       CHECK(in_flight_count == i);
+       queue_reader(&ticket, true);
    }
-   rp_wait_access_locked(22, 4096, true);
+   rp_wait_access_locked(22, 4096, true, 0);
    CHECK(ticket.outstanding == 3);
-   rp_wait_access_locked(22, 4096, false);  // overwrite waits for every reader
+   rp_wait_access_locked(22, 4096, false, 0); // overwrite waits for every reader
    CHECK(ticket.outstanding == 0);
 
    struct mfrp_pass *p = queue_reader(&ticket, true);
    struct mf_bo *dst = rp_wrap_ex(p, 22, 4096, 256, true, true, false);
    CHECK(dst && !dst->shared_read);
    CHECK(rp_wrap_ex(p, 22, 4096, 256, true, true, true) == dst && !dst->shared_read);
-   rp_wait_access_locked(22, 4096, true);  // preceding write wins in either binding order
+   rp_wait_access_locked(22, 4096, true, 0); // preceding write wins in either binding order
    CHECK(!in_flight_count);
    queue_reader(&ticket, false);  // unknown backing or import
-   rp_wait_access_locked(22, 4096, true);
+   rp_wait_access_locked(22, 4096, true, 0);
    CHECK(!in_flight_count);
    queue_reader(&ticket, true);
-   rp_wait_access_locked(22, 8192, true);  // different base in the same allocation
+   rp_wait_access_locked(22, 8192, true, 0); // different base in the same allocation
    CHECK(!in_flight_count);
    p = queue_reader(&ticket, true);
    CHECK(rp_wrap_ex(p, 22, 8192, 256, false, false, false));
-   rp_wait_access_locked(22, 4096, true);  // first match cannot hide a later alias
+   rp_wait_access_locked(22, 4096, true, 0); // first match cannot hide a later alias
+   CHECK(!in_flight_count);
+   p = queue_reader(&ticket, true);
+   p->wraps->bo[0].alias = 7;
+   rp_wait_access_locked(23, 4096, true, 6);
+   CHECK(in_flight_count == 1);
+   rp_wait_access_locked(23, 4096, false, 7); // another handle of the same IOSurface
    CHECK(!in_flight_count);
    queue_reader(&ticket, true);
    mfrp_wait_resource(22);  // CPU access stays exclusive
@@ -173,7 +179,7 @@ static void desktop(void)
    CHECK(rp_submit_render(desktop_pass(&ticket, 22, 2), &cl));
    CHECK(completed == start && ticket.outstanding == 2 && marks[1] == 1 && marks[2] == 1);
    /* Different import of the first surface. The unrelated second job stays pending. */
-   rp_wait_storage_locked(31, 0, false, 1);
+   rp_wait_storage_locked(31, 0, false, 1, 0);
    CHECK(completed == start + 1 && marks[1] == 2 && marks[2] == 1);
    struct mfrp_pass *next = desktop_pass(&ticket, 32, 2);
    CHECK(rp_wrap_buffer(next, &(struct mfcs_buffer){.handle=40, .surface_id=3}, true));

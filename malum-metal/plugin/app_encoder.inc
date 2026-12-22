@@ -242,6 +242,7 @@ static const char *rv_app_attachment(struct mfrp_attachment *ma, id att, BOOL co
         if (rt.width < t->_width || rt.height < t->_height)
             return "resolve texture level smaller than the attachment";
         ma->resolve_handle = rt.handle;
+        ma->resolve_alias = rt.alias;
         ma->resolve_va = rt.va;
         ma->resolve_offset = rt.offset;
         ma->resolve_pitch = rt.pitch;

@@ -45,7 +45,7 @@ static void host_model(uint32_t method, const void *rec) {
         pm_cl(c->bcl_start, c->bcl_end, c->rcl_start, c->rcl_end);
     } else if (method == MALUM_SUBMIT_TFU2 || method == MALUM_SUBMIT_TFU) {
         const MalumTfuJob *t = method == MALUM_SUBMIT_TFU ? rec : &((const MalumQueuedTfu *)rec)->tfu;
-        pm_tfu(t->icfg, t->iia, t->iis, t->ios, t->ioa);
+        pm_tfu(t->icfg, t->iia, t->iis, t->ios, t->ioa, t->ioc);
     } else if (method == MALUM_SUBMIT_CSD2 || method == MALUM_SUBMIT_CSD) {
         /* A dispatch is not run, but it finds every picture as the passes before it left them. Only the program's own,
          * told by its 15 threads: the plug-in uploads with dispatches too, and slices any that takes long by the clock,
@@ -73,6 +73,7 @@ __attribute__((constructor)) static void trace(void) {
 }
 __attribute__((visibility("default"))) void web_jobs_totals(uint64_t t[8]) {
     pthread_mutex_lock(&gLock);
+    run_late(UINT64_MAX);
     const uint64_t v[8] = {pm.jobs,         pm.copies,     pm.store_bytes,
                            pm.tiled_bytes,  pm.copy_bytes, pm.errors + (pm.unknown_textures << 32),
                            gWebGLHostStray, gPictures};
@@ -112,6 +113,7 @@ __attribute__((used, section("__DATA,__interpose"))) static const void *const gF
 #import <objc/runtime.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <unistd.h>
 extern id<MTLDevice> gWebGLHostDevice;
 extern mach_port_t gWebGLHostAccelerator;
 void web_jobs_totals(uint64_t t[8]);
@@ -164,12 +166,15 @@ static id<MTLTexture> gTexture[TEXTURES];
 static uint32_t gKind[TEXTURES];
 static id<MTLBuffer> gBuffer[BUFFERS], gRing, gPaper; /* gPaper: the memory of texture 0 */
 static uint32_t gRingAt;
-static id<MTLRenderPipelineState> gPipeline[KINDS][KINDS + 1][3]
-                                           [BLENDS]; /* second: format of target 1, or none */
+static id<MTLRenderPipelineState> gPipeline[2][KINDS][KINDS + 1][3]
+                                           [BLENDS]; /* depth; second: format of target 1, or none */
+static id<MTLTexture> gDepth[4];                     /* one for each size of target, made when it is needed */
+static id<MTLDepthStencilState> gCloser;
+static BOOL gWithDepth; /* the pass that is encoded has one */
 
 static id<MTLRenderPipelineState> pipeline(id<MTLDevice> d, id<MTLLibrary> l, uint32_t kind, uint32_t second,
                                            uint32_t shader, uint32_t blend) {
-    id<MTLRenderPipelineState> __strong *p = &gPipeline[kind][second][shader][blend];
+    id<MTLRenderPipelineState> __strong *p = &gPipeline[gWithDepth][kind][second][shader][blend];
     if (*p) return *p;
     MTLRenderPipelineDescriptor *r = [MTLRenderPipelineDescriptor new];
     r.vertexFunction = [l newFunctionWithName:@"v"];
@@ -177,6 +182,7 @@ static id<MTLRenderPipelineState> pipeline(id<MTLDevice> d, id<MTLLibrary> l, ui
     r.colorAttachments[0].pixelFormat = kFormat[kind];
     if (second < KINDS)
         r.colorAttachments[1].pixelFormat = kFormat[second], r.colorAttachments[1].writeMask = 0;
+    if (gWithDepth) r.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
     MTLRenderPipelineColorAttachmentDescriptor *c = r.colorAttachments[0];
     c.blendingEnabled = blend > 0;
     if (blend == 1)
@@ -231,11 +237,31 @@ static void pass(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommandBuffer> cb) {
                 p.colorAttachments[1].storeAction = MTLStoreActionStore;
                 break;
             }
-    SAY(" pass on %u (%ux%u kind %u) %s%s:", t, w, h, gKind[t],
+    gWithDepth = !any(4);
+    if (gWithDepth) {
+        uint32_t i = 0;
+        while (gDepth[i] && (gDepth[i].width != w || gDepth[i].height != h))
+            i++;
+        if (!gDepth[i]) {
+            MTLTextureDescriptor *z =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                   width:w
+                                                                  height:h
+                                                               mipmapped:NO];
+            z.usage = MTLTextureUsageRenderTarget;
+            z.storageMode = MTLStorageModePrivate;
+            gDepth[i] = [d newTextureWithDescriptor:z];
+        }
+        p.depthAttachment.texture = gDepth[i];
+        p.depthAttachment.loadAction = any(2) ? MTLLoadActionLoad : MTLLoadActionClear;
+        p.depthAttachment.storeAction = any(3) ? MTLStoreActionStore : MTLStoreActionDontCare;
+    }
+    SAY(" pass on %u (%ux%u kind %u%s) %s%s:", t, w, h, gKind[t], gWithDepth ? " depth" : "",
         p.colorAttachments[0].loadAction == MTLLoadActionLoad ? "load" : "clear",
         second < KINDS ? " and a second" : "");
     id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:p];
     NEED(e);
+    if (gWithDepth) [e setDepthStencilState:gCloser];
     for (uint32_t n = any(16) ? any(5) : 40 + any(200); n; n--) {
         const uint32_t shader = any(3);
         [e setRenderPipelineState:pipeline(d, l, gKind[t], second, shader, any(BLENDS))];
@@ -272,6 +298,7 @@ static void pass(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommandBuffer> cb) {
     }
     SAY("\n");
     [e endEncoding];
+    gWithDepth = NO;
 }
 static void copies(id<MTLCommandBuffer> cb) {
     id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
@@ -279,7 +306,28 @@ static void copies(id<MTLCommandBuffer> cb) {
     const MTLSize s = {gTexture[from].width, gTexture[from].height, 1};
     const NSUInteger row = (s.width * kBytes[gKind[from]] + 255) & ~255ull;
     SAY(" copy from %u\n", from);
-    if (any(2)) {
+    const uint32_t how = any(4);
+    if (how == 3) { /* what passes left in a buffer, to another one; and whole textures: both by copy jobs */
+        [b copyFromBuffer:gPaper
+                 sourceOffset:0
+                     toBuffer:gBuffer[k]
+            destinationOffset:4096 * any(8)
+                         size:4096];
+        for (uint32_t to = 1; to < TEXTURES; to++)
+            if (!same_memory(from, to) && gKind[to] == gKind[from] && gTexture[to].width == s.width &&
+                gTexture[to].height == s.height) {
+                [b copyFromTexture:gTexture[from]
+                          sourceSlice:0
+                          sourceLevel:0
+                         sourceOrigin:(MTLOrigin){0, 0, 0}
+                           sourceSize:s
+                            toTexture:gTexture[to]
+                     destinationSlice:0
+                     destinationLevel:0
+                    destinationOrigin:(MTLOrigin){0, 0, 0}];
+                break;
+            }
+    } else if (how) {
         [b copyFromTexture:gTexture[from]
                          sourceSlice:0
                          sourceLevel:0
@@ -346,10 +394,21 @@ static void draw_one(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommandBuffer> cb,
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
     [e endEncoding];
 }
-/* 'through': the texture that is written, 0 or 1 (which is the one sampled), or -1: nothing is written */
+static void read_one(id<MTLCommandBuffer> cb, id<MTLComputePipelineState> count, id<MTLTexture> t,
+                     id<MTLBuffer> counts) {
+    id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+    [c setComputePipelineState:count];
+    [c setTexture:t atIndex:0];
+    [c setBuffer:counts offset:0 atIndex:0];
+    [c dispatchThreads:MTLSizeMake(5, 3, 1) threadsPerThreadgroup:MTLSizeMake(5, 3, 1)];
+    [c endEncoding];
+}
+/* 'through': the texture that is written, 0 or 1 (which is the one sampled), or -1: nothing is written.
+ * 'kernelBehind': a kernel samples it after the write, whose pass the GPU has not run yet, and leaves its copy to the
+ * pass that comes then. */
 static uint64_t sibling_picture(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommandQueue> q,
                                 id<MTLComputePipelineState> count, int writer, int through,
-                                BOOL sampledByKernel, BOOL commitBetween) {
+                                BOOL sampledByKernel, BOOL commitBetween, BOOL kernelBehind) {
     static uint32_t before[200 * 120], after[200 * 120];
     for (uint32_t i = 0; i < 200 * 120; i++)
         before[i] = i * 2654435761u, after[i] = ~before[i];
@@ -375,16 +434,10 @@ static uint64_t sibling_picture(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommand
     [of[0] replaceRegion:all mipmapLevel:0 withBytes:before bytesPerRow:800];
     [source replaceRegion:all mipmapLevel:0 withBytes:after bytesPerRow:800];
     id<MTLCommandBuffer> cb = [q commandBuffer];
-    if (sampledByKernel) {
-        id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
-        [c setComputePipelineState:count];
-        [c setTexture:of[1] atIndex:0];
-        [c setBuffer:counts offset:0 atIndex:0];
-        [c dispatchThreads:MTLSizeMake(5, 3, 1) threadsPerThreadgroup:MTLSizeMake(5, 3, 1)];
-        [c endEncoding];
-    } else {
+    if (sampledByKernel)
+        read_one(cb, count, of[1], counts);
+    else
         draw_one(d, l, cb, out, of[1]);
-    }
     if (commitBetween) {
         [cb commit];
         [cb waitUntilCompleted];
@@ -410,6 +463,7 @@ static uint64_t sibling_picture(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommand
         for (size_t y = 0; y < 120; y++)
             memcpy((uint8_t *)IOSurfaceGetBaseAddress(io) + y * row, after + y * 200, 800);
     }
+    if (kernelBehind) read_one(cb, count, of[1], counts);
     draw_one(d, l, cb, out, of[1]);
     [cb commit];
     [cb waitUntilCompleted];
@@ -423,16 +477,17 @@ static void siblings(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommandQueue> q,
                      id<MTLComputePipelineState> count) {
     static const char *const by[WRITERS] = {"replaceRegion:", "a pass", "a blit"};
     int bad = 0;
-    for (int k = 0; k < WRITERS * 4; k++)
+    for (int k = 0; k < WRITERS * 8; k++)
         @autoreleasepool {
-            const int writer = k / 4;
-            const BOOL kernel = k & 1, commit = (k & 2) != 0;
-            const uint64_t none = sibling_picture(d, l, q, count, writer, -1, kernel, commit);
-            const uint64_t itself = sibling_picture(d, l, q, count, writer, 1, kernel, commit);
-            const uint64_t sibling = sibling_picture(d, l, q, count, writer, 0, kernel, commit);
+            const int writer = k / 8;
+            const BOOL kernel = k & 1, commit = (k & 2) != 0, behind = (k & 4) != 0;
+            const uint64_t none = sibling_picture(d, l, q, count, writer, -1, kernel, commit, behind);
+            const uint64_t itself = sibling_picture(d, l, q, count, writer, 1, kernel, commit, behind);
+            const uint64_t sibling = sibling_picture(d, l, q, count, writer, 0, kernel, commit, behind);
             if (itself != none && sibling == itself) continue;
-            printf("sibling texture written by %s, copy made for a %s%s: %s\n", by[writer],
+            printf("sibling texture written by %s, copy made for a %s%s%s: %s\n", by[writer],
                    kernel ? "kernel" : "pass", commit ? ", in the command buffer before" : "",
+                   behind ? ", a kernel reads it next" : "",
                    itself == none ? "even a write to the texture itself does not show"
                                   : "the old picture is still used");
             bad++;
@@ -463,6 +518,10 @@ int main(int argc, char **argv) {
             [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"count"] error:&err];
         NEED(count);
         id<MTLCommandQueue> q = [d newCommandQueue];
+        MTLDepthStencilDescriptor *closer = [MTLDepthStencilDescriptor new];
+        closer.depthCompareFunction = MTLCompareFunctionLessEqual, closer.depthWriteEnabled = YES;
+        gCloser = [d newDepthStencilStateWithDescriptor:closer];
+        alarm(600); /* somebody waits for what never comes */
         siblings(d, l, q, count);
         const uint32_t first = getenv("WEB_JOBS_SEED") ? (uint32_t)atoi(getenv("WEB_JOBS_SEED")) : 1;
         for (uint32_t seed = first; seed < first + seeds; seed++)
@@ -479,7 +538,9 @@ int main(int argc, char **argv) {
                                                                           height:sizes[s][1]
                                                                        mipmapped:NO];
                     t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-                    if (i >= TEXTURES - 4) { /* two surfaces, with two textures each */
+                    /* two surfaces, with two textures each; without them in every other program, because blits
+                     * wait for everything while a surface has been drawn to */
+                    if (i >= TEXTURES - 4 && seed % 2) {
                         gKind[i] = 0;
                         if (i % 2 == 0) {
                             if (io) CFRelease(io);

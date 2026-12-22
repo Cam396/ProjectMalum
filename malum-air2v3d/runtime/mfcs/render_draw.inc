@@ -71,7 +71,7 @@ static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfc
     const uint32_t lvls = bt->levels > 1 ? bt->levels : 1;
     /* Ordered, the copy (rp_copy_shadows) and the job that samples a cached
      * one both run after the queued jobs that write the texture. */
-    if (!rp_ordered()) rp_wait_storage_locked(bt->handle, bt->va, bt->owned_bo, bt->surface_id);
+    if (!rp_ordered()) rp_wait_storage_locked(bt->handle, bt->va, bt->owned_bo, bt->surface_id, bt->alias);
     for (uint32_t i = 0; i < ps->nshadow; i++) {
         const struct rp_shadow *sh = &ps->shadow[i];
         if (sh->handle == bt->handle && sh->offset == bt->offset && sh->pitch == bt->pitch &&

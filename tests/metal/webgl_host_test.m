@@ -32,6 +32,38 @@ static struct {
 static uint32_t gBufs = 1, gVa = 0x100000;
 static uint64_t gSeq;
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
+#ifdef WEBGL_HOST_MODEL
+/* Queued jobs run when somebody waits for them, which is as late as a GPU may be: whoever looks at their output,
+ * writes to their input or gives their memory away without waiting changes the picture. */
+static struct {
+    uint32_t method, handle; /* MALUM_RELEASE_BUFFER: the kernel keeps the memory of the jobs before */
+    uint64_t seq;
+    union {
+        MalumQueuedCl cl;
+        MalumQueuedTfu tfu;
+        MalumQueuedCsd csd;
+    } rec;
+} gLate[256];
+static uint32_t gLates;
+static bool gGone[65536];
+static void let_go(uint32_t handle);
+static void run_late(uint64_t until) {
+    uint32_t n = 0;
+    for (; n < gLates && gLate[n].seq <= until; n++)
+        if (gLate[n].method == MALUM_RELEASE_BUFFER)
+            let_go(gLate[n].handle);
+        else
+            WEBGL_HOST_MODEL(gLate[n].method, &gLate[n].rec);
+    memmove(gLate, gLate + n, (gLates - n) * sizeof(gLate[0]));
+    gLates -= n;
+}
+static void later(uint32_t method, uint32_t handle, const void *rec, size_t size, uint64_t seq) {
+    if (gLates == 256) run_late(gLate[128].seq);
+    gLate[gLates].method = method, gLate[gLates].handle = handle, gLate[gLates].seq = seq;
+    if (size) memcpy(&gLate[gLates].rec, rec, size);
+    gLates++;
+}
+#endif
 static bool mine(mach_port_t c) {
     return c && c == gWebGLHostAccelerator;
 }
@@ -48,6 +80,13 @@ static void job(int kind, const uint32_t *handles, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i)
         if (handles[i] && (handles[i] >= BUFFERS || !gBuf[handles[i]].mem)) ++gWebGLHostStray;
 }
+static void let_go(uint32_t handle) {
+    if (gBuf[handle].surface)
+        CFRelease(gBuf[handle].surface);
+    else
+        munmap(gBuf[handle].mem, gBuf[handle].size);
+    gBuf[handle].mem = NULL;
+}
 static kern_return_t request(uint32_t method, const uint64_t *in, uint32_t nin, const void *rec,
                              uint64_t *out, uint32_t *nout) {
     const uint32_t room = nout ? *nout : 0;
@@ -58,7 +97,11 @@ static kern_return_t request(uint32_t method, const uint64_t *in, uint32_t nin, 
         IOSurfaceRef io = method == MALUM_IMPORT_SURFACE ? IOSurfaceLookup((IOSurfaceID)in[0]) : NULL;
         if (method == MALUM_IMPORT_SURFACE && !io) return kIOReturnNotFound;
         const uint64_t size = ((io ? IOSurfaceGetAllocSize(io) : in[0]) + 0x3fff) & ~0x3fffull;
-        if (gBufs == BUFFERS || !size || size > 0xf0000000u - gVa) return kIOReturnNoMemory;
+        if (gBufs == BUFFERS || !size || size > 0xf0000000u - gVa) {
+            /* addresses are not used again: what is drawn from here on proves nothing */
+            if (gBufs == BUFFERS || size < 0x10000000u) ++gWebGLHostStray;
+            return kIOReturnNoMemory;
+        }
         void *m = io ? IOSurfaceGetBaseAddress(io)
                      : mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
         if (m == MAP_FAILED) return kIOReturnNoMemory;
@@ -71,19 +114,29 @@ static kern_return_t request(uint32_t method, const uint64_t *in, uint32_t nin, 
     }
     case MALUM_RELEASE_BUFFER:
         if (in[0] >= BUFFERS || !gBuf[in[0]].mem) return kIOReturnNotFound;
-        if (gBuf[in[0]].surface)
-            CFRelease(gBuf[in[0]].surface);
-        else
-            munmap(gBuf[in[0]].mem, gBuf[in[0]].size);
-        gBuf[in[0]].mem = NULL;
+#ifdef WEBGL_HOST_MODEL
+        if (gGone[in[0]]) return kIOReturnNotFound;
+        gGone[in[0]] = true;
+        if (gLates) {
+            later(MALUM_RELEASE_BUFFER, (uint32_t)in[0], NULL, 0, gSeq);
+            return KERN_SUCCESS;
+        }
+#endif
+        let_go((uint32_t)in[0]);
         return KERN_SUCCESS;
     case MALUM_SYNC_BUFFER:
         return in[0] < BUFFERS && gBuf[in[0]].mem ? KERN_SUCCESS : kIOReturnNotFound;
     case MALUM_QUERY_QUEUE:
     case MALUM_WAIT_SEQNO: {
+#ifdef WEBGL_HOST_MODEL
+        run_late(malum_plain_method(method) == MALUM_WAIT_SEQNO ? in[0] : UINT64_MAX);
+#endif
         const uint32_t n = room < MALUM_QUEUE_WORDS ? room : MALUM_QUEUE_WORDS;
         memset(out, 0, n * sizeof(*out));
         if (n > 0) out[0] = gSeq;
+#ifdef WEBGL_HOST_MODEL
+        if (n > 0 && gLates) out[0] = gLate[0].seq - 1;
+#endif
         if (n > 1) out[1] = gSeq;
         *nout = n;
         return KERN_SUCCESS;
@@ -112,7 +165,17 @@ static kern_return_t request(uint32_t method, const uint64_t *in, uint32_t nin, 
         return kIOReturnUnsupported;
     }
 #ifdef WEBGL_HOST_MODEL
-    WEBGL_HOST_MODEL(malum_plain_method(method), rec); /* web_jobs_test.m */
+    { /* a job without the queue overtakes it: it runs now (web_jobs_test.m) */
+        const uint32_t m = malum_plain_method(method);
+        const size_t size = m == MALUM_SUBMIT_CL2    ? sizeof(MalumQueuedCl)
+                            : m == MALUM_SUBMIT_TFU2 ? sizeof(MalumQueuedTfu)
+                            : m == MALUM_SUBMIT_CSD2 ? sizeof(MalumQueuedCsd)
+                                                     : 0;
+        if (size)
+            later(m, 0, rec, size, gSeq + 1);
+        else
+            WEBGL_HOST_MODEL(m, rec);
+    }
 #endif
     ++gSeq;
     if (room) out[0] = gSeq, *nout = 1;
