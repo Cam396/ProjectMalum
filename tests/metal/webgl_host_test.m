@@ -111,6 +111,9 @@ static kern_return_t request(uint32_t method, const uint64_t *in, uint32_t nin, 
         printf("     request %u?\n", method);
         return kIOReturnUnsupported;
     }
+#ifdef WEBGL_HOST_MODEL
+    WEBGL_HOST_MODEL(malum_plain_method(method), rec); /* web_jobs_test.m */
+#endif
     ++gSeq;
     if (room) out[0] = gSeq, *nout = 1;
     return KERN_SUCCESS;

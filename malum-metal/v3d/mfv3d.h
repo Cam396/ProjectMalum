@@ -48,6 +48,11 @@ struct mf_bo {
     char name[32];
     uint32_t surface_id; /* IOSurface aliases can have distinct GPU handles. */
     uint32_t alias;      /* the IOSurface behind it, in any process; 0: none */
+    /* Render wrappers only, for passes that are kept back (mfrp_pass_resume). */
+    bool copied;               /* only a texture copy reads it, never a draw */
+    bool noted, read_whole;    /* read_lo..read_hi is known for this part / not for an earlier one */
+    uint16_t part;             /* the part of the pass that used it last */
+    uint64_t read_lo, read_hi; /* the bytes the draws read (mfrp_pass_note_range) */
 };
 
 /* Mirrors struct drm_v3d_submit_cl (Linux include/uapi/drm/v3d_drm.h) so the
@@ -536,6 +541,7 @@ struct mf_job {
     /* SUPERTILE_COORDINATES packets emitted vs the complete grid, all layers. */
     uint32_t perf_st_emit, perf_st_grid;
     uint32_t bb_x0, bb_y0, bb_x1, bb_y1;
+    struct mf_rect last_clip; /* clip window of the last draw */
     /* tilecover: with 'tile_cover', mf_job_cover reports each draw's rectangles, and mf_job_end
     * leaves out the supertiles no draw touches and does not load the ones a draw overwrites entirely.
     * One bit per supertile, row by row. Used only when every draw was reported. */
@@ -596,6 +602,9 @@ bool mf_job_begin_targets_layers(struct mf_device *dev, struct mf_job *job, stru
 
 bool mf_job_begin(struct mf_device *dev, struct mf_job *job, const struct mf_surface *color,
                   enum mf_load_action load, const float clear_color[4]);
+/* The next draws come from another render pass that goes on in this job: what the draws so far left in
+ * the binner's state, and later ones only set when they use it, is as at the start of a job. */
+void mf_job_new_part(struct mf_job *job);
 /* pixel rectangles (x1, y1 exclusive) of the draw just encoded. 'touch' holds every pixel the draw can
  * write; each 'full' rectangle is written completely, with every channel, whatever was there before. */
 void mf_job_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntouch,

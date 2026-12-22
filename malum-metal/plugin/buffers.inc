@@ -107,7 +107,7 @@ static uint32_t rv_tex_reback(MalumV3DTexture *t) {
 /* The CPU's view of a buffer, mapped when first asked for; NULL if there is none. */
 static void *rv_buf_cpu(MalumV3DBuffer *b) {
     if (b && b->_iosurface && (gIsWindowServer || rv_async_passes())) mfrp_desktop_barrier();
-    if (b) mfrp_wait_resource(b->_boHandle);
+    if (b) mfrp_wait_cpu(b->_boHandle, 1);
     if (!b || b->_contents || (!b->_rvNoMap && !b->_rvHeap)) return b ? b->_contents : NULL;
     if (b->_rvHeap) {
         uint8_t *base = (uint8_t *)rv_buf_cpu(b->_rvHeap->_back);
@@ -547,13 +547,13 @@ static int rv_buf_upload_range_ordered(MalumV3DBuffer *b, MalumByteRange r, int 
     if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return 0;
     r = malum_range_clip(r.lo, r.hi, b->_length);
     if (malum_range_is_empty(r)) return 0;
-    if (ordered && mfrp_resource_busy(b->_mirHandle)) {
+    if (ordered && mfrp_range_busy(b->_mirHandle, r.lo, r.hi)) {
         rv_mir_lock();
         const int same = !memcmp((const uint8_t *)b->_mirMap + r.lo, (const uint8_t *)b->_contents + r.lo,
                                  (size_t)(r.hi - r.lo));
         rv_mir_unlock();
         if (same) return 0;
-        mfrp_wait_resource(b->_mirHandle);
+        mfrp_wait_range(b->_mirHandle, r.lo, r.hi);
     }
     rv_buf_upload_range(b, r);
     return 1;
@@ -583,6 +583,8 @@ struct rv_mirror_set {
     struct rv_mirror_fetch *fx;
     NSUInteger nfx, capfx;
     uint8_t ranged;
+    uint8_t exact; /* rng of the entries from 'exactFrom' on is what was uploaded, all the pass reads */
+    NSUInteger exactFrom;
 };
 /* b's entry, added if new (-1: not mirrored, or out of memory) */
 static NSInteger rv_mirror_slot(struct rv_mirror_set *ms, MalumV3DBuffer *b) {

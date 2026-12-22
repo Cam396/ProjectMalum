@@ -53,6 +53,32 @@ static int rv_off_word(const char *word) {
 static int rv_on_word(const char *word) {
     return malum_switch_word(rv_on_buf(), word) ? 1 : 0;
 }
+/* "mergestat" in malum_on: at a commit, at most once a second, what passmerge did so far. */
+static void rv_merge_log(void) {
+    static double last;
+    const double now = rv_host_seconds();
+    if (now - last < 1.0 || !rv_on_word("mergestat")) return;
+    last = now;
+    struct mfrp_merge_stats s;
+    mfrp_merge_stats(&s);
+    char b[700];
+    size_t n = (size_t)snprintf(
+        b, sizeof(b),
+        "mergestat %s: passes %llu kept %llu joined %llu fresh %llu missed %llu, jobs %llu, px %llu loaded "
+        "%llu, copies %llu saved %llu, compute %llu; run:",
+        getprogname(), (unsigned long long)s.passes, (unsigned long long)s.kept, (unsigned long long)s.joined,
+        (unsigned long long)s.fresh, (unsigned long long)s.missed, (unsigned long long)s.jobs,
+        (unsigned long long)s.px, (unsigned long long)s.px_loaded, (unsigned long long)s.copies,
+        (unsigned long long)s.copies_saved, (unsigned long long)s.compute);
+    for (unsigned i = 0; i < MFRP_RUN_REASONS && n < sizeof(b); ++i)
+        n += (size_t)snprintf(b + n, sizeof(b) - n, " %s %llu", mfrp_run_reason_name(i),
+                              (unsigned long long)s.run[i]);
+    if (n < sizeof(b)) n += (size_t)snprintf(b + n, sizeof(b) - n, "; alone:");
+    for (unsigned i = 0; i < MFRP_ALONE_REASONS && n < sizeof(b); ++i)
+        n += (size_t)snprintf(b + n, sizeof(b) - n, " %s %llu", mfrp_alone_reason_name(i),
+                              (unsigned long long)s.alone[i]);
+    malum_public_log(b);
+}
 extern void mfws_submit_pending(void);
 extern void mfws_flush_before_pass(void);
 extern void mfws_wait_queued(const struct mf_submit_cl *next);

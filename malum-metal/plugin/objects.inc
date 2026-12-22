@@ -354,12 +354,16 @@ static inline void rv_tex_mark_gpu_wrote(MalumV3DTexture *t, int skippedPostSync
 static inline int rv_async_passes(void) {
     return !rv_off("asyncpass");
 }
+/* The allocation a root texture's pixels are in: its buffer's, if it was made from one. */
+static inline uint32_t rv_tex_memory(MalumV3DTexture *root) {
+    return root->_parentBuf ? root->_parentBuf->_boHandle : root->_boHandle;
+}
 static inline void rv_tex_sync_for_cpu(MalumV3DTexture *t) {
     MalumV3DTexture *r = rv_tex_root(t);
     if (!r) return;
     /* any import of the surface may be queued (an application's, with asyncpass) */
     if (r->_iosurface && (gIsWindowServer || rv_async_passes())) mfrp_desktop_barrier();
-    mfrp_wait_resource(r->_boHandle);
+    mfrp_wait_cpu(rv_tex_memory(r), 0);
     if (r->_gpuNeedsCpuSync && r->_boHandle && r->_conn) {
         uint64_t t0 = rv_uptime_ns();
         uint64_t sh = r->_boHandle;
@@ -657,6 +661,9 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
 #define RV_CB_MAX_SEEDS 16
     MalumV3DTexture *_rvSeedTex[RV_CB_MAX_SEEDS];
     int _rvSeedCount;
+    /* what the passes kept back for a later part use (rv_cb_keep_used), until they are done */
+    id *_rvUsed;
+    NSUInteger _rvUsedCount, _rvUsedCap;
     char _rvErr[256];          /* first GPU work failure: status Error, -error describes it */
     double _gpuStart, _gpuEnd; /* host seconds (mach_absolute_time base) */
     /* presentDrawable: (applications): presented when the command buffer is scheduled */
@@ -694,6 +701,7 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
 - (NSError *)error;
 @end
 static void rv_cb_seed_later(MalumV3DCommandBuffer *cb, MalumV3DTexture *r);
+static void rv_cb_keep_used(MalumV3DCommandBuffer *cb, id const *objs, NSUInteger n);
 
 @interface MalumV3DBlitCommandEncoder : NSObject {
   @public

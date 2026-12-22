@@ -40,8 +40,14 @@ struct mfrp_pass {
         struct mf_miptree mt;
         struct shadow_cache_ent *cache_ent;
         bool needs_copy;
+        uint64_t gen;     /* the contents it was made from, 0: unknown */
+        uint32_t surface; /* its IOSurface, 0: none */
     } shadow[RP_MAX_SHADOWS];
     uint32_t nshadow;
+    /* passmerge: how often the pass was resumed, and the shadows made before the last time. The
+     * texture may have been written since, so those only serve the same contents. */
+    uint16_t part;
+    uint32_t old_shadows;
     uint32_t nshadow_copied; /* shadows the TFU has filled (before an earlier job) */
     bool failed;
     /* A pass whose draws do not fit one V3D job (MF_MAX_JOB_BOS buffers, control
@@ -111,6 +117,13 @@ static struct mfrp_pass *held[RP_MAX_HELD];
 static _Atomic unsigned held_count;
 static struct mfrp_fold_ops g_fold;
 static void rp_finish_held_locked(unsigned n);
+/* passmerge: finished passes that are kept back (mfrp_pass_resume), oldest first. None depends on
+ * another one, so they can be submitted in any order. */
+#define RP_MAX_KEPT 8
+static struct mfrp_pass *kept[RP_MAX_KEPT];
+static _Atomic unsigned kept_count;
+static int g_rp_merge;
+static struct mfrp_merge_stats g_merge;
 static struct mf_job_pool *g_rp_pools[RP_POOL_SLOTS];
 static bool g_rp_pool_busy[RP_POOL_SLOTS];
 

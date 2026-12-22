@@ -28,7 +28,7 @@ static void rp_release_shadows_locked(struct mfrp_pass *ps) {
             rp_bo_give_locked(ps->shadow[i].dst.bo);
         }
     }
-    ps->nshadow = ps->nshadow_copied = 0;
+    ps->nshadow = ps->nshadow_copied = ps->old_shadows = 0;
 }
 
 static void rp_pass_free_locked(struct mfrp_pass *ps) {
@@ -134,6 +134,7 @@ static void rp_finish_held_locked(unsigned n) {
 }
 
 static void rp_drain_queued_locked(void) {
+    rp_run_all_kept_locked(MFRP_RUN_BARRIER);
     while (in_flight_count)
         rp_retire_locked();
 }
@@ -144,7 +145,7 @@ static void rp_drain_locked(void) {
 }
 
 void mfrp_desktop_barrier(void) {
-    if (!in_flight_count && !held_count) return;
+    if (!in_flight_count && !held_count && !kept_count) return;
     MF_WAIT_SCOPE(MF_WAIT_RP_BARRIER);
     pthread_mutex_lock(&g_lock);
     rp_drain_locked();
@@ -152,7 +153,7 @@ void mfrp_desktop_barrier(void) {
 }
 
 void mfrp_draw_barrier(void) {
-    if (!in_flight_count) return;
+    if (!in_flight_count && !kept_count) return;
     MF_WAIT_SCOPE(MF_WAIT_RP_BARRIER);
     pthread_mutex_lock(&g_lock);
     rp_drain_queued_locked();
@@ -207,9 +208,79 @@ static bool rp_pass_uses(const struct mfrp_pass *ps, uint32_t handle) {
     return false;
 }
 
-void mfrp_wait_resource(uint32_t handle) {
-    if (!handle || (!in_flight_count && !held_count)) return;
+/* Whether the pass's draws can read bytes [lo, hi) of the allocation, or it uses them otherwise. */
+static bool rp_pass_reads(const struct mfrp_pass *ps, uint32_t handle, uint64_t lo, uint64_t hi) {
+    for (const struct rp_chunk *c = ps->wraps; c; c = c->next)
+        for (uint32_t b = 0; b < c->used; ++b) {
+            const struct mf_bo *bo = &c->bo[b];
+            if (bo->handle == handle &&
+                (!bo->noted || bo->read_whole || (lo < bo->read_hi && bo->read_lo < hi)))
+                return true;
+        }
+    return false;
+}
+
+void mfrp_pass_note_range(struct mfrp_pass *ps, uint32_t handle, uint64_t lo, uint64_t hi) {
+    for (struct rp_chunk *c = ps ? ps->wraps : NULL; c; c = c->next)
+        for (uint32_t b = 0; b < c->used; ++b) {
+            struct mf_bo *bo = &c->bo[b];
+            /* one that this part did not bind keeps what the parts before said */
+            if (bo->handle != handle || bo->part != ps->part) continue;
+            bo->noted = true;
+            if (lo >= hi) continue;
+            if (bo->read_lo >= bo->read_hi) {
+                bo->read_lo = lo;
+                bo->read_hi = hi;
+            } else {
+                if (lo < bo->read_lo) bo->read_lo = lo;
+                if (hi > bo->read_hi) bo->read_hi = hi;
+            }
+        }
+}
+
+static bool rp_run_kept_locked(unsigned i, enum mfrp_run_reason why);
+static void rp_run_users_locked(uint32_t handle, uint64_t lo, uint64_t hi, enum mfrp_run_reason why) {
+    for (unsigned i = 0; i < kept_count;)
+        if (rp_pass_reads(kept[i], handle, lo, hi))
+            (void)rp_run_kept_locked(i, why);
+        else
+            i++;
+}
+
+int mfrp_range_busy(uint32_t handle, uint64_t lo, uint64_t hi) {
+    if (!handle || (!in_flight_count && !held_count && !kept_count)) return 0;
     pthread_mutex_lock(&g_lock);
+    int busy = 0;
+    for (unsigned i = 0; i < kept_count && !busy; ++i)
+        busy = rp_pass_reads(kept[i], handle, lo, hi);
+    for (unsigned i = 0; i < in_flight_count && !busy; ++i)
+        busy = rp_pass_reads(in_flight[i], handle, lo, hi);
+    for (unsigned i = 0; i < held_count && !busy; ++i)
+        busy = rp_pass_uses(held[i], handle);
+    pthread_mutex_unlock(&g_lock);
+    return busy;
+}
+
+void mfrp_wait_range(uint32_t handle, uint64_t lo, uint64_t hi) {
+    if (!handle || (!in_flight_count && !held_count && !kept_count)) return;
+    MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
+    pthread_mutex_lock(&g_lock);
+    rp_run_users_locked(handle, lo, hi, MFRP_RUN_CPU);
+    for (unsigned i = in_flight_count; i; --i)
+        if (rp_pass_reads(in_flight[i - 1], handle, lo, hi)) {
+            while (i--)
+                rp_retire_locked();
+            break;
+        }
+    for (unsigned i = held_count; i; --i)
+        if (rp_pass_uses(held[i - 1], handle)) {
+            rp_finish_held_locked(i);
+            break;
+        }
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void rp_wait_submitted_locked(uint32_t handle) {
     rp_wait_handle_locked(handle);
     for (unsigned i = held_count; i; --i)
         if (rp_pass_uses(held[i - 1], handle)) {
@@ -218,21 +289,52 @@ void mfrp_wait_resource(uint32_t handle) {
             rp_finish_held_locked(i);
             break;
         }
+}
+
+void mfrp_wait_resource(uint32_t handle) {
+    if (!handle || (!in_flight_count && !held_count && !kept_count)) return;
+    pthread_mutex_lock(&g_lock);
+    rp_run_users_locked(handle, 0, UINT64_MAX, MFRP_RUN_CPU);
+    rp_wait_submitted_locked(handle);
+    pthread_mutex_unlock(&g_lock);
+}
+
+void mfrp_wait_cpu(uint32_t handle, int reads_stay) {
+    if (!handle || (!in_flight_count && !held_count && !kept_count)) return;
+    pthread_mutex_lock(&g_lock);
+    for (unsigned i = 0; i < kept_count;) {
+        struct mfrp_pass *ps = kept[i];
+        const bool target = ps->rts[0].surf.bo->handle == handle; /* all it writes */
+        bool copied = false, read = false;
+        for (const struct rp_chunk *c = ps->wraps; c; c = c->next)
+            for (uint32_t b = 0; b < c->used; ++b)
+                if (c->bo[b].handle == handle) *(c->bo[b].copied ? &copied : &read) = true;
+        if (target || (read && !reads_stay)) {
+            (void)rp_run_kept_locked(i, MFRP_RUN_CPU);
+            continue;
+        }
+        if (copied && ps->copy_receipt && g_kio_used) (void)mf_iokit_wait_seqno(g_kio_used, ps->copy_receipt);
+        i++;
+    }
+    rp_wait_submitted_locked(handle);
     pthread_mutex_unlock(&g_lock);
 }
 
 void mfrp_wait_draw(uint32_t handle) {
-    if (!handle || !in_flight_count) return;
+    if (!handle || (!in_flight_count && !kept_count)) return;
     MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
     pthread_mutex_lock(&g_lock);
+    rp_run_users_locked(handle, 0, UINT64_MAX, MFRP_RUN_CPU);
     rp_wait_handle_locked(handle);
     pthread_mutex_unlock(&g_lock);
 }
 
 int mfrp_resource_busy(uint32_t handle) {
-    if (!handle || (!in_flight_count && !held_count)) return 0;
+    if (!handle || (!in_flight_count && !held_count && !kept_count)) return 0;
     pthread_mutex_lock(&g_lock);
     int busy = 0;
+    for (unsigned i = 0; i < kept_count && !busy; ++i)
+        busy = rp_pass_uses(kept[i], handle);
     for (unsigned i = 0; i < in_flight_count && !busy; ++i)
         busy = rp_pass_uses(in_flight[i], handle);
     for (unsigned i = 0; i < held_count && !busy; ++i)
@@ -242,9 +344,10 @@ int mfrp_resource_busy(uint32_t handle) {
 }
 
 void mfrp_wait_queued_access(uint32_t handle, uint32_t sid, int presync) {
-    if ((!handle && !sid) || !in_flight_count) return;
+    if ((!handle && !sid) || (!in_flight_count && !kept_count)) return;
     MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
     pthread_mutex_lock(&g_lock);
+    rp_run_all_kept_locked(MFRP_RUN_COMPUTE); /* the job this is for goes behind all of them */
     for (unsigned i = in_flight_count; i; --i) {
         const struct mfrp_pass *ps = in_flight[i - 1];
         bool need = false;
@@ -269,10 +372,17 @@ void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
 }
 
 int mfrp_finish(struct mfrp_ticket *ticket) {
-    if (__atomic_load_n(&ticket->outstanding, __ATOMIC_ACQUIRE) ||
+    /* 'kept' first: a pass that is submitted meanwhile counts as outstanding before it leaves it */
+    if (__atomic_load_n(&ticket->kept, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&ticket->outstanding, __ATOMIC_ACQUIRE) ||
         __atomic_load_n(&ticket->held, __ATOMIC_ACQUIRE)) {
         MF_WAIT_SCOPE(MF_WAIT_RP_FINISH);
         pthread_mutex_lock(&g_lock);
+        for (unsigned i = 0; i < kept_count;)
+            if (kept[i]->ticket == ticket)
+                (void)rp_run_kept_locked(i, MFRP_RUN_FINISH);
+            else
+                i++;
         while (in_flight_count && __atomic_load_n(&ticket->outstanding, __ATOMIC_RELAXED))
             rp_retire_locked();
         while (held_count && __atomic_load_n(&ticket->held, __ATOMIC_RELAXED))
@@ -399,6 +509,10 @@ static uint32_t rp_indirect_room(const struct mfrp_pass *ps) {
     return 64 * 1024 + (ps->layers > 1 ? ps->layers * 256u : 0u);
 }
 
+static bool rp_merges(void) {
+    return (__atomic_load_n(&g_rp_merge, __ATOMIC_RELAXED) & MFRP_MERGE_PASSES) && rp_ordered();
+}
+
 /* Start the pass's next V3D job. The first job applies the pass's load
  * actions; later ones continue from what the previous job stored. */
 static bool rp_job_begin(struct mfrp_pass *ps) {
@@ -414,6 +528,9 @@ static bool rp_job_begin(struct mfrp_pass *ps) {
     for (uint32_t i = 0; i < ps->nrt; i++)
         if (rts[i].surf.bo && rts[i].load != MF_LOAD_LOAD) all_load = false;
     ps->job.render_bbox_only = all_load;
+    /* what each draw can touch, should the pass be resumed: two parts far apart must not make the
+     * job load and store all that is between them */
+    ps->job.tile_cover = rp_merges() && all_load;
     ps->job.bin_window = all_load && !ps->zs_on && ps->width >= 1280 && ps->height >= 720 &&
                          __atomic_load_n(&g_rp_bin_window, __ATOMIC_RELAXED);
     if (ps->zs_on)
@@ -439,6 +556,7 @@ static int rp_copy_shadows(struct mfrp_pass *ps, char *err, size_t err_size) {
                                     sh->level_offset, sh->level_pitch, &sh->mt, sh->width, sh->height,
                                     sh->mtl, queued, err, err_size))
             return 0;
+        g_merge.copies++;
         sh->needs_copy = false;
         if (sh->cache_ent) {
             sh->cache_ent->dirty_levels &= ~dirty;
@@ -450,6 +568,10 @@ static int rp_copy_shadows(struct mfrp_pass *ps, char *err, size_t err_size) {
 
 /* BOs the draw's texture copies would add to the current job: one per unit
  * whose texture has no copy in the job yet. */
+static bool rp_shadow_current(const struct mfrp_pass *ps, uint32_t i, const struct mfcs_texture *bt) {
+    return i >= ps->old_shadows || (bt->gen && ps->shadow[i].gen == bt->gen);
+}
+
 static uint32_t rp_new_shadow_bos(const struct mfrp_pass *ps, const struct mfrp_draw_state *st,
                                   const struct rp_variant *v) {
     uint32_t n = 0;
@@ -460,7 +582,7 @@ static uint32_t rp_new_shadow_bos(const struct mfrp_pass *ps, const struct mfrp_
             const struct rp_shadow *sh = &ps->shadow[i];
             have = sh->handle == bt->handle && sh->offset == bt->offset && sh->pitch == bt->pitch &&
                    sh->width == bt->width && sh->height == bt->height &&
-                   sh->levels == (bt->levels > 1 ? bt->levels : 1);
+                   sh->levels == (bt->levels > 1 ? bt->levels : 1) && rp_shadow_current(ps, i, bt);
         }
         n += !have;
     }
@@ -825,7 +947,9 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
         ps->prepare_split(ps->prepare_ctx);
     }
     if (g_fold.fold) g_fold.flush();
+    rp_run_all_kept_locked(MFRP_RUN_SPLIT);
     if (!rp_copy_shadows(ps, err, err_size)) return 0;
+    if (!ps->part && rp_merges()) ps->job.tile_cover = false;
     const uint64_t t0 = mf_perf_now_ns();
     if (ps->job.failed || !mf_job_end(&ps->job, &sub)) {
         snprintf(err, err_size, "render job encoding failed (%u BOs)", bos);
@@ -982,9 +1106,11 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
     ps->width = d->width;
     ps->height = d->height;
     ps->pool = rp_pool_get(rp_compact(d, nrt));
-    while (!ps->pool && (in_flight_count || held_count)) {
+    while (!ps->pool && (in_flight_count || held_count || kept_count)) {
         if (in_flight_count)
             rp_retire_locked();
+        else if (kept_count)
+            (void)rp_run_kept_locked(0, MFRP_RUN_FULL);
         else
             rp_finish_held_locked(1);
         ps->pool = rp_pool_get(rp_compact(d, nrt));
@@ -1033,7 +1159,22 @@ fail:
 void mfrp_pass_abort(struct mfrp_pass *ps) {
     if (!ps) return;
     pthread_mutex_lock(&g_lock);
-    rp_pass_free_locked(ps);
+    if (ps->part && ps->njobs == 1) {
+        /* The parts before were complete. The draws since are part of the job by now: they run
+         * as well, from the buffers they were recorded with. */
+        char err[200];
+        struct mf_submit_cl sub;
+        rp_drain_locked();
+        if (ps->prepare_split) ps->prepare_split(ps->prepare_ctx);
+        shadow_cache_invalidate_locked(ps->rts[0].surf.bo->handle, rp_target_sid(ps, ps->rts[0].surf.bo));
+        if (!rp_copy_shadows(ps, err, sizeof(err)) || ps->job.failed || !mf_job_end(&ps->job, &sub) ||
+            !rp_submit_render(ps, &sub)) {
+            if (ps->ticket) __atomic_store_n(&ps->ticket->failed, 1, __ATOMIC_RELEASE);
+        } else if (ps->receipt) {
+            ps = NULL; /* queued */
+        }
+    }
+    if (ps) rp_pass_free_locked(ps);
     pthread_mutex_unlock(&g_lock);
 }
 

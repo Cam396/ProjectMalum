@@ -1734,6 +1734,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             if (y1 > job->bb_y1) job->bb_y1 = y1;
         }
     }
+    job->last_clip = (struct mf_rect){(int)x0, (int)y0, (int)x1, (int)y1};
     struct mf_job_clip *rec = job->draw_count < MF_MAX_WINDOW_DRAWS ? &job->clips[job->draw_count] : NULL;
     if (rec)
         *rec = (struct mf_job_clip){.clip_at = mf_cl_offset(bcl),
@@ -2180,6 +2181,10 @@ static bool rect_clip(const struct mf_job *job, const struct mf_rect *r, struct 
     return o->x0 < o->x1 && o->y0 < o->y1;
 }
 
+void mf_job_new_part(struct mf_job *job) {
+    mf_cl_emit(&job->bcl, BLEND_CONSTANT_COLOR, color);
+    if (job->base_used) mf_cl_emit(&job->bcl, BASE_VERTEX_BASE_INSTANCE, bv);
+}
 void mf_job_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntouch,
                   const struct mf_rect *full, uint32_t nfull) {
     if (!job->tile_cover) return;

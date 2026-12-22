@@ -85,6 +85,7 @@ MALUM_COMMAND_ERRORS("command buffer")
 - (void)dealloc {
     mfrp_finish(&_renderTicket);
     rv_cb_seeds_done(self);
+    rv_cb_used_done(self);
     rv_cb_unuse(self);
     free(_rvInUse);
     rv_handlers_free(_scheduled);
@@ -1042,6 +1043,7 @@ static int malum_present_timing_fd(void) {
         if (gIsWindowServer) mfrp_desktop_barrier();
         rv_render_barrier(self);
     }
+    if (!gIsWindowServer) rv_merge_log();
     if (!gIsWindowServer && rv_cb_defers(self)) {
         [self rvCommitDeferred];
         return;

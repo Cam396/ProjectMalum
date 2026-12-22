@@ -1,9 +1,11 @@
 /* Draws: bindings, clipping, and the end of a pass.
  * Part of mfcs.c, which is compiled as a whole. */
-/* Buffers and textures of one stage into the draw's UBO table. */
+/* Buffers and textures of one stage into the draw's UBO table. 'copied': the textures its shader
+ * only samples through their copies. */
 static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, const struct rp_stage *st,
                          const struct mfrp_stage_bindings *b, unsigned buf_base, unsigned tex_base,
-                         struct mf_bo **ubos, uint32_t *offs, const char *what, char *err, size_t err_size) {
+                         uint32_t copied, struct mf_bo **ubos, uint32_t *offs, const char *what, char *err,
+                         size_t err_size) {
     for (unsigned i = 0; i < MFCS_MAX_BUFFERS; i++) {
         if (!(st->info.buffer_mask & (1u << i))) continue;
         const struct mfcs_buffer *bb = &b->buffers[i];
@@ -50,8 +52,8 @@ static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, co
         /* Sampled textures are read-only. Keep the known producer state
        * when the same BO becomes a TFU source later in the pass.
        * Any CPU-dirty alias still overrides no_sync in rp_wrap_ex. */
-        ubos[tex_base + t] = rp_wrap_ex(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true,
-                                        bt->owned_bo && st->read_only);
+        ubos[tex_base + t] = rp_wrap_use(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true,
+                                         bt->owned_bo && st->read_only, copied & (1u << t));
         if (ubos[tex_base + t] && bt->alias) ubos[tex_base + t]->alias = bt->alias;
         if (ubos[tex_base + t] && tex_base == RP_UBO_VS_TEX) ubos[tex_base + t]->binning = true;
         if (ubos[tex_base + t] && bt->surface_id) ubos[tex_base + t]->surface_id = bt->surface_id;
@@ -73,7 +75,8 @@ static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfc
     for (uint32_t i = 0; i < ps->nshadow; i++) {
         const struct rp_shadow *sh = &ps->shadow[i];
         if (sh->handle == bt->handle && sh->offset == bt->offset && sh->pitch == bt->pitch &&
-            sh->width == bt->width && sh->height == bt->height && sh->dst.format == mf && sh->levels == lvls)
+            sh->width == bt->width && sh->height == bt->height && sh->dst.format == mf &&
+            sh->levels == lvls && rp_shadow_current(ps, i, bt))
             return &sh->dst;
     }
     if (ps->nshadow >= RP_MAX_SHADOWS) {
@@ -89,8 +92,8 @@ static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfc
                 if (dirty && ent->pins) continue;
                 struct mf_bo *src = NULL;
                 if (dirty) {
-                    src = rp_wrap_ex(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true,
-                                     bt->owned_bo);
+                    src = rp_wrap_use(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true,
+                                      bt->owned_bo, true);
                     if (src && bt->surface_id) src->surface_id = bt->surface_id;
                     if (src && bt->alias) src->alias = bt->alias;
                     if (!src) {
@@ -108,7 +111,9 @@ static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfc
                 sh->width = bt->width;
                 sh->height = bt->height;
                 sh->mtl = bt->pixel_format;
+                sh->surface = rp_surface(bt);
                 sh->levels = lvls;
+                sh->gen = bt->gen;
                 sh->dst = ent->dst;
                 sh->dst.levels = lvls;
                 sh->cache_ent = ent;
@@ -136,7 +141,7 @@ static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfc
         return NULL;
     }
     struct mf_bo *src =
-        rp_wrap_ex(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true, bt->owned_bo);
+        rp_wrap_use(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true, bt->owned_bo, true);
     if (src && bt->surface_id) src->surface_id = bt->surface_id;
     if (src && bt->alias) src->alias = bt->alias;
     const uint32_t need = mipped ? mt.size : mf_surface_uif_size_fmt(bt->width, bt->height, mf);
@@ -155,6 +160,8 @@ static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfc
     sh->width = bt->width;
     sh->height = bt->height;
     sh->mtl = bt->pixel_format;
+    sh->surface = rp_surface(bt);
+    sh->gen = bt->gen;
     mf_surface_init_raster(&sh->src, src, bt->offset, bt->width, bt->height, bt->pitch, mf);
     sh->levels = lvls;
     sh->level_offset[0] = bt->offset;
@@ -373,6 +380,26 @@ uint32_t mfrp_self_read_mask(const struct mfrp_pass *ps, const struct mfrp_draw_
     return mask;
 }
 
+/* The draw binds memory of the pass's target. */
+static bool rp_binds_target(const struct mfrp_pass *ps, const struct mfrp_pipeline *p,
+                            const struct mfrp_draw_state *st) {
+    const struct mf_bo *bo = ps->rts[0].surf.bo;
+    if (!bo) return false;
+    for (unsigned s = 0; s < 2; s++) {
+        const struct mfrp_stage_bindings *b = s ? &st->fs : &st->vs;
+        const uint32_t tex = s ? p->fs.tex_mask : p->vs.tex_mask;
+        for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++)
+            if ((tex & (1u << t)) && b->textures[t].handle &&
+                (b->textures[t].handle == bo->handle || (bo->alias && b->textures[t].alias == bo->alias)))
+                return true;
+        for (unsigned i = 0; i < MFCS_MAX_BUFFERS; i++)
+            if (b->buffers[i].handle && !b->buffers[i].bytes &&
+                (b->buffers[i].handle == bo->handle || (bo->alias && b->buffers[i].alias == bo->alias)))
+                return true;
+    }
+    return false;
+}
+
 /* stencil_bit: -1, or the bit of the fragment function's [[stencil]] this draw writes */
 static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr,
                    int stencil_bit, char *err, size_t err_size) {
@@ -454,6 +481,11 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         }
     }
 
+    /* A draw that reads the target sees what the earlier passes left there. */
+    if (ps->part && ps->njobs == 1 && ps->job.draw_count && rp_binds_target(ps, p, st) &&
+        !rp_split(ps, MF_RP_BARRIER, err, err_size))
+        goto out;
+
     /* the job keeps pointers to the table only until the draw is encoded (now): on the stack,
      * not two allocations per draw */
     struct mf_bo *ubos[RP_NUM_UBOS];
@@ -507,9 +539,19 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         ubos[MFCS_PARAM_UBO] = tb;
         offs[MFCS_PARAM_UBO] = toff;
     }
-    if (!rp_bind_stage(ps, p, &p->vs, &st->vs, 0, RP_UBO_VS_TEX, ubos, offs, "vertex", err, err_size) ||
-        !rp_bind_stage(ps, p, &p->fs, &st->fs, RP_UBO_FS_BUF, RP_UBO_FS_TEX, ubos, offs, "fragment", err,
-                       err_size))
+    uint32_t copied = 0;
+    for (uint32_t u = 0; u < v->nunits; u++) {
+        const uint32_t t = v->units[u].tex;
+        const struct fmt_desc *f = fmt_lookup(st->fs.textures[t].pixel_format);
+        enum mf_format mf;
+        uint8_t sw[4];
+        bool is32 = true;
+        if (f && tmu_format(f, &mf, sw, &is32) && !is32) copied |= 1u << t;
+    }
+    copied &= p->fs.tmu_tex_mask & ~key.raster_fragment_mask;
+    if (!rp_bind_stage(ps, p, &p->vs, &st->vs, 0, RP_UBO_VS_TEX, 0, ubos, offs, "vertex", err, err_size) ||
+        !rp_bind_stage(ps, p, &p->fs, &st->fs, RP_UBO_FS_BUF, RP_UBO_FS_TEX, copied, ubos, offs, "fragment",
+                       err, err_size))
         goto out_free;
 
     struct mf_draw d;
@@ -766,6 +808,7 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         snprintf(err, err_size, "%s: draw encoding failed", p->name);
         goto out_free;
     }
+    mf_job_cover(&ps->job, &ps->job.last_clip, 1, NULL, 0); /* (only with tile_cover) */
     if (!p->vs.read_only || !p->fs.read_only) ps->writes_memory = true;
     if (p->qc_fixed_position && ps->job.draw_count <= ARRAY_SIZE(ps->qc) && ps->njobs == 1 &&
         (dr->primitive == 3 || dr->primitive == 4) && !dr->vertex_start && !dr->base_vertex &&
@@ -993,6 +1036,201 @@ int mfrp_pass_set_color_store(struct mfrp_pass *ps, unsigned index, uint8_t stor
     return 1;
 }
 
+/* ---- passmerge: passes kept back for a later part (mfrp_pass_resume) ---- */
+
+/* Limits for another part: a job that outgrows its lists or its buffer table ends in the middle
+ * of a pass, which costs more than a job of its own. */
+#define RP_KEEP_DRAWS 512u
+#define RP_KEEP_BOS (MF_MAX_JOB_BOS * 5u / 8u)
+#define RP_KEEP_SHADOWS (RP_MAX_SHADOWS / 2u)
+#define RP_KEEP_ARENAS 16u
+#define RP_KEEP_SHADOW_BYTES (32u << 20)
+
+void mfrp_set_merge(int flags) {
+    __atomic_store_n(&g_rp_merge, flags, __ATOMIC_RELAXED);
+}
+
+void mfrp_merge_stats(struct mfrp_merge_stats *out) {
+    pthread_mutex_lock(&g_lock);
+    *out = g_merge;
+    pthread_mutex_unlock(&g_lock);
+    struct mf_waitstat w;
+    mf_waitstat_get(&w);
+    out->jobs = w.jobs[MF_JOB_PASS];
+    out->px = w.px[MF_JOB_PASS];
+    out->px_loaded = w.px2[MF_JOB_PASS];
+    out->compute = w.jobs[MF_JOB_COMPUTE];
+}
+
+const char *mfrp_run_reason_name(unsigned r) {
+    static const char *const n[MFRP_RUN_REASONS] = {"finish",  "read",  "write", "cpu",   "compute",
+                                                    "barrier", "split", "full",  "memory"};
+    return r < MFRP_RUN_REASONS ? n[r] : "?";
+}
+
+const char *mfrp_alone_reason_name(unsigned r) {
+    static const char *const n[MFRP_ALONE_REASONS] = {"off",     "sync",  "targets", "writes", "self-read",
+                                                      "counted", "split", "mips",    "format"};
+    return r < MFRP_ALONE_REASONS ? n[r] : "?";
+}
+
+static struct mfrp_pass *rp_unkeep_locked(unsigned i) {
+    struct mfrp_pass *ps = kept[i];
+    --kept_count;
+    memmove(kept + i, kept + i + 1, (kept_count - i) * sizeof(kept[0]));
+    return ps;
+}
+
+/* Submits a kept pass. Its copies are queued and its uploads done, and the shadows of its target
+ * were dropped when it ended: newer ones belong to passes that come after it. */
+static bool rp_run_kept_locked(unsigned i, enum mfrp_run_reason why) {
+    struct mfrp_pass *ps = rp_unkeep_locked(i);
+    struct mfrp_ticket *ticket = ps->ticket;
+    struct mf_submit_cl sub;
+    const uint64_t t0 = mf_perf_now_ns();
+    g_merge.run[why]++;
+    if (!ps->part) ps->job.tile_cover = false;
+    const bool ok = mf_job_end(&ps->job, &sub) && rp_submit_render(ps, &sub);
+    mf_perf_record_mfrp(mf_perf_now_ns() - t0, ok ? &ps->job : NULL, MF_RP_FINAL,
+                        ps->receipt ? in_flight_count : 0);
+    if (!ok) {
+        logf_("mfrp: a kept pass failed (kr 0x%x)", rp_last_kr());
+        shadow_cache_invalidate_locked(ps->rts[0].surf.bo->handle, rp_target_sid(ps, ps->rts[0].surf.bo));
+        __atomic_store_n(&ticket->failed, 1, __ATOMIC_RELEASE);
+    }
+    __atomic_sub_fetch(&ticket->kept, 1u, __ATOMIC_RELEASE);
+    if (!ps->receipt) rp_pass_free_locked(ps);
+    return ok;
+}
+
+static void rp_run_all_kept_locked(enum mfrp_run_reason why) {
+    while (kept_count)
+        (void)rp_run_kept_locked(0, why);
+}
+
+static bool rp_same_memory(const struct mf_bo *a, const struct mf_bo *b) {
+    return a->handle == b->handle || (a->alias && a->alias == b->alias) ||
+           (a->surface_id && a->surface_id == b->surface_id);
+}
+
+/* What the current part of 'ps' needs 'on' to run first for, or MFRP_RUN_REASONS. The parts of
+ * 'ps' before were looked at when they ended, against the passes kept then, and as passes that were
+ * kept themselves against the later ones. */
+static enum mfrp_run_reason rp_depends(const struct mfrp_pass *ps, const struct mfrp_pass *on) {
+    const struct mf_bo *target = on->rts[0].surf.bo;
+    enum mfrp_run_reason why = MFRP_RUN_REASONS;
+    for (const struct rp_chunk *c = ps->wraps; c; c = c->next)
+        for (uint32_t b = 0; b < c->used; ++b) {
+            const struct mf_bo *bo = &c->bo[b];
+            if (bo->part != ps->part) continue;
+            const bool writes = rp_writes(ps, bo);
+            if (rp_same_memory(bo, target)) {
+                if (!writes || ps->reads_target) return MFRP_RUN_READ;
+                why = MFRP_RUN_WRITE;
+            }
+            for (const struct rp_chunk *k = writes ? on->wraps : NULL; k; k = k->next)
+                for (uint32_t j = 0; j < k->used; ++j)
+                    if (!k->bo[j].copied && rp_same_memory(bo, &k->bo[j])) why = MFRP_RUN_WRITE;
+        }
+    return why;
+}
+
+/* The kept passes that have to run before 'ps' copies its textures and runs or is kept itself. */
+static void rp_run_needed_locked(struct mfrp_pass *ps) {
+    for (unsigned i = 0; i < kept_count;) {
+        const enum mfrp_run_reason why = rp_depends(ps, kept[i]);
+        if (why == MFRP_RUN_REASONS)
+            i++;
+        else
+            (void)rp_run_kept_locked(i, why);
+    }
+}
+
+/* The tile buffer holds exactly what memory does, so that a pass that goes on there sees the pixels one
+ * that loads them does. Not where it has more precision, or channels that memory does not keep. */
+static bool rp_tile_exact(enum mf_format f) {
+    return f == MF_FORMAT_RGBA8_UNORM || f == MF_FORMAT_BGRA8_UNORM || f == MF_FORMAT_RGBA16F ||
+           f == MF_FORMAT_BGR10_XR;
+}
+
+/* MFRP_ALONE_REASONS: the pass can be kept back. */
+static enum mfrp_alone_reason rp_alone(const struct mfrp_pass *ps, bool mips) {
+    const struct mf_rt_target *rt = &ps->rts[0];
+    if (!rp_merges() || g_fold.fold || ps->output.mark) return MFRP_ALONE_OFF;
+    if (ps->failed || ps->job.failed || ps->njobs != 1) return MFRP_ALONE_SPLIT;
+    if (ps->nrt != 1 || ps->samples != 1 || ps->layers != 1 || ps->zs_on || !rt->surf.bo || !rt->store ||
+        rt->resolve.bo || ps->resolve_surf[0].bo)
+        return MFRP_ALONE_TARGETS;
+    if (!rp_tile_exact(rt->surf.format)) return MFRP_ALONE_FORMAT;
+    if (ps->writes_memory) return MFRP_ALONE_WRITES;
+    if (ps->reads_target) return MFRP_ALONE_SELF;
+    if (ps->ncounters || ps->ncounts_out) return MFRP_ALONE_COUNTED;
+    if (!ps->ticket) return MFRP_ALONE_SYNC;
+    return mips ? MFRP_ALONE_MIPS : MFRP_ALONE_REASONS;
+}
+
+static void rp_keep_locked(struct mfrp_pass *ps) {
+    if (kept_count == RP_MAX_KEPT) (void)rp_run_kept_locked(0, MFRP_RUN_FULL);
+    ps->prepare_split = NULL; /* its encoder goes */
+    ps->prepare_ctx = NULL;
+    __atomic_add_fetch(&ps->ticket->kept, 1u, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&ps->ticket->queued, 1u, __ATOMIC_RELAXED);
+    kept[kept_count++] = ps;
+    g_merge.kept++;
+}
+
+static bool rp_full(const struct mfrp_pass *ps) {
+    uint64_t bytes = 0;
+    for (uint32_t i = 0; i < ps->nshadow; i++)
+        bytes += ps->shadow[i].dst.bo->size;
+    return ps->job.draw_count >= RP_KEEP_DRAWS || ps->job.bo_count > RP_KEEP_BOS ||
+           ps->nshadow > RP_KEEP_SHADOWS || ps->narena > RP_KEEP_ARENAS || bytes > RP_KEEP_SHADOW_BYTES ||
+           ps->part == UINT16_MAX ||
+           !mf_job_has_room(&ps->job, ps->job.bcl.size / 2, ps->job.indirect.size / 2);
+}
+
+struct mfrp_pass *mfrp_pass_resume(const struct mfrp_pass_desc *d, const struct mfrp_ticket *ticket) {
+    const struct mfrp_attachment *a = &d->color[0];
+    pthread_mutex_lock(&g_lock);
+    struct mfrp_pass *ps = NULL;
+    bool known = false;
+    const enum mf_format f = a->pixel_format ? rp_rt_format(a->pixel_format, &known) : 0;
+    bool plain = known && a->handle && d->samples <= 1 && d->layers <= 1 && !d->depth.pixel_format &&
+                 !d->stencil.pixel_format && !a->resolve_handle && a->store;
+    for (unsigned i = 1; i < MFRP_MAX_RTS; i++)
+        plain &= !d->color[i].pixel_format;
+    if (a->pixel_format && a->load != 1) {
+        g_merge.fresh++;
+        plain = false;
+    }
+    for (unsigned i = 0; plain && rp_merges() && i < kept_count; i++) {
+        const struct mf_surface *s = &kept[i]->rts[0].surf;
+        if (kept[i]->ticket != ticket || s->bo->handle != a->handle || s->bo->offset != a->va ||
+            s->offset != a->offset || s->width != a->width || s->height != a->height ||
+            s->stride != a->pitch || s->format != f || kept[i]->width != d->width ||
+            kept[i]->height != d->height)
+            continue;
+        if (rp_full(kept[i])) {
+            (void)rp_run_kept_locked(i, MFRP_RUN_FULL);
+            break;
+        }
+        ps = rp_unkeep_locked(i);
+        __atomic_sub_fetch(&ps->ticket->kept, 1u, __ATOMIC_RELEASE);
+        ps->part++;
+        ps->old_shadows = ps->nshadow;
+        struct mf_bo *bo = ps->rts[0].surf.bo;
+        rp_wrap_used(ps, bo, false);
+        mf_job_new_part(&ps->job);
+        if (!a->gpu_clean) bo->no_sync = false;
+        if (!a->no_post_sync) bo->no_post_sync = false;
+        g_merge.joined++;
+        break;
+    }
+    if (plain && !ps) g_merge.missed++;
+    pthread_mutex_unlock(&g_lock);
+    return ps;
+}
+
 int mfrp_pass_end(struct mfrp_pass *ps, uint64_t *gpu_us, char *err, size_t err_size) {
     return mfrp_pass_end_mip(ps, NULL, 0, gpu_us, err, err_size);
 }
@@ -1007,7 +1245,20 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
     struct mf_submit_cl sub;
     const bool folds = rp_can_fold(ps);
     rp_before_compositor(ps, folds);
+    rp_run_needed_locked(ps);
     if (!rp_copy_shadows(ps, err, err_size)) ok = 0;
+    const enum mfrp_alone_reason alone = rp_alone(ps, root != NULL);
+    g_merge.passes++;
+    if (ok && alone == MFRP_ALONE_REASONS) {
+        shadow_cache_invalidate_locked(ps->rts[0].surf.bo->handle, rp_target_sid(ps, ps->rts[0].surf.bo));
+        logf_("mfrp: pass %ux%u part %u, %u draws, %u BOs: kept", ps->width, ps->height, ps->part,
+              ps->job.draw_count, ps->job.bo_count);
+        rp_keep_locked(ps);
+        pthread_mutex_unlock(&g_lock);
+        return 1;
+    }
+    if (alone != MFRP_ALONE_REASONS) g_merge.alone[alone]++;
+    if (!ps->part && rp_merges()) ps->job.tile_cover = false; /* as without passmerge */
     if (ok) {
         const uint64_t t0 = mf_perf_now_ns();
         if (folds && rp_fold_locked(ps)) {

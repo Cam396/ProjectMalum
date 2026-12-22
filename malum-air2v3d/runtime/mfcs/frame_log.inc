@@ -160,8 +160,18 @@ void mfcs_perf_add_sync(uint64_t ns, uint64_t synced_bytes, uint64_t skipped_byt
     mf_perf_record_sync(ns, synced_bytes, skipped_bytes, calls, skipped);
 }
 
-static struct mf_bo *rp_wrap_ex(struct mfrp_pass *ps, uint32_t handle, uint32_t va, uint32_t size,
-                                bool no_sync, bool no_post_sync, bool shared_read) {
+/* The current part of the pass uses 'bo', through a texture copy only ('copied') or directly. */
+static void rp_wrap_used(const struct mfrp_pass *ps, struct mf_bo *bo, bool copied) {
+    if (bo->part != ps->part) {
+        if (!bo->noted) bo->read_whole = true;
+        bo->noted = false;
+        bo->part = ps->part;
+    }
+    bo->copied &= copied;
+}
+
+static struct mf_bo *rp_wrap_use(struct mfrp_pass *ps, uint32_t handle, uint32_t va, uint32_t size,
+                                 bool no_sync, bool no_post_sync, bool shared_read, bool copied) {
     if (!ps->wraps || ps->wraps->used == ps->wraps->cap) {
         const uint32_t cap = 128;
         struct rp_chunk *c = calloc(1, sizeof(*c) + cap * sizeof(struct mf_bo));
@@ -182,11 +192,19 @@ static struct mf_bo *rp_wrap_ex(struct mfrp_pass *ps, uint32_t handle, uint32_t 
                 if (size && size != ~0u && (c->bo[i].size == ~0u || size > c->bo[i].size))
                     c->bo[i].size = size;
                 if (&c->bo[i] == ps->rts[0].surf.bo) ps->reads_target = true;
+                rp_wrap_used(ps, &c->bo[i], copied);
                 return &c->bo[i];
             }
     struct mf_bo *bo = wrap_bo_ex(&ps->wraps->bo[ps->wraps->used++], handle, va, size, no_sync, no_post_sync);
     bo->shared_read = shared_read;
+    bo->copied = copied;
+    bo->part = ps->part;
     return bo;
+}
+
+static struct mf_bo *rp_wrap_ex(struct mfrp_pass *ps, uint32_t handle, uint32_t va, uint32_t size,
+                                bool no_sync, bool no_post_sync, bool shared_read) {
+    return rp_wrap_use(ps, handle, va, size, no_sync, no_post_sync, shared_read, false);
 }
 
 static struct mf_bo *rp_wrap_buffer(struct mfrp_pass *ps, const struct mfcs_buffer *b, bool read_only) {

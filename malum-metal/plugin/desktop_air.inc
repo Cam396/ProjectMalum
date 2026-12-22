@@ -629,6 +629,7 @@ static void rv_ws_air_compiling(MalumV3DRenderPipelineState *pso) {
  * (rv_buf_upload_range_ordered); only mirrors written to are synced. */
 static void rv_mirror_upload_ranged(struct rv_mirror_set *ms, int ranged, int ordered) {
     const NSUInteger from = ms->uploaded;
+    ms->exact = 0;
     if (from >= ms->n) return;
     MalumByteRange *done =
         ranged && ms->ranged && ms->rng ? calloc(ms->n, sizeof(*done) + sizeof(uint8_t)) : NULL;
@@ -707,6 +708,11 @@ static void rv_mirror_upload_ranged(struct rv_mirror_set *ms, int ranged, int or
         if (!wrote[i]) continue;
         uint64_t sh = b->_mirHandle;
         IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+    }
+    if (ordered) {
+        memcpy(ms->rng + from, done + from, (ms->n - from) * sizeof(*done));
+        ms->exact = 1;
+        ms->exactFrom = from;
     }
     ms->uploaded = ms->n;
     free(done);

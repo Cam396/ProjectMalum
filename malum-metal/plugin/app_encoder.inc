@@ -326,6 +326,12 @@ static void rv_dump_attachment(MalumV3DTexture *t, NSUInteger level, NSUInteger 
     close(fd);
 }
 
+/* passmerge (malum_off: off, a job per pass as before): passes that continue an earlier one on the
+ * same target share its job (mfrp_pass_resume). */
+static void rv_merge_set(void) {
+    mfrp_set_merge(gIsWindowServer || rv_off_word("passmerge") ? 0 : MFRP_MERGE_PASSES);
+}
+
 @implementation MalumV3DAppRenderEncoder
 MALUM_COMMAND_ERRORS("render command encoder")
 - (void)rvUnsupported:(const char *)m {
@@ -481,7 +487,11 @@ MALUM_COMMAND_ERRORS("render command encoder")
         [self rvFail:"render pass: V3D back end unavailable"];
     } else {
         mfrp_set_async(rv_async_passes()); /* its draws make the texture copies (rp_shadow) */
-        _pass = mfrp_pass_begin(&pd, err, sizeof(err));
+        rv_merge_set();
+        /* the pass before on the same target may go on (passmerge) */
+        err[0] = 0;
+        _pass = cb && !gIsWindowServer ? mfrp_pass_resume(&pd, &cb->_renderTicket) : NULL;
+        if (!_pass) _pass = mfrp_pass_begin(&pd, err, sizeof(err));
         if (_pass) mfrp_pass_set_prepare_split(_pass, rv_mirror_prepare_render, &_mir);
         if (!_pass) {
             char m[400];
@@ -1480,8 +1490,11 @@ RV_TILE_SETTERS
     const BOOL mirOK = !_mir.n || (async && wb == MALUM_WB_NONE);
     const BOOL surfOK = root && (!root->_iosurface || (async && !gIsWindowServer));
     const uint32_t queuedBefore = _cb ? __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) : 0;
-    if (mirOK && _cb && surfOK && !root->_parentBuf && !_resolveTexs[0] && _pd.color[0].store)
-        mfrp_enqueue(p, &_cb->_renderTicket);
+    /* (NULL: a resumed pass came with the ticket, and is waited for as well then) */
+    const BOOL later = mirOK && _cb && surfOK && !root->_parentBuf && !_resolveTexs[0] && _pd.color[0].store;
+    mfrp_enqueue(p, later ? &_cb->_renderTicket : NULL);
+    for (NSUInteger i = _mir.exactFrom; _mir.exact && i < _mir.n; ++i)
+        mfrp_pass_note_range(p, _mir.b[i]->_mirHandle, _mir.rng[i].lo, _mir.rng[i].hi);
     uint64_t stored;
     uint64_t *samples = _nvis ? calloc(_nvis, sizeof(*samples)) : NULL;
     if (_nvis && !samples) {
@@ -1497,6 +1510,8 @@ RV_TILE_SETTERS
     const double t1 = rv_host_seconds();
     /* the pass is still on the GPU (rp_submit_render queued it) */
     const BOOL queued = _cb && __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) != queuedBefore;
+    if (_cb && __atomic_load_n(&_cb->_renderTicket.kept, __ATOMIC_ACQUIRE))
+        rv_cb_keep_used(_cb, _keep, _nkeep);
     if (ok) {
         /* A read-only pass stored nothing, and host memory may already hold newer CPU writes
          * (SimMetalHost: the simulated app's next frame), which a memcmp writeback would revert. */
@@ -1533,10 +1548,10 @@ RV_TILE_SETTERS
         for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
             if (_colorTexs[i]) {
                 MalumV3DTexture *r = rv_tex_root(_colorTexs[i]);
-                const int later = queued && r->_iosurface && !gIsWindowServer;
+                const int seedLater = queued && r->_iosurface && !gIsWindowServer;
                 rv_tex_finish_gpu_draw_ex(_colorTexs[i], gIsWindowServer ? 1 : 0, i ? ++gMalumTexGen : stored,
-                                          !later);
-                if (later) rv_cb_seed_later(_cb, r);
+                                          !seedLater);
+                if (seedLater) rv_cb_seed_later(_cb, r);
                 rv_tex_damage_all(_colorTexs[i]);
                 if (MALUM_GRAPHICS_DIAGNOSTICS && _draws)
                     rv_dump_attachment(_colorTexs[i], _colorLvl[i], _colorImg[i], i);

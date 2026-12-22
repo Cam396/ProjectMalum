@@ -619,6 +619,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
         decode_inline_sampler(p->info.inline_sampler_bits[i], &key.smp[MFCS_MAX_SAMPLERS + i]);
 
     pthread_mutex_lock(&g_lock);
+    rp_run_all_kept_locked(MFRP_RUN_COMPUTE);
     /* queued copies (bind->queue_behind): the job runs after them; until it has, the copies'
      * memory stays where it is (the last one's seqno) */
     const bool cs_queued = bind->queue_behind && rp_ordered();

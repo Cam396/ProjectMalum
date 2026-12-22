@@ -586,12 +586,40 @@ static void rv_cb_seeds_done(MalumV3DCommandBuffer *cb) {
         cb->_rvSeedTex[i] = nil;
     }
 }
+/* passmerge: a pass can wait for a later part after its encoder is gone. Its textures and buffers stay
+ * until it is done, or the end of one of them would submit it. */
+static void rv_cb_keep_used(MalumV3DCommandBuffer *cb, id const *objs, NSUInteger n) {
+    for (NSUInteger i = 0; i < n; ++i) {
+        BOOL have = NO;
+        for (NSUInteger k = cb->_rvUsedCount, m = 0; k && m < 32 && !have; --k, ++m)
+            have = cb->_rvUsed[k - 1] == objs[i];
+        if (have) continue;
+        if (cb->_rvUsedCount == cb->_rvUsedCap) {
+            const NSUInteger cap = cb->_rvUsedCap ? cb->_rvUsedCap * 2 : 64;
+            id *u = realloc(cb->_rvUsed, cap * sizeof(id));
+            if (!u) return; /* it is submitted early, that is all */
+            cb->_rvUsed = u;
+            cb->_rvUsedCap = cap;
+        }
+        cb->_rvUsed[cb->_rvUsedCount++] = [objs[i] retain];
+    }
+}
+static void rv_cb_used_done(MalumV3DCommandBuffer *cb) {
+    id *u = cb->_rvUsed;
+    const NSUInteger n = cb->_rvUsedCount;
+    cb->_rvUsed = NULL;
+    cb->_rvUsedCount = cb->_rvUsedCap = 0;
+    for (NSUInteger i = 0; i < n; ++i)
+        [u[i] release];
+    free(u);
+}
 /* Runs cb's ops from where it stopped; NO when a wait is not satisfied yet (the queue runs again
  * when the event gets there). */
 static void rv_render_barrier(MalumV3DCommandBuffer *cb) {
     if (!mfrp_finish(&cb->_renderTicket) && !cb->_rvErr[0])
         snprintf(cb->_rvErr, sizeof(cb->_rvErr), "V3D render submission failed");
     rv_cb_seeds_done(cb);
+    rv_cb_used_done(cb);
 }
 /* While the command buffer is still being encoded: passes folded into the compositor's open job stay there
  * until -commit has queued the job (rv_render_barrier after it). */

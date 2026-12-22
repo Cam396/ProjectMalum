@@ -514,12 +514,78 @@ struct mfrp_ticket {
     uint32_t outstanding, failed;
     uint32_t queued; /* passes queued with it so far: the last pass ended queued if this moved */
     uint32_t held;   /* passes folded into a job of the desktop compositor (mfrp_set_fold), not yet run */
+    uint32_t kept;   /* passes kept back for a later part (mfrp_pass_resume), not yet submitted */
 };
 void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket);
 int mfrp_finish(struct mfrp_ticket *ticket);
 void mfrp_wait_resource(uint32_t handle);
+/* The CPU reads or writes memory that stays allocated. As mfrp_wait_resource, but a pass that is kept back
+ * (mfrp_pass_resume) stays so where it can: what it samples was copied once its copies are done, which this
+ * waits for. With 'reads_stay' it also stays when its draws read the memory itself: its command buffer is not
+ * committed, and what the CPU writes until then is what they are to see. */
+void mfrp_wait_cpu(uint32_t handle, int reads_stay);
 /* Whether a queued pass still uses the allocation (mfrp_wait_resource would wait). */
 int mfrp_resource_busy(uint32_t handle);
+/* The same for the bytes [lo, hi) of the allocation: passes known to read only other bytes of it
+ * (mfrp_pass_note_range) do not count. */
+int mfrp_range_busy(uint32_t handle, uint64_t lo, uint64_t hi);
+void mfrp_wait_range(uint32_t handle, uint64_t lo, uint64_t hi);
+/* The pass's draws since it began, or since it was resumed, read no bytes of the buffer outside
+ * [lo, hi). Called once they are all recorded; a buffer without a note is read whole. */
+void mfrp_pass_note_range(struct mfrp_pass *pass, uint32_t handle, uint64_t lo, uint64_t hi);
+
+/* passmerge: an application draws a page by turns into a picture and into the tile it goes on, a
+ * pass each, and every pass on a tile loads and stores all it touches. A finished pass is
+ * therefore kept back, with its texture copies queued, while nothing depends on it. A pass that
+ * loads the same target continues it (mfrp_pass_resume), and both become one job.
+ *
+ * It is submitted before anything that could tell the difference:
+ *   - a pass that reads or writes its target, or writes memory its draws read. What only its
+ *     texture copies read may be written: they are in the kernel's queue already;
+ *   - a compute dispatch, a CPU access or the end of an allocation it uses, a barrier, and the
+ *     end of its command buffer (mfrp_finish).
+ * Only passes with one plain colour target qualify, without depth, samples, layers, counters,
+ * shader stores or draws that read the target. */
+enum { MFRP_MERGE_PASSES = 1 };
+void mfrp_set_merge(int flags);
+/* A kept pass of this ticket on the same target that 'desc' can go on in, or NULL
+ * (mfrp_pass_begin then). Its prepare_split callback has to be set again. */
+struct mfrp_pass *mfrp_pass_resume(const struct mfrp_pass_desc *desc, const struct mfrp_ticket *ticket);
+enum mfrp_run_reason {                  /* what a kept pass was submitted for */
+                       MFRP_RUN_FINISH, /* its command buffer ended, or waits */
+                       MFRP_RUN_READ,   /* a pass reads its target */
+                       MFRP_RUN_WRITE,  /* a pass writes its target, or what its draws read */
+                       MFRP_RUN_CPU,    /* the CPU, or the end of the allocation */
+                       MFRP_RUN_COMPUTE,
+                       MFRP_RUN_BARRIER,
+                       MFRP_RUN_SPLIT, /* another pass ran as several jobs */
+                       MFRP_RUN_FULL, /* too many draws, buffers or copies for another part, or too many kept passes */
+                       MFRP_RUN_MEMORY,
+                       MFRP_RUN_REASONS
+};
+enum mfrp_alone_reason { /* why a pass was not kept */
+                         MFRP_ALONE_OFF,
+                         MFRP_ALONE_SYNC,    /* its caller waits for it */
+                         MFRP_ALONE_TARGETS, /* several targets, depth, samples, layers, a resolve or no store */
+                         MFRP_ALONE_WRITES,  /* its shaders write memory */
+                         MFRP_ALONE_SELF,    /* it reads its target */
+                         MFRP_ALONE_COUNTED, /* it counts samples */
+                         MFRP_ALONE_SPLIT,   /* it ran as several jobs, or failed */
+                         MFRP_ALONE_MIPS,    /* its target is a level of a mipmapped texture */
+                         MFRP_ALONE_FORMAT, /* storing and loading its target would round (sRGB, 10 bits, missing channels) */
+                         MFRP_ALONE_REASONS
+};
+struct mfrp_merge_stats {
+    uint64_t passes, kept, joined; /* ended, kept back, and those that continued a kept one */
+    uint64_t fresh, missed;        /* begun without loading the target; loading one that was not kept */
+    uint64_t copies, copies_saved; /* texture copies made, and written by the pass itself */
+    uint64_t jobs, px, px_loaded, compute; /* render jobs, their pixels and those loaded; dispatches */
+    uint64_t run[MFRP_RUN_REASONS], alone[MFRP_ALONE_REASONS];
+};
+void mfrp_merge_stats(struct mfrp_merge_stats *out);
+const char *mfrp_run_reason_name(unsigned reason);
+const char *mfrp_alone_reason_name(unsigned reason);
+
 /* GPU-ordered passes (off by default): texture copies for sampling are queued
  * behind the jobs that write their sources instead of running at once after a
  * wait, and a pass is queued behind earlier passes on the same resources

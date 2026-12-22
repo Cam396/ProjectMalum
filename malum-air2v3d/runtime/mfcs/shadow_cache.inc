@@ -73,6 +73,11 @@ static void shadow_cache_clear_locked(void) {
 
 static void shadow_cache_invalidate_locked(uint32_t handle, uint32_t sid) {
     if (!handle && !sid) return;
+    /* a pass that is kept back made copies too: a later part of it makes its own */
+    for (unsigned k = 0; k < kept_count; k++)
+        for (uint32_t i = 0; i < kept[k]->nshadow; i++)
+            if ((handle && kept[k]->shadow[i].handle == handle) || (sid && kept[k]->shadow[i].surface == sid))
+                kept[k]->shadow[i].gen = 0;
     for (uint32_t i = 0; i < g_shadow_cache_n;) {
         if ((handle && g_shadow_cache[i]->handle == handle) || (sid && g_shadow_cache[i]->surface_id == sid))
             shadow_cache_remove_at_locked(i);
@@ -190,7 +195,8 @@ static void shadow_cache_unpin_locked(struct shadow_cache_ent *ent) {
 static uint64_t g_rp_reclaims, g_rp_reclaimed_bytes;
 static bool rp_reclaim_locked(void) {
     uint64_t freed = 0; /* pooled and job-pool bytes (shadows go through the pool) */
-    bool any = in_flight_count != 0;
+    bool any = in_flight_count != 0 || kept_count != 0;
+    rp_run_all_kept_locked(MFRP_RUN_MEMORY);
     while (in_flight_count)
         rp_retire_locked();
     for (uint32_t i = 0; i < g_shadow_cache_n;) {

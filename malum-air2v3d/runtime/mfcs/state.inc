@@ -13,6 +13,7 @@ static struct mf_iokit g_kio;
  * touches, so a failed submit in test_mfcs --hw read "kr 0x0"). */
 static struct mf_iokit *g_kio_used;
 static void rp_drain_locked(void);
+static void rp_run_all_kept_locked(enum mfrp_run_reason why);
 struct mfrp_pass;
 static void cs_wait_uses_locked(const struct mfcs_pipeline *p, const struct mfcs_bindings *b);
 static struct mfrp_pass *cs_pass_new_locked(uint32_t unif_bytes, struct mf_bo **scratch, struct mf_bo **unif);

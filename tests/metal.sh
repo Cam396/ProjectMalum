@@ -24,6 +24,22 @@ webgl=(-I"$ROOT/malum-kext" -fobjc-arc -g -framework Foundation -framework Metal
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebglhost.dylib "${webgl[@]}" -o libwebglhost.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${webgl[@]}" libwebglhost.dylib -o webgl_host_test
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/metal/minecraft_host_test.m" libwebglhost.dylib -o minecraft_host_test
+# Merged render passes against separate ones, on a model of the hardware's loads, stores and copies
+G="$ROOT/build/graphics"
+model=(-I"$ROOT/malum-kext" -I"$ROOT/malum-metal" -I"$ROOT/malum-metal/freestanding" -I"$G/out/generated" -I"$G/mesa/src" -I"$G/mesa/include" -I"$G/out/mesa-build/src/broadcom/cle" -I"$G/out/mesa-build/src/broadcom" -I"$G/out/mesa-build/src")
+frameworks=(-fobjc-arc -g -O2 -framework Foundation -framework Metal -framework IOSurface -framework IOKit)
+xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebjobs.dylib -Wno-initializer-overrides "${model[@]}" "${frameworks[@]}" "$ROOT/tests/metal/web_jobs_test.m" -o libwebjobs.dylib
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/web_jobs_test.m" libwebjobs.dylib -o web_jobs_test
+web_jobs() { # the words only switch anything off in a diagnostics build
+    local w
+    # the sibling textures alone, also where a surface's seed does not move and so gives nothing away
+    WEB_JOBS_OFF=seedbump ./web_jobs_test "$B" 0 0 2>/dev/null > web_jobs_seedbump.txt || { tail -5 web_jobs_seedbump.txt; return 1; }
+    for w in passmerge mergestore none; do WEB_JOBS_OFF=$w ./web_jobs_test "$B" 60 150 2>/dev/null > "web_jobs_$w.txt" || { tail -3 "web_jobs_$w.txt"; return 1; }; tail -1 "web_jobs_$w.txt"; done
+    for w in mergestore none; do cmp <(grep ^pixels web_jobs_passmerge.txt) <(grep ^pixels "web_jobs_$w.txt") || return 1; done
+    [ "$(grep -o '^total: [0-9]* jobs' web_jobs_passmerge.txt)" != "$(grep -o '^total: [0-9]* jobs' web_jobs_none.txt)" ] ||
+        echo "merging cannot be switched off in this build: only the model's checks counted, no pixels were compared"
+    echo PASSED
+}
 cp caps_host_test caps/WindowServer; cp caps_host_test caps/iconservicesagent
 mkdir -p surface; cp surface_size_test surface/WindowServer
 SIMHOST="caps/SimMetalHost (Malum Test: render-server)" # CoreSimulator's service name pattern
@@ -50,6 +66,7 @@ run caps_ws ./caps/WindowServer "$B"
 run caps_isa ./caps/iconservicesagent "$B"
 run sim_metal_host "./$SIMHOST" "$B"
 run webgl ./webgl_host_test "$B"
+run web_jobs web_jobs
 run minecraft ./minecraft_host_test "$B"
 stitch_input="$INPUTS/tests/fisheye_coreimage.ci.metal"
 if [[ -f "$stitch_input" ]]; then

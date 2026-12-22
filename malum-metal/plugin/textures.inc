@@ -370,7 +370,7 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
     if (output) {
         /* the reader takes what a queued pass draws (asyncpass also queues IOSurface targets) */
         if (root->_iosurface && rv_async_passes()) mfrp_desktop_barrier();
-        mfrp_wait_resource(root->_boHandle);
+        mfrp_wait_cpu(rv_tex_memory(root), 1);
     }
     if (input) {
         rv_tex_sync_for_cpu(t);
