@@ -72,6 +72,11 @@ def main():
         timeout=60,
     )
     print(out, flush=True)
+    card = int(pi5_exec("cat /sys/block/mmcblk0/size", timeout=30).split()[0]) * 512
+    if args.image.stat().st_size > card:
+        raise SystemExit(f"{args.image} is larger than the card ({card} bytes); nothing was written")
+    if "/dev/mmcblk0" in pi5_exec("cat /proc/mounts", timeout=30):
+        raise SystemExit("the card is still mounted on the Pi; nothing was written")
 
     # 3. Start sparse_writer listener on Pi 5 port 2326 (backgrounded via ctrl port)
     print("[2/4] Starting sparse_writer (BLKDISCARD + BLKZEROOUT) on Pi 5 :2326...", flush=True)
