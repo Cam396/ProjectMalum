@@ -144,6 +144,7 @@ struct DisplayState {
     bool direct_swapped = false; /* its swap came while it was still being drawn (state 1) */
     uint64_t direct_seq = 0ULL;  /* that job (uAPI v2 seqno), 0: done already */
     ConversionHistory conversions{};
+    bool direct_closed = false; /* a mode change: no buffer is handed out (present_lock) */
     uint32_t direct_sid = 0u;
     uint32_t direct_index = 0u;
     uint32_t direct_gen = 0u;
@@ -889,6 +890,24 @@ void blank_frame(void *arg) noexcept {
     cpu_cache_clean_inv(frame.pixels, frame.bytes);
 }
 
+/* Before a mode change: hands out no buffer any more and waits for the GPU to finish the one it draws.
+ * Gives present_lock up while it waits. The caller clears direct_closed. */
+void direct_close_locked(DisplayState &d) noexcept {
+    constexpr uint64_t kHandoverUs = 100000ULL; // a driver that died never hands its picture over
+    d.direct_closed = true;
+    while (d.direct_state == 1u && now_usec() - d.direct_time < kHandoverUs) {
+        kpi_IOLockUnlock(d.present_lock);
+        kpi_IOSleep(1u);
+        kpi_IOLockLock(d.present_lock);
+    }
+    const uint64_t drawing = d.direct_state ? d.direct_seq : 0ULL;
+    if (!drawing) return;
+    kpi_IOLockUnlock(d.present_lock); // the job's completion takes it
+    v3d::QueueStatus st;
+    (void)v3d::wait_seqno(drawing, 1000000ULL, st);
+    kpi_IOLockLock(d.present_lock);
+}
+
 /* Native BCM2712 HDMI0/HDMI1 KMS mode switch: allocates/reuses a contiguous XNU DRAM
  * framebuffer (supporting up to 4K 3840x2160 / 4096x2160 without VideoCore's 16 MiB FB cap),
  * reprograms PHY/PLL/SCDC/PV/HVS6 directly, re-arms the hardware cursor & two-buffer scanout,
@@ -950,13 +969,8 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
 
     if (d.present_lock) {
         kpi_IOLockLock(d.present_lock);
-        // A GPU job may still draw the old size into this buffer. Its completion takes the lock.
-        if (const uint64_t drawing = !is_boot && d.direct_state ? d.direct_seq : 0ULL) {
-            kpi_IOLockUnlock(d.present_lock);
-            v3d::QueueStatus st;
-            (void)v3d::wait_seqno(drawing, 1000000ULL, st);
-            kpi_IOLockLock(d.present_lock);
-        }
+        // The GPU may still draw the old size into this buffer.
+        if (!is_boot) direct_close_locked(d);
     }
     bool cursor_was_ready = false;
     if (d.fb_lock) {
@@ -983,6 +997,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
             d.scan_broken = false;
             kpi_IOLockUnlock(d.fb_lock);
         }
+        d.direct_closed = false;
         if (d.present_lock) kpi_IOLockUnlock(d.present_lock);
         klog("[malum:kms] HDMI%u set_mode %ux%u@%u.%03uHz failed\n", d.port, timing.width, timing.height,
              timing.refresh_mhz / 1000u, timing.refresh_mhz % 1000u);
@@ -1048,6 +1063,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
     ++d.fb_phys_gen;
     ++d.fb_generation;
     if (d.fb_lock) kpi_IOLockUnlock(d.fb_lock);
+    d.direct_closed = false;
     if (d.present_lock) kpi_IOLockUnlock(d.present_lock);
 
     free_scan.release();
@@ -3790,8 +3806,8 @@ ScanoutResult direct_acquire(task_t task, uintptr_t owner, uint32_t sid, uint32_
     direct_settle_locked(d);
     ScanoutResult r = ScanoutResult::kUnavailable;
     const bool held = direct_held_locked(d);
-    if (held && d.direct_sid != sid) {
-        r = ScanoutResult::kBusy; /* a finished picture still waits for its swap */
+    if (d.direct_closed || (held && d.direct_sid != sid)) {
+        r = ScanoutResult::kBusy; /* a mode change, or a finished picture still waits for its swap */
     } else if (!d.present_failed && d.fb.width == width && d.fb.height == height && d.fb.stride == pitch) {
         const uint32_t gen = d.fb_phys_gen;
         if (!held && d.direct_state != 0u) d.conversions.expire();
