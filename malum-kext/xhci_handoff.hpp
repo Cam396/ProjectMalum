@@ -3,7 +3,7 @@
  * Ported from Pectin (github.com/Cosmo/pectin, PR #19 0fdb947) by Cosmo; MIT, used with permission. */
 #include <stdint.h>
 
-namespace ravyn::xhci::host {
+namespace malum::xhci::host {
 
 // xHCI 1.1 section 5.3. MaxIntrs limits the RP1 sources to route.
 struct Capabilities {
@@ -78,4 +78,4 @@ template <class IO, class Delay> struct Controller {
     }
 };
 
-} // namespace ravyn::xhci::host
+} // namespace malum::xhci::host

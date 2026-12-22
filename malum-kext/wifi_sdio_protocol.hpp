@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::wifi_native::sdio {
+namespace malum::wifi_native::sdio {
 
 inline constexpr uint32_t kMaxAddress = 0x1ffffu;
 inline constexpr uint32_t kR5ErrorMask = 0xcb00u;
@@ -117,4 +117,4 @@ bool read_cis(Reader read, uint32_t address, unsigned function, CisInfo &out) no
     return false;
 }
 
-} // namespace ravyn::wifi_native::sdio
+} // namespace malum::wifi_native::sdio

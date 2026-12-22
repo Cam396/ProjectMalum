@@ -2,8 +2,8 @@
  *
  * Provides:
  *   1. Live VideoCore HDMI (or reserved 1024x768x32 fallback) framebuffer + IOBootFramebuffer.
- *   2. `RavynPi5MobileFramebuffer` (IOMobileFramebuffer subclass) +
- *      `IOMobileFramebufferRavynUserClient` (IOSurface scanout to the selected display)
+ *   2. `MalumPi5MobileFramebuffer` (IOMobileFramebuffer subclass) +
+ *      `IOMobileFramebufferMalumUserClient` (IOSurface scanout to the selected display)
  *      so macOS 27 WindowServer / SkyLight / QuartzCore composites frames natively.
  */
 
@@ -26,7 +26,7 @@
 #include "vma2_kpi.hpp"
 #include "v3d71_hw.hpp"
 
-namespace ravyn::display {
+namespace malum::display {
 
 namespace {
 
@@ -531,7 +531,7 @@ CustomMetaClass g_clcd2_meta{};
 CustomMetaClass g_mfb_meta{};
 CustomMetaClass g_mfb_uc_meta{};
 // WindowServer requires the IOMobileFramebuffer prefix when opening the client.
-constexpr char kFramebufferClientName[] = "IOMobileFramebufferRavynUserClient";
+constexpr char kFramebufferClientName[] = "IOMobileFramebufferMalumUserClient";
 uint64_t *g_mfb_vptr = nullptr;
 uint64_t *g_mfb_uc_vptr = nullptr;
 using DtorFn = void (*)(void *);
@@ -2118,9 +2118,9 @@ bool create_mobile_framebuffer(DisplayState &d, IOService *prov) noexcept {
     build_display_mode_table(d);
 
     kpi_IORegistryEntry_setName(
-        mfb, d.secondary ? "RavynPi5MobileFramebufferSecondary" : "RavynPi5MobileFramebuffer", nullptr);
+        mfb, d.secondary ? "MalumPi5MobileFramebufferSecondary" : "MalumPi5MobileFramebuffer", nullptr);
     kpi_IORegistryEntry_setPropStr(mfb, "IOName", d.secondary ? "display1" : "display0");
-    kpi_IORegistryEntry_setPropStr(mfb, "IOClass", "RavynPi5MobileFramebuffer");
+    kpi_IORegistryEntry_setPropStr(mfb, "IOClass", "MalumPi5MobileFramebuffer");
     kpi_IORegistryEntry_setPropStr(mfb, "IOUserClientClass", kFramebufferClientName);
     const char *uuid =
         d.secondary ? "52415659-4E50-4935-4449-53504C415931" : "52415659-4E50-4935-4449-53504C415930";
@@ -2194,7 +2194,7 @@ void register_mobile_framebuffer(IOService *prov) noexcept {
                            alloc_null) &&
         g_clcd2_meta.init("AppleCLCD2", &kpi_gMetaClass_IOMobileFramebufferLegacy, kMfbInstanceSize,
                           alloc_null) &&
-        g_mfb_meta.init("RavynPi5MobileFramebuffer", g_clcd2_meta.as_meta(), kMfbInstanceSize, alloc_null);
+        g_mfb_meta.init("MalumPi5MobileFramebuffer", g_clcd2_meta.as_meta(), kMfbInstanceSize, alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok) return;
 
@@ -2559,9 +2559,9 @@ bool register_display() noexcept {
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    if (!g_prov_meta.init("RavynPi5Display", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null)) {
+    if (!g_prov_meta.init("MalumPi5Display", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null)) {
         if (mod) kpi_OSMetaClass_postModLoad(mod);
-        klog("[malum:display] failed to init RavynPi5Display OSMetaClass\n");
+        klog("[malum:display] failed to init MalumPi5Display OSMetaClass\n");
         return false;
     }
     if (mod) kpi_OSMetaClass_postModLoad(mod);
@@ -2585,8 +2585,8 @@ bool register_display() noexcept {
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(prov));
         return false;
     }
-    kpi_IORegistryEntry_setName(prov, "RavynPi5Display", nullptr);
-    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "RavynPi5Display");
+    kpi_IORegistryEntry_setName(prov, "MalumPi5Display", nullptr);
+    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "MalumPi5Display");
     kpi_IORegistryEntry_setPropStr(prov, "device_type", "display");
     kpi_IORegistryEntry_setPropU64(prov, "AAPL,boot-display", 1ULL, 32u);
     kpi_IORegistryEntry_setPropU64(prov, "width", vid.v_width, 32u);
@@ -4443,4 +4443,4 @@ void start_hotplug_monitor(uint32_t mode_arg, bool edid_from_ddc, uint32_t ddc_p
     }
 }
 
-}  // namespace ravyn::display
+}  // namespace malum::display

@@ -4,7 +4,7 @@
 #include "display_scanout.hpp"
 #include "vc_mailbox.hpp"
 
-namespace ravyn::display {
+namespace malum::display {
 
 // Align pixel centers without scaling (Pectin PR #15). DMA allocation has already
 // cleared the margins of the target.
@@ -67,4 +67,4 @@ constexpr bool native_display_swap(const FramebufferDesc &output, const uint32_t
            dst[0] == 0u && dst[1] == 0u && dst[2] == output.width && dst[3] == output.height;
 }
 
-} // namespace ravyn::display
+} // namespace malum::display

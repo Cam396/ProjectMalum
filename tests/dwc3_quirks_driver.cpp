@@ -17,7 +17,7 @@ int g_failures = 0;
         }                                                                                                    \
     } while (0)
 
-using namespace ravyn::dwc3;
+using namespace malum::dwc3;
 
 void identity() {
     CHECK(is_dwc_usb3(0x5533330bu)); // RP1

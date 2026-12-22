@@ -1,7 +1,7 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
  *
- * NVMe SMART / Health Information IOUserClient (`RavynPi5NVMeSMARTClient`) for macOS
+ * NVMe SMART / Health Information IOUserClient (`MalumPi5NVMeSMARTClient`) for macOS
  * `NVMeSMARTLib.plugin` (Stats, smartctl, and IOKit SMART consumers).
  *
  * Pure request decoding, uncached DMA snapshotting, and 30 s rate-limited health caching
@@ -12,11 +12,11 @@
 #include "nvme_smart.hpp"
 #include <stdint.h>
 
-namespace ravyn {
+namespace malum {
 struct IOService;
-} // namespace ravyn
+} // namespace malum
 
-namespace ravyn::nvme::smart {
+namespace malum::nvme::smart {
 
 /* NVMeSMARTLib.plugin on macOS 26B131. The plug-in passes userspace output addresses
  * in the request, even for SMARTReadData. Only kpi_copyout() may write to them. */
@@ -131,11 +131,11 @@ struct Backend {
                            SmartHealth *summary_out) noexcept;
 };
 
-/* Register RavynPi5NVMeSMARTClient OSMetaClass (call inside OSMetaClass preModLoad). */
+/* Register MalumPi5NVMeSMARTClient OSMetaClass (call inside OSMetaClass preModLoad). */
 bool init_metaclass() noexcept;
 
 /* Clone IOUserClient vtable, publish IOCFPlugInTypes + NVMe SMART Capable on `block`,
  * and install newUserClient5/4 hooks on `blk_vptr`. */
-bool publish(ravyn::IOService *block, uint64_t *blk_vptr, const Backend &backend) noexcept;
+bool publish(malum::IOService *block, uint64_t *blk_vptr, const Backend &backend) noexcept;
 
-} // namespace ravyn::nvme::smart
+} // namespace malum::nvme::smart

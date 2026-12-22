@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::nvram {
+namespace malum::nvram {
 
 /* True if [offset, offset + length) is a non-empty range inside a bank of `size` bytes. */
 constexpr bool in_bank(uint64_t offset, uint64_t length, uint64_t size) noexcept {
@@ -25,4 +25,4 @@ void save_again() noexcept;
 /* Halt and restart, with every file system unmounted: writes what is waiting, then no more. */
 void quiesce() noexcept;
 
-} // namespace ravyn::nvram
+} // namespace malum::nvram

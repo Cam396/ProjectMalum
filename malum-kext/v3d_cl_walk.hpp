@@ -9,7 +9,7 @@
  * malum-metal/v3d_packet_v71_pack.h; the field positions read here are the ones that header
  * packs. Header-only so tests/drivers/gpu_cl_walk_test.cpp can drive it. */
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 enum : uint8_t {
     kClHalt = 0,
@@ -322,4 +322,4 @@ inline uint32_t format_cl_bytes(const uint8_t *p, uint32_t n, uint32_t mark, cha
     return o.len;
 }
 
-} // namespace ravyn::v3d
+} // namespace malum::v3d

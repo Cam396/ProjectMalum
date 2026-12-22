@@ -14,7 +14,7 @@
 #include "v3d_completion.hpp"
 #include "display_transfer.hpp"
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 using TfuJobReq = MalumTfuJob;
 using ClJobReq = MalumClJob;
@@ -137,4 +137,4 @@ void query_queue(QueueStatus &st, uint64_t seqno = 0, uintptr_t owner = kKernelO
 /* Cancel the owner's queued v2 jobs and wait for its running one (client close). */
 void quiesce_owner(uintptr_t owner) noexcept;
 
-}  // namespace ravyn::v3d
+}  // namespace malum::v3d

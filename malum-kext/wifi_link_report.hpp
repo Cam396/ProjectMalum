@@ -2,7 +2,7 @@
 // What macOS is told about the link while it is up.
 #include "cyw43455_scan.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 // Running totals kept by the firmware. They wrap at 32 bits.
 struct FirmwareTotals {
@@ -89,4 +89,4 @@ class LinkReporter {
     FirmwareTotals totals_{};
 };
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

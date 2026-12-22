@@ -19,7 +19,7 @@ RO/RX split and per-file optimisation layout adopted from Pectin by Cosmo
 (github.com/Cosmo/pectin), used with permission.
 
 Single-instruction hook in bsd_init:
-  - 0xfffffe000a474e8c: `bl _IOFindBSDRoot` -> `bl ravyn_pi5_before_find_bsd_root`
+  - 0xfffffe000a474e8c: `bl _IOFindBSDRoot` -> `bl malum_pi5_before_find_bsd_root`
 """
 
 from __future__ import annotations
@@ -399,7 +399,7 @@ def generate_linker_script(
 {chr(10).join(f"    */{Path(s).stem}.o(.text*)" for s in FAR_TEXT_SOURCES)}
   }}
   _rx2_end = .;
-  ASSERT(_rx2_end <= ravyn_addon_slot, "RX2 runs into the add-on slot")
+  ASSERT(_rx2_end <= malum_addon_slot, "RX2 runs into the add-on slot")
 """
     rw2 = f"""
   . = {KEXT_RW2_VA:#x};
@@ -411,8 +411,8 @@ def generate_linker_script(
     if brk_test_ro:
         return f"""
 INCLUDE "{kpi_ld_path}"
-ENTRY(ravyn_pi5_before_find_bsd_root)
-ravyn_addon_slot = {ADDON_SLOT_VA:#x};
+ENTRY(malum_pi5_before_find_bsd_root)
+malum_addon_slot = {ADDON_SLOT_VA:#x};
 SECTIONS {{
   . = {ro_va:#x};
   _ro_end = .;
@@ -447,8 +447,8 @@ SECTIONS {{
 
     return f"""
 INCLUDE "{kpi_ld_path}"
-ENTRY(ravyn_pi5_before_find_bsd_root)
-ravyn_addon_slot = {ADDON_SLOT_VA:#x};
+ENTRY(malum_pi5_before_find_bsd_root)
+malum_addon_slot = {ADDON_SLOT_VA:#x};
 SECTIONS {{
   . = {ro_va:#x};
   .rodata : ALIGN(16) {{
@@ -637,7 +637,7 @@ def main() -> None:
     elf_path = build / elf_name
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "--icf=safe", "-z", "max-page-size=16384",
-         "-u", "ravyn_hv_vmm_present_hook",
+         "-u", "malum_hv_vmm_present_hook",
          "-u", "malum_halt_hook",
          *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
@@ -698,14 +698,14 @@ def main() -> None:
     rw_span = syms["_rw_end"] - KEXT_RW_VA
     rx2_span = syms["_rx2_end"] - KEXT_RX2_VA
     rw2_span = syms["_rw2_end"] - KEXT_RW2_VA
-    entry_va = syms["ravyn_pi5_before_find_bsd_root"]
+    entry_va = syms["malum_pi5_before_find_bsd_root"]
     # The EL1 shim reads the trap-census switch at the first word of the RW region (TRAP_ABI_VA).
-    if syms["ravyn_trap_census_abi"] != KEXT_RW_VA:
+    if syms["malum_trap_census_abi"] != KEXT_RW_VA:
         raise SystemExit(
-            f"ERROR: ravyn_trap_census_abi at {syms['ravyn_trap_census_abi']:#x}, "
+            f"ERROR: malum_trap_census_abi at {syms['malum_trap_census_abi']:#x}, "
             f"the EL1 shim expects it at {KEXT_RW_VA:#x}"
         )
-    vmm_hook_va = syms["ravyn_hv_vmm_present_hook"]
+    vmm_hook_va = syms["malum_hv_vmm_present_hook"]
 
     validate_region_sizes(len(ro_bytes), ro_span, len(rx_bytes), rx_span, rw_span,
                           rx2_span=rx2_span, rw2_span=rw2_span)
@@ -753,7 +753,7 @@ def main() -> None:
     ref = args.kc_ref.read_bytes()
     kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
 
-    # Patch sysctl_hv_vmm_present -> ravyn_hv_vmm_present_hook (no-op unless malum_bt=1)
+    # Patch sysctl_hv_vmm_present -> malum_hv_vmm_present_hook (no-op unless malum_bt=1)
     vmm_target_va = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, kc_syms)
     vmm_off = vmm_target_va - VIRT_BASE
     cur_vmm = struct.unpack_from("<I", kc, vmm_off)[0]
@@ -778,7 +778,7 @@ def main() -> None:
         for line in apple_usb_patches.apply(kc, ref, kc_syms, set_spec, syms,
                                             KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX):
             print(f"[PI5-KEXT] apple-usb {line}")
-        layout = {"msi_frame_va": hex(syms["ravyn_apple_usb_msi_frame"])}
+        layout = {"msi_frame_va": hex(syms["malum_apple_usb_msi_frame"])}
         (build / "apple_usb.json").write_text(json.dumps(layout, indent=2) + "\n")
         print(f"[PI5-KEXT] apple-usb MSI frame @ {layout['msi_frame_va']} -> {build / 'apple_usb.json'}")
 

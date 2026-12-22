@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 enum FastBit : uint32_t {
     kFastDdr50 = 1u << 0, /* SDIO data on both clock edges: 400 instead of 200 Mbit/s on the wire */
@@ -121,4 +121,4 @@ constexpr uint32_t link_pattern(uint32_t round, uint32_t word) noexcept {
     }
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

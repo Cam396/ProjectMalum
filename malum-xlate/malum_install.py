@@ -153,7 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ip", help="static en0 address, e.g. 10.0.2.250/24")
     s.add_argument("--ntp-server")
     s.add_argument("--no-ntp", action="store_true")
-    s.add_argument("--metal-bundle", type=Path, help="RavynV3DMetal.bundle; its CDHashes must be in the kernel")
+    s.add_argument("--metal-bundle", type=Path, help="MalumV3DMetal.bundle; its CDHashes must be in the kernel")
     w = ap.add_argument_group("drive writes")
     w.add_argument("--skip-verify", action="store_true", help="skip reading the drive back after writing")
     w.add_argument("--keep-image", action="store_true", help="keep the work image after writing a drive")

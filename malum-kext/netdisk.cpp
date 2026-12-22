@@ -14,7 +14,7 @@
 #include "storage_props.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::netdisk {
+namespace malum::netdisk {
 
 namespace {
 
@@ -342,4 +342,4 @@ void quiesce() noexcept {
          g->c.resent, g->c.bad_frames);
 }
 
-} // namespace ravyn::netdisk
+} // namespace malum::netdisk

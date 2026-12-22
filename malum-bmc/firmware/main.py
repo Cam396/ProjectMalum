@@ -1,4 +1,4 @@
-"""ravyn-pico-bmc: AI-Agent Bare-Metal BMC Firmware for Raspberry Pi Pico WH -> Raspberry Pi 5.
+"""malum-pico-bmc: AI-Agent Bare-Metal BMC Firmware for Raspberry Pi Pico WH -> Raspberry Pi 5.
 
 Provides:
   1. Interrupt-buffered UART0 bridge (GP0/GP1) to Pi 5 debug UART (J14 or GPIO14/15)
@@ -256,7 +256,7 @@ class PicoBMC:
     def status_dict(self):
         return {
             "ok": True,
-            "device": "ravyn-pico-bmc",
+            "device": "malum-pico-bmc",
             "uptime_ms": time.ticks_diff(time.ticks_ms(), self.boot_ms),
             "pi_power_on": self.pwr.sense_power_on(),
             "pwr_btn_pressed": self.pwr.pressed,

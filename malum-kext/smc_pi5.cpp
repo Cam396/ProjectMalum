@@ -1,11 +1,11 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
-/* Native AppleSMC (`RavynPi5SMC` / `RavynPi5SMCClient`) + Apple Silicon `IOHIDEventService`
- * thermal sensors (`RavynPi5ThermalSensor`) for Raspberry Pi 5 / Compute Module 5.
+/* Native AppleSMC (`MalumPi5SMC` / `MalumPi5SMCClient`) + Apple Silicon `IOHIDEventService`
+ * thermal sensors (`MalumPi5ThermalSensor`) for Raspberry Pi 5 / Compute Module 5.
  *
  * Several compatibility keys share one source:
  *   - Tp01, Tp05, TC0P, TC0D and Tg0f share the SoC temperature (mailbox / watchdog cache).
  *   - NVMe SSD temperature: NVMe Admin Get Log Page SMART/Health (when PCIe1 NVMe is online).
- *   - VDD_CORE supplies voltage and current. All PMIC rails are published on RavynPi5Status.
+ *   - VDD_CORE supplies voltage and current. All PMIC rails are published on MalumPi5Status.
  *   - F0Ac reports measured RPM; F0Mn/F0Mx report calibrated tach limits; F0Md/F0md/FS! /F0Tg
  *     accept manual RPM control with 85 C overtemp, stall, temp-fail, and OC non-stop safeguards.
  *
@@ -24,7 +24,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::smc {
+namespace malum::smc {
 namespace {
 
 uint32_t read_soc_temp_millic() noexcept {
@@ -136,7 +136,7 @@ IOReturn smc_unsupported_stub(void *) noexcept {
     return kIOReturnUnsupported;
 }
 
-/* ---- RavynPi5SMCClient (IOUserClient) ---- */
+/* ---- MalumPi5SMCClient (IOUserClient) ---- */
 const OSMetaClass *uc_getMetaClass(const void *) noexcept {
     return g->uc_meta.as_meta();
 }
@@ -245,7 +245,7 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
     return kIOReturnSuccess;
 }
 
-/* ---- RavynPi5SMC (AppleSMC subclass) ---- */
+/* ---- MalumPi5SMC (AppleSMC subclass) ---- */
 const OSMetaClass *smc_getMetaClass(const void *) noexcept {
     return g->smc_meta.as_meta();
 }
@@ -306,11 +306,11 @@ bool start_smc_service(IOService *resources) noexcept {
     const OSMetaClass *super_mc = has_smc_base ? &kpi_gMetaClass_AppleSMC : &kpi_gMetaClass_IOService;
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok_meta =
-        g->uc_meta.init("RavynPi5SMCClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize, no_factory) &&
-        g->smc_meta.init("RavynPi5SMC", super_mc, svc_size, no_factory);
+        g->uc_meta.init("MalumPi5SMCClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize, no_factory) &&
+        g->smc_meta.init("MalumPi5SMC", super_mc, svc_size, no_factory);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok_meta) {
-        klog("[RAVYN-SMC] OSMetaClass init failed\n");
+        klog("[MALUM-SMC] OSMetaClass init failed\n");
         return false;
     }
 
@@ -353,8 +353,8 @@ bool start_smc_service(IOService *resources) noexcept {
     if (!kpi_IOService_init(svc, nullptr)) return false;
 
     kpi_IORegistryEntry_setName(svc, "AppleSMC", nullptr);
-    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynPi5SMC");
-    kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "RavynPi5SMCClient");
+    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "MalumPi5SMC");
+    kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "MalumPi5SMCClient");
     kpi_IORegistryEntry_setPropStr(svc, "smc-version", "2.55f0");
     kpi_IORegistryEntry_setPropBool(svc, "Built-In", true);
 
@@ -363,13 +363,13 @@ bool start_smc_service(IOService *resources) noexcept {
     kpi_IOService_registerService(svc, 0u);
     fan::Telemetry ft{};
     fan::query_telemetry(ft);
-    klog("[RAVYN-SMC] Published AppleSMC (%s, %u keys, nvme=%u fan=%u)\n",
+    klog("[MALUM-SMC] Published AppleSMC (%s, %u keys, nvme=%u fan=%u)\n",
          has_smc_base ? "AppleSMC subclass" : "IOService fallback", active_key_count(nvme::is_online(), ft),
          nvme::is_online() ? 1u : 0u, ft.active ? 1u : 0u);
     return true;
 }
 
-/* ---- RavynPi5ThermalSensor (IOHIDEventService subclass, 0xFF00 / 0x0005) ---- */
+/* ---- MalumPi5ThermalSensor (IOHIDEventService subclass, 0xFF00 / 0x0005) ---- */
 const OSMetaClass *hid_getMetaClass(const void *) noexcept {
     return g->hid_meta.as_meta();
 }
@@ -417,14 +417,14 @@ bool register_hid_sensor(IOService *resources, uint32_t instance_size, uint32_t 
 
     auto *svc = static_cast<IOService *>(obj);
     kpi_IORegistryEntry_setName(svc, reg_name, nullptr);
-    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynPi5ThermalSensor");
+    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "MalumPi5ThermalSensor");
     kpi_IORegistryEntry_setPropStr(svc, "Product", product_name);
     kpi_IORegistryEntry_setPropStr(svc, "Manufacturer", "Raspberry Pi");
     kpi_IORegistryEntry_setPropBool(svc, "Built-In", true);
     kpi_IORegistryEntry_setPropU64(svc, "LocationID", location_id, 32u);
 
     if (!kpi_IOService_attach(svc, resources) || !kpi_IOHIDEventService_start(svc, resources)) {
-        klog("[RAVYN-SMC] IOHIDEventService::start failed for %s\n", product_name);
+        klog("[MALUM-SMC] IOHIDEventService::start failed for %s\n", product_name);
         return false;
     }
     ++g->hid_sensors_registered;
@@ -435,7 +435,7 @@ void start_hid_thermal_sensors(IOService *resources) noexcept {
     const int krc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
     const uint32_t base = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOHIDEventService);
     if (krc != 0 || base == 0u || base > 0x400u) {
-        klog("[RAVYN-SMC] IOHIDFamily unavailable (rc=0x%x base=0x%x); skipping HID sensors\n", krc, base);
+        klog("[MALUM-SMC] IOHIDFamily unavailable (rc=0x%x base=0x%x); skipping HID sensors\n", krc, base);
         return;
     }
     const uint32_t extra_off = (base + 15u) & ~15u;
@@ -443,7 +443,7 @@ void start_hid_thermal_sensors(IOService *resources) noexcept {
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.iokit.IOHIDFamily");
     if (!mod) return;
     const bool meta_ok =
-        g->hid_meta.init("RavynPi5ThermalSensor", &kpi_gMetaClass_IOHIDEventService, size, no_factory);
+        g->hid_meta.init("MalumPi5ThermalSensor", &kpi_gMetaClass_IOHIDEventService, size, no_factory);
     const int post_rc = kpi_OSMetaClass_postModLoad(mod);
     if (!meta_ok || post_rc != 0) return;
 
@@ -461,12 +461,12 @@ void start_hid_thermal_sensors(IOService *resources) noexcept {
     set_vslot(g->hid_vptr, kpi::kSlotHidSvcGetPrimaryUsage, hid_getPrimaryUsage);
     set_vslot(g->hid_vptr, kpi::kSlotHidSvcCopyEvent, hid_copyEvent);
 
-    (void)register_hid_sensor(resources, size, kSensorSocDie, "RavynPi5SoCTempSensor", "PMU tdie1", 0x1001u);
+    (void)register_hid_sensor(resources, size, kSensorSocDie, "MalumPi5SoCTempSensor", "PMU tdie1", 0x1001u);
     if (nvme::is_online()) {
-        (void)register_hid_sensor(resources, size, kSensorNvme, "RavynPi5NVMeTempSensor", "NAND CH0 temp",
+        (void)register_hid_sensor(resources, size, kSensorNvme, "MalumPi5NVMeTempSensor", "NAND CH0 temp",
                                   0x1002u);
     }
-    klog("[RAVYN-SMC] Published %u HID thermal sensor(s) (0xFF00/0x0005)\n", g->hid_sensors_registered);
+    klog("[MALUM-SMC] Published %u HID thermal sensor(s) (0xFF00/0x0005)\n", g->hid_sensors_registered);
 }
 
 } // namespace
@@ -475,7 +475,7 @@ bool start() noexcept {
     if (g && g->started) return true;
     uint32_t enabled = 1u;
     if (kpi_PE_parse_boot_argn("malum_smc", &enabled, sizeof(enabled)) && enabled == 0u) {
-        klog("[RAVYN-SMC] disabled by boot-arg malum_smc=0\n");
+        klog("[MALUM-SMC] disabled by boot-arg malum_smc=0\n");
         return false;
     }
     if (!g) {
@@ -492,4 +492,4 @@ bool start() noexcept {
     return g->started;
 }
 
-} // namespace ravyn::smc
+} // namespace malum::smc

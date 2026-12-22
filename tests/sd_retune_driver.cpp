@@ -17,7 +17,7 @@ int g_failures = 0;
         }                                                                                                    \
     } while (0)
 
-using namespace ravyn::sdhci::retune;
+using namespace malum::sdhci::retune;
 
 constexpr uint8_t kAll = kG1Sdr50 | kG1Ddr50 | (1u << 3);
 constexpr uint32_t kCrc = 0x8000u | kErrDataCrc;

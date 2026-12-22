@@ -1,7 +1,7 @@
 #!/bin/sh
 # malum-plugin-install.sh: install or update the Metal plug-in on a running Malum system, without a second Mac.
 #
-#   sudo ./malum-plugin-install.sh RavynV3DMetal.bundle    then restart
+#   sudo ./malum-plugin-install.sh MalumV3DMetal.bundle    then restart
 #   sudo ./malum-plugin-install.sh remove                  then restart: back to how it was started without this
 #   ./malum-plugin-install.sh status
 #
@@ -13,12 +13,12 @@
 # Needs SIP as open as Malum's images have it. scripts/malum-plugin-try.sh tests a build without installing it.
 set -eu
 
-NAME=RavynV3DMetal.bundle
+NAME=MalumV3DMetal.bundle
 ROOT="${MALUM_TEST_ROOT:-}" # a scratch tree for tests
 KIT="$ROOT/Library/Malum/plugin"
 EXTENSIONS="$ROOT/System/Library/Extensions"
 LIBRARY="$ROOT/Library/GPUBundles"
-LABEL=com.ravyn.plugin
+LABEL=com.malum.plugin
 PLIST="$ROOT/Library/LaunchDaemons/$LABEL.plist"
 
 die() { echo "malum-plugin-install: $*" >&2; exit 1; }
@@ -27,8 +27,8 @@ cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 root_only() { [ "$(id -u)" = 0 ] || die "run it with sudo"; }
 # in a process of its own: an untrusted build is killed or refused there
 loads() {
-    [ -x "$1/Contents/MacOS/RavynV3DMetal" ] &&
-        perl -MDynaLoader -e 'exit(DynaLoader::dl_load_file(shift, 0) ? 0 : 1)' "$1/Contents/MacOS/RavynV3DMetal"
+    [ -x "$1/Contents/MacOS/MalumV3DMetal" ] &&
+        perl -MDynaLoader -e 'exit(DynaLoader::dl_load_file(shift, 0) ? 0 : 1)' "$1/Contents/MacOS/MalumV3DMetal"
 }
 uncover() {
     for path in "$LIBRARY" "$EXTENSIONS/$NAME" "$EXTENSIONS"; do

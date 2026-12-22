@@ -8,9 +8,9 @@
 #include <cstdio>
 #include <cstring>
 
-using namespace ravyn::smc;
-namespace pmic = ravyn::pmic;
-using ravyn::fan::Telemetry;
+using namespace malum::smc;
+namespace pmic = malum::pmic;
+using malum::fan::Telemetry;
 
 #define CHECK(expr)                                                                                        \
     do {                                                                                                   \

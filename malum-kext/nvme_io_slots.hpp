@@ -12,7 +12,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::nvme::slots {
+namespace malum::nvme::slots {
 
 inline constexpr uint32_t kFree = 0u, kOwned = 1u, kIssued = 2u;
 inline constexpr uint16_t kAborted = 0xFFFFu; /* status of a command ended by a controller reset */
@@ -109,4 +109,4 @@ uint32_t reap(volatile Cqe *cq, uint32_t depth, uint16_t &head, uint8_t &phase, 
     return n;
 }
 
-} // namespace ravyn::nvme::slots
+} // namespace malum::nvme::slots

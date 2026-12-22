@@ -4,7 +4,7 @@
 #include "header_pins.hpp"
 
 // Strictly check the fixed, inline ABI before any register access.
-namespace ravyn::header {
+namespace malum::header {
 enum class Interface : uint8_t { gpio, i2c, spi };
 constexpr bool accepts(Interface port, unsigned op) noexcept {
     if (op == RP1Inventory) return true;
@@ -30,4 +30,4 @@ constexpr bool valid(unsigned op, const RP1Request &r) noexcept {
     return op <= RP1Edges && !(r.direction | r.bias) && (op == RP1Write || !r.level) &&
            (op != RP1Inventory || !r.target);
 }
-} // namespace ravyn::header
+} // namespace malum::header

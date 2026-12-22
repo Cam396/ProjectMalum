@@ -1,13 +1,13 @@
 #!/bin/sh
 # malum-plugin-try.sh: run a Metal plug-in build on an installed Malum system until the next restart.
 #
-#   sudo ./malum-plugin-try.sh on RavynV3DMetal.bundle     new processes load this build, Safari's included
+#   sudo ./malum-plugin-try.sh on MalumV3DMetal.bundle     new processes load this build, Safari's included
 #   sudo ./malum-plugin-try.sh off                         back to the installed one (or just restart)
 #   sudo ./malum-plugin-try.sh status
 #
 # The System volume can't be written while it's running, and a copy in /Library/GPUBundles only works for processes
 # whose sandbox may map code from there. Safari's GPU process may not. This mounts a RAM disk with the build over
-# /System/Library/Extensions/RavynV3DMetal.bundle, which every sandbox that allows Metal allows, and an empty one over
+# /System/Library/Extensions/MalumV3DMetal.bundle, which every sandbox that allows Metal allows, and an empty one over
 # /Library/GPUBundles, which Metal would search first. No file on disk and no sandbox rule changes.
 #
 # Running processes keep the plug-in they have: quit Safari and open it again; WindowServer needs a new login.
@@ -15,7 +15,7 @@
 # development images do. A folder has to exist at the first path, so a plug-in must be installed there.
 set -eu
 
-NAME=RavynV3DMetal.bundle
+NAME=MalumV3DMetal.bundle
 SYSTEM="${MALUM_TRY_SYSTEM:-/System/Library/Extensions}/$NAME"
 LIBRARY="${MALUM_TRY_LIBRARY:-/Library/GPUBundles}"
 
@@ -39,7 +39,7 @@ case "${1:-}" in
 on)
     [ "$(id -u)" = 0 ] || die "run it with sudo"
     bundle="${2:-}"
-    [ -x "$bundle/Contents/MacOS/RavynV3DMetal" ] || die "usage: $0 on RavynV3DMetal.bundle"
+    [ -x "$bundle/Contents/MacOS/MalumV3DMetal" ] || die "usage: $0 on MalumV3DMetal.bundle"
     codesign --verify --strict --all-architectures "$bundle" || die "$bundle is not signed correctly"
     if covered "$SYSTEM" || covered "$LIBRARY"; then die "a build is already being tried: run '$0 off' first"; fi
     [ -d "$SYSTEM" ] || die "no plug-in is installed at $SYSTEM"

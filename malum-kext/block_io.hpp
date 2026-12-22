@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::storage {
+namespace malum::storage {
 
 struct Chunk {
     uint64_t lba;
@@ -48,4 +48,4 @@ bool buffered(Chunk chunk, bool write, Copy copy, Device device) noexcept {
     return write || copy(chunk.offset, chunk.bytes);
 }
 
-} // namespace ravyn::storage
+} // namespace malum::storage

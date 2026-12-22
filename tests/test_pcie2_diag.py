@@ -69,8 +69,8 @@ class TestPcie2Diag(unittest.TestCase):
             "struct R { const volatile uint32_t *p; uint32_t rd32(uint32_t o) const { return p[o / 4]; } };\n"
             "bool probe(const volatile uint32_t *p) {\n"
             "  const R r{p};\n"
-            "  const auto s = ravyn::pcie2diag::take(r);\n"
-            "  return ravyn::pcie2diag::errors_latched(s) || ravyn::pcie2diag::link_up(s);\n"
+            "  const auto s = malum::pcie2diag::take(r);\n"
+            "  return malum::pcie2diag::errors_latched(s) || malum::pcie2diag::link_up(s);\n"
             "}\n"
         )
         proc = subprocess.run(

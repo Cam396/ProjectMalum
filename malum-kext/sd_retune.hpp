@@ -18,7 +18,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::sdhci::retune {
+namespace malum::sdhci::retune {
 
 enum class Mode : uint8_t { None, Hs, Ddr50, Sdr50, Sdr104 };
 
@@ -99,4 +99,4 @@ struct Policy {
     }
 };
 
-} // namespace ravyn::sdhci::retune
+} // namespace malum::sdhci::retune

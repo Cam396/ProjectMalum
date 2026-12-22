@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::netdisk {
+namespace malum::netdisk {
 
 /* True in mode 2. Reads the boot-arg, so it can be asked before start(). */
 bool is_root() noexcept;
@@ -27,4 +27,4 @@ void root_device_resolved() noexcept;
 /* Halt/restart, before the Ethernet hardware stops: finish what is outstanding and flush. */
 void quiesce() noexcept;
 
-} // namespace ravyn::netdisk
+} // namespace malum::netdisk

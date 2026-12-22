@@ -10,7 +10,7 @@
 
 #include "vma2_kpi.hpp"
 
-namespace ravyn::storage_props {
+namespace malum::storage_props {
 
 struct Characteristics {
     const char *vendor;       /* "Vendor Name" (Device Characteristics) */
@@ -50,4 +50,4 @@ inline void publish(void *blk, const Characteristics &c) noexcept {
     }
 }
 
-} // namespace ravyn::storage_props
+} // namespace malum::storage_props

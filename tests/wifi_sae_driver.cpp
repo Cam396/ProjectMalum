@@ -9,8 +9,8 @@
 #include "wifi_native_sae.hpp"
 #include "wifi_native_wpa2.hpp"
 
-using namespace ravyn::wifi_native;
-using namespace ravyn::wifi_native::native;
+using namespace malum::wifi_native;
+using namespace malum::wifi_native::native;
 
 namespace {
 

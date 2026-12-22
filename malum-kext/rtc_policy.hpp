@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::rtc {
+namespace malum::rtc {
 
 enum class Charge { Absent, Invalid, Voltage, Max };
 
@@ -148,4 +148,4 @@ struct JumpGuard {
     }
 };
 
-} // namespace ravyn::rtc
+} // namespace malum::rtc

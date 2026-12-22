@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch the 2 RavynV3DMetal CDHashes in kernel_2712.boot10.bak's TrustCache v2, re-sort, and emit boot12 + basesys12 images."""
+"""Patch the 2 MalumV3DMetal CDHashes in kernel_2712.boot10.bak's TrustCache v2, re-sort, and emit boot12 + basesys12 images."""
 import os
 import struct
 import sys

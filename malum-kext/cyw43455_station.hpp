@@ -3,7 +3,7 @@
 
 #include "cyw43455_scan.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 inline constexpr unsigned kStationFrameMax = 1514;
 inline constexpr unsigned kStationFrameHead = kSdpcmHeader + 4;
@@ -285,4 +285,4 @@ constexpr void pack_station_data(uint8_t *frame, uint16_t size, uint8_t sequence
     frame[15] = 0;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

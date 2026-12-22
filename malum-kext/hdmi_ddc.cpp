@@ -4,7 +4,7 @@
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::mbox {
+namespace malum::mbox {
 
 namespace {
 
@@ -212,4 +212,4 @@ bool scdc_write(uint32_t port, uint8_t reg, uint8_t val) noexcept {
     return ok;
 }
 
-} // namespace ravyn::mbox
+} // namespace malum::mbox

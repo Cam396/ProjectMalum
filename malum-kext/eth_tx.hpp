@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::eth_tx {
+namespace malum::eth_tx {
 
 /* Full 16 KiB ARM64 page holds 1024 x 16-byte 64-bit GEM TX descriptors (no extra page). */
 inline constexpr uint32_t kTxRingSize = 1024u;
@@ -243,4 +243,4 @@ constexpr bool split_page_chunks(uintptr_t va, size_t len, size_t page_size, uin
     return true;
 }
 
-} // namespace ravyn::eth_tx
+} // namespace malum::eth_tx

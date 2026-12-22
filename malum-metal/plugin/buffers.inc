@@ -174,10 +174,10 @@ static int rv_set_owner(uint32_t identity) {
 - (int)setOwnerWithIdentity:(uint32_t)identity {
     return rv_set_owner(identity);
 }
-- (instancetype)initWithDevice:(RavynV3DMTLDevice *)dev conn:(mach_port_t)conn length:(NSUInteger)len {
+- (instancetype)initWithDevice:(MalumV3DMTLDevice *)dev conn:(mach_port_t)conn length:(NSUInteger)len {
     return [self initWithDevice:dev conn:conn length:len noMap:NO];
 }
-- (instancetype)initWithDevice:(RavynV3DMTLDevice *)dev
+- (instancetype)initWithDevice:(MalumV3DMTLDevice *)dev
                           conn:(mach_port_t)conn
                         length:(NSUInteger)len
                          noMap:(BOOL)noMap {
@@ -211,7 +211,7 @@ static int rv_set_owner(uint32_t identity) {
     rv_note_alloc((int64_t)_length);
     return self;
 }
-- (instancetype)initNoCopyWithDevice:(RavynV3DMTLDevice *)dev
+- (instancetype)initNoCopyWithDevice:(MalumV3DMTLDevice *)dev
                                bytes:(void *)ptr
                               length:(NSUInteger)len
                          deallocator:(id)dealloc {

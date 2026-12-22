@@ -3,11 +3,11 @@
 
 #include "wifi_native_wcl_scan.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 class ControlLink;
 }
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 // The receiver must copy the payload during the call, as the stock WCL path does.
 using PostScanEvent = void (*)(void *, uint32_t, ByteView);
@@ -30,4 +30,4 @@ class ScanEvents {
 // Runs on the ControlLink owner thread, after a passive scan has been scheduled.
 bool run_passive_wcl_scan(ControlLink &radio, ScanEvents &events) noexcept;
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

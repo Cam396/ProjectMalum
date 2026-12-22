@@ -29,7 +29,7 @@ int32_t kpi_SkywalkTxQueue_enqueuePackets(IOSkywalkTxCompletionQueue *, IOSkywal
 void kpi_SkywalkTxQueue_completePackets(IOSkywalkTxCompletionQueue *, IOSkywalkPacket **, unsigned);
 }
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 namespace {
 
 constexpr unsigned kEthernetHeaderBytes = 14;
@@ -109,4 +109,4 @@ PacketTransmission transmit_skywalk_packet(::IOSkywalkTxCompletionQueue &queue, 
     return result;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

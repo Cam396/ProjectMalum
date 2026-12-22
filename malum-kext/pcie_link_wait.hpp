@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::pcie {
+namespace malum::pcie {
 
 /* Initial settle after PERST# deassertion before first LTSSM link_up() poll. */
 inline constexpr uint32_t kPerstSettleMs = 10u;
@@ -25,4 +25,4 @@ constexpr bool nvme_enabled(bool arg_present, uint32_t arg_value) noexcept {
     return !arg_present || arg_value != 0u;
 }
 
-} // namespace ravyn::pcie
+} // namespace malum::pcie

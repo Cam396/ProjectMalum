@@ -4,9 +4,9 @@
 
 // IOServiceOpen type 0. IOConnectCallStructMethod with one complete request
 // and one complete reply. Addresses and GPIO numbers are never MMIO offsets.
-#define RP1_GPIO_SERVICE "RavynRP1GPIO"
-#define RP1_I2C_SERVICE "RavynRP1I2C"
-#define RP1_SPI_SERVICE "RavynRP1SPI"
+#define RP1_GPIO_SERVICE "MalumRP1GPIO"
+#define RP1_I2C_SERVICE "MalumRP1I2C"
+#define RP1_SPI_SERVICE "MalumRP1SPI"
 enum RP1Operation {
     RP1Inventory,
     RP1Claim,

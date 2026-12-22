@@ -13,7 +13,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::quiesce {
+namespace malum::quiesce {
 
 /* Halt and restart codes XNU passes to halt/restart platform actions (IOKit kPEHaltCPU,
  * kPERestartCPU, kPEUPSDelayHaltCPU). Anything else (paging off, panic) is ignored. */
@@ -77,4 +77,4 @@ inline constexpr uint32_t xhci_cmd_stopped(uint32_t usbcmd) noexcept {
     return usbcmd & ~(kXhciCmdRs | kXhciCmdInte);
 }
 
-} // namespace ravyn::quiesce
+} // namespace malum::quiesce

@@ -302,7 +302,7 @@ static int rv_ws_air_fc(MalumV3DFunction *fn, const void *bc, size_t bcSize, uin
     free(v);
     return rc == 0;
 }
-static id rv_ws_air_cs_make(RavynV3DMTLDevice *dev, MalumV3DFunction *fn) {
+static id rv_ws_air_cs_make(MalumV3DMTLDevice *dev, MalumV3DFunction *fn) {
     if (!rv_ws_air_on() || !fn || !fn->_name) return nil;
     /* the library function's AIR (a specialised function: the one it was made from) */
     const char *name = [(fn->_airName ? fn->_airName : fn->_name) UTF8String];

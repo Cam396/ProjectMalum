@@ -12,8 +12,8 @@
 #include "cpu_report.hpp"
 #include "fan_control.hpp"
 
-using namespace ravyn::dvfs;
-using namespace ravyn::mbox::clock_policy;
+using namespace malum::dvfs;
+using namespace malum::mbox::clock_policy;
 
 namespace {
 
@@ -360,7 +360,7 @@ void case_thermal_watchdog_82c_drop_and_72c_restore() {
 }
 
 void case_fan_overclock_lock_interplay() {
-    using namespace ravyn::fanctl;
+    using namespace malum::fanctl;
 
     Table t = pi5_oc_table();
     Params p = default_params();
@@ -423,7 +423,7 @@ void case_fan_overclock_lock_interplay() {
 
 
 void case_report_table() {
-    using namespace ravyn::cpu_report;
+    using namespace malum::cpu_report;
     OperatingPoint points[kMaxLevels]{};
     Table levels{}; build_table(MHz(1500), MHz(2400), levels);
     CHECK(encode(levels, points));

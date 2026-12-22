@@ -4,7 +4,7 @@
 #include "cyw43455_control.hpp"
 #include "cyw43455_scan.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 inline constexpr int kIoctlSupportedChannels = 27;
 inline constexpr size_t kSupportedChannelBytes = 0x12d8;
@@ -112,4 +112,4 @@ constexpr unsigned write_supported_channels(const FirmwareScanChannels &channels
 static_assert(8 + 12 * kFirmwareScanChannelMax <= kChannelIncludeFlagsOffset);
 static_assert(kChannelCountryOffset + 3 <= kSupportedChannelBytes);
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

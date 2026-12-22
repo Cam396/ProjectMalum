@@ -6,7 +6,7 @@
 #include <cstring>
 #include <initializer_list>
 
-using namespace ravyn::wifi_perf;
+using namespace malum::wifi_perf;
 
 namespace {
 

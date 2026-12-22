@@ -1,4 +1,4 @@
-/* libRavynV3DVulkan.dylib — Native Vulkan 1.1 ICD for macOS ARM64 on
+/* libMalumV3DVulkan.dylib — Native Vulkan 1.1 ICD for macOS ARM64 on
  * Raspberry Pi 5 Broadcom VideoCore VII (V3D 7.1.7) via IOAccelV3DUserClient.
  *
  * Talks DIRECTLY to the Pi 5 V3D 7.1 hardware (zero Metal translation overhead!):
@@ -61,7 +61,7 @@ extern kern_return_t IOConnectCallScalarMethod(mach_port_t conn, uint32_t sel,
 extern kern_return_t IOConnectMapMemory64(mach_port_t conn, uint32_t memType,
     mach_port_t task, mach_vm_address_t *addr, mach_vm_size_t *sz, uint32_t opts);
 
-struct RavynV3dInfoOut {
+struct MalumV3dInfoOut {
     uint32_t hubIdent0, hubIdent1, hubIdent2, hubIdent3;
     uint32_t coreIdent0, coreIdent1, coreIdent2;
     uint32_t ver, iprev, totalQpus, vaWidth, paWidth, boardRev;
@@ -140,7 +140,7 @@ typedef struct {
 
 struct VkPhysicalDevice_T {
     mach_port_t conn;
-    struct RavynV3dInfoOut info;
+    struct MalumV3dInfoOut info;
 };
 
 struct VkInstance_T {
@@ -193,7 +193,7 @@ struct VkCommandBuffer_T {
 VkResult vkCreateInstance(const void *pCreateInfo, const void *pAlloc, VkInstance *pInstance) {
     (void)pCreateInfo; (void)pAlloc;
     if (!pInstance) return VK_ERROR_INITIALIZATION_FAILED;
-    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("RavynV3DAccelerator"));
+    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
     if (!svc) return VK_ERROR_INITIALIZATION_FAILED;
     mach_port_t conn = 0;
     if (IOServiceOpen(svc, mach_task_self(), 0, &conn) != KERN_SUCCESS) {

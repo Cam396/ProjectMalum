@@ -9,7 +9,7 @@
 #include "rp1_bus.hpp"
 #include "spi_ssi.hpp"
 
-namespace ravyn::header {
+namespace malum::header {
 Controller *board;
 
 namespace {
@@ -327,7 +327,7 @@ bool prepareClients(Controller &b) {
     auto *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     if (!mod) return false;
     const bool ready =
-        b.clientClass.init("RavynRP1IOClient", &kpi_gMetaClass_IOUserClient, b.clientBytes, noFactory);
+        b.clientClass.init("MalumRP1IOClient", &kpi_gMetaClass_IOUserClient, b.clientBytes, noFactory);
     if (kpi_OSMetaClass_postModLoad(mod) || !ready) return false;
     b.clientMethods = clone_vtable(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient);
     if (!b.clientMethods) return false;
@@ -362,7 +362,7 @@ IOService *create(Service &s, const char *type, const char *name, const char *co
     if (!kpi_IOService_init(svc, nullptr)) return s.node = nullptr;
     kpi_IORegistryEntry_setName(svc, name, nullptr);
     kpi_IORegistryEntry_setPropStr(svc, "IOClass", type);
-    kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "RavynRP1IOClient");
+    kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "MalumRP1IOClient");
     kpi_IORegistryEntry_setPropStr(svc, "compatible", compatible);
     kpi_IORegistryEntry_setPropU64(svc, "RP1RegisterOffset", offset, 32);
     kpi_IORegistryEntry_setPropU64(svc, "GPIOPinMask", pins, 32);
@@ -386,7 +386,7 @@ void publishTargets(Controller &b) {
     if (!bytes || bytes > 8192) return;
     auto *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     if (!mod) return;
-    constexpr auto type = "RavynRP1Peripheral";
+    constexpr auto type = "MalumRP1Peripheral";
     const bool ready = b.peripheralClass.init(type, &kpi_gMetaClass_IOService, bytes, noFactory);
     if (kpi_OSMetaClass_postModLoad(mod) || !ready) return;
     auto *methods = clone_vtable(kpi_vtable_IOService, kpi::kVtableSlotsIOService);
@@ -458,14 +458,14 @@ bool start() noexcept {
     Config plan{};
     bool header_console = false;
     if (!discover_from_firmware_fdt(plan, header_console)) {
-        klog("[RAVYN-HEADER] firmware FDT unavailable or RP1 GPIO node invalid\n");
+        klog("[MALUM-HEADER] firmware FDT unavailable or RP1 GPIO node invalid\n");
         return false;
     }
     rp1::initialize();
     const auto base = rp1::base();
     if (!base || !rp1::provider()) {
         free_targets(plan.targets);
-        klog("[RAVYN-HEADER] RP1 PCIe2 endpoint/provider unavailable\n");
+        klog("[MALUM-HEADER] RP1 PCIe2 endpoint/provider unavailable\n");
         return false;
     }
     board = static_cast<Controller *>(kpi_IOMallocData(sizeof(Controller)));
@@ -481,7 +481,7 @@ bool start() noexcept {
         !pins.pads.map(base + 0xf0000, 0x80) || !b.clocks.map(base + 0x18000, 0x100) ||
         pins.control.rd32(4) == UINT32_MAX) {
         free_targets(plan.targets);
-        klog("[RAVYN-HEADER] failed to map RP1 GPIO/clock registers\n");
+        klog("[MALUM-HEADER] failed to map RP1 GPIO/clock registers\n");
         return false;
     }
     auto &c = b.config;
@@ -523,8 +523,8 @@ bool start() noexcept {
     }
     const bool ok = publishControllers(b);
     publishTargets(b);
-    klog("[RAVYN-HEADER] ready: reserved=0x%x irq=%u uarts=0x%x i2c=%u spi0=%u spi1=%u\n", c.reserved,
+    klog("[MALUM-HEADER] ready: reserved=0x%x irq=%u uarts=0x%x i2c=%u spi0=%u spi1=%u\n", c.reserved,
          b.irq.enabled & 1u, c.uarts, c.i2cHz, c.spiHz[0], c.spiHz[1]);
     return ok;
 }
-} // namespace ravyn::header
+} // namespace malum::header

@@ -196,8 +196,8 @@ class TestWifiNative(unittest.TestCase):
             '#include "wifi_native_channels.hpp"\n'
             '#include "wifi_native_wpa2.hpp"\n'
             "uint32_t probe(const uint8_t *d, size_t n) {\n"
-            "  ravyn::wifi_native::FirmwareDescriptor fd{};\n"
-            "  return ravyn::wifi_native::decode_firmware_descriptor(d, n, fd) ? fd.crc32 : 0u;\n"
+            "  malum::wifi_native::FirmwareDescriptor fd{};\n"
+            "  return malum::wifi_native::decode_firmware_descriptor(d, n, fd) ? fd.crc32 : 0u;\n"
             "}\n"
         )
         proc = subprocess.run(
@@ -292,7 +292,7 @@ class TestWifiNative(unittest.TestCase):
     def test_defer_bsd_attach_checks_ioreturn(self) -> None:
         kpi_hdr = (KEXT / "vma2_kpi.hpp").read_text()
         self.assertIn(
-            "ravyn::IOReturn kpi_IOSkywalkNetworkInterface_deferBSDAttach(void *self, bool defer);",
+            "malum::IOReturn kpi_IOSkywalkNetworkInterface_deferBSDAttach(void *self, bool defer);",
             kpi_hdr,
         )
         reg_src = (KEXT / "wifi_native_registry.cpp").read_text()

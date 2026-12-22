@@ -48,7 +48,7 @@ class SipBisectHelperTests(unittest.TestCase):
                 "gpu_plugin": False,
                 "udf": True,
                 "panics": 0,
-                "failure_detail": "RavynV3DMetal rejected by _rootless_check_trusted_class",
+                "failure_detail": "MalumV3DMetal rejected by _rootless_check_trusted_class",
             },
             {
                 "csr_mask": "0x17f7",  # cleared unauthenticated_root (0x0800)
@@ -98,7 +98,7 @@ class SipBisectHelperTests(unittest.TestCase):
 
         md = sbh.format_bisect_markdown(summary)
         self.assertIn("`0x0802`", md)
-        self.assertIn("RavynV3DMetal rejected", md)
+        self.assertIn("MalumV3DMetal rejected", md)
 
     def test_stage_dry_run_rejects_in_place_and_debugger_bit(self) -> None:
         with tempfile.TemporaryDirectory() as td:

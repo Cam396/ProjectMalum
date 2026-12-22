@@ -2,7 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "RP1IO.h"
 
-namespace ravyn::header {
+namespace malum::header {
 inline constexpr unsigned pinCount = 28;
 constexpr uint32_t bit(unsigned n) noexcept {
     return n < pinCount ? 1u << n : 0;
@@ -80,4 +80,4 @@ struct Claims {
         owner[n] = nullptr;
     }
 };
-} // namespace ravyn::header
+} // namespace malum::header

@@ -14,7 +14,7 @@
 #include "pmic_rails.hpp"
 #include "malum_v3d_service.hpp"
 
-namespace ravyn::mbox {
+namespace malum::mbox {
 
 namespace {
 
@@ -95,10 +95,10 @@ bool call_property_locked(uint32_t *words, uint32_t count, uint64_t timeout_us) 
     if (!ok && !g_timeout_logged) {
         if (stats.tx_timeout) {
             g_timeout_logged = true;
-            klog("[RAVYN-MBOX] timeout waiting for mailbox full clear (tag=0x%08x)\n", req_tag);
+            klog("[MALUM-MBOX] timeout waiting for mailbox full clear (tag=0x%08x)\n", req_tag);
         } else if (stats.rx_timeout) {
             g_timeout_logged = true;
-            klog("[RAVYN-MBOX] timeout waiting for property reply (tag=0x%08x drained=%u discarded=%u)\n",
+            klog("[MALUM-MBOX] timeout waiting for property reply (tag=0x%08x drained=%u discarded=%u)\n",
                  req_tag, stats.drained, stats.discarded);
         }
     }
@@ -153,7 +153,7 @@ bool apply_target_clocks(bool log_result) noexcept {
             const bool read = get_clock_rate(kClkArm, &cur);
             g.clocks.requested.arm = read ? cur : 0u;
             publish_clock_mirrors_locked();
-            klog("[RAVYN-MBOX] ARM clock set to %u MHz failed; target now %u MHz%s\n", writes.arm / 1000000u,
+            klog("[MALUM-MBOX] ARM clock set to %u MHz failed; target now %u MHz%s\n", writes.arm / 1000000u,
                  read ? cur / 1000000u : 0u, read ? "" : " (unread)");
         }
     }
@@ -164,7 +164,7 @@ bool apply_target_clocks(bool log_result) noexcept {
             const bool read = get_clock_rate(kClkV3d, &cur);
             g.clocks.requested.v3d = read ? cur : 0u;
             publish_clock_mirrors_locked();
-            klog("[RAVYN-MBOX] V3D clock set to %u MHz failed; target now %u MHz%s\n", writes.v3d / 1000000u,
+            klog("[MALUM-MBOX] V3D clock set to %u MHz failed; target now %u MHz%s\n", writes.v3d / 1000000u,
                  read ? cur / 1000000u : 0u, read ? "" : " (unread)");
         }
     }
@@ -173,7 +173,7 @@ bool apply_target_clocks(bool log_result) noexcept {
     if (log_result && arm_ok && writes.arm != 0u) {
         uint32_t meas = 0;
         get_clock_measured(kClkArm, &meas);
-        klog("[RAVYN-MBOX] ARM clock target=%u MHz -> actual=%u MHz (meas=%u MHz)\n", writes.arm / 1000000u,
+        klog("[MALUM-MBOX] ARM clock target=%u MHz -> actual=%u MHz (meas=%u MHz)\n", writes.arm / 1000000u,
              arm_actual / 1000000u, meas / 1000000u);
     }
     return arm_ok && v3d_ok;
@@ -189,7 +189,7 @@ bool poll_throttle() noexcept {
     for (unsigned i = 0; i < 4; ++i) {
         const uint32_t bit = 1u << i;
         if (changed & bit)
-            klog("[RAVYN-PWR] %s now=%u has occurred=%u (flags=0x%x)\n", names[i], (sample & bit) ? 1u : 0u,
+            klog("[MALUM-PWR] %s now=%u has occurred=%u (flags=0x%x)\n", names[i], (sample & bit) ? 1u : 0u,
                  (g.throttle.sticky & bit) ? 1u : 0u, sample);
     }
     return true;
@@ -248,7 +248,7 @@ void thermal_watchdog_thread(void *) {
         const auto step = wd.step(read_ok, raw_temp);
         if (step.implausible && !bad_temp_logged) {
             bad_temp_logged = true;
-            klog("[RAVYN-THERMAL] rejecting implausible die temp raw=0x%08x (%d mC), fail=%u/%u\n", raw_temp,
+            klog("[MALUM-THERMAL] rejecting implausible die temp raw=0x%08x (%d mC), fail=%u/%u\n", raw_temp,
                  static_cast<int>(static_cast<int32_t>(raw_temp)), step.consecutive_failures,
                  wd.fail_safe_threshold);
         }
@@ -272,29 +272,29 @@ void thermal_watchdog_thread(void *) {
             hot = next_hot;
             if (next_hot && step.fail_safe) {
                 if (arm_ok && v3d_ok)
-                    klog("[RAVYN-THERMAL] %u consecutive temp failures -> fail-safe clocks (%u/%u MHz%s)\n",
+                    klog("[MALUM-THERMAL] %u consecutive temp failures -> fail-safe clocks (%u/%u MHz%s)\n",
                          step.consecutive_failures, cap.arm / 1000000u, cap.v3d / 1000000u,
                          governed ? ", dvfs-capped" : "");
                 else
-                    klog("[RAVYN-THERMAL] %u consecutive temp failures -> fail-safe clock set FAILED "
+                    klog("[MALUM-THERMAL] %u consecutive temp failures -> fail-safe clock set FAILED "
                          "(arm=%s v3d=%s)\n",
                          step.consecutive_failures, arm_ok ? "ok" : "failed", v3d_ok ? "ok" : "failed");
             } else if (next_hot) {
                 if (arm_ok && v3d_ok)
-                    klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clocks (%u/%u MHz%s)\n",
+                    klog("[MALUM-THERMAL] die=%u.%u C >= 82.0 C -> safe clocks (%u/%u MHz%s)\n",
                          step.temp_millic_u / 1000u, (step.temp_millic_u % 1000u) / 100u, cap.arm / 1000000u,
                          cap.v3d / 1000000u, governed ? ", dvfs-capped" : "");
                 else
-                    klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clock set FAILED (arm=%s v3d=%s)\n",
+                    klog("[MALUM-THERMAL] die=%u.%u C >= 82.0 C -> safe clock set FAILED (arm=%s v3d=%s)\n",
                          step.temp_millic_u / 1000u, (step.temp_millic_u % 1000u) / 100u,
                          arm_ok ? "ok" : "failed", v3d_ok ? "ok" : "failed");
             } else {
                 if (arm_ok && v3d_ok)
-                    klog("[RAVYN-THERMAL] die=%u.%u C -> restored clocks (%u/%u MHz%s)\n",
+                    klog("[MALUM-THERMAL] die=%u.%u C -> restored clocks (%u/%u MHz%s)\n",
                          step.temp_millic_u / 1000u, (step.temp_millic_u % 1000u) / 100u, cap.arm / 1000000u,
                          cap.v3d / 1000000u, governed ? ", dvfs-uncapped" : "");
                 else
-                    klog("[RAVYN-THERMAL] die=%u.%u C -> clock restore FAILED\n", step.temp_millic_u / 1000u,
+                    klog("[MALUM-THERMAL] die=%u.%u C -> clock restore FAILED\n", step.temp_millic_u / 1000u,
                          (step.temp_millic_u % 1000u) / 100u);
             }
         }
@@ -311,7 +311,7 @@ bool init() noexcept {
     g.policy_lock = kpi_IOLockAlloc();
     if (!g.lock || !g.policy_lock || !ddc_init()) return false;
     if (!g.reg.map(kVcMboxPhys, 0x1000u) || !g.dma.map(kMboxDmaPhys, 0x1000u)) {
-        klog("[RAVYN-MBOX] failed to map VideoCore mailbox MMIO/DMA\n");
+        klog("[MALUM-MBOX] failed to map VideoCore mailbox MMIO/DMA\n");
         return false;
     }
     g.ready = true;
@@ -333,10 +333,10 @@ bool init() noexcept {
     query_u32(kTagGetMaxTemp, 0u, &max_temp);
     const bool throttle_ok = poll_throttle();
 
-    klog("[RAVYN-MBOX] BCM2712 rev=0x%x temp=%u.%u C (max=%u.%u C) throttled=0x%x%s\n", g.board_rev,
+    klog("[MALUM-MBOX] BCM2712 rev=0x%x temp=%u.%u C (max=%u.%u C) throttled=0x%x%s\n", g.board_rev,
          temp / 1000u, (temp % 1000u) / 100u, max_temp / 1000u, (max_temp % 1000u) / 100u, g.throttle.raw,
          throttle_ok ? "" : " (read failed)");
-    klog("[RAVYN-MBOX] CLOCKS ARM=%u/%u MHz (meas=%u) V3D=%u/%u MHz CORE=%u/%u MHz EMMC2=%u MHz\n",
+    klog("[MALUM-MBOX] CLOCKS ARM=%u/%u MHz (meas=%u) V3D=%u/%u MHz CORE=%u/%u MHz EMMC2=%u MHz\n",
          arm_cur / 1000000u, g.clocks.arm.high / 1000000u, arm_meas / 1000000u, v3d_cur / 1000000u,
          g.clocks.v3d.high / 1000000u, core_cur / 1000000u, g.core_max_hz / 1000000u, emmc_cur / 1000000u);
 
@@ -346,10 +346,10 @@ bool init() noexcept {
 
     g.clocks.start({req_arm_mhz, req_v3d_mhz});
     if (req_arm_mhz && static_cast<uint64_t>(req_arm_mhz) * 1000000ull != g.clocks.requested.arm)
-        klog("[RAVYN-MBOX] pi5_arm_mhz=%u MHz clamped to %u MHz (range %u..%u MHz)\n", req_arm_mhz,
+        klog("[MALUM-MBOX] pi5_arm_mhz=%u MHz clamped to %u MHz (range %u..%u MHz)\n", req_arm_mhz,
              g.clocks.requested.arm / 1000000u, g.clocks.arm.low / 1000000u, g.clocks.arm.high / 1000000u);
     if (req_v3d_mhz && static_cast<uint64_t>(req_v3d_mhz) * 1000000ull != g.clocks.requested.v3d)
-        klog("[RAVYN-MBOX] pi5_v3d_mhz=%u MHz clamped to %u MHz (range %u..%u MHz)\n", req_v3d_mhz,
+        klog("[MALUM-MBOX] pi5_v3d_mhz=%u MHz clamped to %u MHz (range %u..%u MHz)\n", req_v3d_mhz,
              g.clocks.requested.v3d / 1000000u, g.clocks.v3d.low / 1000000u, g.clocks.v3d.high / 1000000u);
     publish_clock_mirrors_locked();
 
@@ -359,12 +359,12 @@ bool init() noexcept {
     g.pmic_period_s = pmic_s;
 
     apply_target_clocks(true);
-    klog("[RAVYN-MBOX] Starting thermal watchdog thread...\n");
+    klog("[MALUM-MBOX] Starting thermal watchdog thread...\n");
     kpi_IOCreateThread(thermal_watchdog_thread, nullptr);
-    klog("[RAVYN-MBOX] Starting low-priority telemetry poller thread...\n");
+    klog("[MALUM-MBOX] Starting low-priority telemetry poller thread...\n");
     kpi_IOCreateThread(telemetry_poller_thread, nullptr);
     cpu_dvfs_start();
-    klog("[RAVYN-MBOX] Mailbox ready!\n");
+    klog("[MALUM-MBOX] Mailbox ready!\n");
     return true;
 }
 
@@ -743,7 +743,7 @@ bool set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_
                 publish_clock_mirrors_locked();
             } else {
                 accepted = false;
-                klog("[RAVYN-MBOX] ARM clock set to %u MHz failed (target remains %u MHz)\n", req / 1000000u,
+                klog("[MALUM-MBOX] ARM clock set to %u MHz failed (target remains %u MHz)\n", req / 1000000u,
                      g.clocks.requested.arm / 1000000u);
                 (void)get_clock_rate(kClkArm, &a_hz);
             }
@@ -760,7 +760,7 @@ bool set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_
             publish_clock_mirrors_locked();
         } else {
             accepted = false;
-            klog("[RAVYN-MBOX] V3D clock set to %u MHz failed (target remains %u MHz)\n", req / 1000000u,
+            klog("[MALUM-MBOX] V3D clock set to %u MHz failed (target remains %u MHz)\n", req / 1000000u,
                  g.clocks.requested.v3d / 1000000u);
             (void)get_clock_rate(kClkV3d, &v_hz);
         }
@@ -781,7 +781,7 @@ bool set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_
  * configured target so the fan controller's 68 C overclock safeguard lock stays in charge. */
 namespace {
 
-namespace dv = ravyn::dvfs;
+namespace dv = malum::dvfs;
 
 constexpr uint32_t kDvfsBootHoldMs = 60000u;
 constexpr uint32_t kDvfsPublishMs = 2000u;
@@ -920,7 +920,7 @@ bool dvfs_set_hz(uint32_t hz, uint32_t skip_turbo, uint32_t *ack_out, bool relea
         ++gd.set_failures;
         ++gd.consecutive_failures;
         if (gd.set_failures <= 4u)
-            klog("[RAVYN-DVFS] SET_CLOCK_RATE(ARM, %u MHz) not honoured: call=%u ack=%u MHz\n", hz / 1000000u,
+            klog("[MALUM-DVFS] SET_CLOCK_RATE(ARM, %u MHz) not honoured: call=%u ack=%u MHz\n", hz / 1000000u,
                  called ? 1u : 0u, ack / 1000000u);
         return false;
     }
@@ -942,7 +942,7 @@ bool dvfs_keep_v3d(uint32_t *fw_hz_out) noexcept {
     if (!restore) return !want || (cur && dv::ack_exact(want, cur));
     ++gd.v3d_restores;
     if (gd.v3d_restores <= 4u)
-        klog("[RAVYN-DVFS] V3D was %u MHz after ARM change; requested %u MHz -> %u MHz\n", cur / 1000000u,
+        klog("[MALUM-DVFS] V3D was %u MHz after ARM change; requested %u MHz -> %u MHz\n", cur / 1000000u,
              want / 1000000u, ack / 1000000u);
     return dv::ack_exact(want, ack);
 }
@@ -1005,7 +1005,7 @@ void dvfs_probe_level(uint32_t hz, DvfsProbe &p) noexcept {
     p.loop_ticks = dvfs_time_loop_ticks();
     p.counter_hz = dvfs_measure_counter_hz();
     const uint64_t loop_mhz = p.loop_ticks ? ((1ull << 20) * f) / p.loop_ticks / 1000000u : 0u;
-    klog("[RAVYN-DVFS] probe %u MHz: set=%u ack=%u MHz (%llu us) rate=%u meas=%u MHz "
+    klog("[MALUM-DVFS] probe %u MHz: set=%u ack=%u MHz (%llu us) rate=%u meas=%u MHz "
          "V3D=%u (fw %u) CORE=%u MHz turbo=%u Vcore=%u uV loop=%llu ticks "
          "(~%llu MHz at 1 it/cycle) counter=%llu Hz\n",
          hz / 1000000u, p.set_ok ? 1u : 0u, p.ack_hz / 1000000u, static_cast<unsigned long long>(p.set_us),
@@ -1024,7 +1024,7 @@ bool dvfs_self_test() noexcept {
     const uint32_t hi = gd.table.hz[hi_idx];
     if (hi <= lo) {
         dv::append_str(gd.selftest, sizeof(gd.selftest), 0u, "FAIL: ceiling leaves only one ARM level");
-        klog("[RAVYN-DVFS] self-test %s\n", gd.selftest);
+        klog("[MALUM-DVFS] self-test %s\n", gd.selftest);
         return false;
     }
     const uint32_t mid = gd.table.hz[hi_idx / 2u];
@@ -1043,7 +1043,7 @@ bool dvfs_self_test() noexcept {
         if (mid_used && !(pm.set_ok && dv::ack_exact(mid, pm.ack_hz))) {
             dv::collapse_to_endpoints(gd.table);
             gd.st.idx = dv::index_of_rate(gd.table, gd.cur_hz);
-            klog("[RAVYN-DVFS] firmware answered %u MHz for %u MHz: using only %u and %u MHz\n",
+            klog("[MALUM-DVFS] firmware answered %u MHz for %u MHz: using only %u and %u MHz\n",
                  pm.ack_hz / 1000000u, mid / 1000000u, gd.table.hz[0] / 1000000u, gd.table.hz[1] / 1000000u);
         }
 
@@ -1079,7 +1079,7 @@ bool dvfs_self_test() noexcept {
             }
         }
         if (!why || !retryable) break;
-        klog("[RAVYN-DVFS] self-test attempt %u transient (%s), retrying...\n", attempt + 1u, why);
+        klog("[MALUM-DVFS] self-test attempt %u transient (%s), retrying...\n", attempt + 1u, why);
     }
 
     uint32_t pos = 0;
@@ -1116,7 +1116,7 @@ bool dvfs_self_test() noexcept {
         pos = dv::append_str(st, cap, pos, why);
         (void)dv::append_str(st, cap, pos, ")");
     }
-    klog("[RAVYN-DVFS] self-test %s\n", gd.selftest);
+    klog("[MALUM-DVFS] self-test %s\n", gd.selftest);
     return why == nullptr;
 }
 
@@ -1146,7 +1146,7 @@ void dvfs_summary() noexcept {
     get_temperature(&temp);
     const uint64_t avg = gd.load_ms ? gd.load_weighted / gd.load_ms : 0u;
     (void)dv::format_time_in_state(gd.table, gd.tis_ns, g_tis_text, sizeof(g_tis_text));
-    klog("[RAVYN-DVFS] %s arm=%u MHz meas=%u MHz ceiling=%u MHz busiest-cpu load avg=%llu.%llu%% "
+    klog("[MALUM-DVFS] %s arm=%u MHz meas=%u MHz ceiling=%u MHz busiest-cpu load avg=%llu.%llu%% "
          "peak=%u.%u%% transitions=%llu set-failures=%llu v3d-restores=%llu die=%u.%u C tis[s] %s\n",
          gd.state, gd.cur_hz / 1000000u, meas / 1000000u, dvfs_ceiling_hz() / 1000000u,
          static_cast<unsigned long long>(avg / 10u), static_cast<unsigned long long>(avg % 10u),
@@ -1163,7 +1163,7 @@ void dvfs_give_up(const char *why) noexcept {
     dvfs_set_hz(dvfs_ceiling_hz(), 0u, nullptr, true);
     (void)dvfs_keep_v3d(nullptr);
     dvfs_set_state_text("off (self-test or mailbox failure)");
-    klog("[RAVYN-DVFS] governor off: %s; ARM back at %u MHz\n", why, gd.cur_hz / 1000000u);
+    klog("[MALUM-DVFS] governor off: %s; ARM back at %u MHz\n", why, gd.cur_hz / 1000000u);
 }
 
 void cpu_dvfs_thread(void *) {
@@ -1180,7 +1180,7 @@ void cpu_dvfs_thread(void *) {
     }
     if (gd.enabled) {
         dvfs_set_state_text("ondemand");
-        klog("[RAVYN-DVFS] governor on: %u levels %u..%u MHz (ceiling %u MHz), sample %u ms, up %u%%, "
+        klog("[MALUM-DVFS] governor on: %u levels %u..%u MHz (ceiling %u MHz), sample %u ms, up %u%%, "
              "target %u%%, down factor %u, skip_turbo=%u\n",
              gd.table.count, gd.table.hz[0] / 1000000u, gd.table.hz[gd.table.count - 1u] / 1000000u,
              dvfs_ceiling_hz() / 1000000u, gd.sample_ms, gd.params.up_permille / 10u,
@@ -1264,14 +1264,14 @@ void cpu_dvfs_start() noexcept {
     kpi_PE_parse_boot_argn("malum_cpu_report", &report_on, sizeof(report_on));
     if (report_on != 0u && gd.table.count >= 2u && cur != 0u) {
         if (cpu_report::start(gd.table, cur)) {
-            klog("[RAVYN-CLOCK] CPU operating-point reporting active (%u levels, %u..%u MHz, cur=%u MHz)\n",
+            klog("[MALUM-CLOCK] CPU operating-point reporting active (%u levels, %u..%u MHz, cur=%u MHz)\n",
                  gd.table.count, gd.table.hz[0] / 1000000u, gd.table.hz[gd.table.count - 1u] / 1000000u,
                  cur / 1000000u);
         } else {
-            klog("[RAVYN-CLOCK] CPU residency reporting unavailable\n");
+            klog("[MALUM-CLOCK] CPU residency reporting unavailable\n");
         }
     } else if (report_on == 0u) {
-        klog("[RAVYN-CLOCK] CPU operating-point reporting disabled (malum_cpu_report=0)\n");
+        klog("[MALUM-CLOCK] CPU operating-point reporting disabled (malum_cpu_report=0)\n");
     }
 
     if (!on) {
@@ -1289,10 +1289,10 @@ void cpu_dvfs_start() noexcept {
         why = "configured ARM target leaves only one level";
     gd.enabled = (why == nullptr);
     dvfs_set_state_text(gd.enabled ? "starting (boot clock for 60 s)" : "off");
-    klog("[RAVYN-DVFS] ARM %u..%u MHz (target %u MHz), %u CPUs, hz=%d: governor %s%s%s\n",
+    klog("[MALUM-DVFS] ARM %u..%u MHz (target %u MHz), %u CPUs, hz=%d: governor %s%s%s\n",
          g.clocks.arm.low / 1000000u, g.clocks.arm.high / 1000000u, dvfs_ceiling_hz() / 1000000u, gd.ncpu, hz,
          gd.enabled ? "starts after the 60 s boot hold" : "off", why ? " - " : "", why ? why : "");
     if (gd.enabled) kpi_IOCreateThread(cpu_dvfs_thread, nullptr);
 }
 
-} // namespace ravyn::mbox
+} // namespace malum::mbox

@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::eth {
+namespace malum::eth {
 
 void register_timesync_ethernet_stub() noexcept;
 void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept;
@@ -33,4 +33,4 @@ bool raw_tx(const void *head, uint32_t head_len, const void *body, uint32_t body
 void raw_kick() noexcept;
 bool link_is_up() noexcept;
 
-} // namespace ravyn::eth
+} // namespace malum::eth

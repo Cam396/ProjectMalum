@@ -9,7 +9,7 @@
 @interface MalumV3DAppRenderEncoder : NSObject {
   @public
     MalumV3DCommandBuffer *_cb;
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     struct mfrp_pass *_pass;
     struct mfrp_draw_state _st;
     uint8_t *_bytes[2][MFCS_MAX_BUFFERS];
@@ -356,7 +356,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
     _keep[_nkeep++] = [o retain];
 }
 - (instancetype)initWithCommandBuffer:(MalumV3DCommandBuffer *)cb
-                               device:(RavynV3DMTLDevice *)dev
+                               device:(MalumV3DMTLDevice *)dev
                            descriptor:(id)desc {
     if (!(self = [super init])) return nil;
     _cb = cb;

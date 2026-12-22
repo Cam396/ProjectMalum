@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::firmware {
+namespace malum::firmware {
 
 inline constexpr uint32_t kFirmwareFdtMax = 0x100000u;
 inline constexpr uint32_t kFirmwareFdtHeader = 40u;
@@ -141,10 +141,10 @@ struct Tree {
     }
 };
 
-} // namespace ravyn::firmware
+} // namespace malum::firmware
 
-/* Forward bridge for the Ravyn -> Malum rename (chore/rename-malum-2): the clean-room HDMI audio sources
+/* Forward bridge for the Malum -> Malum rename (chore/rename-malum-2): the clean-room HDMI audio sources
  * (hdmi_audio_*) are already written against malum::. Drop this block when the rename lands. */
 namespace malum {
-using namespace ravyn;
+using namespace malum;
 } // namespace malum

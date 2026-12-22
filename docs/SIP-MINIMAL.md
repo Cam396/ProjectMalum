@@ -24,7 +24,7 @@ Note: Older documentation (`README.md`, `docs/MACOS-27-PI5-PORTING-GUIDE.md`) pr
 | Bit | Mask | XNU Constant (`bsd/sys/csr.h`) | Role | Static Analysis for Malum | Pi Bench Status |
 |---:|---|---|---|---|---|
 | 0 | `0x0001` | `CSR_ALLOW_UNTRUSTED_KEXTS` | Allow loading unsigned/untrusted kexts | Malum links its kext directly into the kernelcache; no runtime `kextload` | Pending bisect |
-| 1 | `0x0002` | `CSR_ALLOW_UNRESTRICTED_FS` | Unrestricted writes to SIP-protected paths & system `launchctl` | Likely **required** for `/Library/GPUBundles/RavynV3DMetal.bundle` trust (`Metal.framework` `_rootless_check_trusted_class`) and `malum-quiet.sh` / `malum-time-mdns.sh` (`launchctl kickstart` fails with `rc=150` when SIP blocks it) | Pending bisect |
+| 1 | `0x0002` | `CSR_ALLOW_UNRESTRICTED_FS` | Unrestricted writes to SIP-protected paths & system `launchctl` | Likely **required** for `/Library/GPUBundles/MalumV3DMetal.bundle` trust (`Metal.framework` `_rootless_check_trusted_class`) and `malum-quiet.sh` / `malum-time-mdns.sh` (`launchctl kickstart` fails with `rc=150` when SIP blocks it) | Pending bisect |
 | 2 | `0x0004` | `CSR_ALLOW_TASK_FOR_PID` | Allow `task_for_pid()` on protected processes | Not needed for normal desktop boot | Pending bisect |
 | 3 | `0x0008` | `CSR_ALLOW_KERNEL_DEBUGGER` | Enable kernel debugger | **Forbidden** (already cleared in `0x1ff7`; causes `debug=0x14e` boot hang) | Confirmed OFF (PR #12) |
 | 4 | `0x0010` | `CSR_ALLOW_APPLE_INTERNAL` | Allow Apple internal features | Not expected to be needed | Pending bisect |
@@ -33,7 +33,7 @@ Note: Older documentation (`README.md`, `docs/MACOS-27-PI5-PORTING-GUIDE.md`) pr
 | 7 | `0x0080` | `CSR_ALLOW_DEVICE_CONFIGURATION` | Allow MDM/DEP device configuration | Not needed | Pending bisect |
 | 8 | `0x0100` | `CSR_ALLOW_ANY_RECOVERY_OS` | Allow booting any RecoveryOS | Not needed | Pending bisect |
 | 9 | `0x0200` | `CSR_ALLOW_UNAPPROVED_KEXTS` | Allow unapproved third-party kexts | Malum kext is prelinked into kernelcache | Pending bisect |
-| 10 | `0x0400` | `CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE` | Override executable policy | `RavynV3DMetal` and helper tools are in TrustCache; verify on Pi | Pending bisect |
+| 10 | `0x0400` | `CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE` | Override executable policy | `MalumV3DMetal` and helper tools are in TrustCache; verify on Pi | Pending bisect |
 | 11 | `0x0800` | `CSR_ALLOW_UNAUTHENTICATED_ROOT` | Boot from unauthenticated/unsealed APFS root | Likely **required** alongside the APFS patches for unsealed `Macintosh HD` root mounting | Pending bisect |
 | 12 | `0x1000` | `CSR_ALLOW_RESEARCH_GUESTS` | Allow research guests | Not expected to be needed on bare-metal Pi 5 | Pending bisect |
 
@@ -71,10 +71,10 @@ python3 malum-xlate/inject_el1_shim.py --reinject \
 
 Never modify the TFTP baseline `config.txt` or overwrite the baseline kernelcache in place. Use per-run copies packed with `malum_pack.py` for each candidate mask:
 
-1. **Test `0x0000` (`strict`)**: confirm whether stock SIP-on boots at all, whether `WindowServer` / `RavynV3DMetal` loads from TrustCache alone, and what fails (`csrutil status`, `launchctl`, `/Library/GPUBundles`).
+1. **Test `0x0000` (`strict`)**: confirm whether stock SIP-on boots at all, whether `WindowServer` / `MalumV3DMetal` loads from TrustCache alone, and what fails (`csrutil status`, `launchctl`, `/Library/GPUBundles`).
 2. **Test `0x0802` (`minimal`: `unrestricted_fs,unauthenticated_root`)**:
    - Desktop comes up cleanly (`WindowServer`, `Finder`, `Dock`, 0 panics).
-   - `RavynV3DMetal` plugin loads with 0 stubs / 0 crashes.
+   - `MalumV3DMetal` plugin loads with 0 stubs / 0 crashes.
    - AppleKeyStore / fixed-UID keystore operates normally.
    - `malum-quiet.sh` and `malum-time-mdns.sh` succeed without `rc=150`.
 3. **Single-bit isolation**:

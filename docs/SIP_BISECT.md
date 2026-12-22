@@ -13,13 +13,13 @@ Every candidate mask must pass all Phase 1.D gates on the Pi 5 (with `pi_bench.s
 - **boot**: cold boot to multi-user desktop with 0 panics
 - **desktop**: `WindowServer`, `loginwindow`, `Finder`, `Dock` active
 - **wifi**: CYW43455 (`en1` / `malum_wifi=native`) up and scanning/working
-- **gpu_plugin**: `RavynV3DMetal.bundle` loads cleanly into `WindowServer` (0 stubs/crashes)
+- **gpu_plugin**: `MalumV3DMetal.bundle` loads cleanly into `WindowServer` (0 stubs/crashes)
 - **udf**: standing UDF attach + read check passes
 
 | Bit | Mask | XNU Constant (`bsd/sys/csr.h`) | Status | Static Expectation / What Breaks When Cleared | `pi_bench` Run ID |
 |---:|---|---|---|---|---|
 | 0 | `0x0001` | `CSR_ALLOW_UNTRUSTED_KEXTS` | **PENDING** | Expected **CAN_CLEAR** (Malum kext is prelinked into kernelcache) | *PENDING* |
-| 1 | `0x0002` | `CSR_ALLOW_UNRESTRICTED_FS` | **PENDING** | Expected **REQUIRED** (`Metal.framework` `_rootless_check_trusted_class` for `/Library/GPUBundles/RavynV3DMetal.bundle`, plus `launchctl` mutations on SIP-protected services) | *PENDING* |
+| 1 | `0x0002` | `CSR_ALLOW_UNRESTRICTED_FS` | **PENDING** | Expected **REQUIRED** (`Metal.framework` `_rootless_check_trusted_class` for `/Library/GPUBundles/MalumV3DMetal.bundle`, plus `launchctl` mutations on SIP-protected services) | *PENDING* |
 | 2 | `0x0004` | `CSR_ALLOW_TASK_FOR_PID` | **PENDING** | Expected **CAN_CLEAR** | *PENDING* |
 | 3 | `0x0008` | `CSR_ALLOW_KERNEL_DEBUGGER` | **FORBIDDEN** | **Boot hang** with `debug=0x14e` (already cleared in `0x1ff7`, PR #12; rejected by default) | `PR#12` |
 | 4 | `0x0010` | `CSR_ALLOW_APPLE_INTERNAL` | **PENDING** | Expected **CAN_CLEAR** | *PENDING* |
@@ -28,7 +28,7 @@ Every candidate mask must pass all Phase 1.D gates on the Pi 5 (with `pi_bench.s
 | 7 | `0x0080` | `CSR_ALLOW_DEVICE_CONFIGURATION` | **PENDING** | Expected **CAN_CLEAR** | *PENDING* |
 | 8 | `0x0100` | `CSR_ALLOW_ANY_RECOVERY_OS` | **PENDING** | Expected **CAN_CLEAR** | *PENDING* |
 | 9 | `0x0200` | `CSR_ALLOW_UNAPPROVED_KEXTS` | **PENDING** | Expected **CAN_CLEAR** (prelinked kext) | *PENDING* |
-| 10 | `0x0400` | `CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE` | **PENDING** | Verify TrustCache covers `RavynV3DMetal.bundle` and helper tools without override | *PENDING* |
+| 10 | `0x0400` | `CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE` | **PENDING** | Verify TrustCache covers `MalumV3DMetal.bundle` and helper tools without override | *PENDING* |
 | 11 | `0x0800` | `CSR_ALLOW_UNAUTHENTICATED_ROOT` | **PENDING** | Expected **REQUIRED** for unsealed APFS root (`Macintosh HD`) unless sealed snapshot is used | *PENDING* |
 | 12 | `0x1000` | `CSR_ALLOW_RESEARCH_GUESTS` | **PENDING** | Expected **CAN_CLEAR** | *PENDING* |
 
@@ -68,7 +68,7 @@ If the bisect confirms only `CSR_ALLOW_UNRESTRICTED_FS` (`0x0002`) and
 `CSR_ALLOW_UNAUTHENTICATED_ROOT` (`0x0800`) block `0x0000`, reaching full SIP ON requires:
 
 1. **GPU Plug-in & Helper Trust (`0x0002` / `0x0400`):**
-   - Place `RavynV3DMetal.bundle` and Malum CLI helpers in a properly generated
+   - Place `MalumV3DMetal.bundle` and Malum CLI helpers in a properly generated
      static TrustCache loaded at boot (or signed with an accepted local certificate + TrustCache
      CDHash entry) so `Metal.framework` and AMFI accept them without `CSR_ALLOW_UNRESTRICTED_FS`
      or `CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE`.

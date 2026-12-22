@@ -2,7 +2,7 @@
  * Project Malum — malum-wifi
  *
  * Native macOS IOKit control utility for the Raspberry Pi 5 CYW43455 Wi-Fi
- * driver (`RavynPi5WiFi` / `RavynPi5WiFiUserClient` / BSD `en1`).
+ * driver (`MalumPi5WiFi` / `MalumPi5WiFiUserClient` / BSD `en1`).
  *
  * Build on macOS ARM64:
  *   clang -O2 -Wall -Wextra -framework IOKit -framework CoreFoundation \
@@ -105,11 +105,11 @@ struct __attribute__((packed)) KeyIn {
 static int cmd_status(io_connect_t conn);
 
 static io_connect_t open_wifi_client(void) {
-    CFMutableDictionaryRef match = IOServiceMatching("RavynPi5WiFi");
+    CFMutableDictionaryRef match = IOServiceMatching("MalumPi5WiFi");
     if (!match) return IO_OBJECT_NULL;
     io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, match);
     if (svc == IO_OBJECT_NULL) {
-        fprintf(stderr, "malum-wifi: RavynPi5WiFi IOKit service not found\n");
+        fprintf(stderr, "malum-wifi: MalumPi5WiFi IOKit service not found\n");
         return IO_OBJECT_NULL;
     }
     io_connect_t conn = IO_OBJECT_NULL;

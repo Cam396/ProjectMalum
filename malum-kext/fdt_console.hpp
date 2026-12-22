@@ -3,7 +3,7 @@
 
 #include "firmware_fdt.hpp"
 
-namespace ravyn::firmware::console {
+namespace malum::firmware::console {
 
 enum class Route : unsigned { silent, debug, header };
 
@@ -43,4 +43,4 @@ inline Route select(Tree t) noexcept {
     return Route::silent;
 }
 
-} // namespace ravyn::firmware::console
+} // namespace malum::firmware::console

@@ -19,7 +19,7 @@ int g_failures = 0;
         }                                                                                                    \
     } while (0)
 
-using namespace ravyn::nvme::slots;
+using namespace malum::nvme::slots;
 
 struct Cqe {
     uint32_t dw0, dw1;
@@ -49,7 +49,7 @@ struct Host {
     uint8_t phase = 1u;
     uint32_t strays = 0u;
     uint32_t reap(FakeCq &c, Table<kSlots> &t) {
-        return ravyn::nvme::slots::reap(c.cq, kDepth, head, phase, t, strays, [] {});
+        return malum::nvme::slots::reap(c.cq, kDepth, head, phase, t, strays, [] {});
     }
 };
 
@@ -117,7 +117,7 @@ void id_read_after_phase() {
     uint8_t phase = 1u;
     uint32_t strays = 0u;
     int barriers = 0;
-    const uint32_t n = ravyn::nvme::slots::reap(c.cq, kDepth, head, phase, t, strays, [&] {
+    const uint32_t n = malum::nvme::slots::reap(c.cq, kDepth, head, phase, t, strays, [&] {
         if (++barriers == 2) c.cq[0].cid = cid;
     });
     CHECK(n == 1u && strays == 0u && t.done(s));

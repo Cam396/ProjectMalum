@@ -4,7 +4,7 @@
 #include "rp1_endpoint.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::rp1 {
+namespace malum::rp1 {
 namespace {
 struct State {
     Endpoint endpoint;
@@ -44,7 +44,7 @@ bool publish(const Endpoint &ep) {
     if (!resources || kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOPCIFamily") ||
         !*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOPCIDevice))
         return false;
-    constexpr auto name = "RavynRP1";
+    constexpr auto name = "MalumRP1";
     constexpr unsigned bytes = 0x180;
     auto *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     if (!mod) return false;
@@ -125,14 +125,14 @@ void initialize() noexcept {
     if (state) return;
     const auto ep = acquire();
     if (!ep.base) {
-        klog("[RAVYN-RP1] no active RP1 peripheral window on PCIe2\n");
+        klog("[MALUM-RP1] no active RP1 peripheral window on PCIe2\n");
         return;
     }
     state = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
     if (!state) return;
     mem_zero(state, sizeof(State));
     state->endpoint = ep;
-    if (!publish(ep)) klog("[RAVYN-RP1] PCI service unavailable\n");
+    if (!publish(ep)) klog("[MALUM-RP1] PCI service unavailable\n");
 }
 
 uint64_t base() noexcept {
@@ -141,4 +141,4 @@ uint64_t base() noexcept {
 IOService *provider() noexcept {
     return state ? state->service : nullptr;
 }
-} // namespace ravyn::rp1
+} // namespace malum::rp1

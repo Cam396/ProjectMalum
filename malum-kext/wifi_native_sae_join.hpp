@@ -5,7 +5,7 @@
 #include "cyw43455_link.hpp"
 #include "wifi_native_sae.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 class SaeJoin {
   public:
@@ -48,4 +48,4 @@ class SaeJoin {
     bool can_swap_ = false;
 };
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

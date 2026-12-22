@@ -5,7 +5,7 @@
 
 #include "display_edid.hpp"
 
-namespace ravyn::fan {
+namespace malum::fan {
 /* Pi 5 fan header: RP1 PWM1 channel 3 on GPIO45 (needs RP1 BAR1, i.e. after Ethernet). Picks the
  * mode from the malum_fan= boot-arg (frosty|quiet|pios|max), else frosty when overclocked, else pios. */
 bool init() noexcept;
@@ -34,9 +34,9 @@ void query_telemetry(Telemetry &out) noexcept;
 bool set_manual_mode(bool manual) noexcept;
 bool set_target_rpm(uint32_t rpm) noexcept;
 bool set_test_mode(bool enabled) noexcept;
-} // namespace ravyn::fan
+} // namespace malum::fan
 
-namespace ravyn::mbox {
+namespace malum::mbox {
 
 /* Clock IDs defined by Raspberry Pi firmware Property Mailbox protocol */
 inline constexpr uint32_t kClkArm = 3u;
@@ -129,4 +129,4 @@ bool set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_
  * enabled via boot-arg malum_dvfs=1. */
 void cpu_dvfs_start() noexcept;
 
-} // namespace ravyn::mbox
+} // namespace malum::mbox

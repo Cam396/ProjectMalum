@@ -1,7 +1,7 @@
 #pragma once
 #include "v3d71_hw.hpp"
 
-namespace ravyn::v3d_svc {
+namespace malum::v3d_svc {
 
 inline bool valid_wait_input(const uint64_t *in, uint32_t count) noexcept {
     return in && (count == 2 || (count == 3 && in[2] == MALUM_WAIT_RELEASE)) && in[0] != 0;
@@ -72,4 +72,4 @@ IOReturn publish_buffer(IOExternalMethodArguments &request, IOReturn failure, Ac
     return kIOReturnSuccess;
 }
 
-} // namespace ravyn::v3d_svc
+} // namespace malum::v3d_svc

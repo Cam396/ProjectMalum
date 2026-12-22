@@ -15,8 +15,8 @@
 #include "eth_gso.hpp"
 #include "eth_tx.hpp"
 
-namespace eth_tx = ravyn::eth_tx;
-namespace eth_gso = ravyn::eth_gso;
+namespace eth_tx = malum::eth_tx;
+namespace eth_gso = malum::eth_gso;
 
 namespace {
 

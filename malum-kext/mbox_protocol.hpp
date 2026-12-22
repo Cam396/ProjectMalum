@@ -7,7 +7,7 @@
 
 #include "clock_policy.hpp"
 
-namespace ravyn::mbox::proto {
+namespace malum::mbox::proto {
 
 inline constexpr uint32_t kMboxRegRead = 0x00u;
 inline constexpr uint32_t kMboxRegStatus = 0x18u;
@@ -130,9 +130,9 @@ bool transact(Ops &ops, SlotRing &ring, uint64_t dma_phys, uint32_t *words, uint
     return ok;
 }
 
-} // namespace ravyn::mbox::proto
+} // namespace malum::mbox::proto
 
-namespace ravyn::mbox::thermal {
+namespace malum::mbox::thermal {
 
 inline constexpr int32_t kMinPlausibleMilliC = -40000; /* -40.0 C */
 inline constexpr int32_t kMaxPlausibleMilliC = 150000; /* +150.0 C */
@@ -208,9 +208,9 @@ struct ThermalWatchdog {
     }
 };
 
-} // namespace ravyn::mbox::thermal
+} // namespace malum::mbox::thermal
 
-namespace ravyn::mbox::poller {
+namespace malum::mbox::poller {
 
 inline constexpr uint32_t kPollerTickMs = 1000u;
 
@@ -256,4 +256,4 @@ struct TelemetryPoller {
     constexpr void on_pmic_publish_retry(bool published) noexcept { pmic_published = published; }
 };
 
-} // namespace ravyn::mbox::poller
+} // namespace malum::mbox::poller

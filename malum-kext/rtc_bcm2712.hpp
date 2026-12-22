@@ -3,10 +3,10 @@
 
 #include <stdint.h>
 
-namespace ravyn::rtc {
+namespace malum::rtc {
 
 bool register_rtc() noexcept;
 bool read_epoch(uint32_t &out_epoch) noexcept;
 bool write_epoch(uint32_t epoch) noexcept;
 
-} // namespace ravyn::rtc
+} // namespace malum::rtc

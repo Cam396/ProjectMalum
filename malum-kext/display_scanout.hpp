@@ -10,7 +10,7 @@
 
 #include "hvs_plane.hpp"
 
-namespace ravyn::display::scanout {
+namespace malum::display::scanout {
 
 struct Rect {
     int32_t x, y, width, height;
@@ -153,9 +153,9 @@ constexpr bool plane_on_front(uint32_t plane_address, uint32_t front, uint64_t b
     return plane_scans(plane_address, front ? buffer1 : buffer0);
 }
 
-} // namespace ravyn::display::scanout
+} // namespace malum::display::scanout
 
-namespace ravyn::display::cursor {
+namespace malum::display::cursor {
 
 // 26B131 submits a BGRA cursor surface independently of the size of its
 // destination in output pixels. The HVS scales the original bitmap.
@@ -311,4 +311,4 @@ struct Storage {
     }
 };
 
-} // namespace ravyn::display::cursor
+} // namespace malum::display::cursor

@@ -18,7 +18,7 @@
 
 namespace {
 
-using namespace ravyn::display;
+using namespace malum::display;
 
 #define CHECK(cond)                                                                                          \
     do {                                                                                                     \

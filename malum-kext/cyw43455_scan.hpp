@@ -3,7 +3,7 @@
 
 #include "cyw43455_control.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 inline constexpr uint8_t kSdpcmControlChannel = 0;
 inline constexpr uint8_t kSdpcmEventChannel = 1;
@@ -212,4 +212,4 @@ constexpr bool parse_scan_bss(ByteView payload, uint16_t sync_id, ScanBss &out) 
            load_le32(bss + 4) == length - escan_header && parse_bss_info({bss, length - escan_header}, out);
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

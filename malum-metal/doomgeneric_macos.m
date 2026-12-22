@@ -61,7 +61,7 @@ extern kern_return_t IOObjectRelease(mach_port_t obj);
 extern kern_return_t IOConnectCallStructMethod(mach_port_t conn, uint32_t sel,
     const void *inStruct, size_t inStructCnt, void *outStruct, size_t *outStructCnt);
 
-struct RavynV3dInfoOut {
+struct MalumV3dInfoOut {
     uint32_t hubIdent0, hubIdent1, hubIdent2, hubIdent3;
     uint32_t coreIdent0, coreIdent1, coreIdent2;
     uint32_t ver, iprev, totalQpus, vaWidth, paWidth, boardRev;
@@ -186,13 +186,13 @@ static uint64_t now_ms(void) {
     return (mach_absolute_time() * tb.numer) / (tb.denom * 1000000ULL);
 }
 
-@interface RavynDoomView : NSView
+@interface MalumDoomView : NSView
 - (void)drawRect:(NSRect)dirtyRect;
 - (BOOL)isOpaque;
 - (BOOL)acceptsFirstResponder;
 @end
 
-@implementation RavynDoomView
+@implementation MalumDoomView
 - (BOOL)isOpaque { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)drawRect:(NSRect)dirtyRect {
@@ -229,7 +229,7 @@ void DG_Init(void) {
     s_rgba = (uint32_t *)calloc(DOOMGENERIC_RESX * DOOMGENERIC_RESY, sizeof(uint32_t));
 
     /* Open VideoCore VII telemetry for live clock/temp overlay */
-    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("RavynV3DAccelerator"));
+    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
     if (svc) {
         IOServiceOpen(svc, mach_task_self_, 0, &s_v3dConn);
         IOObjectRelease(svc);
@@ -244,7 +244,7 @@ void DG_Init(void) {
     [s_win setTitle:[NSString stringWithUTF8String:"DOOM on Raspberry Pi 5 macOS Big Sur (BCM2712 + V3D 7.1.7)"]];
 
     NSRect vr = {{0.0, 0.0}, {800.0, 500.0}};
-    s_view = [[RavynDoomView alloc] initWithFrame:vr];
+    s_view = [[MalumDoomView alloc] initWithFrame:vr];
     [s_win setOpaque:YES];
     [s_win setContentView:s_view];
     [s_win center];
@@ -298,7 +298,7 @@ void DG_DrawFrame(void) {
         s_fps_t0 = now;
         char title[160];
         if (s_v3dConn) {
-            struct RavynV3dInfoOut info;
+            struct MalumV3dInfoOut info;
             size_t sz = sizeof(info);
             memset(&info, 0, sz);
             if (IOConnectCallStructMethod(s_v3dConn, 0, NULL, 0, &info, &sz) == 0) {

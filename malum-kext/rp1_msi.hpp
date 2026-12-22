@@ -4,7 +4,7 @@
  * Register layout: RP1 peripherals datasheet section 6.2 and docs/APPLE-USB-STACK.md. */
 #include <stdint.h>
 
-namespace ravyn::rp1::msi {
+namespace malum::rp1::msi {
 /* RP1 interrupt lines of each xHCI controller's first event ring; each controller has usbLines of them. */
 inline constexpr unsigned usb0 = 31, usb1 = 36, usbLines = 4;
 /* MIP0 vector n is GIC SPI 128 + n, INTID 160 + n. */
@@ -103,4 +103,4 @@ bool program(IO &table, IO &bridge, IO &mip, unsigned entries, unsigned line, un
         bridge.wr32(apbs::set + apbs::config(i), flags);
     return true;
 }
-} // namespace ravyn::rp1::msi
+} // namespace malum::rp1::msi

@@ -52,7 +52,7 @@ int main(void) {
         id<MTLBuffer> data = [d newBufferWithLength:64 options:MTLResourceStorageModeShared];
         if (!queue || !tex || !base || !full || !data) return 1;
         io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault,
-            IOServiceMatching("RavynV3DAccelerator"));
+            IOServiceMatching("MalumV3DAccelerator"));
         io_connect_t conn = 0;
         if (s) {
             IOServiceOpen(s, mach_task_self(), 0, &conn);

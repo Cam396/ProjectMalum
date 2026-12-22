@@ -1,7 +1,7 @@
 #pragma once
 /* SPDX-License-Identifier: MIT */
 
-namespace ravyn {
+namespace malum {
 
 /* What a driver knows about a device's access to some memory. Functions that free or reuse memory a device was
  * given ask for one, so that each caller has to say how it knows: the device stopped, confirmed a command or
@@ -18,4 +18,4 @@ class DeviceDone {
     bool done_;
 };
 
-} // namespace ravyn
+} // namespace malum

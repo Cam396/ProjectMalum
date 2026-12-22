@@ -5,7 +5,7 @@
 
 #include "vma2_kpi.hpp"
 
-namespace ravyn::pcie {
+namespace malum::pcie {
 
 /* Resets and configures the RC mapped at rc, trains the link (Gen max_gen) and assigns BAR0 of the
  * single endpoint (bus 1, device 0) at PCIe address 0, i.e. CPU address platform::kPcie1MemBase.
@@ -16,4 +16,4 @@ bool bring_up_pcie1(MmioRegion &rc, uint8_t max_gen) noexcept;
 uint32_t ep_rd32(MmioRegion &rc, uint16_t off) noexcept;
 void ep_wr32(MmioRegion &rc, uint16_t off, uint32_t val) noexcept;
 
-} // namespace ravyn::pcie
+} // namespace malum::pcie

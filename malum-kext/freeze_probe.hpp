@@ -9,7 +9,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::freeze_probe {
+namespace malum::freeze_probe {
 
 /* BCM2712 GIC-400 physical base addresses and ARM GICv2 (IHI 0048B) read-only register offsets. */
 inline constexpr uint64_t kGicdPhys = 0x107fff9000ULL;
@@ -105,7 +105,7 @@ inline void collect_sample(const GicdReg &gicd, const GiccReg &gicc, SysRegs &&s
     s.timer_overdue_us = compute_timer_overdue_us(ctl, cval, now, freq);
 }
 
-/* The "MalumInterrupts" property of RavynPi5Status (OSData, native-endian). tests/pi/irqbench.c reads it. */
+/* The "MalumInterrupts" property of MalumPi5Status (OSData, native-endian). tests/pi/irqbench.c reads it. */
 struct InterruptStats {
     static constexpr uint32_t kCpus = 4u;
     uint64_t uptime_us;
@@ -195,4 +195,4 @@ bool enabled() noexcept;
 /* Start the read-only freeze-probe thread if enabled. Returns false if disabled or init failed. */
 bool start() noexcept;
 
-} // namespace ravyn::freeze_probe
+} // namespace malum::freeze_probe

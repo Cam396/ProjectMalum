@@ -2,7 +2,7 @@
  *
  * Raspberry Pi 5 power button (J2 / on-board) -> native macOS power key.
  *
- * Publishes `RavynPi5PowerButton`, an IOHIDEventService subclass built the same way as the stock
+ * Publishes `MalumPi5PowerButton`, an IOHIDEventService subclass built the same way as the stock
  * AppleVirtualPlatformButtons in the 26B131 kernel collection (same overridden slots, resolved and
  * cross-checked by gen_vma2_kpi.py; same primary usage; same IOHIDEvent). Its own IOWorkLoop
  * samples PWR_GPIO (gio bank 0 line 20, active low) with an IOTimerEventSource, debounces it
@@ -22,12 +22,12 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::pwrbtn {
+namespace malum::pwrbtn {
 
 namespace {
 
 constexpr const char *kFamily = "com.apple.iokit.IOHIDFamily";
-constexpr const char *kClassName = "RavynPi5PowerButton";
+constexpr const char *kClassName = "MalumPi5PowerButton";
 constexpr uint32_t kTimerOnWorkLoop = 0xffu; /* kIOTimerEventSourceOptionsPriorityWorkLoop */
 constexpr uint32_t kMaxBaseClassSize = 0x400u;
 constexpr uint32_t kExtraInstanceBytes = 0x10u;
@@ -49,7 +49,7 @@ struct State {
 };
 State *g_st = nullptr;
 
-/* ---- RavynPi5PowerButton vtable overrides (the slots AppleVirtualPlatformButtons overrides) ---- */
+/* ---- MalumPi5PowerButton vtable overrides (the slots AppleVirtualPlatformButtons overrides) ---- */
 OSObject *no_factory(const OSMetaClass *) noexcept {
     return nullptr;
 }
@@ -103,15 +103,15 @@ void report(Edge e, uint64_t edge_us) noexcept {
             kpi_IOHIDEventService_dispatchEvent(g_st->svc, ev, 0u);
             kpi_OSObject_release(reinterpret_cast<const OSObject *>(ev));
         } else {
-            klog("[RAVYN-PWRBTN] IOHIDEvent::keyboardEvent returned NULL (%s not reported)\n",
+            klog("[MALUM-PWRBTN] IOHIDEvent::keyboardEvent returned NULL (%s not reported)\n",
                  down ? "press" : "release");
         }
     }
     if (down) {
-        klog("[RAVYN-PWRBTN] power button DOWN (#%u)%s\n", g_st->stats.presses,
+        klog("[MALUM-PWRBTN] power button DOWN (#%u)%s\n", g_st->stats.presses,
              g_st->mode == Mode::On ? " -> HID Consumer/Power down" : " (observe only)");
     } else {
-        klog("[RAVYN-PWRBTN] power button UP after %llu ms%s\n", g_st->stats.last_hold_ms,
+        klog("[MALUM-PWRBTN] power button UP after %llu ms%s\n", g_st->stats.last_hold_ms,
              g_st->mode == Mode::On ? " -> HID Consumer/Power up" : " (observe only)");
     }
 }
@@ -124,7 +124,7 @@ void poll_tick(OSObject *, IOTimerEventSource *timer) noexcept {
     const Edge e = g_st->deb.step(level_is_pressed(data), now_usec(), &edge_us);
     if (!was_armed && g_st->deb.armed) {
         kpi_IORegistryEntry_setPropBool(g_st->svc, "Armed", true);
-        klog("[RAVYN-PWRBTN] PWR_GPIO idle high: armed\n");
+        klog("[MALUM-PWRBTN] PWR_GPIO idle high: armed\n");
     }
     if (e != Edge::None) report(e, edge_us);
     (void)kpi_IOTimerEventSource_setTimeoutMS(timer, g_st->poll_ms);
@@ -140,10 +140,10 @@ void configure_pin() noexcept {
         const uint32_t mux0 = pc.rd32(f.mux_off), pull0 = pc.rd32(f.pull_off);
         (void)radio::update_pins(pc, f.mux_off, 0xFu << f.mux_shift, 0u);
         (void)radio::update_pins(pc, f.pull_off, 0x3u << f.pull_shift, kPullUp << f.pull_shift);
-        klog("[RAVYN-PWRBTN] pinctrl gpio20 (%s): fsel %u->0 pull %u->%u (2 = up)\n", is_d0 ? "D0" : "C0",
+        klog("[MALUM-PWRBTN] pinctrl gpio20 (%s): fsel %u->0 pull %u->%u (2 = up)\n", is_d0 ? "D0" : "C0",
              pin_fsel(f, mux0), pin_pull(f, pull0), pin_pull(f, pc.rd32(f.pull_off)));
     } else {
-        klog("[RAVYN-PWRBTN] warning: pinctrl map failed, relying on firmware pull-up\n");
+        klog("[MALUM-PWRBTN] warning: pinctrl map failed, relying on firmware pull-up\n");
     }
     /* Runs after sdio's boot-time gio writes; nothing writes gio bank 0 afterwards */
     const uint32_t iodir = gio_reg(kPwrGpioBank, kGioRegIodir);
@@ -154,20 +154,20 @@ bool make_class() noexcept {
     const int krc = kpi_OSKextLoadKextWithIdentifier(kFamily);
     const uint32_t base = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOHIDEventService);
     if (krc != 0 || base == 0u || base > kMaxBaseClassSize) {
-        klog("[RAVYN-PWRBTN] IOHIDFamily load rc=0x%x, IOHIDEventService size 0x%x: not starting\n", krc,
+        klog("[MALUM-PWRBTN] IOHIDFamily load rc=0x%x, IOHIDEventService size 0x%x: not starting\n", krc,
              base);
         return false;
     }
     const uint32_t size = ((base + 15u) & ~15u) + kExtraInstanceBytes;
     void *mod = kpi_OSMetaClass_preModLoad(kFamily);
     if (!mod) {
-        klog("[RAVYN-PWRBTN] IOHIDFamily preModLoad failed\n");
+        klog("[MALUM-PWRBTN] IOHIDFamily preModLoad failed\n");
         return false;
     }
     const bool meta_ok = g_st->meta.init(kClassName, &kpi_gMetaClass_IOHIDEventService, size, no_factory);
     const int post_rc = kpi_OSMetaClass_postModLoad(mod);
     if (!meta_ok || post_rc != 0) {
-        klog("[RAVYN-PWRBTN] metaclass init=%u postModLoad rc=0x%x\n", meta_ok ? 1u : 0u, post_rc);
+        klog("[MALUM-PWRBTN] metaclass init=%u postModLoad rc=0x%x\n", meta_ok ? 1u : 0u, post_rc);
         return false;
     }
     g_st->vptr = clone_vtable(kpi_vtable_IOHIDEventService, kpi::kVtableSlotsIOHIDEventService);
@@ -188,7 +188,7 @@ bool make_class() noexcept {
     install_vptr(obj, g_st->vptr);
     kpi_OSMetaClass_instanceConstructed(g_st->meta.as_meta());
     if (!kpi_IOHIDEventService_init(obj, nullptr)) {
-        klog("[RAVYN-PWRBTN] IOHIDEventService::init failed\n");
+        klog("[MALUM-PWRBTN] IOHIDEventService::init failed\n");
         return false;
     }
     g_st->svc = obj;
@@ -202,7 +202,7 @@ bool register_power_button() noexcept {
     int arg = 1;
     const Mode mode = parse_mode(kpi_PE_parse_boot_argn("pi5_pwrbtn", &arg, sizeof(arg)), arg);
     if (mode == Mode::Off) {
-        klog("[RAVYN-PWRBTN] disabled (pi5_pwrbtn=0): PWR_GPIO not touched\n");
+        klog("[MALUM-PWRBTN] disabled (pi5_pwrbtn=0): PWR_GPIO not touched\n");
         return false;
     }
     g_st = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
@@ -217,21 +217,21 @@ bool register_power_button() noexcept {
     g_st->deb.reset(static_cast<uint64_t>(g_st->debounce_ms) * 1000ULL);
 
     if (!g_st->gio.map(kGioBase, kGioSize)) {
-        klog("[RAVYN-PWRBTN] failed to map gio @ 0x%llx\n", kGioBase);
+        klog("[MALUM-PWRBTN] failed to map gio @ 0x%llx\n", kGioBase);
         return false;
     }
     configure_pin();
     const uint32_t data = g_st->gio.rd32(gio_reg(kPwrGpioBank, kGioRegData));
     const uint32_t iodir = g_st->gio.rd32(gio_reg(kPwrGpioBank, kGioRegIodir));
     if (!bus_reads_valid(data, iodir)) {
-        klog("[RAVYN-PWRBTN] gio reads all-ones (block not reachable): not starting\n");
+        klog("[MALUM-PWRBTN] gio reads all-ones (block not reachable): not starting\n");
         return false;
     }
     if (!line_is_input(iodir)) {
-        klog("[RAVYN-PWRBTN] PWR_GPIO (gio 20) is still an output (IODIR=0x%08x): not starting\n", iodir);
+        klog("[MALUM-PWRBTN] PWR_GPIO (gio 20) is still an output (IODIR=0x%08x): not starting\n", iodir);
         return false;
     }
-    klog("[RAVYN-PWRBTN] PWR_GPIO gio 20 input, level %s (DATA=0x%08x), debounce %u ms, poll %u ms, %s\n",
+    klog("[MALUM-PWRBTN] PWR_GPIO gio 20 input, level %s (DATA=0x%08x), debounce %u ms, poll %u ms, %s\n",
          level_is_pressed(data) ? "LOW (pressed)" : "high (released)", data, g_st->debounce_ms, g_st->poll_ms,
          g_st->mode == Mode::On ? "HID power key" : "observe only (pi5_pwrbtn=2)");
 
@@ -244,7 +244,7 @@ bool register_power_button() noexcept {
     if (!resources || !g_st->timer ||
         kpi_IOWorkLoop_addEventSource(g_st->wl, reinterpret_cast<IOEventSource *>(g_st->timer)) !=
             kIOReturnSuccess) {
-        klog("[RAVYN-PWRBTN] work loop / timer setup failed\n");
+        klog("[MALUM-PWRBTN] work loop / timer setup failed\n");
         return false;
     }
 
@@ -265,13 +265,13 @@ bool register_power_button() noexcept {
     /* IOHIDEventService::start runs handleStart, takes getWorkLoop(), publishes the HID properties
      * and registers the service (kIOServiceAsynchronous) itself. */
     if (!kpi_IOService_attach(svc, resources) || !kpi_IOHIDEventService_start(svc, resources)) {
-        klog("[RAVYN-PWRBTN] IOHIDEventService::start failed\n");
+        klog("[MALUM-PWRBTN] IOHIDEventService::start failed\n");
         return false;
     }
     (void)kpi_IOTimerEventSource_setTimeoutMS(g_st->timer, g_st->poll_ms);
-    klog("[RAVYN-PWRBTN] %s published (IOHIDEventService, usage page 0x%x/0x%x, key 0x%x/0x%x)\n", kClassName,
+    klog("[MALUM-PWRBTN] %s published (IOHIDEventService, usage page 0x%x/0x%x, key 0x%x/0x%x)\n", kClassName,
          kHidPageConsumer, kHidUsageConsumerControl, kHidPageConsumer, kHidUsagePower);
     return true;
 }
 
-} // namespace ravyn::pwrbtn
+} // namespace malum::pwrbtn

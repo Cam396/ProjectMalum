@@ -1,7 +1,7 @@
 #pragma once
 #include "../../malum-kext/v3d_jobs.h"
 
-// Both generations publish RavynV3DAccelerator. Only the queued driver returns
+// Both generations publish MalumV3DAccelerator. Only the queued driver returns
 // all six counters and uses a framebuffer generation in selector 9.
 static inline int malum_probe_gpu(mach_port_t connection, MalumGpuInfo *info) {
     size_t size = sizeof(*info);

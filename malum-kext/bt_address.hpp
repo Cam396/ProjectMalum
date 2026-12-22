@@ -4,7 +4,7 @@
 
 #include "firmware_fdt.hpp"
 
-namespace ravyn::bt {
+namespace malum::bt {
 
 /* `out` is least significant byte first, in the property and in HCI alike. False if the firmware left the
  * address empty, or the tree has none. */
@@ -28,4 +28,4 @@ inline bool address_from_fdt(const uint8_t *fdt, uint32_t size, uint8_t (&out)[6
     return true;
 }
 
-} // namespace ravyn::bt
+} // namespace malum::bt

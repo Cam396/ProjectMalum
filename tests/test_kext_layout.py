@@ -363,7 +363,7 @@ class TestKextLayout(unittest.TestCase):
         for src in m.FAR_TEXT_SOURCES:
             text = (REPO_ROOT / "malum-kext" / src).read_text()
             self.assertNotIn("malum_hooks", text, src)
-            self.assertNotIn("ravyn_trap_census_abi", text, src)
+            self.assertNotIn("malum_trap_census_abi", text, src)
         self.assertNotIn("malum_pi5_entry.cpp", m.FAR_TEXT_SOURCES)
 
     def test_linker_script_places_far_sections_once(self):

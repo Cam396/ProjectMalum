@@ -5,7 +5,7 @@
 #include "wifi_sdio_protocol.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::wifi_native::sdio {
+namespace malum::wifi_native::sdio {
 
 // The dedicated non-removable WLAN host, polled. One thread at a time: boot, then the radio worker.
 // The pin registers are shared with Bluetooth and the power button, see radio_pins.hpp.
@@ -83,4 +83,4 @@ class Bcm2712Host {
     unsigned dma_segment_count_ = 0;
 };
 
-} // namespace ravyn::wifi_native::sdio
+} // namespace malum::wifi_native::sdio

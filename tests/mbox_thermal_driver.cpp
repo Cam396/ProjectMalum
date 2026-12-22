@@ -11,7 +11,7 @@
 
 #include "mbox_protocol.hpp"
 
-using namespace ravyn::mbox;
+using namespace malum::mbox;
 
 namespace {
 

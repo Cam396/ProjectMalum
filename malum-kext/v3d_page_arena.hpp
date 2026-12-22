@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 // GPU page numbers are in 4 KiB units. Allocation granularity is 64 KiB.
 // Keep holes in first-fit order, using the last hole to fill a vacancy.
@@ -91,4 +91,4 @@ template <uint32_t Entries, uint32_t Capacity> struct PageArena {
     }
 };
 
-} // namespace ravyn::v3d
+} // namespace malum::v3d

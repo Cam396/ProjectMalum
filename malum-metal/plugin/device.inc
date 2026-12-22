@@ -68,7 +68,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
     return make ? make(port) : nil;
 }
 
-@implementation RavynV3DMTLDevice
+@implementation MalumV3DMTLDevice
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }
@@ -1025,7 +1025,7 @@ static const char *const kRvArgEncoderForms[RV_ARG_ENCODER_FORMS] = {
 static RvNewArgEncoder gRvArgEncoderNext[RV_ARG_ENCODER_FORMS];
 static id rv_fn_arg_encoder(int form, id fn, SEL sel, NSUInteger index, void *a, void *b) {
     id device = [fn device];
-    if (!malum_is_cls(device, "RavynV3DMTLDevice")) return gRvArgEncoderNext[form](fn, sel, index, a, b);
+    if (!malum_is_cls(device, "MalumV3DMTLDevice")) return gRvArgEncoderNext[form](fn, sel, index, a, b);
     if (form >= 1 && form <= 3 && a) *(id *)a = nil; /* the reflection asked for with it */
     return [device newArgumentEncoderWithArguments:nil];
 }
@@ -1187,7 +1187,7 @@ static int rv_rp_linked(id desc, SEL which, const char *stage, struct mfrp_linke
     return 1;
 }
 
-static id rv_new_air_render_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **err) {
+static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **err) {
     char msg[480];
     msg[0] = 0;
     struct mfrp_pipeline_desc d;
@@ -1288,7 +1288,7 @@ static id rv_new_air_render_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **
 
 /* 'desc' (nil from -newComputePipelineStateWithFunction:): its linkedFunctions are linked in,
  * its label and maxTotalThreadsPerThreadgroup kept */
-static id rv_new_air_compute_pipeline(RavynV3DMTLDevice *dev, id fn, id desc, NSError **err) {
+static id rv_new_air_compute_pipeline(MalumV3DMTLDevice *dev, id fn, id desc, NSError **err) {
     char msg[384];
     NSString *nm = [fn respondsToSelector:@selector(name)] ? [fn name] : nil;
     const char *name = nm ? [nm UTF8String] : NULL;
@@ -2034,7 +2034,7 @@ static void malum_warn_stub_library(void) {
  * encoder runs it after the draws before -dispatchThreadsPerTile: have landed (rv_tile_dispatch).
  * An explicit imageblock (data kept in tile memory across the pass, for fragment functions too)
  * has no memory between V3D's tile passes and is refused with the reason. */
-static id rv_new_tile_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **err) {
+static id rv_new_tile_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **err) {
     char msg[440], emsg[320];
     msg[0] = emsg[0] = 0;
     id fn = desc ? rv_msg_o(desc, @selector(tileFunction)) : nil;

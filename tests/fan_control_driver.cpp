@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
-using namespace ravyn::fanctl;
+using namespace malum::fanctl;
 
 namespace {
 

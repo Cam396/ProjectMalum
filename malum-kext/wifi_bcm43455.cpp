@@ -12,7 +12,7 @@
  *   - SDPCM + BCDC v2 framing for control ioctls/iovars, async Broadcom 802.11
  *     events (0x886C: LINK, SET_SSID, PSK_SUP, ESCAN_RESULT), and 802.3 data
  *   - Native BSD `en1` network interface (`ifnet_allocate` / `ifnet_attach`)
- *   - Strictly validated `RavynPi5WiFi` / `RavynPi5WiFiUserClient` control plane
+ *   - Strictly validated `MalumPi5WiFi` / `MalumPi5WiFiUserClient` control plane
  *     so non-free firmware stays out of the kernel image and userspace can load
  *     `/Library/Firmware/brcm/`, run live 2.4/5 GHz RF scans, and join Open or
  *     WPA2-PSK networks via firmware-offloaded supplicant.
@@ -24,7 +24,7 @@
 #include "vma2_kpi.hpp"
 #include "wifi_sdio_perf.hpp"
 
-namespace ravyn::wifi {
+namespace malum::wifi {
 
 namespace {
 
@@ -1387,7 +1387,7 @@ bool join_network(const JoinReqIn &req) noexcept {
 }
 
 // =========================================================================
-// RavynPi5WiFi IOService & Strictly-Validated IOUserClient
+// MalumPi5WiFi IOService & Strictly-Validated IOUserClient
 // =========================================================================
 const OSMetaClass *svc_getMetaClass(const void *) noexcept {
     return g_svc_meta.as_meta();
@@ -1667,8 +1667,8 @@ IOReturn svc_newUserClient4(void *self, task_t owning_task, void *sec, uint32_t 
 bool register_service_iokit() noexcept {
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok_m =
-        g_svc_meta.init("RavynPi5WiFi", &kpi_gMetaClass_IOService, kSvcInstanceSize, obj_alloc_null) &&
-        g_uc_meta.init("RavynPi5WiFiUserClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize,
+        g_svc_meta.init("MalumPi5WiFi", &kpi_gMetaClass_IOService, kSvcInstanceSize, obj_alloc_null) &&
+        g_uc_meta.init("MalumPi5WiFiUserClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize,
                        obj_alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok_m) return false;
@@ -1704,9 +1704,9 @@ bool register_service_iokit() noexcept {
         return false;
     }
 
-    kpi_IORegistryEntry_setName(svc, "RavynPi5WiFi", nullptr);
-    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynPi5WiFi");
-    kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "RavynPi5WiFiUserClient");
+    kpi_IORegistryEntry_setName(svc, "MalumPi5WiFi", nullptr);
+    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "MalumPi5WiFi");
+    kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "MalumPi5WiFiUserClient");
     kpi_IORegistryEntry_setPropU64(svc, "ChipID", g_wifi->chip_id, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "ChipRev", g_wifi->chip_rev, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "TCMRamBytes", g_wifi->ram_size, 32u);
@@ -1767,7 +1767,7 @@ bool register_wifi() noexcept {
     g_wifi->hw_ready = true;
     (void)register_service_iokit();
 
-    klog("[PI5-WIFI] ONLINE! CYW%04x rev=%u CR4=0x%x SDIO=0x%x D11=0x%x TCM=%uKiB@0x%x (RavynPi5WiFi ready "
+    klog("[PI5-WIFI] ONLINE! CYW%04x rev=%u CR4=0x%x SDIO=0x%x D11=0x%x TCM=%uKiB@0x%x (MalumPi5WiFi ready "
          "for FW)\n",
          g_wifi->chip_id, g_wifi->chip_rev, g_wifi->cr4_core.base, g_wifi->sdio_core.base,
          g_wifi->d11_core.base, g_wifi->ram_size / 1024u, g_wifi->ram_base);
@@ -1778,4 +1778,4 @@ bool is_ready() noexcept {
     return g_wifi && g_wifi->hw_ready;
 }
 
-} // namespace ravyn::wifi
+} // namespace malum::wifi

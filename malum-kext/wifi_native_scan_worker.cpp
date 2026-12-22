@@ -2,7 +2,7 @@
 #include "wifi_native_scan_worker.hpp"
 #include "cyw43455_link.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 bool run_passive_wcl_scan(ControlLink &radio, ScanEvents &events) noexcept {
     const auto report = [](void *context, const ScanBss &bss) {
@@ -20,4 +20,4 @@ bool run_passive_wcl_scan(ControlLink &radio, ScanEvents &events) noexcept {
     return success;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

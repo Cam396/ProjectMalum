@@ -4,7 +4,7 @@
 #include "cyw43455_control.hpp"
 #include "wifi_board_fdt.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 inline constexpr uint32_t kNvramCapacity = 4096u;
 
@@ -100,4 +100,4 @@ constexpr unsigned nvram_smallest(const uint8_t *text, uint32_t length, const ch
     return 0;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

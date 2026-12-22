@@ -6,7 +6,7 @@
 
 #include "vma2_kpi.hpp"
 
-namespace ravyn::apple_block {
+namespace malum::apple_block {
 
 /* A disk held by its driver object, valid until that object goes inactive. */
 struct Disk {
@@ -22,4 +22,4 @@ bool read(const Disk &disk, uint64_t lba, uint32_t nblks, void *buf) noexcept;
 bool write(const Disk &disk, uint64_t lba, uint32_t nblks, const void *buf) noexcept;
 bool sync_cache(const Disk &disk) noexcept;
 
-} // namespace ravyn::apple_block
+} // namespace malum::apple_block

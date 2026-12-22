@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::bt {
+namespace malum::bt {
 
 namespace uart {
 /* 32-bit registers at a 4-byte stride. */
@@ -234,4 +234,4 @@ template <class Io, class Delay> uint32_t probe_fifo(const Io &io, Delay delay_u
     return found;
 }
 
-} // namespace ravyn::bt
+} // namespace malum::bt

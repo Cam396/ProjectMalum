@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <initializer_list>
 
-using namespace ravyn::display::ring;
+using namespace malum::display::ring;
 
 namespace {
 

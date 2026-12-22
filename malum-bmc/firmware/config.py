@@ -1,4 +1,4 @@
-"""Hardware pinout and runtime configuration for ravyn-pico-bmc (Pico WH -> Pi 5)."""
+"""Hardware pinout and runtime configuration for malum-pico-bmc (Pico WH -> Pi 5)."""
 
 # === Verified Raspberry Pi Pico WH <-> Raspberry Pi 5 Pin Map ===
 # Physical Pin 1 = GP0 (UART0 TX) -> Pi 5 J14 Pin 3 (RX)  [or 40-pin Pin 10 / GPIO15]

@@ -476,7 +476,7 @@ bool mf_device_use_user_cache(struct mf_device *dev) {
     if (n < 2 || n > sizeof(path) || path[0] != '/') return false;
     size_t used = n - 1;
     if (path[used - 1] == '/') used--;
-    static const char leaf[] = "/com.ravynos.RavynV3DMetal";
+    static const char leaf[] = "/com.malum.MalumV3DMetal";
     if (used + sizeof(leaf) + 96 > sizeof(path)) return false;
     memcpy(path + used, leaf, sizeof(leaf));
     return mf_device_set_shader_cache_dir(dev, path);

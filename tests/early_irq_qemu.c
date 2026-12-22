@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* ravyn_gicv2_sleh_irq_hook (malum-xlate/malum_el1_shim.c) before and after AppleARMGIC registers its handler.
+/* malum_gicv2_sleh_irq_hook (malum-xlate/malum_el1_shim.c) before and after AppleARMGIC registers its handler.
  * Runs at EL1 on qemu-system-aarch64 -M virt with the MMU off. The GIC registers are plain memory, so each case
  * can set what HPPIR and IAR return. tests/test_early_irq.py builds and runs it. */
 #include <stdint.h>
@@ -67,7 +67,7 @@ void test_main(void) {
         passthru[PASSTHRU_HANDLER_OFF / 8] = c->handler ? 0x1234 : 0;
         fake_int_ctrl = c->controller ? (uint64_t)passthru : 0;
         timer_calls = 0;
-        const uint64_t ret = ravyn_gicv2_sleh_irq_hook();
+        const uint64_t ret = malum_gicv2_sleh_irq_hook();
         int ok = ret == (c->dispatched ? (uint64_t)passthru : 0) && gicc[0x010 / 4] == c->eoi &&
                  timer_calls == c->timer;
         for (unsigned r = 0; r < 32; ++r)

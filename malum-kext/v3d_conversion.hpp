@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 constexpr uint32_t kScanoutBgra = 0x42475241u;     // BGRA
 constexpr uint32_t kScanoutRgbaHalf = 0x52476841u; // RGhA
@@ -25,4 +25,4 @@ Buffer *find_conversion(Buffer *table, uint32_t end, Surface *surface, uintptr_t
     return nullptr;
 }
 
-} // namespace ravyn::v3d
+} // namespace malum::v3d

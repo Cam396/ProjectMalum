@@ -48,7 +48,7 @@
   - Also compile the header freestanding once (`test_header_is_freestanding`). Use `-ffreestanding -nostdlib -fno-builtin -fno-exceptions -fno-rtti -fsyntax-only -x c++` on a one-line TU, `#include "fan_control.hpp"`. With clang, also pass `--target=aarch64-none-elf -mgeneral-regs-only`, which proves there is no FP. If only g++ is available, skip the target flags.
 
 **Interfaces:**
-- Produces, in `namespace ravyn::fanctl`, header-only and every function `constexpr`/`inline noexcept`:
+- Produces, in `namespace malum::fanctl`, header-only and every function `constexpr`/`inline noexcept`:
   - `enum class Mode : uint8_t { Frosty, Quiet, Pios, Max };`
   - `struct ModeChoice { Mode mode; bool from_arg; bool unknown_arg; };`
   - `ModeChoice select_mode(const char *arg, uint32_t arm_target_hz) noexcept;`
@@ -143,29 +143,29 @@ The controller's integral does not grow while the output is held at 255 by a lat
 - Modify: `malum-kext/vc_mailbox.cpp`
   - `thermal_watchdog_thread` (~L138);
   - the fan namespace (~L515–631): drop `kCurve`, `kHystMilliC`, `kMinLevel`, the stale "from config.txt" comment and the curve loop in `update`.
-- Modify: `malum-kext/vc_mailbox.hpp`: the `ravyn::fan` declarations.
+- Modify: `malum-kext/vc_mailbox.hpp`: the `malum::fan` declarations.
 - Modify: `README.md`: the Fan Control row (L142) and the architecture line (L124), which describe the old 4-step curve and 2 s poll.
 
 **Interfaces:**
-- Consumes from Task 1: `ravyn::fanctl::select_mode`, `mode_name`, `Controller::reset` / `step` / `target_millic` / `floor_level`, `Inputs`, `Outputs`, the flag bits, `kPollMs` and `kOverclockArmHz`.
-- Produces: `bool ravyn::fan::init(uint32_t arm_target_hz) noexcept` and `void ravyn::fan::update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttled) noexcept`.
-  - Find the one current caller of `fan::init()` with `grep -rn "fan::init" malum-kext` and pass `ravyn::mbox`'s Arm target. Add a small accessor `uint32_t ravyn::mbox::arm_target_hz() noexcept` if `g` is not reachable from that caller.
+- Consumes from Task 1: `malum::fanctl::select_mode`, `mode_name`, `Controller::reset` / `step` / `target_millic` / `floor_level`, `Inputs`, `Outputs`, the flag bits, `kPollMs` and `kOverclockArmHz`.
+- Produces: `bool malum::fan::init(uint32_t arm_target_hz) noexcept` and `void malum::fan::update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttled) noexcept`.
+  - Find the one current caller of `fan::init()` with `grep -rn "fan::init" malum-kext` and pass `malum::mbox`'s Arm target. Add a small accessor `uint32_t malum::mbox::arm_target_hz() noexcept` if `g` is not reachable from that caller.
   - The fan inits after Ethernet, which is after the mailbox has set `g.arm_target_hz`. Confirm that ordering with the same grep.
 
 - [ ] **Step 1: Edit `init`.**
   - Read `malum_fan` with `char v[16] = {}; kpi_PE_parse_boot_argn("malum_fan", v, sizeof(v) - 1)`, following `apple_usb.cpp:352`. Pass `nullptr` to `select_mode` when it returns false.
   - Call `reset(mode, arm_target_hz > kOverclockArmHz, now_ms)`.
   - Keep the existing RP1 register log, and log one mode line:
-    `[RAVYN-FAN] mode=<name> target=<t> C floor=<f>/255 (<boot-arg|default: arm N MHz>)`
-  - If `unknown_arg` is set, also log `[RAVYN-FAN] unknown malum_fan='<v>', using <name>`.
+    `[MALUM-FAN] mode=<name> target=<t> C floor=<f>/255 (<boot-arg|default: arm N MHz>)`
+  - If `unknown_arg` is set, also log `[MALUM-FAN] unknown malum_fan='<v>', using <name>`.
 
 - [ ] **Step 2: Edit `update`.**
   - Read the tach.
   - Call `step({now_ms, temp_ok, temp_millic, tach})`.
   - If the duty changed, `set_level(out.duty)`.
   - If `out.log_now`, or `throttled` changed since the last call, log
-    `[RAVYN-FAN] die=<T> C -> fan <d>/255 tach=<n> [spinup][safeguard][stalled][tempfail][throttled]`.
-  - On the transition into `kFlagStalled`, log `[RAVYN-FAN] stalled: duty>=30% with tach 0 for 6 s -> 100%`. On the transition out, log `[RAVYN-FAN] tach recovered`.
+    `[MALUM-FAN] die=<T> C -> fan <d>/255 tach=<n> [spinup][safeguard][stalled][tempfail][throttled]`.
+  - On the transition into `kFlagStalled`, log `[MALUM-FAN] stalled: duty>=30% with tach 0 for 6 s -> 100%`. On the transition out, log `[MALUM-FAN] tach recovered`.
 
 - [ ] **Step 3: Edit `thermal_watchdog_thread`.**
   - Sleep `fanctl::kPollMs` instead of 2000.
@@ -203,12 +203,12 @@ The rig is the Argon THRML 60 mm on the fan header at 3.1 GHz, with no boot-arg,
   - It captures the UART log.
 
 - [ ] **Step 3: Check the log.** Pass means all of these hold:
-  - `[RAVYN-FAN] mode=frosty target=45 C floor=102/255 (default: arm 3100 MHz)` appears once;
+  - `[MALUM-FAN] mode=frosty target=45 C floor=102/255 (default: arm 3100 MHz)` appears once;
   - `spinup` is flagged for 4 s and then cleared;
   - the duty climbs to 255 within ~5 s of the load starting and returns toward 102 after it stops;
   - the die peak under load is logged;
   - there is no `stalled`, `tempfail` or `safeguard` (if `safeguard` shows up, the cooler cannot hold 3.1 GHz under this load, which is a finding to report, not a test failure);
-  - there is no `[RAVYN-THERMAL]` clock drop;
+  - there is no `[MALUM-THERMAL]` clock drop;
   - the runner prints both baseline hashes intact.
 
 - [ ] **Step 4: Report** the mode line, the peak and idle temperatures and the duty trace to Cam. **Do not push.**

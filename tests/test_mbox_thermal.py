@@ -102,7 +102,7 @@ class TestMboxThermalPoller(unittest.TestCase):
         proc = subprocess.run(
             [cxx, *flags, "-I", str(KEXT), "-"],
             input='#include "mbox_protocol.hpp"\n'
-            "bool probe(ravyn::mbox::thermal::ThermalWatchdog &wd, uint32_t raw) {\n"
+            "bool probe(malum::mbox::thermal::ThermalWatchdog &wd, uint32_t raw) {\n"
             "  return wd.step(true, raw).throttled;\n"
             "}\n",
             capture_output=True,

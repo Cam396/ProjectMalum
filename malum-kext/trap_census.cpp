@@ -2,9 +2,9 @@
 /* Trap census (malum_trapstat=1): kernel side. See trap_census.hpp for what is counted.
  *
  * Off by default. When off, nothing is allocated, no thread exists, and the only cost is the shim comparing
- * two words per undefined-instruction trap. When on, the shim calls ravyn_trap_census_record() in the
+ * two words per undefined-instruction trap. When on, the shim calls malum_trap_census_record() in the
  * trapping thread, and one thread wakes every N seconds to print "[malum:trap]" lines for the interval and
- * to refresh the cumulative "TrapCensus" property on RavynPi5Status (ioreg -rn RavynPi5Status -w0).
+ * to refresh the cumulative "TrapCensus" property on MalumPi5Status (ioreg -rn MalumPi5Status -w0).
  */
 
 #include "trap_census.hpp"
@@ -12,10 +12,10 @@
 #include "vma2_kpi.hpp"
 
 /* Must be the first thing in the RW region: build_malum_kext.py places this section there and checks it. */
-__attribute__((used, section(".data.malum_trap_abi"))) ravyn::trap_census::Abi ravyn_trap_census_abi = {
-    ravyn::trap_census::kAbiMagic, nullptr, 0u, nullptr, {}, 0u, {}, {}};
+__attribute__((used, section(".data.malum_trap_abi"))) malum::trap_census::Abi malum_trap_census_abi = {
+    malum::trap_census::kAbiMagic, nullptr, 0u, nullptr, {}, 0u, {}, {}};
 
-namespace ravyn::trap_census {
+namespace malum::trap_census {
 
 namespace {
 
@@ -160,8 +160,8 @@ bool start() noexcept {
         klog("[malum:trap] thread create failed -> off\n");
         return false;
     }
-    /* Last: from here on the shim calls ravyn_trap_census_record(). */
-    __atomic_store_n(&ravyn_trap_census_abi.record, &ravyn_trap_census_record, __ATOMIC_RELEASE);
+    /* Last: from here on the shim calls malum_trap_census_record(). */
+    __atomic_store_n(&malum_trap_census_abi.record, &malum_trap_census_record, __ATOMIC_RELEASE);
     klog("[malum:trap] census on: report every %us, tables %u B\n", period,
          static_cast<uint32_t>(sizeof(State)));
     return true;
@@ -181,7 +181,7 @@ uint64_t configure_shim() noexcept {
         auto *kept = static_cast<uint64_t *>(kpi_IOMallocData(kKeptBytes));
         if (kept) {
             mem_zero(kept, kKeptBytes);
-            __atomic_store_n(&ravyn_trap_census_abi.flagm_kept, kept, __ATOMIC_RELEASE);
+            __atomic_store_n(&malum_trap_census_abi.flagm_kept, kept, __ATOMIC_RELEASE);
         } else {
             flagm &= ~kFlagFlagmNop;
         }
@@ -191,7 +191,7 @@ uint64_t configure_shim() noexcept {
         kpi_PE_parse_boot_argn("malum_rosetta_cpu", &rosetta_arg, sizeof(rosetta_arg)) != 0;
     const uint64_t flags = (corecrypto ? kFlagCorecryptoRw : 0u) | flagm |
                            rosetta_cpu_flags(has_rosetta, rosetta_arg, kpi_ml_get_cpu_count());
-    __atomic_store_n(&ravyn_trap_census_abi.flags, flags, __ATOMIC_RELEASE);
+    __atomic_store_n(&malum_trap_census_abi.flags, flags, __ATOMIC_RELEASE);
     g_shim_flags = flags;
     g_flagm_patch = flagm_patch_arg(has_flagm, flagm_arg);
     g_flagm_default = !has_flagm;
@@ -230,12 +230,12 @@ bool publish_policy() noexcept {
     return ok;
 }
 
-} // namespace ravyn::trap_census
+} // namespace malum::trap_census
 
 /* Called by the EL1 shim for every EL0 undefined-instruction trap, in the trapping thread, possibly with
  * interrupts masked. Lock-free and allocation-free; proc_selfname() only copies the name out of the proc. */
-extern "C" void ravyn_trap_census_record(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail) {
-    using namespace ravyn::trap_census;
+extern "C" void malum_trap_census_record(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail) {
+    using namespace malum::trap_census;
     State *st = __atomic_load_n(&g_state, __ATOMIC_ACQUIRE);
     if (!st) return;
     char name[kNameLen];

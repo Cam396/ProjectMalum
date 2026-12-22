@@ -3,7 +3,7 @@
 
 #include "wifi_boot_firmware.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 inline constexpr unsigned kSdpcmHeader = 12;
 inline constexpr unsigned kBcdcHeader = 16;
@@ -151,4 +151,4 @@ constexpr bool match_bcdc(const uint8_t *message, size_t length, uint32_t comman
     return !(flags & 1u) || status != 0;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

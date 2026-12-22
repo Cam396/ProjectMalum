@@ -131,8 +131,8 @@ extern "C" void kpi_SkywalkTxQueue_completePackets(IOSkywalkTxCompletionQueue *q
 
 namespace {
 
-using namespace ravyn::wifi_native;
-using namespace ravyn::wifi_native::native;
+using namespace malum::wifi_native;
+using namespace malum::wifi_native::native;
 
 void test_receive() {
     IOSkywalkMemorySegment segment{};

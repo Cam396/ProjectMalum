@@ -5,7 +5,7 @@
 
 struct IO80211CommandGate;
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 struct IO80211Controller;
 struct IO80211SkywalkInterface;
@@ -19,4 +19,4 @@ struct WclKernelTarget {
 // The controller, station and Wi-Fi gate must outlive queued events.
 void post_stock_scan_event(void *context, uint32_t type, ByteView payload) noexcept;
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

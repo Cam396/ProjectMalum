@@ -19,7 +19,7 @@ int g_failures = 0;
         }                                                                                                    \
     } while (0)
 
-using namespace ravyn::nvme::hmb;
+using namespace malum::nvme::hmb;
 
 void sizing() {
     constexpr uint64_t mib = uint64_t{1} << 20;

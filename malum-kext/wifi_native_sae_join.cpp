@@ -1,6 +1,6 @@
 #include "wifi_native_sae_join.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 void SaeJoin::reset() noexcept {
     exchange_.reset();
@@ -49,7 +49,7 @@ void SaeJoin::swap_method() noexcept {
 SaeJoin::Result SaeJoin::fail(ControlLink &radio, uint16_t reason) noexcept {
     // Reason 15 means the access point understood us and the password is wrong. Anything else may be the method.
     if (reason != 15) swap_method();
-    klog("[RAVYN-WIFI-NATIVE] SAE failed (status=%u reason=%u tries=%u)\n", exchange_.status(), reason,
+    klog("[MALUM-WIFI-NATIVE] SAE failed (status=%u reason=%u tries=%u)\n", exchange_.status(), reason,
          tries_);
     radio.abandon(reason);
     reset();
@@ -70,7 +70,7 @@ SaeJoin::Result SaeJoin::service(ControlLink &radio, const StationBss &bss, SaeE
             bss.sae_h2e && radio.firmware_sae_pwe() != same_bytes(swapped_, peer_, sizeof(peer_));
         running_ =
             exchange_.start({password_, password_bytes_}, {ssid_, ssid_bytes_}, own_, peer_, hash, random);
-        klog("[RAVYN-WIFI-NATIVE] SAE started (hash_to_element=%u offered=%u ok=%u)\n", hash, bss.sae_h2e,
+        klog("[MALUM-WIFI-NATIVE] SAE started (hash_to_element=%u offered=%u ok=%u)\n", hash, bss.sae_h2e,
              running_);
         if (!running_) return fail(radio, 1);
         send = true;
@@ -104,4 +104,4 @@ SaeJoin::Result SaeJoin::service(ControlLink &radio, const StationBss &bss, SaeE
     return Result::Idle;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

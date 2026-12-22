@@ -4,7 +4,7 @@
 #include "rp1_interrupts.hpp"
 #include "rp1_targets.hpp"
 
-namespace ravyn::header {
+namespace malum::header {
 inline constexpr char gpio[] = "/axi/pcie@1000120000/rp1/gpio@d0000";
 inline constexpr char clockPath[] = "/axi/pcie@1000120000/rp1/clocks@18000";
 inline constexpr char i2cPath[] = "/axi/pcie@1000120000/rp1/i2c@74000";
@@ -144,4 +144,4 @@ inline Config discover(firmware::Tree t, bool headerConsole, Target *targets = n
     c.resolve();
     return c;
 }
-} // namespace ravyn::header
+} // namespace malum::header

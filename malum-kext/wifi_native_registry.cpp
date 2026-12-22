@@ -7,7 +7,7 @@
 
 struct IOSkywalkTxSubmissionQueue;
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 namespace {
 
 struct alignas(8) CapturePipeOptions {
@@ -35,8 +35,8 @@ using GateAction = IOReturn (*)(OSObject *, void *, void *, void *, void *);
 // KPI symbols are declared in vma2_kpi.hpp.
 
 constexpr char kFamily[] = "com.apple.iokit.IO80211Family";
-constexpr char kControllerClass[] = "RavynCYW43455Controller";
-constexpr char kInterfaceClass[] = "RavynCYW43455Infrastructure";
+constexpr char kControllerClass[] = "MalumCYW43455Controller";
+constexpr char kInterfaceClass[] = "MalumCYW43455Infrastructure";
 constexpr unsigned kControllerSize = 0x128, kStationSize = 0x130;
 constexpr unsigned kInfrastructureRole = 1;
 constexpr uint32_t kWifiAutoMedia = 0x80;     // IFM_IEEE80211 | IFM_AUTO
@@ -129,8 +129,8 @@ uint32_t tx_queue_count(const void *) noexcept {
     return category < kQueueCount ? registry.submission[category] : nullptr;
 }
 
-unsigned submit_tx_packets(OSObject *, ravyn::IOSkywalkPacketQueue *queue,
-                           ravyn::IOSkywalkPacket *const *packets, unsigned count, void *) noexcept {
+unsigned submit_tx_packets(OSObject *, malum::IOSkywalkPacketQueue *queue,
+                           malum::IOSkywalkPacket *const *packets, unsigned count, void *) noexcept {
     if (!registry.endpoint || !packets || !count) return 0;
     auto &station = *registry.endpoint;
     unsigned accepted = 0, ring = 0;
@@ -262,7 +262,7 @@ IOReturn supported_channels(void *, uint8_t *data) noexcept {
         }
     }
     kpi_IOLockUnlock(station.lock);
-    if (rc == kIOReturnSuccess) klog("[RAVYN-WIFI-NATIVE] native supported channels count=%u\n", count);
+    if (rc == kIOReturnSuccess) klog("[MALUM-WIFI-NATIVE] native supported channels count=%u\n", count);
     return rc;
 }
 
@@ -335,7 +335,7 @@ IOReturn power_requested(void *, void *, const uint8_t *power) noexcept {
     }
     wake_worker(station);
     kpi_IOLockUnlock(station.lock);
-    klog("[RAVYN-WIFI-NATIVE] native setPOWER requested=%u was_up=%u\n", enable, was_up);
+    klog("[MALUM-WIFI-NATIVE] native setPOWER requested=%u was_up=%u\n", enable, was_up);
     return kIOReturnSuccess;
 }
 
@@ -356,7 +356,7 @@ IOReturn station_set_mac_address(void *self, const uint8_t *mlo_addrs) noexcept 
     wake_worker(station);
     kpi_IOLockUnlock(station.lock);
     if (registry.queues_enabled) set_link_layer_address(self, mlo_addrs);
-    klog("[RAVYN-WIFI-NATIVE] native setMacAddress mac=%04x\n", mac_tag(mlo_addrs));
+    klog("[MALUM-WIFI-NATIVE] native setMacAddress mac=%04x\n", mac_tag(mlo_addrs));
     return kIOReturnSuccess;
 }
 
@@ -556,7 +556,7 @@ IOReturn queue_scan(void *, void *data) noexcept {
     if (!read_wcl_scan_request({static_cast<const uint8_t *>(data), kWclScanRequestBytes}, request))
         return kIOReturnBadArgument;
     if (request.scan_type != 1 && request.scan_type != 2 && request.scan_type != 3) {
-        klog("[RAVYN-WIFI-NATIVE] native WCL scan unsupported type=%u private=%u\n", request.scan_type,
+        klog("[MALUM-WIFI-NATIVE] native WCL scan unsupported type=%u private=%u\n", request.scan_type,
              request.private_address);
         return kIOReturnUnsupported;
     }
@@ -593,7 +593,7 @@ IOReturn set_cipher_key(void *, const uint8_t *data) noexcept {
     const uint16_t key_flags = load_le16(data + 12);
     const uint16_t key_index = load_le16(data + 14);
     if (key_len > sizeof(PendingCipherKey::key_data)) return kIOReturnBadArgument;
-    klog("[RAVYN-WIFI-NATIVE] native setCIPHER_KEY cipher=%u len=%u idx=%u flags=0x%x ea=%04x\n", cipher_type,
+    klog("[MALUM-WIFI-NATIVE] native setCIPHER_KEY cipher=%u len=%u idx=%u flags=0x%x ea=%04x\n", cipher_type,
          key_len, key_index, key_flags, mac_tag(data + 92));
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
@@ -628,7 +628,7 @@ IOReturn queue_associate(void *, const void *data) noexcept {
     const uint32_t auth_val = load_le32(bytes + 0x14);
     const uint32_t emb_len = load_le32(bytes + 0x44);
     const uint32_t emb_cipher = load_le32(bytes + 0x48);
-    klog("[RAVYN-WIFI-NATIVE] native WCL_ASSOCIATE parsed=%u auth=0x%x ssid_len=%u cands=%u ie_len=%u "
+    klog("[MALUM-WIFI-NATIVE] native WCL_ASSOCIATE parsed=%u auth=0x%x ssid_len=%u cands=%u ie_len=%u "
          "key_len=%u key_ciph=%u\n",
          static_cast<unsigned>(parsed), auth_val, load_le32(bytes + 0x1c), load_le32(bytes + 0x214),
          load_le16(bytes + 0xd4), emb_len, emb_cipher);
@@ -637,7 +637,7 @@ IOReturn queue_associate(void *, const void *data) noexcept {
     auto &station = *registry.endpoint;
     // Networks that also accept WPA2 are joined with WPA2 when macOS leaves the choice open.
     if (request.authentication == PersonalAuthentication::Wpa3Sae && !station.wpa3) {
-        klog("[RAVYN-WIFI-NATIVE] WPA3 is off (malum_wifi_wpa3=1 turns it on)\n");
+        klog("[MALUM-WIFI-NATIVE] WPA3 is off (malum_wifi_wpa3=1 turns it on)\n");
         return kIOReturnUnsupported;
     }
     kpi_IOLockLock(station.lock);
@@ -664,7 +664,7 @@ IOReturn queue_associate(void *, const void *data) noexcept {
 
 IOReturn queue_leave_network(void *, const void *data) noexcept {
     const auto request = data ? read_leave_request(static_cast<const uint8_t *>(data)) : LeaveRequest{};
-    klog("[RAVYN-WIFI-NATIVE] native WCL_LEAVE_NETWORK requested reason=%u involuntary=%u\n",
+    klog("[MALUM-WIFI-NATIVE] native WCL_LEAVE_NETWORK requested reason=%u involuntary=%u\n",
          request.change_reason, request.involuntary);
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
@@ -677,7 +677,7 @@ IOReturn queue_leave_network(void *, const void *data) noexcept {
 }
 
 IOReturn queue_join_abort(void *, const void *) noexcept {
-    klog("[RAVYN-WIFI-NATIVE] native WCL_JOIN_ABORT requested\n");
+    klog("[MALUM-WIFI-NATIVE] native WCL_JOIN_ABORT requested\n");
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
     station.join_abort_pending = true;
@@ -688,7 +688,7 @@ IOReturn queue_join_abort(void *, const void *) noexcept {
 }
 
 IOReturn station_link_up_done(void *, void *) noexcept {
-    klog("[RAVYN-WIFI-NATIVE] native WCL_LINK_UP_DONE\n");
+    klog("[MALUM-WIFI-NATIVE] native WCL_LINK_UP_DONE\n");
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
     station.link_up_done = true;
@@ -832,7 +832,7 @@ IOReturn read_station_rssi(void *, uint8_t *data) noexcept {
     registry.faults = kpi_IO80211FaultReporter_allocWithParams(capture_faults);
     release(capture_faults);
     if (!registry.faults) return false;
-    klog("[RAVYN-WIFI-NATIVE] native IO80211 fault reporter ready\n");
+    klog("[MALUM-WIFI-NATIVE] native IO80211 fault reporter ready\n");
     return true;
 }
 
@@ -845,7 +845,7 @@ IOReturn publish_availability_gated(OSObject *, void *argument, void *, void *, 
     const auto reason = available ? kRadioPoweredOn : static_cast<uint32_t>(kIOReturnOffline);
     write_driver_availability(event, available, reason);
     kpi_IO80211Controller_postMessageSync(
-        registry.controller, reinterpret_cast<ravyn::IO80211SkywalkInterface *>(registry.station),
+        registry.controller, reinterpret_cast<malum::IO80211SkywalkInterface *>(registry.station),
         kMessageDriverAvailable, event, sizeof(event), true);
     return kpi_IO80211ControllerMonitor_getDriverAvailable(monitor) == available ? kIOReturnSuccess
                                                                                  : kIOReturnError;
@@ -857,26 +857,26 @@ IOReturn publish_availability_gated(OSObject *, void *argument, void *, void *, 
     const PoolOptions options{packets, packets, 2048, 1, 16384, 0, nullptr};
     station.pool = reinterpret_cast<::IOSkywalkPacketBufferPool *>(
         kpi_IOSkywalkPacketBufferPool_withName("CYW43455", owner, 1, &options));
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk packet pool created=%u\n", station.pool != nullptr);
+    klog("[MALUM-WIFI-NATIVE] native Skywalk packet pool created=%u\n", station.pool != nullptr);
     if (!station.pool) return false;
     station.rx = reinterpret_cast<::IOSkywalkRxCompletionQueue *>(kpi_IOSkywalkRxCompletionQueue_withPool(
-        reinterpret_cast<ravyn::IOSkywalkPacketBufferPool *>(station.pool), kQueueCapacity, 0, owner, nullptr,
+        reinterpret_cast<malum::IOSkywalkPacketBufferPool *>(station.pool), kQueueCapacity, 0, owner, nullptr,
         nullptr, 0));
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk RX completion queue created=%u\n", station.rx != nullptr);
+    klog("[MALUM-WIFI-NATIVE] native Skywalk RX completion queue created=%u\n", station.rx != nullptr);
     if (!station.rx) return false;
     registry.tx = reinterpret_cast<::IOSkywalkTxCompletionQueue *>(kpi_IOSkywalkTxCompletionQueue_withPool(
-        reinterpret_cast<ravyn::IOSkywalkPacketBufferPool *>(station.pool), kQueueCapacity, 0, owner, nullptr,
+        reinterpret_cast<malum::IOSkywalkPacketBufferPool *>(station.pool), kQueueCapacity, 0, owner, nullptr,
         nullptr, 0));
     station.tx = registry.tx;
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk TX completion queue created=%u\n", registry.tx != nullptr);
+    klog("[MALUM-WIFI-NATIVE] native Skywalk TX completion queue created=%u\n", registry.tx != nullptr);
     if (!registry.tx) return false;
     IOSkywalkPacketQueue *queues[kQueueCount + 2]{};
     for (unsigned category = 0; category < kQueueCount; ++category) {
         registry.submission[category] =
             reinterpret_cast<::IOSkywalkTxSubmissionQueue *>(kpi_IOSkywalkTxSubmissionQueue_withPool(
-                reinterpret_cast<ravyn::IOSkywalkPacketBufferPool *>(station.pool), kQueueCapacity, category,
+                reinterpret_cast<malum::IOSkywalkPacketBufferPool *>(station.pool), kQueueCapacity, category,
                 owner, reinterpret_cast<void *>(submit_tx_packets), nullptr, 0));
-        klog("[RAVYN-WIFI-NATIVE] native Skywalk TX submission queue category=%u created=%u\n", category,
+        klog("[MALUM-WIFI-NATIVE] native Skywalk TX submission queue category=%u created=%u\n", category,
              registry.submission[category] != nullptr);
         if (!registry.submission[category]) return false;
         queues[category] = reinterpret_cast<IOSkywalkPacketQueue *>(registry.submission[category]);
@@ -889,7 +889,7 @@ IOReturn publish_availability_gated(OSObject *, void *argument, void *, void *, 
     SkywalkRegistration info;
     const bool initialized =
         kpi_IOSkywalkEthernetInterface_initRegistrationInfo(registry.station, &info, 1, sizeof(info));
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk initRegistrationInfo ok=%u\n", initialized);
+    klog("[MALUM-WIFI-NATIVE] native Skywalk initRegistrationInfo ok=%u\n", initialized);
     if (!initialized) return false;
     // The stock infrastructure registration uses Ethernet framing and a Wi-Fi subfamily.
     store_le32(info.bytes + kRegistrationSubFamily, kWifiIfnetSubFamily);
@@ -898,16 +898,16 @@ IOReturn publish_availability_gated(OSObject *, void *argument, void *, void *, 
     store_le32(info.bytes + kRegistrationCurrentMedia, kWifiAutoMedia);
     mem_copy(info.bytes + 0x108, station.address, sizeof(station.address));
     const auto deferred = kpi_IOSkywalkNetworkInterface_deferBSDAttach(registry.station, true);
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk deferBSDAttach(1) rc=0x%x\n", static_cast<uint32_t>(deferred));
+    klog("[MALUM-WIFI-NATIVE] native Skywalk deferBSDAttach(1) rc=0x%x\n", static_cast<uint32_t>(deferred));
     if (deferred != kIOReturnSuccess) return false;
     const auto registered = kpi_IO80211InfraInterface_registerInfraEthernetInterface(
         registry.station, &info, queues, kQueueCount + 2,
-        reinterpret_cast<ravyn::IOSkywalkPacketBufferPool *>(station.pool),
-        reinterpret_cast<ravyn::IOSkywalkPacketBufferPool *>(station.pool));
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk registerInfraEthernetInterface rc=0x%x\n",
+        reinterpret_cast<malum::IOSkywalkPacketBufferPool *>(station.pool),
+        reinterpret_cast<malum::IOSkywalkPacketBufferPool *>(station.pool));
+    klog("[MALUM-WIFI-NATIVE] native Skywalk registerInfraEthernetInterface rc=0x%x\n",
          static_cast<uint32_t>(registered));
     if (registered != kIOReturnSuccess) return false;
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk Wi-Fi ifnet subfamily=%u\n", kWifiIfnetSubFamily);
+    klog("[MALUM-WIFI-NATIVE] native Skywalk Wi-Fi ifnet subfamily=%u\n", kWifiIfnetSubFamily);
     station.wcl = {reinterpret_cast<IO80211Controller *>(registry.controller),
                    reinterpret_cast<IO80211SkywalkInterface *>(registry.station),
                    reinterpret_cast<IO80211CommandGate *>(registry.station_gate)};
@@ -917,7 +917,7 @@ IOReturn publish_availability_gated(OSObject *, void *argument, void *, void *, 
     if (!publish_mac80211_availability(true)) return false;
 
     const auto resumed = kpi_IOSkywalkNetworkInterface_deferBSDAttach(registry.station, false);
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk deferBSDAttach(0) rc=0x%x\n", static_cast<uint32_t>(resumed));
+    klog("[MALUM-WIFI-NATIVE] native Skywalk deferBSDAttach(0) rc=0x%x\n", static_cast<uint32_t>(resumed));
     if (resumed == kIOReturnSuccess) return true;
     (void)publish_mac80211_availability(false);
     return false;
@@ -954,7 +954,7 @@ IOReturn stop_station_gated(OSObject *, void *, void *, void *, void *) noexcept
         // IO80211Glue sleeps on this gate while its serial work queue drains.
         const auto result = kpi_IO80211CommandGate_runAction(registry.station_gate, stop_station_gated,
                                                              nullptr, nullptr, nullptr, nullptr);
-        klog("[RAVYN-WIFI-NATIVE] native station rollback gate rc=0x%x\n", static_cast<uint32_t>(result));
+        klog("[MALUM-WIFI-NATIVE] native station rollback gate rc=0x%x\n", static_cast<uint32_t>(result));
     }
     if (registry.station_attached) kpi_IOService_detach(registry.station, registry.controller);
     for (auto *&queue : registry.submission) {
@@ -991,11 +991,11 @@ IOReturn stop_station_gated(OSObject *, void *, void *, void *, void *) noexcept
 [[gnu::cold, clang::minsize]] bool start(StationEndpoint &station) noexcept {
     const int family = kpi_OSKextLoadKextWithIdentifier(kFamily);
     if (family) {
-        klog("[RAVYN-WIFI-NATIVE] native IO80211Family load rc=0x%x\n", family);
+        klog("[MALUM-WIFI-NATIVE] native IO80211Family load rc=0x%x\n", family);
         return false;
     }
     if (!construct_classes()) return false;
-    klog("[RAVYN-WIFI-NATIVE] native controller and infrastructure metaclasses constructed\n");
+    klog("[MALUM-WIFI-NATIVE] native controller and infrastructure metaclasses constructed\n");
     registry.base_loop = kpi_IOWorkLoop_workLoop();
     registry.wifi_queue = kpi_IO80211WorkQueue_workQueue();
     registry.provider = kpi_IOService_getResourceService();
@@ -1004,16 +1004,16 @@ IOReturn stop_station_gated(OSObject *, void *, void *, void *, void *) noexcept
         return false;
     registry.controller_attached = kpi_IOService_attach(registry.controller, registry.provider);
     if (!registry.controller_attached || !create_capture()) return false;
-    klog("[RAVYN-WIFI-NATIVE] native CoreCapture and work queue ready\n");
+    klog("[MALUM-WIFI-NATIVE] native CoreCapture and work queue ready\n");
     registry.controller_started = kpi_IO80211Controller_start(registry.controller, registry.provider);
     if (!registry.controller_started) return false;
-    klog("[RAVYN-WIFI-NATIVE] native IO80211Controller started\n");
+    klog("[MALUM-WIFI-NATIVE] native IO80211Controller started\n");
     const bool published_media = publish_wifi_media();
-    klog("[RAVYN-WIFI-NATIVE] native IEEE80211 media published=%u\n", published_media);
+    klog("[MALUM-WIFI-NATIVE] native IEEE80211 media published=%u\n", published_media);
     if (!published_media) return false;
     registry.station_gate = kpi_IO80211Controller_getCommandGate(registry.controller);
     if (!registry.station_gate) {
-        klog("[RAVYN-WIFI-NATIVE] native controller command gate unavailable\n");
+        klog("[MALUM-WIFI-NATIVE] native controller command gate unavailable\n");
         return false;
     }
     if (!kpi_IO80211InfraInterface_init(registry.station) ||
@@ -1024,15 +1024,15 @@ IOReturn stop_station_gated(OSObject *, void *, void *, void *, void *) noexcept
     if (!registry.station_attached) return false;
     registry.station_started = kpi_IO80211InfraInterface_start(registry.station, registry.controller);
     if (!registry.station_started) return false;
-    klog("[RAVYN-WIFI-NATIVE] native infrastructure station started\n");
+    klog("[MALUM-WIFI-NATIVE] native infrastructure station started\n");
     registry.controller_linked = kpi_IO80211Controller_attachInterface(
         registry.controller, reinterpret_cast<OSObject *>(registry.station), registry.controller);
-    klog("[RAVYN-WIFI-NATIVE] native attachInterface ok=%u\n", registry.controller_linked);
+    klog("[MALUM-WIFI-NATIVE] native attachInterface ok=%u\n", registry.controller_linked);
     if (!registry.controller_linked || !register_skywalk(station)) return false;
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk infrastructure registered\n");
+    klog("[MALUM-WIFI-NATIVE] native Skywalk infrastructure registered\n");
     kpi_IOService_registerService(registry.station, 0);
     kpi_IOService_registerService(registry.controller, 0);
-    klog("[RAVYN-WIFI-NATIVE] native scan station published (pi5_wifi_native=1)\n");
+    klog("[MALUM-WIFI-NATIVE] native scan station published (pi5_wifi_native=1)\n");
     return true;
 }
 
@@ -1041,7 +1041,7 @@ IOReturn stop_station_gated(OSObject *, void *, void *, void *, void *) noexcept
 bool publish_mac80211_availability(bool available) noexcept {
     const auto result = kpi_IO80211CommandGate_runAction(registry.station_gate, publish_availability_gated,
                                                          &available, nullptr, nullptr, nullptr);
-    klog("[RAVYN-WIFI-NATIVE] native driver availability requested=%u rc=0x%x\n", available,
+    klog("[MALUM-WIFI-NATIVE] native driver availability requested=%u rc=0x%x\n", available,
          static_cast<uint32_t>(result));
     return result == kIOReturnSuccess;
 }
@@ -1075,8 +1075,8 @@ bool start_mac80211_service(StationEndpoint &station) noexcept {
     registry.endpoint = &station;
     if (start(station)) return true;
     rollback();
-    klog("[RAVYN-WIFI-NATIVE] native IOKit startup failed before publication\n");
+    klog("[MALUM-WIFI-NATIVE] native IOKit startup failed before publication\n");
     return false;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

@@ -13,7 +13,7 @@
 #include "display_edid.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::hdmi_kms {
+namespace malum::hdmi_kms {
 
 /* ================================================================== */
 /* Hardware map (spec 4). Physical addresses are 40-bit SoC addresses  */
@@ -699,4 +699,4 @@ bool set_mode(uint32_t port, const mbox::EdidTiming &timing, uint64_t fb_pa, uin
     return ok;
 }
 
-} // namespace ravyn::hdmi_kms
+} // namespace malum::hdmi_kms

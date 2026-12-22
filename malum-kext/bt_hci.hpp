@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::bt {
+namespace malum::bt {
 
 namespace hci {
 inline constexpr uint16_t kReset = 0x0c03u;
@@ -286,4 +286,4 @@ struct LoopbackTest {
     }
 };
 
-} // namespace ravyn::bt
+} // namespace malum::bt

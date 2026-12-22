@@ -57,10 +57,10 @@
 #define HCR_TIDCP (1ULL << 20)
 #define HCR_RW    (1ULL << 31)
 
-#define RAVYN_HVC_EL0_UNHANDLED   0x77770001ULL
-#define RAVYN_HVC_EL0_TIER1       0x77770002ULL
-#define RAVYN_HVC_BREADCRUMB      0x77770003ULL
-#define RAVYN_HVC_TIMER_RELAY_ACK 0x77770007ULL
+#define MALUM_HVC_EL0_UNHANDLED   0x77770001ULL
+#define MALUM_HVC_EL0_TIER1       0x77770002ULL
+#define MALUM_HVC_BREADCRUMB      0x77770003ULL
+#define MALUM_HVC_TIMER_RELAY_ACK 0x77770007ULL
 #define MALUM_HVC_IRQ_STATS 0x77770020ULL /* x1 = cpu -> x0 = 0, x1 = mode, x2 = relayed, x3 = WFI traps */
 
 static volatile uint64_t g_cpu_entry[MAX_CPUS];
@@ -147,7 +147,7 @@ static inline uint64_t read_isr_el1(void) {
     return v;
 }
 
-#define RAVYN_HVC_SPI_RELAY_SET 0x77770008ULL
+#define MALUM_HVC_SPI_RELAY_SET 0x77770008ULL
 static volatile uint8_t g_spi_relay[SPI_RELAY_LIMIT];
 
 /* Returns 1 when GIC-400 has a genuine pending PPI 27 (vtimer), SGI (0..15),
@@ -497,7 +497,7 @@ void el2_handle_sync(TrapFrame *tf) {
 
     if (ec == 0x16u || ec == 0x17u) {
         uint64_t fid = tf->x[0];
-        if (fid == RAVYN_HVC_TIMER_RELAY_ACK) {
+        if (fid == MALUM_HVC_TIMER_RELAY_ACK) {
             el2_relay_clear(el2_current_cpu());
             tf->x[0] = 0ULL;
 #ifdef TARGET_PI5
@@ -540,12 +540,12 @@ void el2_handle_sync(TrapFrame *tf) {
             } else {
                 tf->x[0] = (uint64_t)-2LL; /* INVALID_PARAMETERS */
             }
-        } else if (fid == RAVYN_HVC_BREADCRUMB) {
+        } else if (fid == MALUM_HVC_BREADCRUMB) {
             uart_puts("[BREADCRUMB] id="); uart_hex(tf->x[1]);
             uart_puts(" a0="); uart_hex(tf->x[2]);
             uart_puts(" a1="); uart_hex(tf->x[3]); uart_puts("\n");
             tf->x[0] = 0ULL;
-        } else if (fid == RAVYN_HVC_EL0_TIER1) {
+        } else if (fid == MALUM_HVC_EL0_TIER1) {
             if (g_t1_logs < 12) {
                 g_t1_logs++;
                 uart_puts("[EL1-(e) TIER1] pc="); uart_hex(tf->x[1]);
@@ -553,7 +553,7 @@ void el2_handle_sync(TrapFrame *tf) {
                 uart_puts(" page_rewrites="); uart_hex(tf->x[3]); uart_puts("\n");
             }
             tf->x[0] = 0ULL;
-        } else if (fid == RAVYN_HVC_EL0_UNHANDLED) {
+        } else if (fid == MALUM_HVC_EL0_UNHANDLED) {
             if (g_unhandled_el0_logs < 24) {
                 g_unhandled_el0_logs++;
                 uart_puts("[EL1-(e) UNHANDLED EL0] pc="); uart_hex(tf->x[1]);

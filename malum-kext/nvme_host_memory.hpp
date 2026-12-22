@@ -12,7 +12,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::nvme::hmb {
+namespace malum::nvme::hmb {
 
 inline constexpr uint64_t kPageSize = 4096u;
 
@@ -71,4 +71,4 @@ constexpr bool usable(uint64_t bytes, const Plan &p) noexcept {
     return bytes && bytes >= p.minimum;
 }
 
-} // namespace ravyn::nvme::hmb
+} // namespace malum::nvme::hmb

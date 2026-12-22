@@ -3,7 +3,7 @@
 
 #include "cyw43455_scan.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 // One ring for each of macOS's transmit queues, served in turn. With a single ring, a large upload filled it alone:
 // macOS offers a refused packet again only when another packet of the same queue completes, so a lone DNS query or
@@ -63,4 +63,4 @@ constexpr unsigned priority_flow_bit(uint8_t priority) noexcept {
     return priority == 0 || priority == 2 ? priority ^ 2u : priority;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

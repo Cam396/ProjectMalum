@@ -14,8 +14,8 @@
 #include "v3d_failure.hpp"
 #include "v3d_recovery.hpp"
 
-using namespace ravyn;
-using namespace ravyn::v3d;
+using namespace malum;
+using namespace malum::v3d;
 
 namespace {
 

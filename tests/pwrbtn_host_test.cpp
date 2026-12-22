@@ -12,7 +12,7 @@
 
 #include "pwrbtn_bcm2712.hpp"
 
-using namespace ravyn::pwrbtn;
+using namespace malum::pwrbtn;
 
 namespace {
 

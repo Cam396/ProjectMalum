@@ -2,7 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include <stdint.h>
 
-namespace ravyn::bt {
+namespace malum::bt {
 
 // Bluetooth Core, Vol 4, Parts A and E §5.4. Payloads are opaque, even
 // when they contain bytes identical to a command or completion header.
@@ -136,4 +136,4 @@ struct H4Receive {
     }
 };
 
-} // namespace ravyn::bt
+} // namespace malum::bt

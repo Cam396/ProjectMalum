@@ -7,7 +7,7 @@
 
 #include "cpu_dvfs_governor.hpp"
 
-namespace ravyn::cpu_report {
+namespace malum::cpu_report {
 
 /* OSData on IODeviceTree:/pmgr. Firmware supplies ARM rates but no SRAM voltage
  * for each operating point. Zero in the second word means unavailable. */
@@ -29,4 +29,4 @@ inline bool encode(const dvfs::Table &rates, OperatingPoint *points) noexcept {
 bool start(const dvfs::Table &rates, uint32_t current_hz) noexcept;
 void acknowledged(uint32_t hz) noexcept;
 
-} // namespace ravyn::cpu_report
+} // namespace malum::cpu_report

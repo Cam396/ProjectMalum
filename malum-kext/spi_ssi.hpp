@@ -2,7 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include <stdint.h>
 
-namespace ravyn::spi {
+namespace malum::spi {
 // DW APB SSI. A GPIO chip select stays asserted across FIFO gaps.
 constexpr uint32_t divisor(uint32_t source, uint32_t limit) noexcept {
     if (!limit || !source) return 0;
@@ -47,4 +47,4 @@ bool exchange(IO &io, Time now, Select select, uint32_t source, uint32_t limit, 
     io.wr32(0x10, 0);
     return ok;
 }
-} // namespace ravyn::spi
+} // namespace malum::spi

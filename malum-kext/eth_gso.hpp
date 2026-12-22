@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::eth_gso {
+namespace malum::eth_gso {
 
 inline constexpr uint32_t kMaxHeader = 128u; /* Ethernet, VLAN tag, IPv6 and 60 bytes of TCP fit */
 inline constexpr uint8_t kFin = 0x01u, kSyn = 0x02u, kRst = 0x04u, kPsh = 0x08u, kUrg = 0x20u, kCwr = 0x80u;
@@ -115,4 +115,4 @@ constexpr void write_header(const Plan &p, const uint8_t *frame, uint32_t index,
     put16(tcp + 16, fold(p.pseudo + tcp_length)); /* what macOS leaves there in an ordinary frame */
 }
 
-} // namespace ravyn::eth_gso
+} // namespace malum::eth_gso

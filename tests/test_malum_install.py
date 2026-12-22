@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
 import malum_install as mi  # noqa: E402
 
 
-def kernel(args: bytes = b"debug=0x14e serial=3 -v keepsyms=1 ravyn_pi5=1", extra: bytes = b"") -> bytes:
+def kernel(args: bytes = b"debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1", extra: bytes = b"") -> bytes:
     data = bytearray(0x10000)
     data[0x38:0x3C] = b"ARM\x64"
     data[0x4000:0x4000 + len(args) + 1] = args + b"\0"
@@ -35,12 +35,12 @@ class TestKernelCheck(unittest.TestCase):
     def test_reads_boot_args_and_hash(self) -> None:
         self.path.write_bytes(kernel())
         info = mi.check_kernel(self.path)
-        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 ravyn_pi5=1")
+        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1")
         self.assertEqual(info["warnings"], [])
         self.assertEqual(len(info["sha256"]), 64)
 
     def test_refuses_single_user_and_non_kernels(self) -> None:
-        self.path.write_bytes(kernel(b"debug=0x14e serial=3 ravyn_pi5=1 -s"))
+        self.path.write_bytes(kernel(b"debug=0x14e serial=3 malum_pi5=1 -s"))
         with self.assertRaisesRegex(mi.InstallError, "single-user"):
             mi.check_kernel(self.path)
         self.path.write_bytes(bytes(0x10000))
@@ -57,7 +57,7 @@ class TestKernelCheck(unittest.TestCase):
         packed = gzip.compress(kernel(extra=b"<dict>" + mi.ROOT_MATCH_SYSTEM + b"</dict>"))
         self.path.write_bytes(packed)
         info = mi.check_kernel(self.path)
-        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 ravyn_pi5=1")
+        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1")
         self.assertEqual(info["sha256"], hashlib.sha256(packed).hexdigest())
         self.assertEqual(len(info["warnings"]), 1)
 

@@ -10,12 +10,12 @@
 
 namespace {
 
-/* hdmi_kms_calc.hpp declares namespace ravyn::hdmi_kms::calc. This test sits in
+/* hdmi_kms_calc.hpp declares namespace malum::hdmi_kms::calc. This test sits in
  * an anonymous namespace at global scope, so the bare `calc::` names need an
  * alias to resolve; `Timing` is additionally brought in unqualified. */
-namespace calc = ravyn::hdmi_kms::calc;
+namespace calc = malum::hdmi_kms::calc;
 
-using ravyn::hdmi_kms::calc::Timing;
+using malum::hdmi_kms::calc::Timing;
 
 int g_checks = 0;
 int g_failures = 0;

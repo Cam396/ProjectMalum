@@ -1,6 +1,6 @@
 #pragma once
 /* Clean-room BCM2712 PCIe1 x1 Root Complex & NVMe 1.4+ Native Block Storage Driver
- * (`RavynPi5NVMe`) for Project Malum (macOS 27.2.1 on Raspberry Pi 5).
+ * (`MalumPi5NVMe`) for Project Malum (macOS 27.2.1 on Raspberry Pi 5).
  *
  * Uses BCM2712's hardware-verified 64 GiB inbound DMA setup (platform::configure_bcm2712_inbound_dma),
  * explicit ARM64 cache maintenance on host block buffers, uncached Admin/IO SQ/CQ rings,
@@ -10,7 +10,7 @@
 #include "nvme_smart.hpp"
 #include <stdint.h>
 
-namespace ravyn::nvme {
+namespace malum::nvme {
 
 struct ControllerInfo {
     bool online;
@@ -46,4 +46,4 @@ bool read_temperature_millic(uint32_t *out_millic) noexcept;
  * driver stays offline afterwards. Returns true when the controller reported completion. */
 bool shutdown_notify() noexcept;
 
-} // namespace ravyn::nvme
+} // namespace malum::nvme

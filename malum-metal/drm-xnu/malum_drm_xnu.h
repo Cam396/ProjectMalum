@@ -1,5 +1,5 @@
 /* Project Malum — libdrm-xnu: the slice of libdrm that Mesa's V3D drivers use, implemented over the
- * RavynV3DAccelerator IOKit user client instead of a Linux DRM render node.
+ * MalumV3DAccelerator IOKit user client instead of a Linux DRM render node.
  *
  * Mesa calls drmIoctl()/drmSyncobj*()/drmPrime*() exactly as on Linux; buffer mapping goes through
  * malum_drm_mmap() (one small Mesa patch replaces os_mmap() on the DRM fd). Our kernel runs every job

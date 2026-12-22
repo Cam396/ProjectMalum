@@ -151,7 +151,7 @@ class TestInstallBundle(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.system, self.data = root / "system", root / "data"
-        self.bundle = root / "RavynV3DMetal.bundle"
+        self.bundle = root / "MalumV3DMetal.bundle"
         (self.bundle / "Contents/MacOS").mkdir(parents=True)
         (self.system / "System/Library/Extensions").mkdir(parents=True)
         (self.data / "Library/GPUBundles").mkdir(parents=True)
@@ -165,7 +165,7 @@ class TestInstallBundle(unittest.TestCase):
         return [c.args for c in run.call_args_list]
 
     def test_goes_to_the_system_volume_only(self) -> None:
-        dest = str(self.system / "System/Library/Extensions/RavynV3DMetal.bundle")
+        dest = str(self.system / "System/Library/Extensions/MalumV3DMetal.bundle")
         calls = self.install()
         self.assertEqual(calls[0], ("ditto", str(self.bundle), dest))
         self.assertTrue(all(c[-1] == dest for c in calls))

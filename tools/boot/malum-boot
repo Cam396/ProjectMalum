@@ -18,7 +18,7 @@ field() {
 
 check_platform() {
     local rev
-    rev=$(/usr/sbin/ioreg -ar -n RavynPi5Status -d 1 |
+    rev=$(/usr/sbin/ioreg -ar -n MalumPi5Status -d 1 |
         /usr/bin/plutil -extract 0.BoardRevision raw -expect integer -) ||
         fail 'Run this on a Raspberry Pi 5 running Project Malum'
     [[ $rev =~ ^[0-9]+$ && $rev -gt 0 ]] || fail 'Unknown Project Malum runtime'

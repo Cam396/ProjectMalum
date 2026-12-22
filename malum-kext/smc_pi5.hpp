@@ -5,12 +5,12 @@
  * Exposes live BCM2712 hardware telemetry (SoC/GPU die temperature, NVMe SMART temperature,
  * DA9091 PMIC VDD_CORE voltage/current, and RP1 PWM1 cooling fan RPM) through both standard
  * macOS monitoring interfaces:
- *   1. `RavynPi5SMC` (AppleSMC subclass) + `RavynPi5SMCClient` (IOUserClient, selector 2)
- *   2. `RavynPi5ThermalSensor` (IOHIDEventService, usage 0xFF00/0x0005, kIOHIDEventTypeTemperature)
+ *   1. `MalumPi5SMC` (AppleSMC subclass) + `MalumPi5SMCClient` (IOUserClient, selector 2)
+ *   2. `MalumPi5ThermalSensor` (IOHIDEventService, usage 0xFF00/0x0005, kIOHIDEventTypeTemperature)
  */
 
-namespace ravyn::smc {
+namespace malum::smc {
 
 bool start() noexcept;
 
-} // namespace ravyn::smc
+} // namespace malum::smc

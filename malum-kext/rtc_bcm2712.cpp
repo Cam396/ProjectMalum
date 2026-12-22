@@ -11,7 +11,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::rtc {
+namespace malum::rtc {
 
 namespace {
 
@@ -230,7 +230,7 @@ bool register_rtc() noexcept {
     retire_virtual_rtcs();
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool meta_ok = g_rtc_meta.init("RavynPi5RTC", &kpi_gMetaClass_IORTC, kRtcInstanceSize, rtc_alloc);
+    const bool meta_ok = g_rtc_meta.init("MalumPi5RTC", &kpi_gMetaClass_IORTC, kRtcInstanceSize, rtc_alloc);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!meta_ok) return false;
 
@@ -259,8 +259,8 @@ bool register_rtc() noexcept {
         return false;
     }
 
-    kpi_IORegistryEntry_setName(svc, "RavynPi5RTC", nullptr);
-    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynPi5RTC");
+    kpi_IORegistryEntry_setName(svc, "MalumPi5RTC", nullptr);
+    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "MalumPi5RTC");
     clear_pending(svc);
     if (publish_epoch(svc, epoch) == Battery::Low)
         klog("[PI5-RTC] battery missing or low (bbat=%u uV%s min=%u uV plausible=%u)\n", g_bbat_uv,
@@ -287,4 +287,4 @@ bool register_rtc() noexcept {
     return true;
 }
 
-} // namespace ravyn::rtc
+} // namespace malum::rtc

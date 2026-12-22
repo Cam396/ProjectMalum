@@ -1,6 +1,6 @@
 // Host test of 2d (stitchable-function reflection): loads the bundle's arm64 slice. For the
 // stitchable functions of a Metal source (argv[2]) and of Photo Booth's fishEye CIKL kernel:
-//  1. RavynV3DMTLDevice -compiler answers -reflectionWithFunction:options:0x20000000 with the
+//  1. MalumV3DMTLDevice -compiler answers -reflectionWithFunction:options:0x20000000 with the
 //     same data as this Mac's GPU compiler (header + MTLPSBIN section);
 //  2. a library made on the V3D device (Apple's _MTLDevice front end) reflects its
 //     stitchable functions through that compiler: -arguments / -returnType equal the Apple

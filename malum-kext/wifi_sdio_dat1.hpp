@@ -3,7 +3,7 @@
 
 #include "wifi_sdio_bcm2712.hpp"
 
-namespace ravyn::wifi_native::sdio {
+namespace malum::wifi_native::sdio {
 
 // The interrupt filter only masks/latches DAT1. The single SDIO owner drains F1/F2 in thread context.
 class Dat1Interrupt {
@@ -38,4 +38,4 @@ class Dat1Interrupt {
     bool armed_ = false;
 };
 
-} // namespace ravyn::wifi_native::sdio
+} // namespace malum::wifi_native::sdio

@@ -4,7 +4,7 @@
 
 #include "board_info.hpp"
 
-namespace ravyn::led {
+namespace malum::led {
 
 enum class Mode { Activity, Steady, Off, Invalid };
 
@@ -62,4 +62,4 @@ inline void activity() noexcept {
 bool init() noexcept;
 uint32_t pulses() noexcept;
 
-} // namespace ravyn::led
+} // namespace malum::led

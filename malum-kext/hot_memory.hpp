@@ -23,7 +23,7 @@ extern "C" void *kpi_memcpy(void *dst, const void *src, size_t len);
 extern "C" void kpi_bzero(void *dst, size_t len);
 #endif
 
-namespace ravyn {
+namespace malum {
 
 namespace plain {
 
@@ -118,4 +118,4 @@ inline void ram_copy(void *dst, const void *src, size_t len) noexcept {
 #endif
 #endif
 
-} // namespace ravyn
+} // namespace malum

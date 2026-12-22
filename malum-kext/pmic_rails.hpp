@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::pmic {
+namespace malum::pmic {
 
 inline constexpr const char *rails[] = {
     "VDD_CORE", "3V7_WL_SW", "3V3_SYS", "1V8_SYS", "DDR_VDD2", "DDR_VDDQ", "1V1_SYS",
@@ -84,4 +84,4 @@ inline Reading read(const char *text, const char *rail) noexcept {
     return r;
 }
 
-} // namespace ravyn::pmic
+} // namespace malum::pmic

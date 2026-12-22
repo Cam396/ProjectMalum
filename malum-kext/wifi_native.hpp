@@ -3,7 +3,7 @@
 
 #include "radio_policy.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 /* The Wi-Fi path the boot-args ask for. Auto (no `malum_wifi`) is the default. */
 radio::WifiMode requested_mode() noexcept;
@@ -13,4 +13,4 @@ radio::WifiMode requested_mode() noexcept;
  * Without that firmware it returns false before it touches a pin or the SDIO host. */
 bool register_wifi() noexcept;
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

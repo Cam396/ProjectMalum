@@ -118,7 +118,7 @@ struct FdtBuilder {
 };
 
 void test_d0_stepping() {
-    using ravyn::board::is_bcm2712_d0;
+    using malum::board::is_bcm2712_d0;
     CHECK(!is_bcm2712_d0(0xd04170u)); // Pi 5 Model B 8GB Rev 1.0 (C0)
     CHECK(is_bcm2712_d0(0xd04171u));  // Pi 5 Model B 8GB Rev 1.1 (D0)
     CHECK(is_bcm2712_d0(0xe04171u));  // Pi 5 Model B 16GB Rev 1.1 (D0)
@@ -130,16 +130,16 @@ void test_d0_stepping() {
     CHECK(!is_bcm2712_d0(0u));
 
     // LED mux shift uses D0 stepping
-    CHECK(ravyn::led::mux_shift(0xd04170u) == 4u);
-    CHECK(ravyn::led::mux_shift(0xd04171u) == 0u);
-    CHECK(ravyn::led::mux_shift(0xe04180u) == 0u);
-    CHECK(ravyn::led::mux_shift(0xe04190u) == 0u);
+    CHECK(malum::led::mux_shift(0xd04170u) == 4u);
+    CHECK(malum::led::mux_shift(0xd04171u) == 0u);
+    CHECK(malum::led::mux_shift(0xe04180u) == 0u);
+    CHECK(malum::led::mux_shift(0xe04190u) == 0u);
 }
 
 void test_product_name() {
     auto check_name = [](uint32_t rev, const char *expected) {
         char name[96]{};
-        CHECK(ravyn::sysinfo::format_product_name(rev, name, sizeof(name)));
+        CHECK(malum::sysinfo::format_product_name(rev, name, sizeof(name)));
         CHECK(std::strcmp(name, expected) == 0);
     };
     check_name(0xd04170u, "Raspberry Pi 5 (Model B, Rev 1.0)");
@@ -151,35 +151,35 @@ void test_product_name() {
     check_name(0xd041b2u, "Raspberry Pi (Board 0x1b, Rev 1.2)");
 
     char tiny[16]{};
-    CHECK(!ravyn::sysinfo::format_product_name(0xd04170u, tiny, sizeof(tiny)));
-    CHECK(!ravyn::sysinfo::format_product_name(0x000010u, tiny, sizeof(tiny))); // old-style rev
+    CHECK(!malum::sysinfo::format_product_name(0xd04170u, tiny, sizeof(tiny)));
+    CHECK(!malum::sysinfo::format_product_name(0x000010u, tiny, sizeof(tiny))); // old-style rev
 
-    CHECK(std::strcmp(ravyn::sysinfo::decode_soc_name(0xd04170u), "Broadcom BCM2712") == 0);
-    CHECK(std::strcmp(ravyn::sysinfo::decode_soc_name(0xc03111u), "Broadcom BCM2711") == 0);
-    CHECK(ravyn::sysinfo::decode_soc_name(0x000010u) == nullptr);
+    CHECK(std::strcmp(malum::sysinfo::decode_soc_name(0xd04170u), "Broadcom BCM2712") == 0);
+    CHECK(std::strcmp(malum::sysinfo::decode_soc_name(0xc03111u), "Broadcom BCM2711") == 0);
+    CHECK(malum::sysinfo::decode_soc_name(0x000010u) == nullptr);
 }
 
 void test_sysinfo_parse() {
     uint32_t v = 0;
-    CHECK(ravyn::sysinfo::parse_readmr("SD: MR addr: 5 device: 0 channel: 0 data: 255", &v) && v == 255u);
-    CHECK(ravyn::sysinfo::parse_readmr("data: 0x01", &v) && v == 1u);
-    CHECK(ravyn::sysinfo::parse_readmr("data: 0x06 trailing", &v) && v == 6u);
-    CHECK(!ravyn::sysinfo::parse_readmr("no value here", &v));
-    CHECK(!ravyn::sysinfo::parse_readmr("data: 0x10000", &v)); // > 0xFFFF
+    CHECK(malum::sysinfo::parse_readmr("SD: MR addr: 5 device: 0 channel: 0 data: 255", &v) && v == 255u);
+    CHECK(malum::sysinfo::parse_readmr("data: 0x01", &v) && v == 1u);
+    CHECK(malum::sysinfo::parse_readmr("data: 0x06 trailing", &v) && v == 6u);
+    CHECK(!malum::sysinfo::parse_readmr("no value here", &v));
+    CHECK(!malum::sysinfo::parse_readmr("data: 0x10000", &v)); // > 0xFFFF
 
-    CHECK(std::strcmp(ravyn::sysinfo::jedec_vendor_name(0x01u), "Samsung") == 0);
-    CHECK(std::strcmp(ravyn::sysinfo::jedec_vendor_name(0x06u), "SK hynix") == 0);
-    CHECK(std::strcmp(ravyn::sysinfo::jedec_vendor_name(0xFFu), "Micron") == 0);
-    CHECK(ravyn::sysinfo::jedec_vendor_name(0x42u) == nullptr);
+    CHECK(std::strcmp(malum::sysinfo::jedec_vendor_name(0x01u), "Samsung") == 0);
+    CHECK(std::strcmp(malum::sysinfo::jedec_vendor_name(0x06u), "SK hynix") == 0);
+    CHECK(std::strcmp(malum::sysinfo::jedec_vendor_name(0xFFu), "Micron") == 0);
+    CHECK(malum::sysinfo::jedec_vendor_name(0x42u) == nullptr);
 
     char out[128]{};
-    ravyn::sysinfo::one_line("2025/05/08 15:13:17\nCopyright (c) 2025\nversion   abc123\t(release)\r\n", out,
+    malum::sysinfo::one_line("2025/05/08 15:13:17\nCopyright (c) 2025\nversion   abc123\t(release)\r\n", out,
                              sizeof(out));
     CHECK(std::strcmp(out, "2025/05/08 15:13:17 version abc123 (release)") == 0);
 }
 
 void test_fdt_reader() {
-    using namespace ravyn::firmware;
+    using namespace malum::firmware;
     CHECK(range_valid(0x100000u, 0x1000u));
     CHECK(!range_valid(0u, 0x1000u));
     CHECK(!range_valid(0x100004u, 0x1000u)); // unaligned
@@ -229,8 +229,8 @@ void test_fdt_reader() {
 }
 
 void test_fdt_cooling() {
-    using namespace ravyn::firmware;
-    using namespace ravyn::firmware::cooling;
+    using namespace malum::firmware;
+    using namespace malum::firmware::cooling;
 
     auto build_tree = [](bool disable_fan, bool bad_crit) {
         FdtBuilder b;
@@ -330,8 +330,8 @@ void test_fdt_cooling() {
 }
 
 void test_fdt_console() {
-    using namespace ravyn::firmware;
-    using namespace ravyn::firmware::console;
+    using namespace malum::firmware;
+    using namespace malum::firmware::console;
 
     auto make = [](const char *console_alias, const char *stdout_path, bool enable_debug, bool enable_header) {
         FdtBuilder b;

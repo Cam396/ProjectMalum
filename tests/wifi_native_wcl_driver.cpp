@@ -11,8 +11,8 @@
 
 namespace {
 
-using namespace ravyn::wifi_native;
-using namespace ravyn::wifi_native::native;
+using namespace malum::wifi_native;
+using namespace malum::wifi_native::native;
 
 #define CHECK(condition) do { \
     if (!(condition)) { \

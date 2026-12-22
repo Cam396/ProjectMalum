@@ -107,7 +107,7 @@ One thread owns the SDIO bus. Anything that keeps it waiting delays every packet
 
 The Wi-Fi interface in the IORegistry has `MalumWifi...` counters, refreshed once a second:
 
-    ioreg -r -c RavynCYW43455Infrastructure -d 1 -w0 | grep MalumWifi
+    ioreg -r -c MalumCYW43455Infrastructure -d 1 -w0 | grep MalumWifi
 
 `Restarts` and `LinksLost` should stay 0. `RxNoBuffer` and `RxRefused` are received frames that were lost between the
 driver and macOS. `TxBlocked` is how often the chip had no room for a frame. `FastInUse` shows which options are

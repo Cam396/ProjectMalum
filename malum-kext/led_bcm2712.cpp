@@ -5,7 +5,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::led {
+namespace malum::led {
 
 uint32_t io_seq = 0;
 
@@ -36,7 +36,7 @@ void poll(void *) noexcept {
         if (!pulse.dark) {
             __atomic_store_n(&pulse_count, pulse.count, __ATOMIC_RELAXED);
             if (pulse.count == 1u || (pulse.count % 512u) == 0u)
-                klog("[RAVYN-LED] pulses=%u requests=%u data=0x%x\n", pulse.count, pulse.seen,
+                klog("[MALUM-LED] pulses=%u requests=%u data=0x%x\n", pulse.count, pulse.seen,
                      gio.rd32(kData));
         }
     }
@@ -51,19 +51,19 @@ uint32_t pulses() noexcept {
 bool init() noexcept {
     const uint32_t rev = mbox::board_revision();
     if (!is_pi5(rev)) {
-        klog("[RAVYN-LED] unknown board 0x%x, leaving ACT alone\n", rev);
+        klog("[MALUM-LED] unknown board 0x%x, leaving ACT alone\n", rev);
         return false;
     }
     char arg[16]{};
     const bool have_arg = kpi_PE_parse_boot_argn("malum_led", arg, sizeof(arg) - 1);
     Mode selected = mode(have_arg ? arg : nullptr);
     if (selected == Mode::Invalid) {
-        klog("[RAVYN-LED] unknown malum_led, using activity\n");
+        klog("[MALUM-LED] unknown malum_led, using activity\n");
         selected = Mode::Activity;
     }
     MmioRegion pinctrl;
     if (!pinctrl.map(kPinctrl, 0x20u) || !gio.map(kGio, 0x40u)) {
-        klog("[RAVYN-LED] AON map failed\n");
+        klog("[MALUM-LED] AON map failed\n");
         return false;
     }
     const uint32_t shift = mux_shift(rev);
@@ -72,18 +72,18 @@ bool init() noexcept {
     /* Treat the firmware's running level as lit. Don't steal an alternate
      * function or guess polarity if firmware didn't leave a driven GPIO. */
     if (mux || (dir & kAct)) {
-        klog("[RAVYN-LED] leaving AON GPIO9 alone (mux=%u dir=0x%x)\n", mux, dir);
+        klog("[MALUM-LED] leaving AON GPIO9 alone (mux=%u dir=0x%x)\n", mux, dir);
         return false;
     }
     idle_high = (data & kAct) != 0;
-    klog("[RAVYN-LED] AON GPIO9 rev=0x%x mux=0 shift=%u output idle=%u data=0x%x mode=%s pulses=0\n", rev,
+    klog("[MALUM-LED] AON GPIO9 rev=0x%x mux=0 shift=%u output idle=%u data=0x%x mode=%s pulses=0\n", rev,
          shift, idle_high, data, selected == Mode::Activity ? "activity" : arg);
     if (selected == Mode::Off) drive(true);
     if (selected == Mode::Activity && !kpi_IOCreateThread(poll, nullptr)) {
-        klog("[RAVYN-LED] poll thread failed, leaving ACT steady\n");
+        klog("[MALUM-LED] poll thread failed, leaving ACT steady\n");
         return false;
     }
     return true;
 }
 
-} // namespace ravyn::led
+} // namespace malum::led

@@ -16,7 +16,7 @@
 #include "board_info.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::platform {
+namespace malum::platform {
 
 using board::is_bcm2712_d0;
 
@@ -294,10 +294,10 @@ struct DeviceDmaRegion {
     }
 };
 
-} // namespace ravyn::platform
+} // namespace malum::platform
 
-/* Forward bridge for the Ravyn -> Malum rename (chore/rename-malum-2): the clean-room HDMI audio sources
+/* Forward bridge for the Malum -> Malum rename (chore/rename-malum-2): the clean-room HDMI audio sources
  * (hdmi_audio_*) are already written against malum::. Drop this block when the rename lands. */
 namespace malum {
-using namespace ravyn;
+using namespace malum;
 } // namespace malum

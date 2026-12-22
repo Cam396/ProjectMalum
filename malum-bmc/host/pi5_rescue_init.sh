@@ -7,7 +7,7 @@ mkdir -p /dev/pts /mnt/sd /tmp
 mount -t devpts devpts /dev/pts 2>/dev/null || true
 
 echo ""
-echo "=== RAVYN PI5 RESCUE LINUX BOOTED ==="
+echo "=== MALUM PI5 RESCUE LINUX BOOTED ==="
 uname -a
 
 # Bring up loopback and Gigabit eth0

@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::display::modes {
+namespace malum::display::modes {
 
 inline constexpr uint32_t kMaxModes = 16u;
 inline constexpr uint32_t kTimingIdBase = 1000u;
@@ -260,4 +260,4 @@ inline void build_av_timing(const TimingEntry &m, AvTiming &td,
     td.tail[2] = static_cast<uint32_t>(scan);
 }
 
-} // namespace ravyn::display::modes
+} // namespace malum::display::modes

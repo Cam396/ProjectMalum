@@ -4,7 +4,7 @@
 #include "cyw43455_nvram.hpp"
 #include "cyw43455_link.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 using sdio::AddressMode;
 using sdio::Direction;
@@ -138,7 +138,7 @@ constexpr uint32_t kChunk = 4096;
     if (bus.transfer(Direction::Write, address, data, bytes) &&
         bus.transfer(Direction::Read, address, readback, bytes) && same_bytes(data, readback, bytes))
         return true;
-    klog("[RAVYN-WIFI-NATIVE] TCM write/readback failed (address=%08x bytes=%u)\n", address, bytes);
+    klog("[MALUM-WIFI-NATIVE] TCM write/readback failed (address=%08x bytes=%u)\n", address, bytes);
     return false;
 }
 
@@ -158,7 +158,7 @@ constexpr uint32_t kChunk = 4096;
     if (ok)
         ok = write_verify(bus, kTcmBase + ram - vars, readback, scratch, vars);
     else
-        klog("[RAVYN-WIFI-NATIVE] NVRAM invalid or image exceeds TCM (bin=%u nvram=%u ram=%u)\n",
+        klog("[MALUM-WIFI-NATIVE] NVRAM invalid or image exceeds TCM (bin=%u nvram=%u ram=%u)\n",
              descriptor.binary_bytes, vars, ram);
     for (uint32_t offset = 0; ok && offset < descriptor.binary_bytes; offset += kChunk) {
         const uint32_t remaining = descriptor.binary_bytes - offset;
@@ -171,7 +171,7 @@ constexpr uint32_t kChunk = 4096;
     }
     kpi_IOFreeData(scratch, bytes);
     if (ok)
-        klog("[RAVYN-WIFI-NATIVE] TCM readback verified (bin=%u packed_nvram=%u)\n", descriptor.binary_bytes,
+        klog("[MALUM-WIFI-NATIVE] TCM readback verified (bin=%u packed_nvram=%u)\n", descriptor.binary_bytes,
              vars);
     return ok;
 }
@@ -198,7 +198,7 @@ constexpr uint32_t kChunk = 4096;
     bool usable = true;
     for (unsigned timing = 0; memory && usable && !host.ddr50() && timing < 2; ++timing) {
         const bool clean = host.enter_ddr50(timing != 0) && link_is_clean(bus, memory, memory + bytes, bytes);
-        klog("[RAVYN-WIFI-NATIVE] DDR50 link check %s (1.8 V timing=%u)\n", clean ? "passed" : "failed",
+        klog("[MALUM-WIFI-NATIVE] DDR50 link check %s (1.8 V timing=%u)\n", clean ? "passed" : "failed",
              timing);
         if (!clean) usable = host.leave_ddr50();
     }
@@ -206,7 +206,7 @@ constexpr uint32_t kChunk = 4096;
     if (memory) kpi_IOFreeData(memory, 2 * bytes);
     if (!host.ddr50()) {
         host.fast().ban(kFastDdr50);
-        klog("[RAVYN-WIFI-NATIVE] DDR50 not used (offered=%u)\n", host.ddr50_offered());
+        klog("[MALUM-WIFI-NATIVE] DDR50 not used (offered=%u)\n", host.ddr50_offered());
     }
     return usable;
 }
@@ -240,11 +240,11 @@ constexpr uint32_t kChunk = 4096;
         if (!link.iovar(kSetIovar, "clmload", buffer, size + header_bytes)) {
             uint8_t status[4]{};
             if (link.iovar(kGetIovar, "clmload_status", status, sizeof(status)))
-                klog("[RAVYN-WIFI-NATIVE] CLM firmware status=%u\n", load_le32(status));
+                klog("[MALUM-WIFI-NATIVE] CLM firmware status=%u\n", load_le32(status));
             return false;
         }
     }
-    klog("[RAVYN-WIFI-NATIVE] CLM accepted (bytes=%u)\n", descriptor.clm_bytes);
+    klog("[MALUM-WIFI-NATIVE] CLM accepted (bytes=%u)\n", descriptor.clm_bytes);
     return true;
 }
 
@@ -266,12 +266,12 @@ constexpr uint32_t kChunk = 4096;
             same_bytes(version + i, reinterpret_cast<const uint8_t *>(expected), sizeof(expected) - 1u))
             matched = true;
     }
-    klog("[RAVYN-WIFI-NATIVE] BCDC ver: %s\n", reinterpret_cast<const char *>(version));
+    klog("[MALUM-WIFI-NATIVE] BCDC ver: %s\n", reinterpret_cast<const char *>(version));
     if (!matched || !same_bytes(address, mac, sizeof(address))) {
-        klog("[RAVYN-WIFI-NATIVE] firmware version or board MAC mismatch\n");
+        klog("[MALUM-WIFI-NATIVE] firmware version or board MAC mismatch\n");
         return false;
     }
-    klog("[RAVYN-WIFI-NATIVE] BCDC cur_etheraddr matches firmware FDT\n");
+    klog("[MALUM-WIFI-NATIVE] BCDC cur_etheraddr matches firmware FDT\n");
     return true;
 }
 } // namespace
@@ -360,14 +360,14 @@ constexpr uint32_t kChunk = 4096;
                                                uint8_t (&mac)[6]) noexcept {
     if (descriptor.binary_bytes != 609309 || descriptor.nvram_bytes != 2074 || descriptor.clm_bytes != 2676 ||
         descriptor.crc32 != 0xce06ea3cu || host.wlan_device_id() != 0x4345) {
-        klog("[RAVYN-WIFI-NATIVE] 7.45.265 assets and device 4345 required\n");
+        klog("[MALUM-WIFI-NATIVE] 7.45.265 assets and device 4345 required\n");
         return false;
     }
     if (!read_wifi_mac(mac)) {
-        klog("[RAVYN-WIFI-NATIVE] invalid or missing FDT wifi0 MAC\n");
+        klog("[MALUM-WIFI-NATIVE] invalid or missing FDT wifi0 MAC\n");
         return false;
     }
-    klog("[RAVYN-WIFI-NATIVE] board Wi-Fi MAC verified from FDT\n");
+    klog("[MALUM-WIFI-NATIVE] board Wi-Fi MAC verified from FDT\n");
     const uint32_t wrapper = cores.arm_cr4.wrapper;
     const uint32_t sdio = cores.sdio.registers;
     uint32_t io = 0;
@@ -375,23 +375,23 @@ constexpr uint32_t kChunk = 4096;
     if (!cores.d11_count || !host.read(1, 0x1001f, sleep) ||
         (!(sleep & 1u) && !host.write(1, 0x1001f, sleep | 1u)) || !bus.read32(wrapper + kIoControl, io) ||
         !reset_cr4(bus, wrapper, io & kCpuHalt, kCpuHalt)) {
-        klog("[RAVYN-WIFI-NATIVE] CR4 halt or EROM D11 discovery failed (D11 cores=%u)\n", cores.d11_count);
+        klog("[MALUM-WIFI-NATIVE] CR4 halt or EROM D11 discovery failed (D11 cores=%u)\n", cores.d11_count);
         return false;
     }
     for (unsigned i = 0; i < cores.d11_count; ++i) {
         if (!cores.d11[i].wrapper ||
             !assert_reset(bus, cores.d11[i].wrapper, kPhyReset | kPhyClock, kPhyClock)) {
-            klog("[RAVYN-WIFI-NATIVE] D11%u reset failed\n", i);
+            klog("[MALUM-WIFI-NATIVE] D11%u reset failed\n", i);
             return false;
         }
     }
     const uint32_t ram = tcm_size(bus, cores.arm_cr4.registers);
-    klog("[RAVYN-WIFI-NATIVE] CR4 halted, D11 cores=%u, TCM base=%08x bytes=%u\n", cores.d11_count, kTcmBase,
+    klog("[MALUM-WIFI-NATIVE] CR4 halted, D11 cores=%u, TCM base=%08x bytes=%u\n", cores.d11_count, kTcmBase,
          ram);
     if (!ram || (host.fast().on(kFastDdr50) && !try_ddr50(host, bus))) return false;
     if (!upload(bus, firmware, descriptor, ram, mac)) {
         if (!host.ddr50()) return false;
-        klog("[RAVYN-WIFI-NATIVE] firmware upload failed in DDR50; retrying at high speed\n");
+        klog("[MALUM-WIFI-NATIVE] firmware upload failed in DDR50; retrying at high speed\n");
         host.fast().ban(kFastDdr50);
         if (!host.leave_ddr50() || !upload(bus, firmware, descriptor, ram, mac)) return false;
     }
@@ -400,20 +400,20 @@ constexpr uint32_t kChunk = 4096;
     uint32_t readback = 0;
     if (!bus.write32(sdio + kIntStatus, 0xffffffffu) || !bus.write32(0, vector) || !bus.read32(0, readback) ||
         readback != vector || !reset_cr4(bus, wrapper, kCpuHalt, 0)) {
-        klog("[RAVYN-WIFI-NATIVE] CR4 vector verification or release failed\n");
+        klog("[MALUM-WIFI-NATIVE] CR4 vector verification or release failed\n");
         return false;
     }
-    klog("[RAVYN-WIFI-NATIVE] CR4 released (resetvec=%08x)\n", vector);
+    klog("[MALUM-WIFI-NATIVE] CR4 released (resetvec=%08x)\n", vector);
     // Device 02d0:4345 uses the default eight-word F2 watermark.
     if (!force_ht(host) || !bus.write32(sdio + kToBackplaneData, kSdpcmVersion << 16) ||
         !host.enable_function(2) || !bus.write32(sdio + kIntMask, kHostInterrupts) ||
         !host.write(1, 0x10008, 8)) {
-        klog("[RAVYN-WIFI-NATIVE] HT clock or F2 setup failed\n");
+        klog("[MALUM-WIFI-NATIVE] HT clock or F2 setup failed\n");
         return false;
     }
-    klog("[RAVYN-WIFI-NATIVE] F2 ready, waiting for firmware mailbox\n");
+    klog("[MALUM-WIFI-NATIVE] F2 ready, waiting for firmware mailbox\n");
     if (!control.ready(sdio)) {
-        klog("[RAVYN-WIFI-NATIVE] SDPCM firmware-ready handshake failed\n");
+        klog("[MALUM-WIFI-NATIVE] SDPCM firmware-ready handshake failed\n");
         return false;
     }
     return check_version(control, mac) && load_clm(control, firmware, descriptor);
@@ -430,8 +430,8 @@ constexpr uint32_t kChunk = 4096;
     host.begin_firmware_probe(); // Give the optional radio-off-at-exit test its own deadline.
     sdio::Dat1Interrupt dat1(host);
     if (control.passive_scan(irq ? &dat1 : nullptr)) return true;
-    klog("[RAVYN-WIFI-NATIVE] passive scan probe failed\n");
+    klog("[MALUM-WIFI-NATIVE] passive scan probe failed\n");
     return false;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

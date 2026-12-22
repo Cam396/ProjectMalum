@@ -47,15 +47,15 @@ void reset_hw() {
 
 } // namespace
 
-namespace ravyn::header {
+namespace malum::header {
 Controller *board = nullptr;
-} // namespace ravyn::header
+} // namespace malum::header
 
-namespace ravyn::rp1::msi {
+namespace malum::rp1::msi {
 void acknowledge(unsigned line) noexcept {
     g_trace.push_back({TraceEvent::Ack, nullptr, line});
 }
-} // namespace ravyn::rp1::msi
+} // namespace malum::rp1::msi
 
 extern "C" uintptr_t kpi_ml_io_map(uint64_t phys, size_t) {
     if (phys == 0x10000ULL) return reinterpret_cast<uintptr_t>(g_mock_ctrl);
@@ -71,12 +71,12 @@ extern "C" bool kpi_ml_set_interrupts_enabled(bool enable) {
     return prev;
 }
 
-extern "C" void kpi_IOSimpleLockLock(ravyn::IOSimpleLock *) {
+extern "C" void kpi_IOSimpleLockLock(malum::IOSimpleLock *) {
     ++g_lock_depth;
     g_trace.push_back({TraceEvent::Lock, nullptr, static_cast<unsigned>(g_lock_depth)});
 }
 
-extern "C" void kpi_IOSimpleLockUnlock(ravyn::IOSimpleLock *) {
+extern "C" void kpi_IOSimpleLockUnlock(malum::IOSimpleLock *) {
     --g_lock_depth;
     g_trace.push_back({TraceEvent::Unlock, nullptr, static_cast<unsigned>(g_lock_depth)});
 }
@@ -90,7 +90,7 @@ extern "C" int kpi_thread_wakeup_prim(void *event, bool one_thread, int result) 
 namespace {
 
 void test_header_edges() {
-    using namespace ravyn::header;
+    using namespace malum::header;
     reset_hw();
 
     Controller ctrl{};
@@ -160,7 +160,7 @@ void test_header_edges() {
     saw_wake = false;
     for (const auto &ev : g_trace)
         if (ev.kind == TraceEvent::Wakeup && ev.ptr == &ctrl.events[5] &&
-            ev.arg == static_cast<unsigned>(ravyn::kThreadAwakened))
+            ev.arg == static_cast<unsigned>(malum::kThreadAwakened))
             saw_wake = true;
     CHECK(saw_wake);
 

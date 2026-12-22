@@ -3,7 +3,7 @@
 #include "rp1_bus.hpp"
 #include "serial_line.hpp"
 
-namespace ravyn::header {
+namespace malum::header {
 namespace {
 using namespace serial;
 constexpr unsigned txStop = 8, rxStop = 16, anyRestart = 0x400;
@@ -395,7 +395,7 @@ bool methods() {
     auto &b = *board;
     auto *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     if (!mod) return false;
-    bool ok = b.serialClass.init("RavynRP1Serial", &kpi_gMetaClass_IORS232SerialStreamSync, sizeof(Port),
+    bool ok = b.serialClass.init("MalumRP1Serial", &kpi_gMetaClass_IORS232SerialStreamSync, sizeof(Port),
                                  noFactory);
     kpi_OSMetaClass_postModLoad(mod);
     if (!ok) return false;
@@ -472,4 +472,4 @@ void publishSerial() noexcept {
     for (unsigned i = 0; i < 5; ++i)
         if ((enabled & bit(i)) && publish(i)) b.config.uarts |= static_cast<uint8_t>(bit(i));
 }
-} // namespace ravyn::header
+} // namespace malum::header

@@ -14,9 +14,9 @@
  *   - Native IORS232SerialStreamSync ("BLTH" -> /dev/cu.BLTH) with BlueTool version-probe shim
  */
 
-namespace ravyn::bt {
+namespace malum::bt {
 
 bool enabled() noexcept;
 bool register_bluetooth() noexcept;
 
-} // namespace ravyn::bt
+} // namespace malum::bt

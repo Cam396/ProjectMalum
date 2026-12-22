@@ -45,7 +45,7 @@ struct V3dTfuJobReq {
     uint32_t coef[4];
 };
 
-struct RavynV3dInfoOut {
+struct MalumV3dInfoOut {
     uint32_t hubIdent0, hubIdent1, hubIdent2, hubIdent3;
     uint32_t coreIdent0, coreIdent1, coreIdent2;
     uint32_t ver, iprev, totalQpus, vaWidth, paWidth, boardRev;
@@ -281,15 +281,15 @@ static int run_rcl_clear_test(mach_port_t conn, uint32_t w, uint32_t h, uint32_t
 }
 
 int main(void) {
-    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("RavynV3DAccelerator"));
-    if (!svc) { printf("FAIL: RavynV3DAccelerator not found\n"); return 1; }
+    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
+    if (!svc) { printf("FAIL: MalumV3DAccelerator not found\n"); return 1; }
     mach_port_t conn = 0;
     if (IOServiceOpen(svc, mach_task_self_, 0, &conn) != KERN_SUCCESS) {
         printf("FAIL: IOServiceOpen\n"); return 1;
     }
     IOObjectRelease(svc);
 
-    struct RavynV3dInfoOut info0, info1;
+    struct MalumV3dInfoOut info0, info1;
     size_t sz = sizeof(info0);
     IOConnectCallStructMethod(conn, 0, NULL, 0, &info0, &sz);
     printf("=== V3D 7.1.7 Hardware RCL (CT1) + 4K Pipeline Test ===\n");

@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::usb {
+namespace malum::usb {
 
 inline constexpr uint8_t kClassAudio = 0x01u;
 inline constexpr uint8_t kClassCdc = 0x02u;
@@ -101,4 +101,4 @@ inline const char *class_name(uint8_t cls) noexcept {
     }
 }
 
-} // namespace ravyn::usb
+} // namespace malum::usb

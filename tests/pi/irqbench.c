@@ -5,7 +5,7 @@
  *   ./irqbench [idle seconds, default 25] [busy seconds, default 25]
  *
  * Two phases, idle and with every core busy. In each, one thread sleeps 5 ms at a time and records how late it
- * wakes. Needs an image booted with malum_hb=1 for the interrupt counters (RavynPi5Status, MalumInterrupts);
+ * wakes. Needs an image booted with malum_hb=1 for the interrupt counters (MalumPi5Status, MalumInterrupts);
  * the sleep and idle figures work without it. */
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -44,7 +44,7 @@ static uint64_t now_ns(void) {
 
 static int read_stats(struct stats *out) {
     io_service_t svc =
-        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("RavynPi5Status"));
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("MalumPi5Status"));
     if (!svc) return 0;
     CFTypeRef v = IORegistryEntryCreateCFProperty(svc, CFSTR("MalumInterrupts"), kCFAllocatorDefault, 0);
     IOObjectRelease(svc);

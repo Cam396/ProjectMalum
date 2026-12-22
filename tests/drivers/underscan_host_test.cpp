@@ -6,7 +6,7 @@
 #include <cstring>
 #include <initializer_list>
 
-using namespace ravyn::display;
+using namespace malum::display;
 using underscan::Area;
 using underscan::Setting;
 

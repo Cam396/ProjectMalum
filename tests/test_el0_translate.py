@@ -72,7 +72,7 @@ class TestTranslation(unittest.TestCase):
                 ["aarch64-linux-gnu-objdump", "-d", str(Path(td) / "malum_el1_shim.elf")],
                 capture_output=True, text=True, check=True,
             ).stdout
-        self.assertIn("<ravyn_arm64e_el1_shim>:", dis)
+        self.assertIn("<malum_arm64e_el1_shim>:", dis)
         insns = [line for line in dis.splitlines() if re.match(r"\s*[0-9a-f]+:\t[0-9a-f]{8} \t", line)]
         self.assertGreater(len(insns), 100)
         bad = [line for line in insns if re.search(r"\b[qvd]\d{1,2}\b|cpacr_el1", line)]

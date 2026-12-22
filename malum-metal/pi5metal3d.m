@@ -2,7 +2,7 @@
  * macOS-27-Style "Liquid Glass" Translucent Frosted Blur Showcase on
  * Raspberry Pi 5 Broadcom VideoCore VII (V3D 7.1.7).
  *
- * Uses Apple's real Metal.framework -> /Library/GPUBundles/RavynV3DMetal.bundle:
+ * Uses Apple's real Metal.framework -> /Library/GPUBundles/MalumV3DMetal.bundle:
  *   - MTLCreateSystemDefaultDevice() -> Broadcom VideoCore VII (V3D 7.1.7)
  *   - MTLRenderCommandEncoder: lit 3D depth-buffered arena + Liquid Glass frosted cards
  *   - MTLBlitCommandEncoder: V3D 7.1.7 Hardware TFU texture copy
@@ -66,7 +66,7 @@ extern kern_return_t IOObjectRelease(mach_port_t obj);
 extern kern_return_t IOConnectCallStructMethod(mach_port_t conn, uint32_t sel,
     const void *inStruct, size_t inStructCnt, void *outStruct, size_t *outStructCnt);
 
-struct RavynV3dInfoOut {
+struct MalumV3dInfoOut {
     uint32_t hubIdent0, hubIdent1, hubIdent2, hubIdent3;
     uint32_t coreIdent0, coreIdent1, coreIdent2;
     uint32_t ver, iprev, totalQpus, vaWidth, paWidth, boardRev;
@@ -83,19 +83,19 @@ typedef struct {
     float x, y, z;
     float nx, ny, nz;
     float r, g, b, a;
-} RavynMtlVertex;
+} MalumMtlVertex;
 
 typedef struct {
     float mvp[16];
     float lightDir[4];
-} RavynMtlUniforms;
+} MalumMtlUniforms;
 
 typedef struct {
     float x, y, w, h;
     float radius, blurRadius;
     float tintR, tintG, tintB, tintA;
     float specStrength, pad;
-} RavynGlassRect;
+} MalumGlassRect;
 
 /* Minimal Obj-C declarations */
 @interface NSObject { Class isa; }
@@ -200,12 +200,12 @@ extern id NSDefaultRunLoopMode;
 static CGColorSpaceRef s_cs = NULL;
 static void *s_presentPixels = NULL;
 
-@interface RavynMetalView : NSView
+@interface MalumMetalView : NSView
 - (void)drawRect:(NSRect)dirtyRect;
 - (BOOL)isOpaque;
 @end
 
-@implementation RavynMetalView
+@implementation MalumMetalView
 - (BOOL)isOpaque { return YES; }
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
@@ -254,20 +254,20 @@ static void mat4_view(float *m, float camX, float camY, float camZ, float yawRad
     mat4_mul(m, R, T);
 }
 
-static int push_quad(RavynMtlVertex *v, int n,
+static int push_quad(MalumMtlVertex *v, int n,
                      float x0,float y0,float z0, float x1,float y1,float z1,
                      float x2,float y2,float z2, float x3,float y3,float z3,
                      float nx,float ny,float nz, float r,float g,float b) {
-    RavynMtlVertex a = {x0,y0,z0, nx,ny,nz, r,g,b,1.0f};
-    RavynMtlVertex c0= {x1,y1,z1, nx,ny,nz, r,g,b,1.0f};
-    RavynMtlVertex c1= {x2,y2,z2, nx,ny,nz, r,g,b,1.0f};
-    RavynMtlVertex d = {x3,y3,z3, nx,ny,nz, r,g,b,1.0f};
+    MalumMtlVertex a = {x0,y0,z0, nx,ny,nz, r,g,b,1.0f};
+    MalumMtlVertex c0= {x1,y1,z1, nx,ny,nz, r,g,b,1.0f};
+    MalumMtlVertex c1= {x2,y2,z2, nx,ny,nz, r,g,b,1.0f};
+    MalumMtlVertex d = {x3,y3,z3, nx,ny,nz, r,g,b,1.0f};
     v[n++] = a; v[n++] = c0; v[n++] = c1;
     v[n++] = a; v[n++] = c1; v[n++] = d;
     return n;
 }
 
-static int push_box(RavynMtlVertex *v, int n, float cx, float cy, float cz,
+static int push_box(MalumMtlVertex *v, int n, float cx, float cy, float cz,
                     float sx, float sy, float sz, float rotY, float rotX,
                     float r, float g, float b) {
     float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
@@ -312,10 +312,10 @@ extern id objc_getClass(const char *name);
 
 int main(void) {
     @autoreleasepool {
-    mach_port_t v3dSvc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("RavynV3DAccelerator"));
+    mach_port_t v3dSvc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
     id dev = MTLCreateSystemDefaultDevice();
     if (!dev && v3dSvc) {
-        Class cls = (Class)objc_getClass("RavynV3DMTLDevice");
+        Class cls = (Class)objc_getClass("MalumV3DMTLDevice");
         if (cls) dev = [[cls alloc] performSelector:@selector(initWithAcceleratorPort:) withObject:(id)(uintptr_t)v3dSvc];
     }
     if (!dev) { fprintf(stderr, "[PI5METAL3D] FAIL: no Metal device!\n"); return 1; }
@@ -327,7 +327,7 @@ int main(void) {
     id tdesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:80 width:FB_W height:FB_H mipmapped:NO];
     id renderTex  = [dev newTextureWithDescriptor:tdesc];
     id presentTex = [dev newTextureWithDescriptor:tdesc];
-    id vbo = [dev newBufferWithLength:sizeof(RavynMtlVertex) * 8192 options:0];
+    id vbo = [dev newBufferWithLength:sizeof(MalumMtlVertex) * 8192 options:0];
 
     id pdesc3d = [[MTLRenderPipelineDescriptor alloc] init];
     [pdesc3d setLabel:[NSString stringWithUTF8String:"lit3d"]];
@@ -341,7 +341,7 @@ int main(void) {
     s_presentPixels = [presentTex contents];
 
     mach_port_t v3dConn = 0;
-    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("RavynV3DAccelerator"));
+    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
     if (svc) { IOServiceOpen(svc, mach_task_self_, 0, &v3dConn); IOObjectRelease(svc); }
 
     NSApplication *app = [NSApplication sharedApplication];
@@ -353,7 +353,7 @@ int main(void) {
     [win setOpaque:YES];
     [win setTitle:[NSString stringWithUTF8String:"Pi 5 Metal 3D + Liquid Glass | Initializing..."]];
     NSRect vr = {{0.0, 0.0}, {(CGFloat)FB_W, (CGFloat)FB_H}};
-    NSView *view = [[RavynMetalView alloc] initWithFrame:vr];
+    NSView *view = [[MalumMetalView alloc] initWithFrame:vr];
     [win setContentView:view];
     [win center];
     [win makeKeyAndOrderFront:nil];
@@ -409,7 +409,7 @@ int main(void) {
         }
 
         /* Build dynamic 3D scene geometry into V3D MMU-backed MTLBuffer */
-        RavynMtlVertex *verts = (RavynMtlVertex *)[vbo contents];
+        MalumMtlVertex *verts = (MalumMtlVertex *)[vbo contents];
         int nv = 0;
         /* 12x12 lit checkerboard arena floor */
         for (int gx = -6; gx < 6; ++gx) {
@@ -446,7 +446,7 @@ int main(void) {
         /* Compute MVP + orbiting directional light */
         float viewM[16];
         mat4_view(viewM, camX, 1.9f, camZ, yaw);
-        RavynMtlUniforms u;
+        MalumMtlUniforms u;
         mat4_mul(u.mvp, proj, viewM);
         float lAng = (float)tAnim * 0.8f;
         float lx = 0.55f * sinf(lAng), ly = 0.78f, lz = 0.55f * cosf(lAng);
@@ -454,7 +454,7 @@ int main(void) {
         u.lightDir[0] = lx*invL; u.lightDir[1] = ly*invL; u.lightDir[2] = lz*invL; u.lightDir[3] = 0.28f;
 
         /* 3 macOS-27-style Liquid Glass translucent frosted panels over live 3D scene! */
-        RavynGlassRect glass[3] = {
+        MalumGlassRect glass[3] = {
             /* Top floating Liquid Glass toolbar pill */
             { 180.0f, 18.0f, 440.0f, 48.0f, 22.0f, 7.0f, 0.72f, 0.86f, 1.00f, 0.22f, 1.00f, 0.0f },
             /* Left translucent Liquid Glass sidebar card */
@@ -463,7 +463,7 @@ int main(void) {
             { 210.0f, 424.0f, 380.0f, 56.0f, 26.0f, 7.0f, 0.82f, 0.88f, 1.00f, 0.24f, 1.10f, 0.0f },
         };
 
-        /* Encode REAL Apple Metal.framework CommandBuffer -> RavynV3DMetal.bundle -> V3D 7.1.7 */
+        /* Encode REAL Apple Metal.framework CommandBuffer -> MalumV3DMetal.bundle -> V3D 7.1.7 */
         id cb = [queue commandBuffer];
         id rpd = [MTLRenderPassDescriptor renderPassDescriptor];
         id att0 = [[rpd colorAttachments] objectAtIndexedSubscript:0];
@@ -504,7 +504,7 @@ int main(void) {
             double fps = (double)frames / (now - tFps);
             frames = 0; tFps = now;
             char title[192];
-            struct RavynV3dInfoOut info;
+            struct MalumV3dInfoOut info;
             size_t isz = sizeof(info);
             memset(&info, 0, isz);
             if (v3dConn && IOConnectCallStructMethod(v3dConn, 0, NULL, 0, &info, &isz) == 0) {

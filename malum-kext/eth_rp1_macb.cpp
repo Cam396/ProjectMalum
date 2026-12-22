@@ -26,7 +26,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::eth {
+namespace malum::eth {
 
 namespace {
 
@@ -379,7 +379,7 @@ bool reset_phy_via_rp1_gpio() noexcept {
     MmioRegion gpio{};
     const uint64_t base = g_drv->rp1_bar1_pa + kRp1IoBank0;
     if (!gpio.map(base, 0x30000u)) {
-        klog("[RAVYN-ETH] failed to map RP1 GPIO banks @ 0x%llx\n", static_cast<unsigned long long>(base));
+        klog("[MALUM-ETH] failed to map RP1 GPIO banks @ 0x%llx\n", static_cast<unsigned long long>(base));
         return false;
     }
 
@@ -465,10 +465,10 @@ bool poll_phy_link(bool log_changes) noexcept {
         if (log_changes && next.log) {
             if (next.fault)
                 klog(
-                    "[RAVYN-ETH] Link DOWN (MDIO fault): %u Mbps %s-duplex preserved (BCM54213PE RGMII-ID)\n",
+                    "[MALUM-ETH] Link DOWN (MDIO fault): %u Mbps %s-duplex preserved (BCM54213PE RGMII-ID)\n",
                     g_drv->speed_mbps, g_drv->full_duplex ? "full" : "half");
             else
-                klog("[RAVYN-ETH] Link %s: %u Mbps %s-duplex (BCM54213PE RGMII-ID)\n",
+                klog("[MALUM-ETH] Link %s: %u Mbps %s-duplex (BCM54213PE RGMII-ID)\n",
                      next.state.up ? "UP" : "DOWN", g_drv->speed_mbps, g_drv->full_duplex ? "full" : "half");
         }
     }
@@ -577,7 +577,7 @@ bool init_rings() noexcept {
         uint64_t dma_pa = 0;
         mbuf_t m = alloc_rx_mbuf(&dma_pa);
         if (!m) {
-            klog("[RAVYN-ETH] failed to allocate RX mbuf #%u\n", i);
+            klog("[MALUM-ETH] failed to allocate RX mbuf #%u\n", i);
             return false;
         }
         g_drv->rx_mbufs[i] = m;
@@ -598,7 +598,7 @@ uint32_t poll_tsr_locked() noexcept {
             eth_tx::record_tsr(g_drv->tx_counters, tsr);
             const uint64_t errs = g_drv->tx_counters.total_hw_errors();
             if (eth_tx::should_log_event(errs)) {
-                klog("[RAVYN-ETH] TX TSR error=0x%08x (und=%llu tfc=%llu hresp=%llu rle=%llu col=%llu)\n",
+                klog("[MALUM-ETH] TX TSR error=0x%08x (und=%llu tfc=%llu hresp=%llu rle=%llu col=%llu)\n",
                      tsr, static_cast<unsigned long long>(g_drv->tx_counters.hw_tsr_und),
                      static_cast<unsigned long long>(g_drv->tx_counters.hw_tsr_tfc),
                      static_cast<unsigned long long>(g_drv->tx_counters.hw_tsr_hresp),
@@ -632,7 +632,7 @@ uint32_t reclaim_tx_locked(TxFreeBatch &free_batch) noexcept {
         if (eth_tx::record_desc_status(g_drv->tx_counters, ctrl)) {
             const uint64_t errs = g_drv->tx_counters.hw_desc_err;
             if (eth_tx::should_log_event(errs)) {
-                klog("[RAVYN-ETH] TX desc error ctrl=0x%08x idx=%u (desc_errs=%llu)\n", ctrl, idx,
+                klog("[MALUM-ETH] TX desc error ctrl=0x%08x idx=%u (desc_errs=%llu)\n", ctrl, idx,
                      static_cast<unsigned long long>(errs));
             }
         }
@@ -681,7 +681,7 @@ void restart_stalled_tx_locked(uint32_t reclaimed) noexcept {
     ring_tx_doorbell_locked();
     const uint64_t n = ++g_drv->tx_counters.tx_restarts;
     if (eth_tx::should_log_event(n)) {
-        klog("[RAVYN-ETH] TX restart #%llu: GEM idle with %u descriptors queued (TSR=0x%08x)\n",
+        klog("[MALUM-ETH] TX restart #%llu: GEM idle with %u descriptors queued (TSR=0x%08x)\n",
              static_cast<unsigned long long>(n), eth_tx::ring_used(g_drv->tx_head, g_drv->tx_tail), tsr);
     }
 }
@@ -824,7 +824,7 @@ uint32_t poll_rx_batch() noexcept {
     if ((rsr & 0x0Fu) != 0u) {
         g_drv->mmio.wr32(kRegRsr, rsr & 0x0Fu);
         if ((rsr & 0x08u) != 0u) {
-            klog("[RAVYN-ETH] RX HRESP error! RSR=0x%08x RBQP=0x%08x tail=%u\n",
+            klog("[MALUM-ETH] RX HRESP error! RSR=0x%08x RBQP=0x%08x tail=%u\n",
                  rsr, g_drv->mmio.rd32(kRegRbqp), g_drv->rx_tail);
         }
     }
@@ -900,7 +900,7 @@ errno_t drop_blocked(ifnet_t ifp, mbuf_t m, eth_tx::SubmitBlock block, uint32_t 
     if (m) kpi_mbuf_freem(m);
     if (down) return 0;
     if (eth_tx::should_log_event(drops))
-        klog("[RAVYN-ETH] TX drop: reason=%u need=%u used=%u bytes=%u total_drops=%llu\n",
+        klog("[MALUM-ETH] TX drop: reason=%u need=%u used=%u bytes=%u total_drops=%llu\n",
              static_cast<unsigned>(block), need, used, bytes, static_cast<unsigned long long>(drops));
     kpi_ifnet_stat_increment_out(ifp, 0u, 0u, 1u);
     return 55; /* ENOBUFS */
@@ -958,7 +958,7 @@ errno_t output_large(ifnet_t ifp, mbuf_t m, uint32_t total, bool v6, uint32_t ms
         const uint64_t n = ++g_drv->tx_counters.gso_refused;
         kpi_IOLockUnlock(g_drv->tx_lock);
         if (eth_tx::should_log_event(n))
-            klog("[RAVYN-ETH] cannot segment a frame of %u bytes, mss=%u (count=%llu)\n", total, mss,
+            klog("[MALUM-ETH] cannot segment a frame of %u bytes, mss=%u (count=%llu)\n", total, mss,
                  static_cast<unsigned long long>(n));
         kpi_mbuf_freem(m);
         kpi_ifnet_stat_increment_out(ifp, 0u, 0u, 1u);
@@ -1079,7 +1079,7 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
         const uint64_t n = g_drv->tx_counters.drop_bad_len;
         kpi_IOLockUnlock(g_drv->tx_lock);
         if (eth_tx::should_log_event(n)) {
-            klog("[RAVYN-ETH] TX drop reason=bad_len len=%zu (count=%llu)\n", total_len,
+            klog("[MALUM-ETH] TX drop reason=bad_len len=%zu (count=%llu)\n", total_len,
                  static_cast<unsigned long long>(n));
         }
         kpi_mbuf_freem(m);
@@ -1410,7 +1410,7 @@ void poll_pause(uint64_t now) noexcept {
 void eth_worker_thread(void *) {
     // Same starvation as the Wi-Fi worker under a saturated userspace: run on the real-time policy.
     const int rt = make_current_thread_realtime(2000u, 500u);
-    klog("[RAVYN-ETH] worker real-time policy %s (kr=%d)\n", rt == 0 ? "on" : "FAILED", rt);
+    klog("[MALUM-ETH] worker real-time policy %s (kr=%d)\n", rt == 0 ? "on" : "FAILED", rt);
     uint32_t irq_arg = 1u;
     kpi_PE_parse_boot_argn("malum_eth_irq", &irq_arg, sizeof(irq_arg));
     /* The port polls first: early in boot the interrupt controller's driver is not there yet. */
@@ -1439,7 +1439,7 @@ void eth_worker_thread(void *) {
             /* The interrupt passed its test, so this counts accidents. If it really has stopped, poll. */
             if (timed_out && rx_n && ++g_drv->irq_late >= 16u && g_drv->irq_late > g_drv->irq_hits) {
                 g_drv->irq_on = false;
-                klog("[RAVYN-ETH] interrupts have stopped; polling\n");
+                klog("[MALUM-ETH] interrupts have stopped; polling\n");
             }
         }
         timed_out = false;
@@ -1461,10 +1461,10 @@ void eth_worker_thread(void *) {
                 tries = 0u;
                 g_drv->rate_start_us = now;
                 g_drv->irq_on = true;
-                klog("[RAVYN-ETH] interrupt-driven (RP1 line %u, INTID %u)\n", kMsiLine,
+                klog("[MALUM-ETH] interrupt-driven (RP1 line %u, INTID %u)\n", kMsiLine,
                      rp1::msi::intid(kMsiLine));
             } else {
-                klog("[RAVYN-ETH] no interrupt yet; polling (%u tries left)\n", tries);
+                klog("[MALUM-ETH] no interrupt yet; polling (%u tries left)\n", tries);
             }
             continue;
         }
@@ -1480,7 +1480,7 @@ void eth_worker_thread(void *) {
 uint64_t discover_rp1_gem_phys() noexcept {
     MmioRegion pcie2{};
     if (!pcie2.map(kPcie2Phys, 0x10000u)) {
-        klog("[RAVYN-ETH] failed to map BCM2712 pcie2 @ 0x%llx\n",
+        klog("[MALUM-ETH] failed to map BCM2712 pcie2 @ 0x%llx\n",
              static_cast<unsigned long long>(kPcie2Phys));
         return kRp1GemPhys;
     }
@@ -1502,18 +1502,18 @@ uint64_t discover_rp1_gem_phys() noexcept {
     const uint32_t rc_bar4_hi = pcie2.rd32(0x40D8u);
     const uint32_t ubus_bar4  = pcie2.rd32(0x410Cu);
 
-    klog("[RAVYN-ETH] PCIe2 st=0x%08x misc=0x%08x win0=(0x%x:%08x bl=0x%08x hi=%x/%x) bar2=0x%x:%08x(ub=0x%08x) bar4=0x%x:%08x(ub=0x%08x)\n",
+    klog("[MALUM-ETH] PCIe2 st=0x%08x misc=0x%08x win0=(0x%x:%08x bl=0x%08x hi=%x/%x) bar2=0x%x:%08x(ub=0x%08x) bar4=0x%x:%08x(ub=0x%08x)\n",
          st, misc_ctrl, w0_hi, w0_lo, w0_bl, w0_bhi & 0xFFu, w0_lhi & 0xFFu,
          rc_bar2_hi, rc_bar2_lo, ubus_bar2, rc_bar4_hi, rc_bar4_lo, ubus_bar4);
 
     if ((st & 0x30u) != 0x30u) {
-        klog("[RAVYN-ETH] PCIe2 link not up (st=0x%08x)\n", st);
+        klog("[MALUM-ETH] PCIe2 link not up (st=0x%08x)\n", st);
         return 0ULL;
     }
 
     (void)rc_cmd;
     platform::configure_bcm2712_inbound_dma(pcie2);
-    klog("[RAVYN-ETH] Configured 64GiB hole-free inbound DMA (RC_BAR4=64G@0x10_0000_0000 -> Host 0x0)\n");
+    klog("[MALUM-ETH] Configured 64GiB hole-free inbound DMA (RC_BAR4=64G@0x10_0000_0000 -> Host 0x0)\n");
 
     /* Fast path: probe firmware's active WIN0 directly (Pi 5 EEPROM maps RP1 BAR1 @ WIN0 CPU base,
      * e.g. 0x1c_0000_0000 -> RP1 UART @ 0x1c_0003_0000, RP1 GEM @ 0x1c_0010_0000) without disturbing BARs! */
@@ -1527,7 +1527,7 @@ uint64_t discover_rp1_gem_phys() noexcept {
         MmioRegion probe{};
         if (probe.map(cand_gem, 0x1000u)) {
             const uint32_t mid = probe.rd32(kRegMid);
-            klog("[RAVYN-ETH] Direct WIN0 probe @ 0x%llx -> MID=0x%08x\n",
+            klog("[MALUM-ETH] Direct WIN0 probe @ 0x%llx -> MID=0x%08x\n",
                  static_cast<unsigned long long>(cand_gem), mid);
             if (((mid >> 16) & 0xFFFFu) == 0x0007u || ((mid >> 16) & 0xFFFFu) == 0x0002u) {
                 return cand_gem;
@@ -1545,7 +1545,7 @@ uint64_t discover_rp1_gem_phys() noexcept {
     const uint32_t bar0    = pcie2.rd32(0x8010u);
     const uint32_t bar1    = pcie2.rd32(0x8014u);
     const uint32_t bar2    = pcie2.rd32(0x8018u);
-    klog("[RAVYN-ETH] RP1 EP vid_did=0x%08x cmd=0x%08x bar0=0x%08x bar1=0x%08x bar2=0x%08x (rc_mem=0x%08x)\n",
+    klog("[MALUM-ETH] RP1 EP vid_did=0x%08x cmd=0x%08x bar0=0x%08x bar1=0x%08x bar2=0x%08x (rc_mem=0x%08x)\n",
          vid_did, ep_cmd, bar0, bar1, bar2, rc_mem);
 
     if ((vid_did & 0xFFFFu) != 0x1DE4u) {
@@ -1559,7 +1559,7 @@ uint64_t discover_rp1_gem_phys() noexcept {
     if (win0_len >= 0x400000ULL && bar1_pcie >= win0_pcie &&
         (bar1_pcie - win0_pcie) + 0x400000ULL <= win0_len) {
         const uint64_t cpu_bar1 = win0_cpu + (bar1_pcie - win0_pcie);
-        klog("[RAVYN-ETH] RP1 BAR1 mapped via WIN0 -> CPU 0x%llx (GEM @ 0x%llx)\n",
+        klog("[MALUM-ETH] RP1 BAR1 mapped via WIN0 -> CPU 0x%llx (GEM @ 0x%llx)\n",
              static_cast<unsigned long long>(cpu_bar1),
              static_cast<unsigned long long>(cpu_bar1 + 0x100000ULL));
         return cpu_bar1 + 0x100000ULL;
@@ -1577,7 +1577,7 @@ uint64_t discover_rp1_gem_phys() noexcept {
     pcie2.wr32(0x8014u, 0x00000000u);
     pcie2.wr32(0x8004u, ep_cmd | 0x06u);
     pcie2.wr32(0x0004u, rc_cmd | 0x06u);
-    klog("[RAVYN-ETH] Configured PCIe2 WIN0 + RP1 BAR1 -> CPU 0x1f00000000 (GEM @ 0x1f00100000)\n");
+    klog("[MALUM-ETH] Configured PCIe2 WIN0 + RP1 BAR1 -> CPU 0x1f00000000 (GEM @ 0x1f00100000)\n");
     return kRp1GemPhys;
 }
 
@@ -1602,7 +1602,7 @@ bool register_ethernet() noexcept {
     g_drv->rp1_bar1_pa = gem_phys - 0x100000ULL;
 
     if (!g_drv->mmio.map(gem_phys, 0x4000u)) {
-        klog("[RAVYN-ETH] failed to map RP1 GEM MMIO @ 0x%llx\n",
+        klog("[MALUM-ETH] failed to map RP1 GEM MMIO @ 0x%llx\n",
              static_cast<unsigned long long>(gem_phys));
         return false;
     }
@@ -1616,11 +1616,11 @@ bool register_ethernet() noexcept {
     const uint32_t prev_sa1b = g_drv->mmio.rd32(kRegSa1b);
     const uint32_t prev_sa1t = g_drv->mmio.rd32(kRegSa1t);
 
-    klog("[RAVYN-ETH] RP1 GEM MID=0x%08x DCFG1=0x%08x DCFG6=0x%08x prev(RBQP=0x%x:%08x DMACFG=0x%08x)\n",
+    klog("[MALUM-ETH] RP1 GEM MID=0x%08x DCFG1=0x%08x DCFG6=0x%08x prev(RBQP=0x%x:%08x DMACFG=0x%08x)\n",
          mid, dcfg1, dcfg6, prev_rbqph, prev_rbqp, prev_dmacfg);
 
     if (((mid >> 16) & 0xFFFFu) != 0x0007u && ((mid >> 16) & 0xFFFFu) != 0x0002u) {
-        klog("[RAVYN-ETH] RP1 PCIe link/GEM not present (MID=0x%08x) -> skipping\n", mid);
+        klog("[MALUM-ETH] RP1 PCIe link/GEM not present (MID=0x%08x) -> skipping\n", mid);
         return false;
     }
 
@@ -1634,7 +1634,7 @@ bool register_ethernet() noexcept {
 
     /* Board MAC from the firmware (mailbox, else its FDT); else whatever the bootloader left in SA1B/SA1T */
     if (board_mac(g_drv->mac)) {
-        klog("[RAVYN-ETH] board MAC from firmware (mailbox or FDT)\n");
+        klog("[MALUM-ETH] board MAC from firmware (mailbox or FDT)\n");
     } else if ((prev_sa1b != 0u || (prev_sa1t & 0xFFFFu) != 0u) && prev_sa1b != 0xFFFFFFFFu) {
         g_drv->mac[0] = static_cast<uint8_t>(prev_sa1b & 0xFFu);
         g_drv->mac[1] = static_cast<uint8_t>((prev_sa1b >> 8) & 0xFFu);
@@ -1642,10 +1642,10 @@ bool register_ethernet() noexcept {
         g_drv->mac[3] = static_cast<uint8_t>((prev_sa1b >> 24) & 0xFFu);
         g_drv->mac[4] = static_cast<uint8_t>(prev_sa1t & 0xFFu);
         g_drv->mac[5] = static_cast<uint8_t>((prev_sa1t >> 8) & 0xFFu);
-        klog("[RAVYN-ETH] board MAC from SA1B/SA1T\n");
+        klog("[MALUM-ETH] board MAC from SA1B/SA1T\n");
         update_ethernet_stub_mac(g_drv->mac); /* the TimeSync stub registered without one */
     } else {
-        klog("[RAVYN-ETH] no board MAC from firmware or SA1B/SA1T -> en0 not registered\n");
+        klog("[MALUM-ETH] no board MAC from firmware or SA1B/SA1T -> en0 not registered\n");
         return false;
     }
 
@@ -1660,13 +1660,13 @@ bool register_ethernet() noexcept {
 
     const int phy_id1 = mdio_read(kPhyAddr, 2u);
     const int phy_id2 = mdio_read(kPhyAddr, 3u);
-    klog("[RAVYN-ETH] BCM54213PE PHY@%u ID=%04x:%04x MAC=%02x:%02x:%02x:%02x:%02x:%02x dmaHi=0x%llx\n",
+    klog("[MALUM-ETH] BCM54213PE PHY@%u ID=%04x:%04x MAC=%02x:%02x:%02x:%02x:%02x:%02x dmaHi=0x%llx\n",
          kPhyAddr, phy_id1 & 0xFFFF, phy_id2 & 0xFFFF,
          g_drv->mac[0], g_drv->mac[1], g_drv->mac[2],
          g_drv->mac[3], g_drv->mac[4], g_drv->mac[5],
          static_cast<unsigned long long>(g_drv->dma_hi_mask));
     if (phy_id1 < 0 || phy_id2 < 0 || ((phy_id1 & 0xFFFF) == 0xFFFF && (phy_id2 & 0xFFFF) == 0xFFFF)) {
-        klog("[RAVYN-ETH] PHY not responding after GPIO32 reset (MDIO=0x%04x:0x%04x)\n", phy_id1 & 0xFFFF,
+        klog("[MALUM-ETH] PHY not responding after GPIO32 reset (MDIO=0x%04x:0x%04x)\n", phy_id1 & 0xFFFF,
              phy_id2 & 0xFFFF);
         return false;
     }
@@ -1680,7 +1680,7 @@ bool register_ethernet() noexcept {
 
     /* Allocate 64-bit DMA rings & pre-arm 256 zero-copy RX mbufs */
     if (!init_rings()) {
-        klog("[RAVYN-ETH] ring allocation failed!\n");
+        klog("[MALUM-ETH] ring allocation failed!\n");
         return false;
     }
 
@@ -1697,7 +1697,7 @@ bool register_ethernet() noexcept {
     g_drv->mmio.wr32(kRegRbqph, static_cast<uint32_t>(rx_dma >> 32));
     g_drv->mmio.wr32(kRegTbqp,  static_cast<uint32_t>(tx_dma & 0xFFFFFFFFULL));
     g_drv->mmio.wr32(kRegTbqph, static_cast<uint32_t>(tx_dma >> 32));
-    klog("[RAVYN-ETH] Rings rx_dma=0x%llx tx_dma=0x%llx DMACFG=0x%08x\n",
+    klog("[MALUM-ETH] Rings rx_dma=0x%llx tx_dma=0x%llx DMACFG=0x%08x\n",
          static_cast<unsigned long long>(rx_dma), static_cast<unsigned long long>(tx_dma), dmacfg);
 
     /* Park all secondary hardware queues (Q1..Q7 in DCFG6[7:0]) with USED|WRAP dummy descriptors */
@@ -1747,7 +1747,7 @@ bool register_ethernet() noexcept {
 
     errno_t err = kpi_ifnet_allocate(&init, &g_drv->ifp);
     if (err != 0 || !g_drv->ifp) {
-        klog("[RAVYN-ETH] ifnet_allocate(en0) failed: err=%d\n", err);
+        klog("[MALUM-ETH] ifnet_allocate(en0) failed: err=%d\n", err);
         return false;
     }
 
@@ -1778,13 +1778,13 @@ bool register_ethernet() noexcept {
 
     err = kpi_ifnet_attach(g_drv->ifp, &sdl);
     if (err != 0) {
-        klog("[RAVYN-ETH] ifnet_attach(en0) failed: err=%d\n", err);
+        klog("[MALUM-ETH] ifnet_attach(en0) failed: err=%d\n", err);
         return false;
     }
     kpi_bpfattach(g_drv->ifp, kDltEn10mb, 14u);
     if (tso && (kpi_ifnet_set_tso_mtu(g_drv->ifp, kAfInet, 65535u) != 0 ||
                 kpi_ifnet_set_tso_mtu(g_drv->ifp, kAfInet6, 65535u) != 0))
-        klog("[RAVYN-ETH] macOS refused the segmentation size; it uses its default\n");
+        klog("[MALUM-ETH] macOS refused the segmentation size; it uses its default\n");
 
     /* malum_eth_txkick=0: no restart of a transmitter that stopped with frames queued. */
     uint32_t kick_arg = 1u;
@@ -1799,7 +1799,7 @@ bool register_ethernet() noexcept {
     g_drv->last_activity_us = now_usec();
     kpi_IOCreateThread(eth_worker_thread, nullptr);
 
-    klog("[RAVYN-ETH] ONLINE! en0 (RP1 Cadence GEM 64-bit DMA, %u/%u uncached rings, HW CSUM, TSO %s, "
+    klog("[MALUM-ETH] ONLINE! en0 (RP1 Cadence GEM 64-bit DMA, %u/%u uncached rings, HW CSUM, TSO %s, "
          "AMP=0x10808) link=%s %uMbps %s\n",
          kRxRingSize, kTxRingSize, tso ? "on" : "off", g_drv->link_up ? "UP" : "NEGOTIATING",
          g_drv->speed_mbps, g_drv->full_duplex ? "FD" : "HD");
@@ -1919,8 +1919,8 @@ void quiesce() noexcept {
     g_drv->mmio.wr32(kRegNcr, ncr & ~(kNcrTe | kNcrRe | kNcrTstart | kNcrThalt));
     const uint32_t ncr_after = g_drv->mmio.rd32(kRegNcr);
     kpi_IOLockUnlock(g_drv->tx_lock);
-    klog("[RAVYN-ETH] quiesce: TX %s, NCR 0x%08x -> 0x%08x\n", idle ? "idle" : "still busy after 2 ms", ncr,
+    klog("[MALUM-ETH] quiesce: TX %s, NCR 0x%08x -> 0x%08x\n", idle ? "idle" : "still busy after 2 ms", ncr,
          ncr_after);
 }
 
-} // namespace ravyn::eth
+} // namespace malum::eth

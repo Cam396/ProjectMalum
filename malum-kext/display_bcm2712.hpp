@@ -5,11 +5,11 @@
 #include <stdint.h>
 #include "display_transfer.hpp"
 
-namespace ravyn {
+namespace malum {
 struct IOMemoryDescriptor;
 }
 
-namespace ravyn::display {
+namespace malum::display {
 
 struct FramebufferDesc {
     uint64_t phys_addr;
@@ -139,4 +139,4 @@ void direct_job_done(uint64_t seqno, bool ok) noexcept;
 IOMemoryDescriptor *retain_scanout_memory(uint32_t index, bool &dram, uint64_t base = 0,
                                           size_t bytes = 0) noexcept;
 
-}  // namespace ravyn::display
+}  // namespace malum::display

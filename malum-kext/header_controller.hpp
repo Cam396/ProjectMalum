@@ -5,7 +5,7 @@
 #include "rp1_msi.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::header {
+namespace malum::header {
 struct Interrupts {
     IOService *nub;
     uint32_t enabled;
@@ -36,4 +36,4 @@ struct Controller {
 };
 extern Controller *board;
 void publishSerial() noexcept;
-} // namespace ravyn::header
+} // namespace malum::header

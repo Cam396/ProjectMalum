@@ -1,6 +1,6 @@
 /* Project Malum — libdrm-xnu (see malum_drm_xnu.h).
  *
- * Kernel interface: RavynV3DAccelerator user client (malum-kext/malum_v3d_service.cpp)
+ * Kernel interface: MalumV3DAccelerator user client (malum-kext/malum_v3d_service.cpp)
  *   sel 0 GET_INFO   structOut DeviceInfo
  *   sel 2 CREATE_BO  scalarIn size -> scalarOut handle, gpuVa, alignedSize
  *   sel 3 FREE_BO    scalarIn handle
@@ -127,7 +127,7 @@ int malum_drm_open(void) {
         return fd;
     }
     io_service_t svc =
-        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("RavynV3DAccelerator"));
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("MalumV3DAccelerator"));
     if (!svc) {
         pthread_mutex_unlock(&g.lock);
         return fail(ENODEV);

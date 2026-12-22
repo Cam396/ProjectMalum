@@ -8,7 +8,7 @@
  * All reads are 32-bit and aligned; 16-bit fields are taken out of the containing dword. */
 #include <stdint.h>
 
-namespace ravyn::pcie2diag {
+namespace malum::pcie2diag {
 
 /* Controller registers. */
 inline constexpr uint32_t kMiscCtrl = 0x4008u;
@@ -169,4 +169,4 @@ constexpr bool errors_latched(const Snapshot &s) noexcept {
            (s.aer_cap != 0u && (s.uncor_status != 0u || s.cor_status != 0u || s.root_err_status != 0u));
 }
 
-} // namespace ravyn::pcie2diag
+} // namespace malum::pcie2diag

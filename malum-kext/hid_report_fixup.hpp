@@ -12,7 +12,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::hid {
+namespace malum::hid {
 
 /* desc holds len valid bytes in a buffer of cap. Returns true when it grew by one byte. */
 inline bool fix_keyboard_logical_max(uint8_t *desc, uint16_t &len, uint16_t cap) noexcept {
@@ -33,4 +33,4 @@ inline bool fix_keyboard_logical_max(uint8_t *desc, uint16_t &len, uint16_t cap)
     return false;
 }
 
-} // namespace ravyn::hid
+} // namespace malum::hid

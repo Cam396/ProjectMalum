@@ -8,11 +8,11 @@ struct IOSkywalkPacketBufferPool;
 struct IOSkywalkRxCompletionQueue;
 struct IOSkywalkTxCompletionQueue;
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 class ControlLink;
 }
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 enum class PacketTransmission : uint8_t { Sent, Retry, Dropped };
 using SendFrame = PacketTransmission (*)(void *, ByteView) noexcept;
@@ -32,4 +32,4 @@ PacketTransmission transmit_skywalk_packet(::IOSkywalkTxCompletionQueue &queue, 
 PacketTransmission transmit_skywalk_packet(ControlLink &radio, ::IOSkywalkTxCompletionQueue &queue,
                                            ::IOSkywalkPacket &packet) noexcept;
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

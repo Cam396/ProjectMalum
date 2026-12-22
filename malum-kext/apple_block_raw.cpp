@@ -9,7 +9,7 @@
 
 #include "apple_block_raw.hpp"
 
-namespace ravyn::apple_block {
+namespace malum::apple_block {
 
 namespace {
 
@@ -82,4 +82,4 @@ bool sync_cache(const Disk &disk) noexcept {
            kpi_IOBlockStorageDriver_synchronize(disk.driver, disk.driver, 0u, 0u, 0u) == kIOReturnSuccess;
 }
 
-} // namespace ravyn::apple_block
+} // namespace malum::apple_block

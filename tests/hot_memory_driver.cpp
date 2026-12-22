@@ -1,5 +1,5 @@
 /* Host test for malum-kext/hot_memory.hpp: every size up to 300 bytes at every pair of alignments, against
- * the byte loops (ravyn::plain). test_hot_memory.py builds it with -fsanitize=alignment, which reports any
+ * the byte loops (malum::plain). test_hot_memory.py builds it with -fsanitize=alignment, which reports any
  * unaligned word access: those fault on Device memory. */
 #include "hot_memory.hpp"
 
@@ -31,18 +31,18 @@ int main() {
         source[i] = static_cast<uint8_t>(i * 167u + 13u);
     for (size_t len = 0; len <= kMost; ++len) {
         for (size_t to = 0; to < 16; ++to) {
-            for (auto *zero : {ravyn::mem_zero, ravyn::ram_zero}) {
+            for (auto *zero : {malum::mem_zero, malum::ram_zero}) {
                 start(want);
                 start(got);
-                ravyn::plain::zero(want + to, len);
+                malum::plain::zero(want + to, len);
                 zero(got + to, len);
                 expect_same("zero", len, to, 0);
             }
             for (size_t from = 0; from < 16; ++from) {
-                for (auto *copy : {ravyn::mem_copy, ravyn::ram_copy}) {
+                for (auto *copy : {malum::mem_copy, malum::ram_copy}) {
                     start(want);
                     start(got);
-                    ravyn::plain::copy(want + to, source + from, len);
+                    malum::plain::copy(want + to, source + from, len);
                     copy(got + to, source + from, len);
                     expect_same("copy", len, to, from);
                 }
@@ -50,8 +50,8 @@ int main() {
                 if (from <= to) continue;
                 start(want);
                 start(got);
-                ravyn::plain::copy(want + to, want + from, len);
-                ravyn::mem_copy(got + to, got + from, len);
+                malum::plain::copy(want + to, want + from, len);
+                malum::mem_copy(got + to, got + from, len);
                 expect_same("copy down", len, to, from);
             }
         }

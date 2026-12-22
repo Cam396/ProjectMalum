@@ -84,10 +84,10 @@ class TestSensors(unittest.TestCase):
         snippet = (
             '#include "smc_keys.hpp"\n'
             '#include "pmic_rails.hpp"\n'
-            "uint32_t probe(const char *txt, const ravyn::fan::Telemetry &ft) {\n"
-            "  auto r = ravyn::pmic::read(txt, \"VDD_CORE\");\n"
-            "  return ravyn::smc::u64_ratio_to_f32_bits(r.uv, 1000000ULL) ^ "
-            "ravyn::smc::active_key_count(true, ft);\n"
+            "uint32_t probe(const char *txt, const malum::fan::Telemetry &ft) {\n"
+            "  auto r = malum::pmic::read(txt, \"VDD_CORE\");\n"
+            "  return malum::smc::u64_ratio_to_f32_bits(r.uv, 1000000ULL) ^ "
+            "malum::smc::active_key_count(true, ft);\n"
             "}\n"
         )
         proc = subprocess.run(

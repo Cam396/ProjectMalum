@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-namespace ravyn::display {
+namespace malum::display {
 
 // Reasons describe the first point where a display copy became impossible.
 // Only Done and Fault may have written to the destination.
@@ -69,4 +69,4 @@ struct RejectionStats {
     }
 };
 
-} // namespace ravyn::display
+} // namespace malum::display

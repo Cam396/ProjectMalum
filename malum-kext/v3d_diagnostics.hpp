@@ -1,7 +1,7 @@
 #pragma once
 #include "v3d_jobs.h"
 
-namespace ravyn::v3d::diagnostics {
+namespace malum::v3d::diagnostics {
 
 // Warm up once, then time a sequence of eight submissions. A failed
 // submission ends the sequence immediately. The compute counter also
@@ -104,4 +104,4 @@ constexpr Rate rate(uint64_t us, uint32_t qpus, uint32_t hz) {
     return {measured, uint64_t(qpus) * 8 * (hz / 1000000) / 100};
 }
 } // namespace compute
-} // namespace ravyn::v3d::diagnostics
+} // namespace malum::v3d::diagnostics

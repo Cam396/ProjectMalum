@@ -27,11 +27,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn {
+namespace malum {
 struct OSDictionary;
 }
 
-namespace ravyn::bootdev {
+namespace malum::bootdev {
 
 enum class Transport : uint8_t { Unknown = 0, Sd, Usb, Nvme, Net, Other };
 
@@ -100,4 +100,4 @@ void publish_boot_uuid(uint64_t root_id) noexcept;
  * found). */
 uint64_t root_resolved(const char *root_name) noexcept;
 
-} // namespace ravyn::bootdev
+} // namespace malum::bootdev

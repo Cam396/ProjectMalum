@@ -32,7 +32,7 @@ static int create_bo(int fd, uint32_t size, uint32_t *handle, uint32_t *va, void
 
 int main(void) {
     int fd = malum_drm_open();
-    check(fd >= 0, "open RavynV3DAccelerator");
+    check(fd >= 0, "open MalumV3DAccelerator");
     if (fd < 0) {
         printf("errno %d (%s)\n", errno, strerror(errno));
         return 1;

@@ -8,7 +8,7 @@
 
 #include "vma2_kpi.hpp"
 
-namespace ravyn::radio {
+namespace malum::radio {
 
 /* Allocates the lock. Call once, before the first of these drivers starts. */
 void init_pins() noexcept;
@@ -16,4 +16,4 @@ void init_pins() noexcept;
 /* Replaces the masked bits of one register and returns their previous value. */
 uint32_t update_pins(const MmioRegion &region, uint32_t offset, uint32_t mask, uint32_t value) noexcept;
 
-} // namespace ravyn::radio
+} // namespace malum::radio

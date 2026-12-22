@@ -20,17 +20,17 @@ const char *g_case = "";
         }                                                                                                    \
     } while (0)
 
-namespace ravyn::usb_stor {
+namespace malum::usb_stor {
 struct BulkDeviceConfig {
     bool (*bulk_xfer)(const BulkDeviceConfig &, bool input, void *bytes, uint32_t size, uint32_t *actual);
     void (*recover_stall)(const BulkDeviceConfig &, bool input);
     bool (*reset_recovery)(const BulkDeviceConfig &);
 };
-} // namespace ravyn::usb_stor
+} // namespace malum::usb_stor
 
 #include "protocol.inc"
 
-using namespace ravyn::usb_stor;
+using namespace malum::usb_stor;
 
 namespace {
 using IOReturn = int32_t;

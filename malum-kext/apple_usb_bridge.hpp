@@ -4,7 +4,7 @@
  * factoring and the strict BAR lookup follow Pectin PR #19 (0fdb947) by Cosmo. */
 #include <stdint.h>
 
-namespace ravyn::apple_usb {
+namespace malum::apple_usb {
 inline constexpr uint16_t kVendorRaspberryPi = 0x1de4u;
 inline constexpr uint16_t kDeviceRp1 = 0x0001u;
 
@@ -106,4 +106,4 @@ struct Bridge {
     }
 };
 
-} // namespace ravyn::apple_usb
+} // namespace malum::apple_usb

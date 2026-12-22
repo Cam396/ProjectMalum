@@ -128,7 +128,7 @@ struct V3dInfo {
 
 static int query_v3d_info(struct V3dInfo *out) {
     memset(out, 0, sizeof(*out));
-    mach_port_t svc = IOServiceGetMatchingService(0, IOServiceMatching("RavynV3DAccelerator"));
+    mach_port_t svc = IOServiceGetMatchingService(0, IOServiceMatching("MalumV3DAccelerator"));
     if (!svc) return 0;
     mach_port_t conn = 0;
     if (IOServiceOpen(svc, mach_task_self_, 0, &conn) != 0) return 0;
@@ -306,7 +306,7 @@ static void save_ppm(const char *path, const uint32_t *bgra, int w, int h) {
 }
 
 int main(void) {
-    setenv("RAVYN_METAL_APP", "1", 1);
+    setenv("MALUM_METAL_APP", "1", 1);
 
     struct V3dInfo info0, info1;
     query_v3d_info(&info0);
@@ -476,10 +476,10 @@ int main(void) {
             uint32_t *outPx = (uint32_t *)malloc((size_t)W * (size_t)H * 4u);
             MTLRegion r0 = {{0, 0, 0}, {(NSUInteger)W, (NSUInteger)H, 1}};
             [rt getBytes:outPx bytesPerRow:(NSUInteger)W * 4u fromRegion:r0 mipmapLevel:0];
-            save_ppm("/private/tmp/ravyn_3d_hw.ppm", outPx, W, H);
+            save_ppm("/private/tmp/malum_3d_hw.ppm", outPx, W, H);
             uint32_t nonBg = 0;
             for (int i = 0; i < W * H; ++i) if (outPx[i] != 0xFF0A0F21u) nonBg++;
-            printf("[V3D-3D] Saved /private/tmp/ravyn_3d_hw.ppm (nonBg=%u/%d pixels)\n", nonBg, W * H);
+            printf("[V3D-3D] Saved /private/tmp/malum_3d_hw.ppm (nonBg=%u/%d pixels)\n", nonBg, W * H);
             free(outPx);
         }
     }

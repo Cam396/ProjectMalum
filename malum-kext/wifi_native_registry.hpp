@@ -13,7 +13,7 @@ struct IOSkywalkPacketBufferPool;
 struct IOSkywalkRxCompletionQueue;
 struct IOSkywalkTxCompletionQueue;
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 struct PendingCipherKey {
     uint32_t cipher_type;
@@ -96,4 +96,4 @@ bool start_native_station(bool is_d0, const MmioRegion &firmware, const Firmware
                           bool (*identify)(sdio::Bcm2712Host &, Backplane &, WlanCores &,
                                            bool) noexcept) noexcept;
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

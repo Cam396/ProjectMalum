@@ -13,9 +13,9 @@ PROJECT = Path(__file__).resolve().parents[1]
 SRC_M = Path(__file__).with_name("MalumV3DMetal.m")
 GRAPHICS = PROJECT / "malum-metal"
 OUT = PROJECT / "build/graphics/out"
-NAME = "RavynV3DMetal"
-PRINCIPAL = "RavynV3DMTLDevice"
-IDENTIFIER = "com.ravynos.RavynV3DMetal"
+NAME = "MalumV3DMetal"
+PRINCIPAL = "MalumV3DMTLDevice"
+IDENTIFIER = "com.malum.MalumV3DMetal"
 SCRATCH = Path(os.environ.get("MALUM_OUT_DIR", PROJECT / "build/malum-metal")).resolve()
 WORK = PROJECT / "build/graphics" / NAME
 CLANG = os.environ.get("MALUM_CLANG", "/opt/homebrew/opt/llvm/bin/clang")
@@ -197,7 +197,7 @@ def build_slices(arm64: Path, binary: Path) -> None:
 
 def main() -> None:
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
-        raise SystemExit("RavynV3DMetal requires an Apple silicon Mac with Xcode. See malum-metal/README.md.")
+        raise SystemExit("MalumV3DMetal requires an Apple silicon Mac with Xcode. See malum-metal/README.md.")
     if any(c.isspace() for c in str(PROJECT)):
         raise SystemExit("Mesa compiler flags require a repository path without whitespace.")
     inputs = Path(os.environ.get("MALUM_GRAPHICS_INPUTS", PROJECT / "build/downloads")).resolve()

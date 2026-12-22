@@ -29,7 +29,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::dvfs {
+namespace malum::dvfs {
 
 inline constexpr uint32_t kMaxLevels = 32u;
 inline constexpr uint32_t kStepHz = 100000000u;              /* RASPBERRYPI_FREQ_INTERVAL */
@@ -233,4 +233,4 @@ inline uint32_t format_time_in_state(const Table &t, const uint64_t *tis_ns, cha
     return pos;
 }
 
-} // namespace ravyn::dvfs
+} // namespace malum::dvfs

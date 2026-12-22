@@ -81,10 +81,10 @@ class TestEthTx(unittest.TestCase):
         snippet = (
             '#include "eth_tx.hpp"\n'
             "uint64_t probe(uint32_t head, uint32_t tail, uint32_t tsr) {\n"
-            "  ravyn::eth_tx::Counters c{};\n"
-            "  ravyn::eth_tx::BouncePool p{};\n"
-            "  ravyn::eth_tx::record_tsr(c, tsr);\n"
-            "  return ravyn::eth_tx::ring_avail(head, tail) + c.total_hw_errors() + p.alloc();\n"
+            "  malum::eth_tx::Counters c{};\n"
+            "  malum::eth_tx::BouncePool p{};\n"
+            "  malum::eth_tx::record_tsr(c, tsr);\n"
+            "  return malum::eth_tx::ring_avail(head, tail) + c.total_hw_errors() + p.alloc();\n"
             "}\n"
         )
         proc = subprocess.run(

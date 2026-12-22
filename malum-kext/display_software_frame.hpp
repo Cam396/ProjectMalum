@@ -1,7 +1,7 @@
 #pragma once
 #include "display_scanout.hpp"
 
-namespace ravyn::display::scanout {
+namespace malum::display::scanout {
 
 // Legacy three-plane request. The routed 26B131 format uses different
 // offsets and must never be decoded as a software frame.
@@ -51,4 +51,4 @@ struct SoftwareFrame {
     }
 };
 
-} // namespace ravyn::display::scanout
+} // namespace malum::display::scanout

@@ -3,7 +3,7 @@
 #include "wifi_native_wcl_scan.hpp"
 #include "cyw43455_link.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 void capture_selected_beacon(void *context, const ScanBss &bss) noexcept {
     auto *cap = static_cast<BeaconCapture *>(context);
@@ -47,4 +47,4 @@ bool begin_wcl_native_join(ControlLink &radio, ByteView wire, const uint8_t *pmk
     return true;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

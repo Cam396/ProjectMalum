@@ -36,7 +36,7 @@ static int gPresentLogLines = 0;
     } while (0)
 
 /* Query active logical display size (DisplayWidth/DisplayHeight and canvas-width/canvas-height)
- * published by RavynPi5MobileFramebuffer (AppleCLCD2) so live System Settings -> Displays switches
+ * published by MalumPi5MobileFramebuffer (AppleCLCD2) so live System Settings -> Displays switches
  * (1280x720, 1440x900, 1600x900, 1024x768, 800x600, 640x480, HiDPI scaled canvases, ...) are
  * accepted immediately by malum_present_rank() and scaled onto the physical HDMI framebuffer. */
 static mach_port_t gMalumMfbSvc = 0;
@@ -66,7 +66,7 @@ static void malum_refresh_display_size(int force) {
     if (!gMalumMfbSvc) {
         if (gMalumMfbTried >= 8) return;
         ++gMalumMfbTried;
-        void *m = IOServiceMatching("RavynPi5MobileFramebuffer");
+        void *m = IOServiceMatching("MalumPi5MobileFramebuffer");
         if (m) gMalumMfbSvc = IOServiceGetMatchingService(0u, m);
         if (!gMalumMfbSvc) {
             m = IOServiceMatching("IOMobileFramebuffer");
@@ -496,7 +496,7 @@ static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
 }
 @end
 
-@interface RavynV3DMTLDevice : _MTLDevice {
+@interface MalumV3DMTLDevice : _MTLDevice {
     __weak id _wrapper;
     BOOL _allowLibrariesFromOtherPlatforms;
 }

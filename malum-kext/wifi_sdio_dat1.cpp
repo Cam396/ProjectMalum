@@ -1,7 +1,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_sdio_dat1.hpp"
 
-namespace ravyn::wifi_native::sdio {
+namespace malum::wifi_native::sdio {
 
 constexpr int kThreadWaiting = -1;
 namespace {
@@ -42,7 +42,7 @@ bool Dat1Interrupt::start() noexcept {
     ien_changed_ = true;
     if (!host_.write(0, kCccrIen, original_ien_ | kMasterAndFunctions)) return false;
     if (!rearm_after_drain()) return false;
-    klog("[RAVYN-WIFI-NATIVE] SDIO2 DAT1 enabled (GIC INTID=%u)\n", kDat1IntId);
+    klog("[MALUM-WIFI-NATIVE] SDIO2 DAT1 enabled (GIC INTID=%u)\n", kDat1IntId);
     return true;
 }
 
@@ -55,7 +55,7 @@ Dat1Interrupt::~Dat1Interrupt() {
         (void)kpi_IOService_unregisterInterrupt(nub_, 0);
         // A running handler can only have masked the signal, never enabled it.
         if (ien_changed_) (void)host_.write(0, kCccrIen, original_ien_);
-        klog("[RAVYN-WIFI-NATIVE] SDIO2 DAT1 disabled (interrupts=%u)\n", count());
+        klog("[MALUM-WIFI-NATIVE] SDIO2 DAT1 disabled (interrupts=%u)\n", count());
     }
     if (nub_) kpi_OSObject_release(reinterpret_cast<const OSObject *>(nub_));
     if (lock_) kpi_IOSimpleLockFree(lock_);
@@ -136,4 +136,4 @@ bool Dat1Interrupt::wait(uint64_t deadline_abs) noexcept {
     return received;
 }
 
-} // namespace ravyn::wifi_native::sdio
+} // namespace malum::wifi_native::sdio

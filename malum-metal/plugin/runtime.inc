@@ -400,4 +400,4 @@ static int rv_app_unsupported_msg(id inv, const char *kind, char *m, size_t mlen
 
 _Static_assert(sizeof(MalumVertex) == offsetof(MalumMeshVertex, u), "Compact vertex must end at UV");
 
-@class RavynV3DMTLDevice;
+@class MalumV3DMTLDevice;

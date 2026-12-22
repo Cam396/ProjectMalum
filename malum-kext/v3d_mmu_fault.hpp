@@ -3,7 +3,7 @@
 
 #include "v3d_failure.hpp"
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 // program_mmu_and_irqs has the MMU abort a page-table-invalid access and send
 // illegal addresses to the scratch page. Every such fault seen on the Pi so far
@@ -85,4 +85,4 @@ constexpr const char *fault_phase(bool rendering, bool binning, bool compute) no
     return binning ? "binning" : "other";
 }
 
-} // namespace ravyn::v3d
+} // namespace malum::v3d

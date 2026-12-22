@@ -32,7 +32,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::pwrbtn {
+namespace malum::pwrbtn {
 
 /* ---- hardware constants -------------------------------------------------------------------- */
 inline constexpr uint64_t kGioBase = 0x107d508500ULL; /* gio (brcmstb GPIO), ARM physical */
@@ -190,8 +190,8 @@ struct PressStats {
 };
 
 /* Kext entry (pwrbtn_bcm2712.cpp), Stage 8 of the bring-up: loads IOHIDFamily, publishes
- * RavynPi5PowerButton (IOHIDEventService) under IOResources and starts sampling PWR_GPIO on its
+ * MalumPi5PowerButton (IOHIDEventService) under IOResources and starts sampling PWR_GPIO on its
  * own work loop. Returns false when disabled (pi5_pwrbtn=0) or when the line is unusable. */
 bool register_power_button() noexcept;
 
-} // namespace ravyn::pwrbtn
+} // namespace malum::pwrbtn

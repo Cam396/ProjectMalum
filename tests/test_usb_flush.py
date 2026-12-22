@@ -34,7 +34,7 @@ class TestUsbFlush(unittest.TestCase):
             protocol = (KEXT / "usb_bulk_storage.hpp").read_text()
             (Path(tmp) / "protocol.inc").write_text(
                 re.sub(r"#pragma once|#include .*", "", protocol).split("// TEST UNIT READY state")[0]
-                + "} // namespace ravyn::usb_stor::bot\n")
+                + "} // namespace malum::usb_stor::bot\n")
             (Path(tmp) / "usb_flush.inc").write_text(code)
             exe = Path(tmp) / "usb_flush_driver"
             subprocess.run(

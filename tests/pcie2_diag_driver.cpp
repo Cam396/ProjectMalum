@@ -8,7 +8,7 @@
 
 namespace {
 
-using namespace ravyn::pcie2diag;
+using namespace malum::pcie2diag;
 
 bool expect(bool cond, const char *msg) {
     if (!cond) {

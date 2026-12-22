@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::link {
+namespace malum::link {
 
 struct State {
     bool up;
@@ -107,4 +107,4 @@ constexpr uint64_t poll_interval_us(bool up) noexcept {
     return up ? kPollIntervalUpUs : kPollIntervalNegotiatingUs;
 }
 
-} // namespace ravyn::link
+} // namespace malum::link

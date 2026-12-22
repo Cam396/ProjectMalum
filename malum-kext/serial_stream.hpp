@@ -2,7 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include <stdint.h>
 
-namespace ravyn::serial {
+namespace malum::serial {
 
 /* IOSerialStreamSync / IORS232SerialStreamSync protocol constants */
 inline constexpr uint32_t kPdDataVoid = 0x00u;
@@ -64,4 +64,4 @@ inline constexpr uint32_t kPdRs232SCts = 0x00000020u;
 inline constexpr uint32_t kPdRs232SCar = 0x00000040u;
 inline constexpr uint32_t kPdRs232SDsr = 0x00000100u;
 
-} // namespace ravyn::serial
+} // namespace malum::serial

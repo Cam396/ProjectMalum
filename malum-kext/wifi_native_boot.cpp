@@ -13,7 +13,7 @@ inline void *operator new(size_t, void *memory) noexcept {
     return memory;
 }
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 namespace {
 
 using Identify = bool (*)(sdio::Bcm2712Host &, Backplane &, WlanCores &, bool) noexcept;
@@ -30,7 +30,7 @@ struct NativeStation {
     FirmwareDescriptor descriptor{};
     Identify identify{};
     bool is_d0{};
-    ravyn::radio::RestartBudget restarts;
+    malum::radio::RestartBudget restarts;
     uint32_t fast{};
     uint32_t diagnostics{}; // malum_wifi_diag
     alignas(sdio::Dat1Interrupt) uint8_t dat1_memory[sizeof(sdio::Dat1Interrupt)];
@@ -137,7 +137,7 @@ void post_deauth(StationEndpoint &endpoint, uint16_t reason, const uint8_t *bssi
 
     uint8_t data[1536]; // BRCMF_DCMD_MEDLEN for firmware chanspec lists.
     if (!parse_firmware_scan_channels(radio.read_chanspecs(data, sizeof(data)), channels)) {
-        klog("[RAVYN-WIFI-NATIVE] native firmware channel list unavailable\n");
+        klog("[MALUM-WIFI-NATIVE] native firmware channel list unavailable\n");
         return;
     }
     unsigned kept = 0, active = 0, dfs = 0;
@@ -145,7 +145,7 @@ void post_deauth(StationEndpoint &endpoint, uint16_t reason, const uint8_t *bssi
         auto channel = channels.entries[index];
         uint32_t info = 0;
         if (!radio.read_channel_info(channel.chanspec, info)) {
-            klog("[RAVYN-WIFI-NATIVE] native per_chan_info failed chanspec=%04x\n", channel.chanspec);
+            klog("[MALUM-WIFI-NATIVE] native per_chan_info failed chanspec=%04x\n", channel.chanspec);
             channels.count = 0;
             return;
         }
@@ -156,7 +156,7 @@ void post_deauth(StationEndpoint &endpoint, uint16_t reason, const uint8_t *bssi
         dfs += (channel.flags & kChannelDfs) != 0;
     }
     channels.count = kept;
-    klog("[RAVYN-WIFI-NATIVE] native firmware channels count=%u active=%u dfs=%u country=%s\n", kept, active,
+    klog("[MALUM-WIFI-NATIVE] native firmware channels count=%u active=%u dfs=%u country=%s\n", kept, active,
          dfs, channels.country);
 }
 
@@ -223,7 +223,7 @@ void flush_pending_eapol(NativeStation &station) noexcept {
     const char *what = p.action == Wpa2Supplicant::Action::SendM2                   ? "M1->M2"
                        : p.action == Wpa2Supplicant::Action::InstallPtkGtkAndSendM4 ? "M3->M4"
                                                                                     : "G1->G2";
-    klog("[RAVYN-WIFI-NATIVE] native WPA2 %s sent=%u bytes=%zu attempts=%u new_keys=%u installed=%u\n", what,
+    klog("[MALUM-WIFI-NATIVE] native WPA2 %s sent=%u bytes=%zu attempts=%u new_keys=%u installed=%u\n", what,
          step.sent, p.frame_len, p.attempts, step.keys, step.installed);
     erase_secret(&p, sizeof(p));
 }
@@ -248,7 +248,7 @@ void receive_frame(void *context, ByteView frame) noexcept {
     const bool is_eapol = eapol_frame(frame);
     if (is_eapol && station.wpa2.armed()) {
         Wpa2Supplicant::Result res{};
-        station.wpa2.process_eapol(frame, ravyn::wifi_native::native::aes128_decrypt_block, res);
+        station.wpa2.process_eapol(frame, malum::wifi_native::native::aes128_decrypt_block, res);
         if (res.action == Wpa2Supplicant::Action::SendM2 ||
             res.action == Wpa2Supplicant::Action::InstallPtkGtkAndSendM4 ||
             res.action == Wpa2Supplicant::Action::InstallGtkAndSendG2) {
@@ -258,9 +258,9 @@ void receive_frame(void *context, ByteView frame) noexcept {
             // frames themselves, while the caller is still reading this one's buffer.
             (void)stage_pending_eapol(p, res);
         } else if (res.action == Wpa2Supplicant::Action::MicMismatch) {
-            klog("[RAVYN-WIFI-NATIVE] native WPA2 EAPOL MIC mismatch (wrong password?)\n");
+            klog("[MALUM-WIFI-NATIVE] native WPA2 EAPOL MIC mismatch (wrong password?)\n");
         } else {
-            klog("[RAVYN-WIFI-NATIVE] native WPA2 EAPOL ignored (info=%02x%02x bytes=%zu)\n",
+            klog("[MALUM-WIFI-NATIVE] native WPA2 EAPOL ignored (info=%02x%02x bytes=%zu)\n",
                  frame.count > 20 ? frame.bytes[19] : 0u, frame.count > 20 ? frame.bytes[20] : 0u,
                  frame.count);
         }
@@ -284,7 +284,7 @@ void receive_frame(void *context, ByteView frame) noexcept {
         if (is_eapol || !(station.fast & kFastBusy) || station.rx_grouped == kRxGroup)
             deliver_received(station);
         if (is_eapol)
-            klog("[RAVYN-WIFI-NATIVE] native EAPOL RX bytes=%zu queued=%u\n", frame.count, packet != nullptr);
+            klog("[MALUM-WIFI-NATIVE] native EAPOL RX bytes=%zu queued=%u\n", frame.count, packet != nullptr);
     }
 }
 
@@ -330,25 +330,25 @@ void service_cipher_keys(NativeStation &station) noexcept {
             }
             endpoint.cached_sae_password = (item.cipher_type == kCipherSaePassword);
             kpi_IOLockUnlock(endpoint.lock);
-            klog("[RAVYN-WIFI-NATIVE] native PMK cached len=%u pass=%u\n", item.key_len,
+            klog("[MALUM-WIFI-NATIVE] native PMK cached len=%u pass=%u\n", item.key_len,
                  item.cipher_type == 9u);
         } else if (item.cipher_type == 0u) {
             (void)station.radio.clear_keys();
-            klog("[RAVYN-WIFI-NATIVE] native cipher keys cleared\n");
+            klog("[MALUM-WIFI-NATIVE] native cipher keys cleared\n");
         } else if (item.cipher_type == 5u || item.cipher_type == 8u) {
             const bool pairwise = !is_broadcast_or_zero(item.key_ea) && item.key_index == 0u;
             const bool ok = station.radio.set_ccmp_key(pairwise, item.key_index,
                                                        item.key_len ? item.key_data : nullptr, nullptr);
-            klog("[RAVYN-WIFI-NATIVE] native key applied cipher=%u pairwise=%u idx=%u ok=%u\n",
+            klog("[MALUM-WIFI-NATIVE] native key applied cipher=%u pairwise=%u idx=%u ok=%u\n",
                  item.cipher_type, pairwise, item.key_index, ok);
             if (ok && station.radio.authorize()) {
                 kpi_IOLockLock(endpoint.lock);
                 endpoint.connected = true;
                 kpi_IOLockUnlock(endpoint.lock);
-                klog("[RAVYN-WIFI-NATIVE] native host RSN authorized -> Connected\n");
+                klog("[MALUM-WIFI-NATIVE] native host RSN authorized -> Connected\n");
             }
         } else {
-            klog("[RAVYN-WIFI-NATIVE] native cipher=%u ignored\n", item.cipher_type);
+            klog("[MALUM-WIFI-NATIVE] native cipher=%u ignored\n", item.cipher_type);
         }
         erase_secret(&item, sizeof(item));
     }
@@ -424,7 +424,7 @@ void service_roam(NativeStation &station, ControlLink::Station &prev_state) noex
             endpoint.connected = false;
             kpi_IOLockUnlock(endpoint.lock);
             prev_state = ControlLink::Station::Associated;
-            klog("[RAVYN-WIFI-NATIVE] native WPA2 roam re-armed for bssid=%04x\n", mac_tag(new_bss.bssid));
+            klog("[MALUM-WIFI-NATIVE] native WPA2 roam re-armed for bssid=%04x\n", mac_tag(new_bss.bssid));
             return;
         }
     }
@@ -476,7 +476,7 @@ void service_leave_and_abort(NativeStation &station, ControlLink::Station &prev_
         post_assoc_failure(endpoint, 1, 1, bssid);
     else if (leave && was_up)
         post_link_status(endpoint, bssid, false, 0);
-    klog("[RAVYN-WIFI-NATIVE] native station disconnected (leave=%u abort=%u)\n", leave, abort);
+    klog("[MALUM-WIFI-NATIVE] native station disconnected (leave=%u abort=%u)\n", leave, abort);
 }
 
 void service_power(NativeStation &station) noexcept {
@@ -492,7 +492,7 @@ void service_power(NativeStation &station) noexcept {
     kpi_IOLockUnlock(endpoint.lock);
     if (!pending) return;
     const bool ok = station.radio.set_radio_power(target);
-    klog("[RAVYN-WIFI-NATIVE] native radio power=%u ok=%u\n", target, ok);
+    klog("[MALUM-WIFI-NATIVE] native radio power=%u ok=%u\n", target, ok);
 }
 
 void service_country(NativeStation &station) noexcept {
@@ -518,7 +518,7 @@ void service_country(NativeStation &station) noexcept {
             kpi_IOLockUnlock(endpoint.lock);
         }
     }
-    klog("[RAVYN-WIFI-NATIVE] native setCOUNTRY_CODE %s ok=%u\n", cc, ok);
+    klog("[MALUM-WIFI-NATIVE] native setCOUNTRY_CODE %s ok=%u\n", cc, ok);
 }
 
 void service_mac_address(NativeStation &station) noexcept {
@@ -591,7 +591,7 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
             station.sae_link = sae_password && station.sae.arm({pmk, pmk_len}, ssid, active_mac, now_usec());
             submitted = station.sae_link;
             if (!submitted) {
-                klog("[RAVYN-WIFI-NATIVE] WPA3 join without a password\n");
+                klog("[MALUM-WIFI-NATIVE] WPA3 join without a password\n");
                 (void)station.radio.disconnect();
             }
         } else if (station.radio.fw_supplicant()) {
@@ -611,7 +611,7 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
         kpi_IOLockLock(endpoint.lock);
         const bool replaced = endpoint.join_pending;
         kpi_IOLockUnlock(endpoint.lock);
-        klog("[RAVYN-WIFI-NATIVE] native WCL join submit failed (replaced=%u)\n", replaced);
+        klog("[MALUM-WIFI-NATIVE] native WCL join submit failed (replaced=%u)\n", replaced);
         // macOS has moved on to another network and would take the failure for that one's.
         if (!replaced) post_assoc_failure(endpoint, 1, 1, fail_bssid);
         prev_state = ControlLink::Station::Idle;
@@ -658,7 +658,7 @@ void service_sae(NativeStation &station) noexcept {
     kpi_read_random(&seed, sizeof(seed));
     const bool armed = station.wpa2.arm_sae(station.sae.pmk(), endpoint.active_bss, endpoint.radio_address,
                                             {ies, bytes}, seed);
-    klog("[RAVYN-WIFI-NATIVE] WPA3 handshake ready=%u (ies=%u rsnxe=%u early=%u)\n", armed, bytes,
+    klog("[MALUM-WIFI-NATIVE] WPA3 handshake ready=%u (ies=%u rsnxe=%u early=%u)\n", armed, bytes,
          rsnxe_bytes, station.early_bytes);
     if (armed && station.early_bytes) receive_frame(&station, {station.early_eapol, station.early_bytes});
     station.early_bytes = 0;
@@ -680,7 +680,7 @@ void service_station_state(NativeStation &station, ControlLink::Station &prev_st
         endpoint.associated = true;
         if (host_rsn) endpoint.connect_complete_sent = true;
         kpi_IOLockUnlock(endpoint.lock);
-        klog("[RAVYN-WIFI-NATIVE] native WCL posting assoc complete (bssid=%04x host_rsn=%u)\n",
+        klog("[MALUM-WIFI-NATIVE] native WCL posting assoc complete (bssid=%04x host_rsn=%u)\n",
              mac_tag(bssid), host_rsn);
         post_assoc_success(endpoint, bssid, host_rsn);
     } else if (cur == ControlLink::Station::Connected) {
@@ -700,11 +700,11 @@ void service_station_state(NativeStation &station, ControlLink::Station &prev_st
         if (got_rate) endpoint.cached_rate_mbps = rate;
         kpi_IOLockUnlock(endpoint.lock);
         if (need_assoc) {
-            klog("[RAVYN-WIFI-NATIVE] native WCL posting assoc+connect complete (bssid=%04x)\n",
+            klog("[MALUM-WIFI-NATIVE] native WCL posting assoc+connect complete (bssid=%04x)\n",
                  mac_tag(bssid));
             post_assoc_success(endpoint, bssid, need_connect);
         } else if (need_connect) {
-            klog("[RAVYN-WIFI-NATIVE] native WCL posting connect complete (bssid=%04x)\n", mac_tag(bssid));
+            klog("[MALUM-WIFI-NATIVE] native WCL posting connect complete (bssid=%04x)\n", mac_tag(bssid));
             post_connect_complete(endpoint, bssid);
         }
     } else if (cur == ControlLink::Station::Failed) {
@@ -723,17 +723,17 @@ void service_station_state(NativeStation &station, ControlLink::Station &prev_st
         endpoint.active_rsn_len = 0;
         kpi_IOLockUnlock(endpoint.lock);
         if (during_join && was_associated) {
-            klog("[RAVYN-WIFI-NATIVE] native WCL handshake failed reason=%u bssid=%04x\n", reason,
+            klog("[MALUM-WIFI-NATIVE] native WCL handshake failed reason=%u bssid=%04x\n", reason,
                  mac_tag(bssid));
             uint8_t connect[kConnectCompleteBytes];
             write_connect_complete_event(connect, 1, reason, bssid);
             post_stock_scan_event(&endpoint.wcl, kMessageConnectComplete, {connect, sizeof(connect)});
             post_link_status(endpoint, bssid, false, reason);
         } else if (during_join) {
-            klog("[RAVYN-WIFI-NATIVE] native WCL join failed reason=%u bssid=%04x\n", reason, mac_tag(bssid));
+            klog("[MALUM-WIFI-NATIVE] native WCL join failed reason=%u bssid=%04x\n", reason, mac_tag(bssid));
             post_assoc_failure(endpoint, 1, reason, bssid);
         } else {
-            klog("[RAVYN-WIFI-NATIVE] native WCL link lost reason=%u deauth=%u bssid=%04x\n", reason,
+            klog("[MALUM-WIFI-NATIVE] native WCL link lost reason=%u deauth=%u bssid=%04x\n", reason,
                  is_deauth, mac_tag(bssid));
             ++station.counters.links_lost;
             post_deauth(endpoint, reason, bssid, is_deauth);
@@ -789,7 +789,7 @@ bool service_tx_ring(NativeStation &station) noexcept {
     if (!(station.fast & kFastIrq)) return;
     auto *dat1 = new (station.dat1_memory) sdio::Dat1Interrupt(station.host);
     if (!dat1->start()) {
-        klog("[RAVYN-WIFI-NATIVE] no DAT1 interrupt; polling instead\n");
+        klog("[MALUM-WIFI-NATIVE] no DAT1 interrupt; polling instead\n");
         dat1->~Dat1Interrupt();
         return;
     }
@@ -895,14 +895,14 @@ void service_telemetry(NativeStation &station) noexcept {
     LinkChange change{};
     const bool first = !station.reporter.update(now, got ? &totals : nullptr, station.rx_ok, change);
     if (asked && !station.reporter.asks())
-        klog("[RAVYN-WIFI-NATIVE] firmware counters not usable; reporting received frames only\n");
+        klog("[MALUM-WIFI-NATIVE] firmware counters not usable; reporting received frames only\n");
     if (first) {
         station.reports_logged = 0;
         return;
     }
     if (station.reports_logged < 3) {
         ++station.reports_logged;
-        klog("[RAVYN-WIFI-NATIVE] link report beacons=%u known=%u rx=%u tx=%u fail=%u\n",
+        klog("[MALUM-WIFI-NATIVE] link report beacons=%u known=%u rx=%u tx=%u fail=%u\n",
              change.firmware.beacons, change.firmware_known, change.rx, change.firmware.tx,
              change.firmware.tx_fail);
     }
@@ -945,7 +945,7 @@ void publish_counters(NativeStation &station) noexcept {
         return false;
     station.host.enable_dma();
     station.restarts.came_up(now_usec());
-    klog("[RAVYN-WIFI-NATIVE] link: %s, %s (malum_wifi_fast=%u)\n",
+    klog("[MALUM-WIFI-NATIVE] link: %s, %s (malum_wifi_fast=%u)\n",
          station.host.ddr50() ? "DDR50" : "50 MHz high speed",
          station.host.fast().on(kFastDma) ? "DMA" : "PIO", station.fast);
     return true;
@@ -988,8 +988,8 @@ void publish_counters(NativeStation &station) noexcept {
 
     bool up = false;
     while (!up && station.restarts.take(now_usec())) {
-        klog("[RAVYN-WIFI-NATIVE] restarting the radio (attempt %u of %u)\n", station.restarts.used(),
-             ravyn::radio::RestartBudget::kMaxRestarts);
+        klog("[MALUM-WIFI-NATIVE] restarting the radio (attempt %u of %u)\n", station.restarts.used(),
+             malum::radio::RestartBudget::kMaxRestarts);
         station.host.shutdown();
         station.radio.~ControlLink();
         station.bus.~Backplane();
@@ -1015,7 +1015,7 @@ void publish_counters(NativeStation &station) noexcept {
     if (endpoint.pending_country[0]) endpoint.country_pending = true;
     endpoint.accepting = true;
     kpi_IOLockUnlock(endpoint.lock);
-    klog("[RAVYN-WIFI-NATIVE] radio restarted\n");
+    klog("[MALUM-WIFI-NATIVE] radio restarted\n");
     return true;
 }
 
@@ -1042,7 +1042,7 @@ void worker(void *context) noexcept {
             if (restart_transport(*station, prev_state)) continue;
             station->host.shutdown();
             (void)publish_mac80211_availability(false);
-            klog("[RAVYN-WIFI-NATIVE] native firmware transport stopped; Wi-Fi is off until the next boot\n");
+            klog("[MALUM-WIFI-NATIVE] native firmware transport stopped; Wi-Fi is off until the next boot\n");
             break;
         }
         deliver_received(*station);
@@ -1183,7 +1183,7 @@ void service_mac80211_scan(StationEndpoint &station) noexcept {
     for (unsigned part = 0; readable && part < part_count && !status; ++part) {
         if (!build_scan_target(request, station.channels, parts[part], target, channels, ssids)) continue;
         any = true;
-        klog("[RAVYN-WIFI-NATIVE] native WCL scan requested type=%u private=%u active=%u channels=%u "
+        klog("[MALUM-WIFI-NATIVE] native WCL scan requested type=%u private=%u active=%u channels=%u "
              "ssids=%u\n",
              request.scan_type, request.private_address, target.active, target.channel_count,
              target.ssid_count);
@@ -1193,11 +1193,11 @@ void service_mac80211_scan(StationEndpoint &station) noexcept {
             status = completion.received && completion.firmware_status
                          ? wcl_scan_status(completion.firmware_status)
                          : static_cast<uint32_t>(kIOReturnError);
-        klog("[RAVYN-WIFI-NATIVE] native WCL scan complete status=0x%x seen=%u reported=%u\n", status,
+        klog("[MALUM-WIFI-NATIVE] native WCL scan complete status=0x%x seen=%u reported=%u\n", status,
              delivery.seen, delivery.reported);
     }
     if (!any) {
-        klog("[RAVYN-WIFI-NATIVE] native WCL scan has no eligible channels (requested=%u active=%u)\n",
+        klog("[MALUM-WIFI-NATIVE] native WCL scan has no eligible channels (requested=%u active=%u)\n",
              request.channel_count, request.scan_type == 1);
         status = static_cast<uint32_t>(kIOReturnBadArgument);
     }
@@ -1257,4 +1257,4 @@ bool start_native_station(bool is_d0, const MmioRegion &firmware, const Firmware
     return false;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::sd {
+namespace malum::sd {
 
 struct CardIdentity {
     bool valid;
@@ -189,4 +189,4 @@ struct CardDetectDebounce {
     }
 };
 
-} // namespace ravyn::sd
+} // namespace malum::sd

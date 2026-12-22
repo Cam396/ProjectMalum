@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Boot 26 full kernel patcher (starting cleanly from kernel_2712.boot12.img):
-  1. Recompile & re-inject pure-EL1 ravyn_arm64e_el1_shim.c with FEAT_SHA3
+  1. Recompile & re-inject pure-EL1 malum_arm64e_el1_shim.c with FEAT_SHA3
      (EOR3 / BCAX / RAX1 / XAR) emulation at 0xfffffe0008d80000 + update all 7
      GICv2/EL1-shim trampolines (preserving all Boot 12 trustcache/kexts!).
   2. Patch com.apple.driver.AppleVPKeyStore:
@@ -149,15 +149,15 @@ def compile_el1_shim():
         td = Path(td)
         ld_script = td / "el1_shim.ld"
         ld_script.write_text(f"""
-ENTRY(ravyn_arm64e_el1_shim)
+ENTRY(malum_arm64e_el1_shim)
 SECTIONS {{
   . = {SHIM_VA:#x};
   .text : {{ *(.text.entry) *(.text.gicv2) *(.text*) *(.rodata*) }}
   /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) }}
 }}
 """)
-        elf = td / "ravyn_el1_shim.elf"
-        binp = td / "ravyn_el1_shim.bin"
+        elf = td / "malum_el1_shim.elf"
+        binp = td / "malum_el1_shim.bin"
         subprocess.run([
             "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2",
             "-mcpu=cortex-a76", "-mgeneral-regs-only", "-ffixed-x18", "-fno-pic", "-fno-stack-protector",
@@ -225,7 +225,7 @@ def main():
     hook_insns = [
         0xAA1303E0,
         0x2A1403E1,
-        enc_bl(HOOK_VA + 8, syms["ravyn_arm64e_el1_shim"]),
+        enc_bl(HOOK_VA + 8, syms["malum_arm64e_el1_shim"]),
         enc_cbz_w0(HOOK_VA + 12, RET_OK_VA),
         enc_b(HOOK_VA + 16, FALL_VA),
     ]
@@ -238,7 +238,7 @@ def main():
     pe_va = 0xFFFFFE000A7F7B24
     pe_tramp = tramp_va
     pe_code = [
-        enc_bl(pe_tramp + 0, syms["ravyn_gicv2_pe_fiq_init"]),
+        enc_bl(pe_tramp + 0, syms["malum_gicv2_pe_fiq_init"]),
         enc_cbz_w0(pe_tramp + 4, pe_tramp + 12),
         enc_b(pe_tramp + 8, 0xFFFFFE000A7F7C88),
         0xD53800A8,
@@ -253,7 +253,7 @@ def main():
     iar_tramp = tramp_va
     iar_code = [
         0xF81F0FFE,
-        enc_bl(iar_tramp + 4, syms["ravyn_gic_read_iar0"]),
+        enc_bl(iar_tramp + 4, syms["malum_gic_read_iar0"]),
         0xAA0003F4,
         0xF84107FE,
         0xD65F03C0,
@@ -268,7 +268,7 @@ def main():
     eoir_code = [
         0xF81F0FFE,
         0xAA1403E0,
-        enc_bl(eoir_tramp + 8, syms["ravyn_gic_write_eoir0"]),
+        enc_bl(eoir_tramp + 8, syms["malum_gic_write_eoir0"]),
         0xF84107FE,
         0xD65F03C0,
     ]
@@ -277,13 +277,13 @@ def main():
     struct.pack_into("<I", img, va_to_fo(eoir_va), enc_bl(eoir_va, eoir_tramp))
     tramp_va += 32
 
-    struct.pack_into("<I", img, va_to_fo(0xFFFFFE0007FB06CC), enc_b(0xFFFFFE0007FB06CC, syms["ravyn_gicv2_init_dist"]))
-    struct.pack_into("<I", img, va_to_fo(0xFFFFFE0007FB0730), enc_b(0xFFFFFE0007FB0730, syms["ravyn_gicv2_init_cpu"]))
+    struct.pack_into("<I", img, va_to_fo(0xFFFFFE0007FB06CC), enc_b(0xFFFFFE0007FB06CC, syms["malum_gicv2_init_dist"]))
+    struct.pack_into("<I", img, va_to_fo(0xFFFFFE0007FB0730), enc_b(0xFFFFFE0007FB0730, syms["malum_gicv2_init_cpu"]))
 
     irq_va = 0xFFFFFE000A0A7E38
     irq_tramp = tramp_va
     irq_code = [
-        enc_bl(irq_tramp + 0, syms["ravyn_gicv2_sleh_irq_hook"]),
+        enc_bl(irq_tramp + 0, syms["malum_gicv2_sleh_irq_hook"]),
         0xB4000040,
         enc_b(irq_tramp + 8, 0xFFFFFE000A0A7E40),
         enc_b(irq_tramp + 12, 0xFFFFFE000A0A7E64),

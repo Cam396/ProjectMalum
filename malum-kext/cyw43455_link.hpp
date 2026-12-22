@@ -7,7 +7,7 @@
 #include "wifi_link_report.hpp"
 #include "wifi_sdio_dat1.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 // Counted since boot, across radio restarts. Published on the Wi-Fi interface about once a second.
 struct LinkCounters {
@@ -201,4 +201,4 @@ class ControlLink {
     uint16_t strongest_chanspec_ = 0;
 };
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

@@ -3,7 +3,7 @@
 #
 # Configures and verifies:
 #   1. Automatic NTP clock sync (timed + one-shot sntp step once en0 is online),
-#      needed on Pi 5 boards without an RTC battery where RavynPi5RTC boots at
+#      needed on Pi 5 boards without an RTC battery where MalumPi5RTC boots at
 #      the build floor (RTCPlausible=0) until NTP writes real wall-clock time.
 #   2. mDNS / Bonjour (.local) discovery and advertising over RP1 Ethernet (en0)
 #      via mDNSResponder, SystemConfiguration hardware detection, and LocalHostName.
@@ -70,7 +70,7 @@ Options:
 Notes:
   - --apply, --install-daemon, and --uninstall-daemon require root unless --dry-run.
   - --status never modifies system state and does not require root.
-  - On battery-less Pi 5 boards, RavynPi5RTC starts at the build floor epoch
+  - On battery-less Pi 5 boards, MalumPi5RTC starts at the build floor epoch
     (RTCPlausible=0). Running 'sntp -sS' once en0 is up steps the wall clock
     immediately and writes the epoch back to the DA9091 PMIC RTC via IORTC.
 EOF
@@ -447,14 +447,14 @@ do_status() {
     printf '=== Malum Time & mDNS Status ===\n'
     printf 'UTC clock: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
-    printf '\n-- Hardware RTC (RavynPi5RTC) --\n'
+    printf '\n-- Hardware RTC (MalumPi5RTC) --\n'
     if command -v ioreg >/dev/null 2>&1; then
         local rtc_out=""
-        rtc_out="$(ioreg -r -l -n RavynPi5RTC 2>/dev/null || true)"
+        rtc_out="$(ioreg -r -l -n MalumPi5RTC 2>/dev/null || true)"
         if [ -n "$rtc_out" ]; then
             printf '%s\n' "$rtc_out" | grep -E 'RTC(EpochSeconds|Plausible|BatteryLow|BatteryMicrovolts)' || printf '(no RTC properties matched)\n'
         else
-            printf 'RavynPi5RTC: not present in IORegistry\n'
+            printf 'MalumPi5RTC: not present in IORegistry\n'
         fi
     else
         printf 'ioreg: unavailable\n'

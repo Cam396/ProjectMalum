@@ -3,13 +3,13 @@
 
 #include "firmware_fdt.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
-using ravyn::firmware::FdtValue;
-using ravyn::firmware::find_fdt_property;
-using ravyn::firmware::kFirmwareFdtHeader;
-using ravyn::firmware::kFirmwareFdtMax;
-using ravyn::firmware::load_be32;
+using malum::firmware::FdtValue;
+using malum::firmware::find_fdt_property;
+using malum::firmware::kFirmwareFdtHeader;
+using malum::firmware::kFirmwareFdtMax;
+using malum::firmware::load_be32;
 
 constexpr bool wifi_mac_valid(const uint8_t (&mac)[6]) noexcept {
     return !(mac[0] & 1u) && (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]);
@@ -33,4 +33,4 @@ inline bool wifi_mac_from_fdt(const uint8_t *fdt, uint32_t size, uint8_t (&out)[
     return true;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

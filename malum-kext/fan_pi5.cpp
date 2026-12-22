@@ -9,7 +9,7 @@
 #include "eth_rp1_macb.hpp"
 #include "fan_control.hpp"
 
-namespace ravyn::fan {
+namespace malum::fan {
 
 namespace {
 
@@ -74,13 +74,13 @@ void set_level(uint32_t level) noexcept {
 bool init() noexcept {
     const uint64_t bar = eth::rp1_bar1_phys();
     if (!bar) {
-        klog("[RAVYN-FAN] RP1 BAR1 unknown (Ethernet not up) -> fan left alone\n");
+        klog("[MALUM-FAN] RP1 BAR1 unknown (Ethernet not up) -> fan left alone\n");
         return false;
     }
     MmioRegion clk{}, io{}, pads{};
     if (!clk.map(bar + kClocksOff, 0x1000u) || !io.map(bar + kIoBank2, 0x1000u) ||
         !pads.map(bar + kPadsBank2, 0x1000u) || !g_pwm.map(bar + kPwm1Off, 0x100u)) {
-        klog("[RAVYN-FAN] failed to map RP1 clock/GPIO/PWM blocks\n");
+        klog("[MALUM-FAN] failed to map RP1 clock/GPIO/PWM blocks\n");
         return false;
     }
     const uint32_t clk0 = clk.rd32(kClkPwm1Ctrl), div0 = clk.rd32(kClkPwm1DivInt);
@@ -105,14 +105,14 @@ bool init() noexcept {
     g_level = 255u;
 
     klog(
-        "[RAVYN-FAN] RP1 @0x%llx: clk_pwm1 ctrl 0x%x->0x%x div %u->1, gpio45 ctrl 0x%x->0x%x pad 0x%x->0x%x, "
+        "[MALUM-FAN] RP1 @0x%llx: clk_pwm1 ctrl 0x%x->0x%x div %u->1, gpio45 ctrl 0x%x->0x%x pad 0x%x->0x%x, "
         "pwm glob 0x%x->0x%x ch3 0x%x->0x%x tach=0x%x; spin-up at 100%%\n",
         static_cast<unsigned long long>(bar), clk0, clk.rd32(kClkPwm1Ctrl), div0, io0, io.rd32(kGpioCtrl),
         pad0, pads.rd32(kPadReg), g0, g_pwm.rd32(kPwmGlobal), c0, g_pwm.rd32(kPwmCtrl), g_pwm.rd32(kPwmTach));
 
     g_fan_lock = kpi_IOLockAlloc();
     if (!g_fan_lock) {
-        klog("[RAVYN-FAN] failed to allocate fan state lock\n");
+        klog("[MALUM-FAN] failed to allocate fan state lock\n");
         return false;
     }
 
@@ -124,16 +124,16 @@ bool init() noexcept {
     g_mode = mc.mode;
     g_ctl.reset(mc.mode, g_oc, static_cast<uint32_t>(now_usec() / 1000u));
     if (mc.unknown_arg)
-        klog("[RAVYN-FAN] unknown malum_fan='%s', using %s\n", arg, fanctl::mode_name(mc.mode));
+        klog("[MALUM-FAN] unknown malum_fan='%s', using %s\n", arg, fanctl::mode_name(mc.mode));
     if (g_ctl.target_millic() != 0u) {
-        klog("[RAVYN-FAN] mode=%s target=%u C floor=%u/255 (%s: arm %u MHz)\n", fanctl::mode_name(mc.mode),
+        klog("[MALUM-FAN] mode=%s target=%u C floor=%u/255 (%s: arm %u MHz)\n", fanctl::mode_name(mc.mode),
              g_ctl.target_millic() / 1000u, g_ctl.floor_level(), mc.from_arg ? "boot-arg" : "default",
              arm_hz / 1000000u);
     } else {
-        klog("[RAVYN-FAN] mode=%s (%s: arm %u MHz)\n", fanctl::mode_name(mc.mode),
+        klog("[MALUM-FAN] mode=%s (%s: arm %u MHz)\n", fanctl::mode_name(mc.mode),
              mc.from_arg ? "boot-arg" : "default", arm_hz / 1000000u);
     }
-    if (g_oc) klog("[RAVYN-FAN] overclocked: fan locks at 100%% from 68 C until 60 C\n");
+    if (g_oc) klog("[MALUM-FAN] overclocked: fan locks at 100%% from 68 C until 60 C\n");
 
     const uint32_t tach0 = g_pwm.rd32(kPwmTach);
     __atomic_store_n(&g_last_duty, 255u, __ATOMIC_RELAXED);
@@ -167,28 +167,28 @@ Sample update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttle
     if (out.duty != g_level) set_level(out.duty);
 
     if (oc_changed) {
-        klog("[RAVYN-FAN] arm target now %u MHz -> 68 C fan lock %s\n", mbox::arm_target_hz() / 1000000u,
+        klog("[MALUM-FAN] arm target now %u MHz -> 68 C fan lock %s\n", mbox::arm_target_hz() / 1000000u,
              oc ? "on" : "off");
     }
     if (manual_now != g_prev_manual) {
         g_prev_manual = manual_now;
         if (manual_now)
-            klog("[RAVYN-FAN] smc: manual mode on (target=%u RPM, duty=%u/255)\n", target_now, out.duty);
+            klog("[MALUM-FAN] smc: manual mode on (target=%u RPM, duty=%u/255)\n", target_now, out.duty);
         else
-            klog("[RAVYN-FAN] smc: returned to auto (%s)\n", fanctl::mode_name(g_mode));
+            klog("[MALUM-FAN] smc: returned to auto (%s)\n", fanctl::mode_name(g_mode));
     }
 
     const uint32_t rose = out.flags & ~g_flags, fell = g_flags & ~out.flags;
-    if (rose & fanctl::kFlagStalled) klog("[RAVYN-FAN] stalled: duty>=30%% with tach 0 for 6 s -> 100%%\n");
-    if (fell & fanctl::kFlagStalled) klog("[RAVYN-FAN] tach recovered (0x%x)\n", tach);
+    if (rose & fanctl::kFlagStalled) klog("[MALUM-FAN] stalled: duty>=30%% with tach 0 for 6 s -> 100%%\n");
+    if (fell & fanctl::kFlagStalled) klog("[MALUM-FAN] tach recovered (0x%x)\n", tach);
     if (rose & fanctl::kFlagOvertemp)
-        klog("[RAVYN-FAN] overtemp: die=%u.%u C >= 85.0 C -> forcing 100%%\n", temp_millic / 1000u,
+        klog("[MALUM-FAN] overtemp: die=%u.%u C >= 85.0 C -> forcing 100%%\n", temp_millic / 1000u,
              (temp_millic % 1000u) / 100u);
     if (fell & fanctl::kFlagOvertemp)
-        klog("[RAVYN-FAN] overtemp cleared: die=%u.%u C <= 78.0 C\n", temp_millic / 1000u,
+        klog("[MALUM-FAN] overtemp cleared: die=%u.%u C <= 78.0 C\n", temp_millic / 1000u,
              (temp_millic % 1000u) / 100u);
     if (out.log_now || throttled != g_throttled) {
-        klog("[RAVYN-FAN] die=%u.%u C%s -> fan %u/255 tach=0x%x%s%s%s%s%s%s%s\n", temp_millic / 1000u,
+        klog("[MALUM-FAN] die=%u.%u C%s -> fan %u/255 tach=0x%x%s%s%s%s%s%s%s\n", temp_millic / 1000u,
              (temp_millic % 1000u) / 100u, temp_ok ? "" : " (read failed)", out.duty, tach,
              (out.flags & fanctl::kFlagSpinUp) ? " [spinup]" : "",
              (out.flags & fanctl::kFlagSafeguard) ? " [safeguard]" : "",
@@ -257,4 +257,4 @@ bool set_test_mode(bool enabled) noexcept {
     return true;
 }
 
-} // namespace ravyn::fan
+} // namespace malum::fan

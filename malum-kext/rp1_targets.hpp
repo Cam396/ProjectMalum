@@ -2,7 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "firmware_fdt.hpp"
 
-namespace ravyn::header {
+namespace malum::header {
 // A declaration describes board wiring. It is never evidence that a
 // peripheral responded. Only direct children of the two supported buses
 // are eligible. Copy the first (most specific) compatible before FDT release.
@@ -169,4 +169,4 @@ inline bool walk_targets(const uint8_t *b, uint32_t size, Target *&targets, Allo
     return false;
 }
 
-} // namespace ravyn::header
+} // namespace malum::header

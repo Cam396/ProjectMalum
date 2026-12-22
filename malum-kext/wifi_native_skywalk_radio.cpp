@@ -2,7 +2,7 @@
 #include "wifi_native_skywalk.hpp"
 #include "cyw43455_link.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 PacketTransmission transmit_skywalk_packet(ControlLink &radio, ::IOSkywalkTxCompletionQueue &queue,
                                            ::IOSkywalkPacket &packet) noexcept {
@@ -14,4 +14,4 @@ PacketTransmission transmit_skywalk_packet(ControlLink &radio, ::IOSkywalkTxComp
     return transmit_skywalk_packet(queue, packet, send, &radio);
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

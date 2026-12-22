@@ -9,7 +9,7 @@
 #include <cstdio>
 #include <cstring>
 
-using namespace ravyn::v3d::diagnostics;
+using namespace malum::v3d::diagnostics;
 
 static void timing() {
     for (unsigned fail = 0; fail <= 9; ++fail) {
@@ -69,7 +69,7 @@ static void dispatch() {
 }
 
 static void page_table() {
-    using namespace ravyn::v3d;
+    using namespace malum::v3d;
     uint32_t values[] = {99, 0, 0, 0, 77};
     PageTable table{values};
     const PageRange span{1, 4};
@@ -114,7 +114,7 @@ static void page_table() {
 }
 
 static void addresses() {
-    using namespace ravyn::v3d;
+    using namespace malum::v3d;
     using Arena = PageArena<1u << 20, 512>;
     static AddressIndex<Arena, 8192> index{};
     static_assert(sizeof(index) == 128 * 1024);
@@ -199,7 +199,7 @@ static void addresses() {
 }
 
 static void pages() {
-    using namespace ravyn::v3d;
+    using namespace malum::v3d;
     PageArena<1u << 20, 512> arena;
     PageRange holes[512];
     arena.reset(holes);
@@ -230,7 +230,7 @@ static void pages() {
 // dropped, the 4 GiB window filled while 0.6 GiB was live and large buffers
 // were refused for good. One hole per buffer slot always records them.
 template <uint32_t Capacity> static uint32_t churn(unsigned live_target, unsigned steps, unsigned *failed) {
-    using namespace ravyn::v3d;
+    using namespace malum::v3d;
     static PageRange holes[Capacity];
     static PageRange live[1024];
     PageArena<1u << 20, Capacity> arena{};
@@ -267,7 +267,7 @@ template <uint32_t Capacity> static uint32_t churn(unsigned live_target, unsigne
 
 // Free every other one of 'count' buffers, then the rest: one hole per freed buffer at first.
 template <uint32_t Capacity> static uint32_t alternate(unsigned count) {
-    using namespace ravyn::v3d;
+    using namespace malum::v3d;
     static PageRange holes[Capacity];
     static PageRange live[2048];
     PageArena<1u << 20, Capacity> arena{};
@@ -291,7 +291,7 @@ static void page_churn() {
 }
 
 static void jobs() {
-    using namespace ravyn;
+    using namespace malum;
     using namespace v3d_svc;
     using Status = v3d::V2Result;
     static unsigned calls;
@@ -372,7 +372,7 @@ static void jobs() {
 }
 
 static void displays() {
-    using namespace ravyn::v3d;
+    using namespace malum::v3d;
     DisplayMapping front{}, back{};
     BoCreateResult out{};
     struct Page { uint32_t handle, gpu_va; size_t size_bytes; } page{};
@@ -399,7 +399,7 @@ static void displays() {
 }
 
 static void completions() {
-    using namespace ravyn::v3d;
+    using namespace malum::v3d;
     CompletionHistory<3> history{};
     assert(history.result(0) == JobOutcome::Succeeded);
     assert(history.result(1) == JobOutcome::Pending);
@@ -421,7 +421,7 @@ static void completions() {
 }
 
 static void coherency() {
-    ravyn::v3d::MappingChanges changes{};
+    malum::v3d::MappingChanges changes{};
     unsigned attempts = 0;
     auto fail = [&] { ++attempts; return false; };
     assert(changes.synchronize(fail) && !attempts);
@@ -435,7 +435,7 @@ static void coherency() {
 
     for (unsigned fail_at = 0; fail_at < 3; ++fail_at) {
         unsigned calls = 0;
-        bool clean = ravyn::v3d::finish_writes([&](uint32_t value, uint32_t busy) {
+        bool clean = malum::v3d::finish_writes([&](uint32_t value, uint32_t busy) {
             assert(value == (calls ? 5u : 256u));
             assert(busy == (calls ? 1u : 256u));
             return calls++ != fail_at;
@@ -446,7 +446,7 @@ static void coherency() {
 }
 
 static void recovery() {
-    using namespace ravyn::v3d;
+    using namespace malum::v3d;
     struct Sms {
         unsigned port, command, reads;
         bool stalled;
@@ -512,7 +512,7 @@ static void recovery() {
 }
 
 static void converted_sources() {
-    using namespace ravyn::v3d;
+    using namespace malum::v3d;
     static_assert(needs_conversion(kScanoutRgbaHalf));
     static_assert(!needs_conversion(kScanoutBgra));
     static_assert(!needs_conversion(0));
@@ -557,8 +557,8 @@ static void independence() {
 }
 
 static void scanout_requests() {
-    using ravyn::v3d_svc::valid_direct_input;
-    using ravyn::v3d_svc::valid_wait_input;
+    using malum::v3d_svc::valid_direct_input;
+    using malum::v3d_svc::valid_wait_input;
     uint64_t wait[] = {1ULL << 32, 500, MALUM_WAIT_RELEASE};
     assert(valid_wait_input(wait, 2) && valid_wait_input(wait, 3));
     assert(!valid_wait_input(wait, 4) && !valid_wait_input(nullptr, 2));
@@ -590,13 +590,13 @@ static void scanout_requests() {
     any[0] = 4;
     assert(!valid_direct_input(any, 5));
     uint32_t next = MALUM_FB_PRIMARY - 1;
-    assert(ravyn::v3d::issue_handle(next) == MALUM_FB_PRIMARY - 1);
-    assert(ravyn::v3d::issue_handle(next) == MALUM_FB_LAST + 1);
+    assert(malum::v3d::issue_handle(next) == MALUM_FB_PRIMARY - 1);
+    assert(malum::v3d::issue_handle(next) == MALUM_FB_LAST + 1);
     next = MALUM_FB_LAST;
-    assert(ravyn::v3d::issue_handle(next) == MALUM_FB_LAST + 1);
+    assert(malum::v3d::issue_handle(next) == MALUM_FB_LAST + 1);
     next = UINT32_MAX;
-    assert(ravyn::v3d::issue_handle(next) == UINT32_MAX);
-    assert(!ravyn::v3d::issue_handle(next) && !next);
+    assert(malum::v3d::issue_handle(next) == UINT32_MAX);
+    assert(!malum::v3d::issue_handle(next) && !next);
 }
 
 int main() {

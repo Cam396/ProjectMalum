@@ -11,7 +11,7 @@
 
 #include "eth_tx.hpp"
 
-namespace eth_tx = ravyn::eth_tx;
+namespace eth_tx = malum::eth_tx;
 
 namespace {
 

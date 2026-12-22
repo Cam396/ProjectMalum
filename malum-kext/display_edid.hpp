@@ -2,7 +2,7 @@
 #include <stdint.h>
 
 // HDMI timing and firmware contracts from pectin b428f5c (platform/bcm2712/vc_mailbox.hpp).
-namespace ravyn::mbox {
+namespace malum::mbox {
 inline constexpr uint32_t kClkM2mc = 13u;     /* HDMI HSM clock */
 inline constexpr uint32_t kClkPixelBvb = 14u; /* HDMI Pixel BVB clock */
 inline constexpr uint32_t kClkDisp = 16u;     /* HVS DISP clock */
@@ -98,4 +98,4 @@ bool parse_edid_full(const uint8_t *edid, uint32_t edid_len, EdidMode &out) noex
 
 bool blank_screen_on_display(uint32_t index, bool blank) noexcept;
 uint32_t restore_v3d_clock() noexcept;
-} // namespace ravyn::mbox
+} // namespace malum::mbox

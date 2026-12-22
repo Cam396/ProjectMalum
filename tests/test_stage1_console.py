@@ -263,7 +263,7 @@ fdt: .incbin "{fdt}"
 class QuietPatch(unittest.TestCase):
     def test_offset_points_at_the_serial_digit(self) -> None:
         pack = _load_pack()
-        cmd = b"debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw ravyn_pi5=1"
+        cmd = b"debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw malum_pi5=1"
         off = pack.quiet_patch_offset(cmd)
         self.assertIsNotNone(off)
         self.assertEqual(cmd[off - 0x6C : off - 0x6C + 1], b"3")

@@ -88,9 +88,9 @@ class TestCpuDvfs(unittest.TestCase):
             input='#include "cpu_dvfs_governor.hpp"\n'
             '#include "clock_policy.hpp"\n'
             '#include "cpu_report.hpp"\n'
-            "uint32_t probe(const ravyn::dvfs::Table &t, ravyn::dvfs::State &s, "
-            "const ravyn::mbox::clock_policy::Policy &p) {\n"
-            "  return ravyn::dvfs::evaluate(t, ravyn::dvfs::default_params(), s, 600u, p.limits(false).arm);\n"
+            "uint32_t probe(const malum::dvfs::Table &t, malum::dvfs::State &s, "
+            "const malum::mbox::clock_policy::Policy &p) {\n"
+            "  return malum::dvfs::evaluate(t, malum::dvfs::default_params(), s, 600u, p.limits(false).arm);\n"
             "}\n",
             capture_output=True,
             text=True,

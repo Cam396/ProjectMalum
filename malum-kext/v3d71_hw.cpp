@@ -15,7 +15,7 @@
 
 #include "display_bcm2712.hpp"
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 namespace {
 
@@ -3550,4 +3550,4 @@ void query_perf_stats(PerfStats &out) noexcept {
     }
 }
 
-}  // namespace ravyn::v3d
+}  // namespace malum::v3d

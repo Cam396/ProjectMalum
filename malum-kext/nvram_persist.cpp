@@ -8,7 +8,7 @@
 #include "nvram_vars.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::nvram {
+namespace malum::nvram {
 namespace {
 
 /* macOS hands a changed variable to the controller only at a sync: at shutdown, or when a process asks for
@@ -258,4 +258,4 @@ void finish_saving(const uint8_t *bank, uint32_t bytes) noexcept {
     __atomic_store_n(&g.store, nullptr, __ATOMIC_RELEASE); /* the thread ends at its next look */
 }
 
-} // namespace ravyn::nvram
+} // namespace malum::nvram

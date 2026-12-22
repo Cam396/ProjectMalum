@@ -6,7 +6,7 @@
 @class MalumV3DHeap;
 @interface MalumV3DBuffer : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     mach_port_t _conn;
     uint32_t _boHandle;
     uint32_t _gpuVa;
@@ -31,12 +31,12 @@
     NSUInteger _rvHeapOff;
     BOOL _rvNoMap, _rvAliasable;
 }
-- (instancetype)initWithDevice:(RavynV3DMTLDevice *)dev conn:(mach_port_t)conn length:(NSUInteger)len;
-- (instancetype)initWithDevice:(RavynV3DMTLDevice *)dev
+- (instancetype)initWithDevice:(MalumV3DMTLDevice *)dev conn:(mach_port_t)conn length:(NSUInteger)len;
+- (instancetype)initWithDevice:(MalumV3DMTLDevice *)dev
                           conn:(mach_port_t)conn
                         length:(NSUInteger)len
                          noMap:(BOOL)noMap;
-- (instancetype)initNoCopyWithDevice:(RavynV3DMTLDevice *)dev
+- (instancetype)initNoCopyWithDevice:(MalumV3DMTLDevice *)dev
                                bytes:(void *)ptr
                               length:(NSUInteger)len
                          deallocator:(id)dealloc;
@@ -53,7 +53,7 @@
 #define RV_MAX_LEVELS 15 /* = MFCS_MAX_LEVELS */
 @interface MalumV3DTexture : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     mach_port_t _conn;
     uint32_t _boHandle;
     uint32_t _gpuVa;
@@ -376,7 +376,7 @@ static inline uint64_t rv_tex_gen(MalumV3DTexture *t) {
 
 @interface MalumV3DArgumentEncoder : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     MalumV3DBuffer *_argBuf;
     NSUInteger _argOff;
     NSString *_label;
@@ -410,7 +410,7 @@ struct RvFcVal {
 @interface MalumV3DFunction : NSObject {
   @public
     NSString *_name;
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     /* the indexed MTLFunctionConstantValues it was specialised with (raw first 4 bytes per value;
      * diagnostics - named ones get their index from the AIR, see _fcVals) */
     uint64_t _fcSet[2];
@@ -435,7 +435,7 @@ struct RvFcVal {
 
 @interface MalumV3DLibrary : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     NSString *_label;
     int _rvSrc; /* RV_LIB_*: the Apple library (metallib) WindowServer loaded it from, 0: another */
 }
@@ -448,7 +448,7 @@ struct RvFcVal {
 
 @interface MalumV3DComputePipelineState : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     NSString *_fnName;
     void *_mfcs;              /* struct mfcs_pipeline: kernel translated from the function's AIR */
     NSString *_rvLabel;       /* the descriptor's label */
@@ -462,7 +462,7 @@ struct RvFcVal {
 
 @interface MalumV3DRenderPipelineState : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     NSString *_label;
     NSString *_vertName;
     NSString *_fragName;
@@ -509,7 +509,7 @@ struct RvFcVal {
 
 @interface MalumV3DDepthStencilState : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     BOOL _depthWrite;
     /* MTLDepthStencilDescriptor (application render pipelines) */
     uint8_t _depthCompare; /* MTLCompareFunction */
@@ -521,7 +521,7 @@ struct RvFcVal {
 
 @interface MalumV3DSamplerState : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     int _rvValid, _rvNormalized, _rvLinear;
     /* full descriptor (compute kernels sample through mfcs): MTLSamplerMinMagFilter,
      * MTLSamplerAddressMode, MTLSamplerBorderColor, MTLSamplerMipFilter */
@@ -537,7 +537,7 @@ struct RvFcVal {
 
 @interface MalumV3DHeap : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     NSUInteger _size;
     NSUInteger _usedSize;
     NSUInteger _storageMode;
@@ -574,7 +574,7 @@ struct RvFcVal {
 
 @interface MalumV3DFence : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     NSString *_label;
 }
 - (id)device;
@@ -584,7 +584,7 @@ struct RvFcVal {
 
 @interface MalumV3DEvent : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     uint64_t _signaledValue; /* the value of an MTLEvent (newEvent) */
     NSString *_label;
     /* MTLSharedEvent: the value lives in a page that a mach memory entry (_entry, the handle's
@@ -626,7 +626,7 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
 @class MalumV3DCommandBuffer;
 @interface MalumV3DCommandBuffer : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     id _queue;
     mach_port_t _conn;
     NSUInteger _status;
@@ -805,7 +805,7 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
 
 @interface MalumV3DCommandQueue : NSObject {
   @public
-    RavynV3DMTLDevice *_device;
+    MalumV3DMTLDevice *_device;
     mach_port_t _conn;
     NSString *_label;
     /* deferred execution: committed command buffers that recorded their work, in commit order */

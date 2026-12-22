@@ -17,7 +17,7 @@ int g_failures = 0;
         }                                                                                                    \
     } while (0)
 
-using namespace ravyn::quiesce;
+using namespace malum::quiesce;
 
 void halt_action_decode() {
     uint32_t t = 99u;

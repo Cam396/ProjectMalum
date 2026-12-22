@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 // Freestanding Synopsys DesignWare I2C polling master definitions.
-namespace ravyn::i2c {
+namespace malum::i2c {
 inline constexpr uint32_t kDwIcCon = 0x00u;
 inline constexpr uint32_t kDwIcTar = 0x04u;
 inline constexpr uint32_t kDwIcDataCmd = 0x10u;
@@ -71,4 +71,4 @@ inline constexpr DwI2cSclTiming compute_dw_i2c_timing(uint32_t ic_clk_hz, bool f
     return {hcnt, lcnt, spklen, (sda_hold > 0u) ? sda_hold : 1u};
 }
 
-} // namespace ravyn::i2c
+} // namespace malum::i2c

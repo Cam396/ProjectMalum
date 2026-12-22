@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 enum class JobOutcome : uint8_t { Pending, Succeeded, Failed, Cancelled, Expired };
 
@@ -39,4 +39,4 @@ template <unsigned Capacity> struct CompletionHistory {
     }
 };
 
-} // namespace ravyn::v3d
+} // namespace malum::v3d

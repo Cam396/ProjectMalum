@@ -1,5 +1,5 @@
 /*
- * Project Malum -- wire protocol between the WindowServer Metal plug-in (RavynV3DMetal, arm64e, freestanding) and the
+ * Project Malum -- wire protocol between the WindowServer Metal plug-in (MalumV3DMetal, arm64e, freestanding) and the
  * GPU daemon (malum_gpud, arm64, Mesa v3d + the HakiOS/DarwinTV Metal-over-Gallium library).
  *
  * The plug-in sends rendering commands to one daemon. PRESENT replies with the damaged rectangle written

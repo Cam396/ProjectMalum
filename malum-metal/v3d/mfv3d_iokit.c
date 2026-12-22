@@ -16,11 +16,11 @@ static bool iokit_probe(struct mf_iokit *k, FILE *log);
 bool mf_iokit_open(struct mf_iokit *k, FILE *log) {
     memset(k, 0, sizeof(*k));
     io_service_t svc =
-        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("RavynV3DAccelerator"));
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("MalumV3DAccelerator"));
     if (!svc)
-        svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("RavynV3DAccelerator"));
+        svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("MalumV3DAccelerator"));
     if (!svc) {
-        if (log) fprintf(log, "iokit: RavynV3DAccelerator service unavailable\n");
+        if (log) fprintf(log, "iokit: MalumV3DAccelerator service unavailable\n");
         return false;
     }
     io_connect_t conn = 0;

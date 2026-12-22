@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::board {
+namespace malum::board {
 
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
  * The BCM2712 D0 pin controller has fewer registers (0x20 bytes vs 0x30 on C0). Use the
@@ -121,4 +121,4 @@ inline bool parse_gencmd_reply(const uint32_t (&req)[kGencmdWords], char *out, u
     return true;
 }
 
-} // namespace ravyn::board
+} // namespace malum::board

@@ -63,7 +63,7 @@ static void fail(const char *what, uint64_t v) {
         __asm__ volatile("wfi");
 }
 
-/* The IRQ vector. Same order as ravyn_gicv2_sleh_irq_hook(): acknowledge the relay first, if there is one. */
+/* The IRQ vector. Same order as malum_gicv2_sleh_irq_hook(): acknowledge the relay first, if there is one. */
 void payload_irq(void) {
     const unsigned c = cpu();
     if (ABI[8] != 1u) hvc(0x77770007u, 0, 0, 0);

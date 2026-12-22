@@ -23,12 +23,12 @@ from typing import Any
 RE_FW_LINE = re.compile(r"^\s*(\d+\.\d+)\s+(.*)$")
 RE_TFTP_COMPLETE = re.compile(r"TFTP:\s*complete\s+(\d+)")
 RE_PMAP_US = re.compile(r"pmap_startup\(\)\s+init/release time:\s*(\d+)\s+microsec")
-RE_SD_ONLINE = re.compile(r"\[RAVYN-SDHCI\]\s+ONLINE!.*mode=(\S+).*clk=(\d+)MHz.*bench=(\d+)MB/s")
-RE_V3D_TFU = re.compile(r"\[RAVYN-V3D\]\s+TFU.*1f=(\d+)us\s+8f=(\d+)us")
-RE_V3D_CSD = re.compile(r"\[RAVYN-V3D\]\s+CSD.*1d=(\d+)us\s+8d=(\d+)us")
-RE_BOOT_TIMINGS = re.compile(r"\[RAVYN-PI5\]\s+Boot timings \(ms\):\s*(.+)$")
+RE_SD_ONLINE = re.compile(r"\[MALUM-SDHCI\]\s+ONLINE!.*mode=(\S+).*clk=(\d+)MHz.*bench=(\d+)MB/s")
+RE_V3D_TFU = re.compile(r"\[MALUM-V3D\]\s+TFU.*1f=(\d+)us\s+8f=(\d+)us")
+RE_V3D_CSD = re.compile(r"\[MALUM-V3D\]\s+CSD.*1d=(\d+)us\s+8d=(\d+)us")
+RE_BOOT_TIMINGS = re.compile(r"\[MALUM-PI5\]\s+Boot timings \(ms\):\s*(.+)$")
 RE_KV_INT = re.compile(r"([a-z_]+)=(\d+)")
-RE_STAGE_HEADER = re.compile(r"\[RAVYN-PI5\]\s+Stage\s+([0-9a-z]+):\s*(.+)$")
+RE_STAGE_HEADER = re.compile(r"\[MALUM-PI5\]\s+Stage\s+([0-9a-z]+):\s*(.+)$")
 RE_VPKS_NOW = re.compile(r'"AppleVPKeyStore":.*\bnow:\s*(\d+)')
 RE_IOMFB_WINDOW = re.compile(r"\[MALUM-IOMFB\]\s+(\d+)\s+swaps in\s+(\d+)\s+ms")
 RE_MOUNT_COMPLETE = re.compile(r"mount-complete volume\s+(.+?),\s+requested by:")
@@ -110,8 +110,8 @@ def _parse_kext(lines: list[str]) -> dict[str, Any]:
         "pcie1_no_link": _first_line(lines, "[PI5-PCIE] Link did not train") is not None,
         "v3d_tfu_us": None,
         "v3d_csd_us": None,
-        "eth_autoneg_timeout": _first_line(lines, "[RAVYN-ETH] PHY no link after auto-negotiation wait") is not None,
-        "eth_link_up_line": _first_line(lines, "[RAVYN-ETH] Link UP:"),
+        "eth_autoneg_timeout": _first_line(lines, "[MALUM-ETH] PHY no link after auto-negotiation wait") is not None,
+        "eth_link_up_line": _first_line(lines, "[MALUM-ETH] Link UP:"),
         "kext_done_line": _first_line(lines, KEXT_DONE),
     }
     for line in lines:

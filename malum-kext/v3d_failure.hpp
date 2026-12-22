@@ -3,7 +3,7 @@
 
 #include "v3d_jobs.h"
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 // MMU_VIO_ADDR keeps the top 32 bits of the faulting address. va_width comes from
 // MMU_DEBUG_INFO (init); the same shift is in Mesa's v3dx_simulator.c (MIT).
@@ -73,4 +73,4 @@ template <uint32_t N> struct ReleasedRanges {
     }
 };
 
-} // namespace ravyn::v3d
+} // namespace malum::v3d

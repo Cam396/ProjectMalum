@@ -115,7 +115,7 @@ int main(int argc, char **argv) {
         id<MTLBuffer> samples = [d newBufferWithLength:Count*4 options:MTLResourceStorageModeShared];
         if (!data || !dots || !samples) return 1;
         io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault,
-            IOServiceMatching("RavynV3DAccelerator"));
+            IOServiceMatching("MalumV3DAccelerator"));
         if (s) {
             IOServiceOpen(s, mach_task_self(), 0, &connection);
             IOObjectRelease(s);

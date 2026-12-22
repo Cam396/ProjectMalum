@@ -7,7 +7,7 @@
 #include "display_hotplug.hpp"
 #include "display_firmware_scanout.hpp"
 
-using namespace ravyn::display::hotplug;
+using namespace malum::display::hotplug;
 
 static int g_fail = 0;
 #define CHECK(name, cond)                                                     \
@@ -47,7 +47,7 @@ static void test_boot_display_id() {
 }
 
 static void test_boot_frame() {
-    using namespace ravyn::display;
+    using namespace malum::display;
     // A padded firmware frame with a marker on either side of the center.
     constexpr unsigned pitch = 1936;
     std::vector<uint32_t> pixels(pitch * 1080, 0xff000000);
@@ -84,9 +84,9 @@ static void test_boot_frame() {
 }
 
 static void test_firmware_scanouts() {
-    using namespace ravyn::display;
+    using namespace malum::display;
     constexpr uint32_t page = 16384u;
-    const ravyn::mbox::DisplaySettings mode{1920u, 1080u, 32u, 7680u, 1920u, 1080u};
+    const malum::mbox::DisplaySettings mode{1920u, 1080u, 32u, 7680u, 1920u, 1080u};
     const HvsPlane hdmi0{0x3f400000ULL, 1920u, 1080u, 0u};
     const HvsPlane hdmi1{0x3ec00000ULL, 1920u, 1080u, 7680u};
     FramebufferDesc first{}, second{};
@@ -115,7 +115,7 @@ static void test_firmware_scanouts() {
 }
 
 static void test_native_display_swap() {
-    using namespace ravyn::display;
+    using namespace malum::display;
     const FramebufferDesc hdmi0{0x3f400000ULL, 1920u, 1080u, 7680u, 8294400u};
     const FramebufferDesc hdmi1{0x3ec00000ULL, 1920u, 1080u, 7680u, 8294400u};
     const uint32_t full[4] = {0, 0, 1920, 1080};

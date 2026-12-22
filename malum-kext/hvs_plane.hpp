@@ -4,7 +4,7 @@
 
 #include "display_transfer.hpp"
 
-namespace ravyn::display::hvs {
+namespace malum::display::hvs {
 
 // BCM2712 HVS6 linear RGB planes. The hardware walks a variable-length
 // instruction stream. A scaled plane has a second size before its pointers.
@@ -138,4 +138,4 @@ struct Desktop : Plane {
     }
 };
 
-} // namespace ravyn::display::hvs
+} // namespace malum::display::hvs

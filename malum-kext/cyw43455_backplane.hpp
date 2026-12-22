@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 inline constexpr uint32_t kEnumerationBase = 0x18000000u;
 inline constexpr uint32_t kEnumerationLimit = 0x19000000u;
@@ -88,4 +88,4 @@ template <typename Reader> bool read_wlan_cores(Reader read32, uint32_t erom, Wl
     return false;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

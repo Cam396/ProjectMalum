@@ -20,8 +20,8 @@ int g_failures = 0;
         }                                                                                                    \
     } while (0)
 
-using ravyn::led::kAct;
-using ravyn::led::level;
+using malum::led::kAct;
+using malum::led::level;
 constexpr uint32_t kData = 4u, kGioData = 4u, kGioIoDir = 8u;
 
 uint32_t g_register[4];

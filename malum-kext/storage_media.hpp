@@ -6,7 +6,7 @@
 
 #include "vma2_kpi.hpp"
 
-namespace ravyn::storage {
+namespace malum::storage {
 
 // IOBlockStorageDevice reports for internal NVMe and RP1 mass storage.
 // A detached USB service still has a name and a removability policy.
@@ -94,4 +94,4 @@ template <auto Describe, auto Flush, IOReturn EjectResult> struct BlockService {
     }
 };
 
-} // namespace ravyn::storage
+} // namespace malum::storage

@@ -1,7 +1,7 @@
 /* pi5gpu — Native macOS ARM64 Raspberry Pi 5 VideoCore VII (V3D 7.1) GPU,
  * Overclocking, Thermal Telemetry & Hardware Benchmark Utility.
  *
- * Talks directly to IOService:/IOResources/RavynV3DAccelerator via
+ * Talks directly to IOService:/IOResources/MalumV3DAccelerator via
  * IOAccelV3DUserClient (selectors 0..7 + zero-copy BO mapping).
  */
 #include "../malum-kext/v3d_jobs.h"
@@ -63,16 +63,16 @@ static double now_sec(void) {
 
 static io_connect_t open_v3d(void) {
     io_service_t svc = IOServiceGetMatchingService(kIOMasterPortDefault,
-                                                   IOServiceMatching("RavynV3DAccelerator"));
+                                                   IOServiceMatching("MalumV3DAccelerator"));
     if (!svc) {
-        fprintf(stderr, "error: RavynV3DAccelerator not found in IORegistry\n");
+        fprintf(stderr, "error: MalumV3DAccelerator not found in IORegistry\n");
         return IO_OBJECT_NULL;
     }
     io_connect_t conn = IO_OBJECT_NULL;
     kern_return_t kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
     IOObjectRelease(svc);
     if (kr != KERN_SUCCESS) {
-        fprintf(stderr, "error: IOServiceOpen(RavynV3DAccelerator) failed: 0x%x\n", kr);
+        fprintf(stderr, "error: IOServiceOpen(MalumV3DAccelerator) failed: 0x%x\n", kr);
         return IO_OBJECT_NULL;
     }
     return conn;

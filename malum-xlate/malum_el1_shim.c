@@ -1,5 +1,5 @@
 /*
- * ravyn_arm64e_el1_shim.c — Pure-EL1 arm64e (PAC/ARMv8.3+) Compatibility Shim for macOS 27.2.1 vma2
+ * malum_arm64e_el1_shim.c — Pure-EL1 arm64e (PAC/ARMv8.3+) Compatibility Shim for macOS 27.2.1 vma2
  *
  * Runs purely inside XNU at EL1 (HCR_EL2.VM = 0 — ZERO Stage-2 microKVM overhead!).
  * Hooked at sleh_synchronous ESR_EC == 0 (0xfffffe000a0a450c) so syscalls, page faults,
@@ -565,7 +565,7 @@ static void bind_translated_thread(void) {
  * Returns 0 if handled (sleh_synchronous returns immediately to EL0),
  * returns 1 if not handled (fall through to normal XNU SIGILL).
  */
-__attribute__((section(".text.entry"))) int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
+__attribute__((section(".text.entry"))) int malum_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
     (void)esr;
     /* Only handle 64-bit EL0 (flavor == 0x15 / ARM_SAVED_STATE64 and CPSR.M[3:0] == 0) */
     if (ss->flavor != 0x15u) return 1;
@@ -622,7 +622,7 @@ static inline int has_gicv3_sysregs(void) {
  * Returns 1 if GICv2 handled (caller jumps straight to epilogue 0xfffffe000a7f7c88),
  * returns 0 if GICv3 (caller continues stock GICR/ICC setup). */
 __attribute__((section(".text.gicv2")))
-int ravyn_gicv2_pe_fiq_init(void) {
+int malum_gicv2_pe_fiq_init(void) {
     if (has_gicv3_sysregs()) return 0;
     volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
     volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
@@ -644,7 +644,7 @@ int ravyn_gicv2_pe_fiq_init(void) {
 }
 
 __attribute__((section(".text.gicv2")))
-uint64_t ravyn_gic_read_iar0(void) {
+uint64_t malum_gic_read_iar0(void) {
     if (has_gicv3_sysregs()) {
         uint64_t v = 0;
         __asm__ volatile("mrs %0, S3_0_C12_C8_0" : "=r"(v));
@@ -656,7 +656,7 @@ uint64_t ravyn_gic_read_iar0(void) {
 }
 
 __attribute__((section(".text.gicv2")))
-void ravyn_gic_write_eoir0(uint64_t iar) {
+void malum_gic_write_eoir0(uint64_t iar) {
     if (has_gicv3_sysregs()) {
         __asm__ volatile("msr S3_0_C12_C8_1, %0\nisb" :: "r"(iar));
         return;
@@ -671,7 +671,7 @@ void ravyn_gic_write_eoir0(uint64_t iar) {
 /* Replaces AppleARMGICv2::initSharedInterface (0xfffffe0007fb06c8): its loops call
  * writeReg32() without the base, so they store to literal 0x408/0x808. */
 __attribute__((section(".text.gicv2")))
-void ravyn_gicv2_init_dist(uint8_t *self) {
+void malum_gicv2_init_dist(uint8_t *self) {
     uint32_t num_irqs = *(volatile uint32_t *)(self + 168);
     volatile uint32_t *gicd = *(volatile uint32_t * volatile *)(self + 208);
     if (!gicd) return;
@@ -691,7 +691,7 @@ void ravyn_gicv2_init_dist(uint8_t *self) {
 /* Replaces AppleARMGICv2::initBankedInterface (0xfffffe0007fb072c): same missing-base
  * writeReg32() calls, storing to literal 0x400/0x800. */
 __attribute__((section(".text.gicv2")))
-void ravyn_gicv2_init_cpu(uint8_t *self) {
+void malum_gicv2_init_cpu(uint8_t *self) {
     volatile uint32_t *gicd = *(volatile uint32_t * volatile *)(self + 208);
     volatile uint32_t *gicc = *(volatile uint32_t * volatile *)(self + 216);
     if (gicd) {
@@ -723,7 +723,7 @@ void ravyn_gicv2_init_cpu(uint8_t *self) {
 #define PASSTHRU_HANDLER_OFF 160u /* PassthruInterruptController: the child's handler */
 
 __attribute__((section(".text.gicv2")))
-uint64_t ravyn_gicv2_sleh_irq_hook(void) {
+uint64_t malum_gicv2_sleh_irq_hook(void) {
     uint64_t ic = *(volatile uint64_t *)VMA2_G_INT_CTRL;
     if (has_gicv3_sysregs()) {
         return ic;

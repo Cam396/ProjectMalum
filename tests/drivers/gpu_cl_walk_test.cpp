@@ -3,7 +3,7 @@
 #include <cassert>
 #include <cstring>
 
-using namespace ravyn::v3d;
+using namespace malum::v3d;
 
 static_assert(int{kWhereTileLists} == int{MALUM_WHERE_TILE_LISTS} &&
               int{kWhereOther} == MALUM_WHERE_COUNT - 1);

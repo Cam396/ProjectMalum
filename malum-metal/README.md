@@ -1,6 +1,6 @@
 # malum-metal
 
-The Metal driver plug-in, `RavynV3DMetal.bundle`, for the Pi 5's V3D 7.1 GPU (BCM2712) on the macOS 27.2.1
+The Metal driver plug-in, `MalumV3DMetal.bundle`, for the Pi 5's V3D 7.1 GPU (BCM2712) on the macOS 27.2.1
 `26B131` vma2 kernel.
 
 Build the kernel, device tree and plug-in from the same revision. An older image can publish the same service
@@ -22,8 +22,8 @@ applies the V3D patches under `build/graphics/`. [The notices](../THIRD_PARTY_NO
 ```bash
 export MALUM_GRAPHICS_INPUTS="$PWD/build/downloads"
 python3 malum-metal/build_malum_metal.py
-bundle="$PWD/build/malum-metal/RavynV3DMetal.bundle"
-binary="$bundle/Contents/MacOS/RavynV3DMetal"
+bundle="$PWD/build/malum-metal/MalumV3DMetal.bundle"
+binary="$bundle/Contents/MacOS/MalumV3DMetal"
 codesign --verify --strict --all-architectures "$bundle"
 xcrun lipo -archs "$binary"
 ```
@@ -40,15 +40,15 @@ registers the V3D HUB and CORE interrupts. Pass the plural `--trustcaches` with 
 check that both final CDHashes show up in the packer output. If other executables are already listed, append
 the path to the comma-separated list. Repack every time you change or re-sign the plug-in.
 
-The bundle belongs in `/System/Library/Extensions/RavynV3DMetal.bundle` on the target's System volume. The
+The bundle belongs in `/System/Library/Extensions/MalumV3DMetal.bundle` on the target's System volume. The
 installer's `--metal-bundle` puts it there on a new drive. On an installed one, the running system can't write its
 own System volume: attach the drive to a Mac and run
-`sudo malum-xlate/update_metal_bundle.py /dev/diskN RavynV3DMetal.bundle` there. It replaces the copy on the System
-volume first and only then removes `/Library/GPUBundles/RavynV3DMetal.bundle` from the Data volume. Drives set up by
+`sudo malum-xlate/update_metal_bundle.py /dev/diskN MalumV3DMetal.bundle` there. It replaces the copy on the System
+volume first and only then removes `/Library/GPUBundles/MalumV3DMetal.bundle` from the Data volume. Drives set up by
 hand often have an old build on the System volume, and that one loads as soon as the `/Library` copy is gone. Keep a
 working image and its matching bundle together so you can roll back.
 
-Without a Mac, run `sudo scripts/malum-plugin-install.sh RavynV3DMetal.bundle` on the Pi and restart. The System volume
+Without a Mac, run `sudo scripts/malum-plugin-install.sh MalumV3DMetal.bundle` on the Pi and restart. The System volume
 stays as it is: a job mounts a RAM disk with the plug-in (about 80 MB) at that place at every start. A build the kernel
 doesn't trust is not used, and `remove` undoes it.
 
@@ -60,14 +60,14 @@ Metal looks in `/Library/GPUBundles` first, so a copy there hides the other one.
 sandbox of `com.apple.WebKit.GPU` lets the process read the directory and not map code from it. The log then says
 `file system sandbox blocked mmap()`, Safari draws pages without a GPU, and CoreGraphics leaves out drop-shadowed
 icons and clipped button backgrounds. To check what Safari loaded, open a page, wait until it's drawn, and run
-`sudo vmmap $(pgrep -f com.apple.WebKit.GPU | head -1) | grep RavynV3DMetal`.
+`sudo vmmap $(pgrep -f com.apple.WebKit.GPU | head -1) | grep MalumV3DMetal`.
 
-To try a build without installing it, run `sudo scripts/malum-plugin-try.sh on RavynV3DMetal.bundle` on the Pi. It
+To try a build without installing it, run `sudo scripts/malum-plugin-try.sh on MalumV3DMetal.bundle` on the Pi. It
 mounts RAM disks over both directories, so every new process loads that build, and a restart undoes it. No file on
 disk and no sandbox rule changes. The kernel image still has to trust both CDHashes.
 
 To see which copy WindowServer actually loaded, run
-`sudo vmmap $(pgrep -x WindowServer) | grep RavynV3DMetal.bundle` and `md5` the path it prints. A stale bundle
+`sudo vmmap $(pgrep -x WindowServer) | grep MalumV3DMetal.bundle` and `md5` the path it prints. A stale bundle
 from an older install shows up as a white, zoomed or wrong-colour desktop.
 
 The old Gallium experiments in `air/`, `drm-xnu/` and `rwa/` aren't part of the build. Don't start `malum_gpud`.
@@ -83,7 +83,7 @@ The old Gallium experiments in `air/`, `drm-xnu/` and `rwa/` aren't part of the 
   and special-cased desktop draws. The original fixed-function app demo path is experimental and needs
   `MALUM_METAL_APP=1`. Binary archives, pipeline libraries and dynamic libraries aren't supported.
   QuartzCore effects whose kernels can't run go missing. Unsupported private selectors can still fail.
-- WindowServer negotiates display-directed swaps with `RavynV3DAccelerator`.
+- WindowServer negotiates display-directed swaps with `MalumV3DAccelerator`.
   [The display driver](../malum-kext/display_bcm2712.cpp) handles HDMI timing, hot-plug, independent outputs,
   scanout and the HVS cursor. Leave `malum_dual_hdmi=1` (the default) for this path, even with one monitor.
   Selector 9 reports generation, width, height, pitch and size. Check the generation again after mapping: a
@@ -127,7 +127,7 @@ reconnecting on both ports, and independent swaps across two displays. Save the 
 
 ### Desktop measurements
 
-Grab `ioreg -r -c RavynV3DAccelerator -l` before and after a timed window drag. The confirmed primary flip
+Grab `ioreg -r -c MalumV3DAccelerator -l` before and after a timed window drag. The confirmed primary flip
 rate is the change in `MalumPrimaryFlipsConfirmed` (under `PerformanceStatistics`) divided by the elapsed
 seconds. Count armed, uncertain and failed swaps separately, and look at the screen for stale frames, blur,
 color or cursor errors. App FPS end to end is a separate number. When comparing builds, keep the board,

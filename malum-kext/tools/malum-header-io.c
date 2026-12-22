@@ -23,7 +23,7 @@ static io_connect_t connectController(const char *type) {
     CHECK(s);
     io_registry_entry_t parent = 0;
     CHECK(!IORegistryEntryGetParentEntry(s, kIOServicePlane, &parent));
-    CHECK(IOObjectConformsTo(parent, "RavynRP1"));
+    CHECK(IOObjectConformsTo(parent, "MalumRP1"));
     IOObjectRelease(parent);
     io_connect_t c = 0;
     kern_return_t rc = IOServiceOpen(s, mach_task_self(), 0, &c);

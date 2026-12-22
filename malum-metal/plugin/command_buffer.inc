@@ -525,7 +525,7 @@ static void malum_flush_deferred_done(void) {
         [cbs[i] release];
     }
 }
-static MalumV3DTexture *malum_create_present_stage(RavynV3DMTLDevice *dev, uint32_t w, uint32_t h) {
+static MalumV3DTexture *malum_create_present_stage(MalumV3DMTLDevice *dev, uint32_t w, uint32_t h) {
     if (!gDev.conn || !w || !h) return nil;
     NSUInteger pitch = (((NSUInteger)w * 4u) + 63u) & ~63UL;
     NSUInteger bytes = pitch * (NSUInteger)h;
@@ -559,7 +559,7 @@ static MalumV3DTexture *malum_create_present_stage(RavynV3DMTLDevice *dev, uint3
     return tex;
 }
 
-static MalumV3DTexture *malum_present_stage_bo(RavynV3DMTLDevice *dev, uint32_t w, uint32_t h) {
+static MalumV3DTexture *malum_present_stage_bo(MalumV3DMTLDevice *dev, uint32_t w, uint32_t h) {
     static MalumV3DTexture *gStage = nil;
     if (gStage && gStage->_width == w && gStage->_height == h && gStage->_boHandle && gStage->_gpuVa)
         return gStage;
@@ -585,7 +585,7 @@ static kern_return_t rv_direct_call(uint64_t op, uint32_t sid, uint64_t a, uint6
     uint32_t n = out ? 4u : 0u;
     return IOConnectCallScalarMethod(gDev.conn, MALUM_DIRECT_SCANOUT, in, 5u, out, out ? &n : NULL);
 }
-static MalumV3DTexture *rv_direct_target(RavynV3DMTLDevice *dev, uint32_t sid, uint32_t w, uint32_t h,
+static MalumV3DTexture *rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, uint32_t w, uint32_t h,
                                          int *index, int *lost) {
     static MalumV3DTexture *tex[MALUM_DISPLAY_BUFFERS];
     static double retry;
@@ -681,11 +681,11 @@ static void rv_overlap_finish(void *ctx) {
 }
 static MalumDispatchQueue rv_overlap_queue(void) {
     static MalumDispatchQueue q; /* only the committing thread gets here, under gScanoutStagesLock */
-    if (!q) q = dispatch_queue_create("com.ravynos.RavynV3DMetal.overlap", NULL);
+    if (!q) q = dispatch_queue_create("com.malum.MalumV3DMetal.overlap", NULL);
     return q;
 }
 
-static void malum_stage_dual_scanout(RavynV3DMTLDevice *device, MalumV3DTexture *source, BOOL mayOverlap,
+static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture *source, BOOL mayOverlap,
                                      uint64_t *job) {
     if (!source || !source->_iosurface || source->_pixelFormat != 115u || source->_width > 4096u ||
         source->_height > 2160u || malum_surface_kind(source) != 1)
@@ -859,7 +859,7 @@ static void malum_stage_dual_scanout(RavynV3DMTLDevice *device, MalumV3DTexture 
 /* Persistent non-owning texture wrappers around the kernel HVS scanout buffers
  * (0xFB00 .. 0xFB03). Never released with a live _boHandle so MalumV3DTexture -dealloc
  * never calls DESTROY_BO on the kernel-owned scanout BOs. */
-static MalumV3DTexture *malum_scanout_texture(RavynV3DMTLDevice *dev, int idx, uint32_t va, uint32_t handle,
+static MalumV3DTexture *malum_scanout_texture(MalumV3DMTLDevice *dev, int idx, uint32_t va, uint32_t handle,
                                               uint8_t *cpu) {
     static MalumV3DTexture *gScanTex[MALUM_DISPLAY_BUFFERS];
     if (idx < 0 || idx >= MALUM_DISPLAY_BUFFERS || !va || !handle || !cpu || !gDev.conn ||

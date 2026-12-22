@@ -2,7 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "header_controller.hpp"
 
-namespace ravyn::header {
+namespace malum::header {
 // The interrupt handler cannot take an IOLock. Hold this lock only for
 // bank event state and the GPIO interrupt registers, never for a bus call.
 struct EdgeGuard {
@@ -54,4 +54,4 @@ inline void releasePin(unsigned n, void *client) {
     if (b.watched & bit(n)) watch(n, false);
     b.claims.release(b.bank, n, client);
 }
-} // namespace ravyn::header
+} // namespace malum::header

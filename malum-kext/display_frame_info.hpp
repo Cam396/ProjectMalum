@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-namespace ravyn::display::frameinfo {
+namespace malum::display::frameinfo {
 
 /* The tags this driver can fill in, by bit number of the tag mask. The names are the interface: clients look
  * tags up by name (external method 74) and only then use the bit number. */
@@ -174,4 +174,4 @@ struct Display {
     uint32_t refresh_mhz; /* what clock.period stands for */
 };
 
-} // namespace ravyn::display::frameinfo
+} // namespace malum::display::frameinfo

@@ -3,7 +3,7 @@
 
 #include "radio_boot_data.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 inline constexpr uint64_t kFirmwarePa = boot::kRadioStart;
 inline constexpr uint32_t kFirmwareCapacity = boot::kBluetoothHcdPa - boot::kRadioStart;
@@ -35,4 +35,4 @@ constexpr bool decode_firmware_descriptor(const uint8_t *data, size_t size,
     return true;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

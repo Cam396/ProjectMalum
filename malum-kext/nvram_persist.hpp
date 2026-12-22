@@ -8,11 +8,11 @@
 
 #include <stdint.h>
 
-namespace ravyn {
+namespace malum {
 struct IOService;
 }
 
-namespace ravyn::nvram {
+namespace malum::nvram {
 
 /* Opens the store on the disk of BSD device `root_name` and restores its variables. Later changes are written
  * by save(). `service` gets the MalumNVRAMStore property: "on" or why not. Does nothing once a store is open.
@@ -28,4 +28,4 @@ void save(const uint8_t *bank, uint32_t bytes) noexcept;
 /* Before the power goes: the last write, if one is waiting, and none after it. Serialized with save(). */
 void finish_saving(const uint8_t *bank, uint32_t bytes) noexcept;
 
-} // namespace ravyn::nvram
+} // namespace malum::nvram

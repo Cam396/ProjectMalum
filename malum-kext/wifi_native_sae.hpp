@@ -7,7 +7,7 @@
 
 #include "cyw43455_station.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 void hmac_sha256(const uint8_t *key, size_t key_bytes, const uint8_t *data, size_t bytes,
                  uint8_t out[32]) noexcept;
@@ -73,4 +73,4 @@ class SaeExchange {
     uint8_t frame_[kSaeFrameMax]{};
 };
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

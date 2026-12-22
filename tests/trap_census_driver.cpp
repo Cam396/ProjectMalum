@@ -25,7 +25,7 @@
 #include "trap_census.hpp"
 #include "vma2_kpi.hpp"
 
-using namespace ravyn::trap_census;
+using namespace malum::trap_census;
 
 namespace {
 
@@ -554,15 +554,15 @@ void test_report() {
 
 void test_start_and_abi() {
     /* The slot the shim reads is switched off until start() succeeds. */
-    assert(ravyn_trap_census_abi.magic == kAbiMagic && ravyn_trap_census_abi.record == nullptr);
-    assert(ravyn_trap_census_abi.flags == 0u);
+    assert(malum_trap_census_abi.magic == kAbiMagic && malum_trap_census_abi.record == nullptr);
+    assert(malum_trap_census_abi.flags == 0u);
     assert(sizeof(Abi) == 160 && offsetof(Abi, record) == 8 && offsetof(Abi, flags) == 16 &&
            offsetof(Abi, flagm_kept) == 24 && offsetof(Abi, no_relay) == 64 && offsetof(Abi, irqs) == 128);
 
     reset_stubs();
     assert(!start());
-    assert(g_malloc_calls == 0 && g_thread_calls == 0 && ravyn_trap_census_abi.record == nullptr);
-    ravyn_trap_census_record(0x1000, 0xd65f0fffu, 0u, 0u); /* harmless while off */
+    assert(g_malloc_calls == 0 && g_thread_calls == 0 && malum_trap_census_abi.record == nullptr);
+    malum_trap_census_record(0x1000, 0xd65f0fffu, 0u, 0u); /* harmless while off */
     tick(1u, 1u);
     assert(g_logs.empty());
 
@@ -578,7 +578,7 @@ void test_start_and_abi() {
         g_malloc_fail_at = fail_at;
         assert(!start());
         assert(g_malloc_calls == 2 && g_free_calls == 1 && g_thread_calls == 0);
-        assert(ravyn_trap_census_abi.record == nullptr);
+        assert(malum_trap_census_abi.record == nullptr);
     }
 
     reset_stubs();
@@ -586,21 +586,21 @@ void test_start_and_abi() {
     g_arg = 1;
     g_thread_ok = false;
     assert(!start());
-    assert(g_thread_calls == 1 && g_free_calls == 2 && ravyn_trap_census_abi.record == nullptr);
+    assert(g_thread_calls == 1 && g_free_calls == 2 && malum_trap_census_abi.record == nullptr);
 
     reset_stubs();
     g_has_arg = true;
     g_arg = 5;
     assert(start());
     assert(g_malloc_calls == 2 && g_free_calls == 0 && g_thread_calls == 1);
-    assert(ravyn_trap_census_abi.record == &ravyn_trap_census_record);
+    assert(malum_trap_census_abi.record == &malum_trap_census_record);
     assert(g_logs.size() == 1 && g_logs[0].find("census on") != std::string::npos);
 
     /* What the shim does: call through the slot, in the trapping process. */
     g_logs.clear();
     g_proc_name = "MalumStatus";
-    ravyn_trap_census_abi.record(0x1a0002000ULL, 0x1e7e0020u, static_cast<uint32_t>(Disp::kEmulTier3), 0u);
-    ravyn_trap_census_abi.record(0x1a0002000ULL, 0x1e7e0020u, static_cast<uint32_t>(Disp::kEmulTier3), 0u);
+    malum_trap_census_abi.record(0x1a0002000ULL, 0x1e7e0020u, static_cast<uint32_t>(Disp::kEmulTier3), 0u);
+    malum_trap_census_abi.record(0x1a0002000ULL, 0x1e7e0020u, static_cast<uint32_t>(Disp::kEmulTier3), 0u);
     tick(130u, 5u);
     assert(g_logs.size() == 4);
     assert(g_logs[0] == "[malum:trap] up=130s dt=5s traps=2 total=2 emu3=2");
@@ -663,14 +663,14 @@ void test_pac_rewrite_policy() {
         g_has_flagm = true; /* malum_flagm_patch=0: only the corecrypto flag */
         g_flagm = 0u;
         assert(configure_shim() == c.flags);
-        assert(ravyn_trap_census_abi.flags == c.flags);
-        assert(ravyn_trap_census_abi.magic == kAbiMagic);
+        assert(malum_trap_census_abi.flags == c.flags);
+        assert(malum_trap_census_abi.magic == kAbiMagic);
         assert(g_logs.size() == 2 && g_logs[1] == c.log);
     }
     reset_stubs();
     g_has_flagm = true;
     g_flagm = 0u;
-    assert(configure_shim() == 0u && ravyn_trap_census_abi.flags == 0u);
+    assert(configure_shim() == 0u && malum_trap_census_abi.flags == 0u);
 }
 
 void test_flagm_policy() {
@@ -691,8 +691,8 @@ void test_flagm_policy() {
     reset_stubs();
     g_has_flagm = true;
     g_flagm = 0u;
-    ravyn_trap_census_abi.flagm_kept = nullptr;
-    assert(configure_shim() == 0u && ravyn_trap_census_abi.flagm_kept == nullptr && g_malloc_calls == 0);
+    malum_trap_census_abi.flagm_kept = nullptr;
+    assert(configure_shim() == 0u && malum_trap_census_abi.flagm_kept == nullptr && g_malloc_calls == 0);
     assert(g_logs.size() == 2 &&
            g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u%s)\n");
 
@@ -711,13 +711,13 @@ void test_flagm_policy() {
     g_fips = 4u;
     assert(configure_shim() == (kFlagCorecryptoRw | kFlagFlagmFast | kFlagFlagmNop));
     assert(g_malloc_calls == 1);
-    uint64_t *kept = ravyn_trap_census_abi.flagm_kept;
+    uint64_t *kept = malum_trap_census_abi.flagm_kept;
     assert(kept != nullptr);
     for (uint32_t i = 0; i < kFlagmKeptSlots; ++i)
         assert(kept[i] == 0u);
     std::free(kept);
-    ravyn_trap_census_abi.flagm_kept = nullptr;
-    /* The same in the TrapShim property of RavynPi5Status, which outlives the boot log. */
+    malum_trap_census_abi.flagm_kept = nullptr;
+    /* The same in the TrapShim property of MalumPi5Status, which outlives the boot log. */
     g_published.clear();
     assert(publish_policy());
     assert(g_published.size() == 1 && g_published[0] == "TrapShim");
@@ -727,7 +727,7 @@ void test_flagm_policy() {
     g_has_flagm = true;
     g_flagm = 3u;
     g_malloc_fail_at = 1;
-    assert(configure_shim() == kFlagFlagmFast && ravyn_trap_census_abi.flagm_kept == nullptr);
+    assert(configure_shim() == kFlagFlagmFast && malum_trap_census_abi.flagm_kept == nullptr);
     reset_stubs();
     g_has_flagm = true;
     g_flagm = 0u;
@@ -735,7 +735,7 @@ void test_flagm_policy() {
 }
 
 void test_rosetta_cpu() {
-    using namespace ravyn::trap_census;
+    using namespace malum::trap_census;
     /* Absent, or no CPU count: the shim keeps its default. */
     assert(rosetta_cpu_flags(false, 2u, 4) == 0u && rosetta_cpu(0u) == kRosettaCpuDefault);
     assert(rosetta_cpu_flags(true, 2u, 0) == 0u);
@@ -764,16 +764,16 @@ void test_rosetta_cpu() {
 
 } // namespace
 
-namespace ravyn::status {
+namespace malum::status {
 bool set_object(const char *key, OSObject *) noexcept {
     g_published.emplace_back(key);
     return true;
 }
-} // namespace ravyn::status
+} // namespace malum::status
 
 extern "C" {
 
-void ravyn_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count) {
+void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count) {
     if (!fmt) return;
     if (std::strcmp(fmt, "%s\n") == 0 && count == 1) {
         g_logs.emplace_back(reinterpret_cast<const char *>(args[0]));
@@ -819,7 +819,7 @@ void kpi_IOFreeData(void *address, size_t) {
     std::free(address);
 }
 
-void *kpi_IOCreateThread(ravyn::IOThreadFunc, void *) {
+void *kpi_IOCreateThread(malum::IOThreadFunc, void *) {
     ++g_thread_calls;
     return g_thread_ok ? reinterpret_cast<void *>(0x1) : nullptr;
 }
@@ -838,24 +838,24 @@ void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result) {
     if (result) *result = abstime;
 }
 
-ravyn::OSObject *kpi_OSDictionary_withCapacity(unsigned int) {
-    return reinterpret_cast<ravyn::OSObject *>(new char);
+malum::OSObject *kpi_OSDictionary_withCapacity(unsigned int) {
+    return reinterpret_cast<malum::OSObject *>(new char);
 }
 
-bool kpi_OSDictionary_setObject(ravyn::OSObject *, const char *key, const ravyn::OSObject *) {
+bool kpi_OSDictionary_setObject(malum::OSObject *, const char *key, const malum::OSObject *) {
     g_dict_keys.emplace_back(key);
     return true;
 }
 
-ravyn::OSObject *kpi_OSNumber_withNumber(uint64_t, uint32_t) {
-    return reinterpret_cast<ravyn::OSObject *>(new char);
+malum::OSObject *kpi_OSNumber_withNumber(uint64_t, uint32_t) {
+    return reinterpret_cast<malum::OSObject *>(new char);
 }
 
-ravyn::OSObject *kpi_OSString_withCString(const char *) {
-    return reinterpret_cast<ravyn::OSObject *>(new char);
+malum::OSObject *kpi_OSString_withCString(const char *) {
+    return reinterpret_cast<malum::OSObject *>(new char);
 }
 
-void kpi_OSObject_release(const ravyn::OSObject *self) {
+void kpi_OSObject_release(const malum::OSObject *self) {
     delete reinterpret_cast<const char *>(self);
 }
 

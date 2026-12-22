@@ -76,7 +76,7 @@ model, then checked once on our bench.
 **Failure handling.**
 
 - *Stalled or missing fan:* duty at or above 30% for 6 s with the tach reading 0 → force 100% and log
-  `[RAVYN-FAN] stalled` (once per stall, and again when the tach recovers). The 82 °C clock drop remains
+  `[MALUM-FAN] stalled` (once per stall, and again when the tach recovers). The 82 °C clock drop remains
   the backstop.
 - *Temperature read failure:* 3 consecutive failures → 100% until reads succeed again.
 - *Boot:* the existing 4 s spin-up kick at 100% stays.

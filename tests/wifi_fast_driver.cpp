@@ -4,7 +4,7 @@
 #include <cassert>
 #include <vector>
 
-using namespace ravyn::wifi_native;
+using namespace malum::wifi_native;
 
 static uint64_t covered(const std::vector<AdmaDescriptor> &d, unsigned n) {
     uint64_t total = 0;

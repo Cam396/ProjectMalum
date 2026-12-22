@@ -1,7 +1,7 @@
 /*
  * air2v3d.h — Clean-Room Apple Metal AIR -> Mesa NIR -> Broadcom VideoCore VII (V3D 7.1.7) Compiler
  *
- * Part of ravynOS macOS 27 on Raspberry Pi 5 (BCM2712).
+ * Part of Project Malum (macOS 27 on Raspberry Pi 5, BCM2712).
  * Targets VideoCore VII V3D 7.1.7 (12 QPUs, unified 64-entry register file, 16-wide SIMD).
  */
 #ifndef AIR2V3D_AIR2V3D_H

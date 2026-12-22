@@ -34,7 +34,7 @@ struct TestMethodArgs {
 };
 
 void test_smart_requests() {
-    using namespace ravyn::nvme::smart;
+    using namespace malum::nvme::smart;
     Request r{};
     TestMethodArgs a{};
     constexpr uint64_t kAddr = 0x1234567834567890ULL;
@@ -140,7 +140,7 @@ void test_smart_requests() {
 }
 
 void test_smart_sampling() {
-    using namespace ravyn::nvme;
+    using namespace malum::nvme;
     SmartHealth summary{};
     smart::HealthLog log{};
     uint8_t dma[512]{};
@@ -187,7 +187,7 @@ void test_smart_snapshot() {
     uint8_t dst[64]{};
     for (unsigned i = 0u; i < 64u; ++i) src[i] = static_cast<uint8_t>(i * 3u + 7u);
     const volatile uint8_t *vsrc = src;
-    ravyn::nvme::smart::snapshot(dst, vsrc);
+    malum::nvme::smart::snapshot(dst, vsrc);
     CHECK(std::memcmp(dst, src, sizeof(src)) == 0);
 }
 

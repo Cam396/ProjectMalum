@@ -21,7 +21,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::dwc3 {
+namespace malum::dwc3 {
 
 inline constexpr uint32_t kGsbuscfg1 = 0xC104u;
 inline constexpr uint32_t kGtxthrcfg = 0xC108u;
@@ -79,4 +79,4 @@ inline constexpr uint32_t pipectl_with_quirks(uint32_t reg) noexcept {
     return reg | kPipeDisRxDetInP3;
 }
 
-} // namespace ravyn::dwc3
+} // namespace malum::dwc3

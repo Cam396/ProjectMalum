@@ -11,7 +11,7 @@
 #include "device_memory.hpp"
 #include "nvme_host_memory.hpp"
 
-using ravyn::DeviceDone;
+using malum::DeviceDone;
 
 namespace {
 
@@ -101,7 +101,7 @@ bool kpi_PE_parse_boot_argn(const char *, void *, int) {
     return false;
 }
 
-namespace hmb = ravyn::nvme::hmb;
+namespace hmb = malum::nvme::hmb;
 
 struct QueuePair {
     platform::UncachedDmaRegion sq_dma, cq_dma;

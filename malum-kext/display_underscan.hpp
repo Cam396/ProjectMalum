@@ -9,7 +9,7 @@
 #include "display_scanout.hpp"
 #include "display_transfer.hpp"
 
-namespace ravyn::display::underscan {
+namespace malum::display::underscan {
 
 // 26B131 SLSDisplayGetUnderscanParameters reports 0.75 as the smallest picture scale.
 inline constexpr uint32_t kMaxPermille = 250u;
@@ -220,4 +220,4 @@ inline scanout::Rect swap_destination(const uint32_t *record) noexcept {
             static_cast<int32_t>(v[3])};
 }
 
-} // namespace ravyn::display::underscan
+} // namespace malum::display::underscan

@@ -3,7 +3,7 @@
 
 #include "firmware_fdt.hpp"
 
-namespace ravyn::firmware::cooling {
+namespace malum::firmware::cooling {
 
 enum class Route : uint8_t { Unknown, Disabled, Other, Connector };
 
@@ -96,4 +96,4 @@ inline Config discover(Tree tree) noexcept {
     return c;
 }
 
-} // namespace ravyn::firmware::cooling
+} // namespace malum::firmware::cooling

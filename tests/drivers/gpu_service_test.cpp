@@ -4,8 +4,8 @@
 #include <cstdio>
 #include <cstring>
 
-using namespace ravyn;
-using namespace ravyn::v3d_svc;
+using namespace malum;
+using namespace malum::v3d_svc;
 
 namespace {
 enum class Fail { Table, Object, Initialize, Attach, Start, None };

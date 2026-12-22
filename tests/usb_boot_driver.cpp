@@ -25,7 +25,7 @@
 namespace {
 bool g_network_root = false; // malum_netdisk=2
 }
-bool ravyn::netdisk::is_root() noexcept {
+bool malum::netdisk::is_root() noexcept {
     return g_network_root;
 }
 
@@ -193,7 +193,7 @@ void make_gpt_entry(uint8_t entry[128], bool is_apfs, const char *uuid_text) {
 // KPI stubs for boot_device.cpp
 extern "C" {
 
-const ravyn::IORegistryPlane *const kpi_gIOServicePlane = nullptr;
+const malum::IORegistryPlane *const kpi_gIOServicePlane = nullptr;
 
 int kpi_PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len) {
     if (std::strcmp(arg_string, "malum_bootdev") == 0 && g_bootdev_arg >= 0 &&
@@ -204,51 +204,51 @@ int kpi_PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len) {
     return false;
 }
 
-ravyn::IOService *kpi_IOService_getPlatform(void) {
+malum::IOService *kpi_IOService_getPlatform(void) {
     return nullptr;
 }
 bool kpi_IORegistryEntry_setPropU64(void *, const char *, uint64_t, unsigned int) {
     return true;
 }
-ravyn::IORegistryEntry *kpi_IORegistryEntry_copyParentEntry(const void *, const ravyn::IORegistryPlane *) {
+malum::IORegistryEntry *kpi_IORegistryEntry_copyParentEntry(const void *, const malum::IORegistryPlane *) {
     return nullptr;
 }
-void *kpi_IOCreateThread(ravyn::IOThreadFunc, void *) {
+void *kpi_IOCreateThread(malum::IOThreadFunc, void *) {
     return nullptr;
 }
 void kpi_IOExitThread(void) {}
 void kpi_IOSleep(unsigned int) {}
-void ravyn_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
+void malum_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
 
-ravyn::IORegistryEntry *kpi_IOBSDRegistryEntryForDeviceTree(const char *path) {
-    return std::strcmp(path, "/chosen") == 0 ? reinterpret_cast<ravyn::IORegistryEntry *>(&g_chosen)
+malum::IORegistryEntry *kpi_IOBSDRegistryEntryForDeviceTree(const char *path) {
+    return std::strcmp(path, "/chosen") == 0 ? reinterpret_cast<malum::IORegistryEntry *>(&g_chosen)
                                              : nullptr;
 }
 
-ravyn::OSObject *kpi_IORegistryEntry_copyProperty(const void *self, const char *key) {
+malum::OSObject *kpi_IORegistryEntry_copyProperty(const void *self, const char *key) {
     if (self == &g_chosen) {
         if (std::strcmp(key, "firmware-fdt") == 0 && g_have_range)
-            return reinterpret_cast<ravyn::OSObject *>(&g_fdt_prop);
+            return reinterpret_cast<malum::OSObject *>(&g_fdt_prop);
         if (std::strcmp(key, "root-matching") == 0 && g_dt_root_matching)
-            return reinterpret_cast<ravyn::OSObject *>(&g_string);
+            return reinterpret_cast<malum::OSObject *>(&g_string);
         if (std::strcmp(key, "boot-uuid") == 0 && g_dt_boot_uuid)
-            return reinterpret_cast<ravyn::OSObject *>(&g_string);
+            return reinterpret_cast<malum::OSObject *>(&g_string);
     }
     return nullptr;
 }
 
-const ravyn::OSObject *kpi_OSMetaClassBase_metaCast(const ravyn::OSObject *self, const char *name) {
+const malum::OSObject *kpi_OSMetaClassBase_metaCast(const malum::OSObject *self, const char *name) {
     return std::strcmp(reinterpret_cast<const Fixture *>(self)->type, name) == 0 ? self : nullptr;
 }
 
-const void *kpi_OSData_getBytesNoCopy(const ravyn::OSObject *) {
+const void *kpi_OSData_getBytesNoCopy(const malum::OSObject *) {
     return g_fdt_range;
 }
-unsigned int kpi_OSData_getLength(const ravyn::OSObject *) {
+unsigned int kpi_OSData_getLength(const malum::OSObject *) {
     return 16u;
 }
-void kpi_OSObject_release(const ravyn::OSObject *) {}
-void kpi_OSObject_retain(const ravyn::OSObject *) {}
+void kpi_OSObject_release(const malum::OSObject *) {}
+void kpi_OSObject_retain(const malum::OSObject *) {}
 uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t) {
     return static_cast<uintptr_t>(pa);
 }
@@ -262,44 +262,44 @@ int kpi_uuid_parse(const char *in, uint8_t *uu) {
     return parse_rfc4122_uuid(in, uu);
 }
 
-ravyn::OSData *kpi_OSData_withBytes(const void *bytes, unsigned int numBytes) {
+malum::OSData *kpi_OSData_withBytes(const void *bytes, unsigned int numBytes) {
     const char *s = static_cast<const char *>(bytes);
     assert(numBytes > 0 && s[numBytes - 1] == '\0');
     g_installed_root_matching.assign(s, numBytes - 1);
-    return reinterpret_cast<ravyn::OSData *>(&g_fdt_prop);
+    return reinterpret_cast<malum::OSData *>(&g_fdt_prop);
 }
 
-bool kpi_IORegistryEntry_setPropObj(void *self, const char *key, ravyn::OSObject *) {
+bool kpi_IORegistryEntry_setPropObj(void *self, const char *key, malum::OSObject *) {
     if (self == &g_chosen && std::strcmp(key, "root-matching") == 0) g_set_root_matching_called = true;
     return true;
 }
 
-ravyn::OSDictionary *kpi_IOService_serviceMatching(const char *, ravyn::OSDictionary *) {
-    return reinterpret_cast<ravyn::OSDictionary *>(&g_dict);
+malum::OSDictionary *kpi_IOService_serviceMatching(const char *, malum::OSDictionary *) {
+    return reinterpret_cast<malum::OSDictionary *>(&g_dict);
 }
-ravyn::OSObject *kpi_OSDictionary_withCapacity(unsigned int) {
-    return reinterpret_cast<ravyn::OSObject *>(&g_dict);
+malum::OSObject *kpi_OSDictionary_withCapacity(unsigned int) {
+    return reinterpret_cast<malum::OSObject *>(&g_dict);
 }
-ravyn::OSObject *kpi_OSString_withCString(const char *cstr) {
+malum::OSObject *kpi_OSString_withCString(const char *cstr) {
     g_last_uuid_str = cstr ? cstr : "";
-    return reinterpret_cast<ravyn::OSObject *>(&g_string);
+    return reinterpret_cast<malum::OSObject *>(&g_string);
 }
-bool kpi_OSDictionary_setObject(ravyn::OSObject *, const char *, const ravyn::OSObject *) {
+bool kpi_OSDictionary_setObject(malum::OSObject *, const char *, const malum::OSObject *) {
     return true;
 }
-ravyn::OSDictionary *kpi_IOBSDNameMatching(const char *, ravyn::OSDictionary *) {
+malum::OSDictionary *kpi_IOBSDNameMatching(const char *, malum::OSDictionary *) {
     return nullptr;
 }
-void *kpi_IOService_getMatchingServices(ravyn::OSDictionary *) {
+void *kpi_IOService_getMatchingServices(malum::OSDictionary *) {
     return nullptr;
 }
-ravyn::OSObject *kpi_OSCollectionIterator_getNextObject(void *) {
+malum::OSObject *kpi_OSCollectionIterator_getNextObject(void *) {
     return nullptr;
 }
 uint64_t kpi_IORegistryEntry_getRegistryEntryID(void *) {
     return 0;
 }
-const char *kpi_OSString_getCStringNoCopy(const ravyn::OSObject *) {
+const char *kpi_OSString_getCStringNoCopy(const malum::OSObject *) {
     return "";
 }
 
@@ -322,11 +322,11 @@ void test_bootdev_partuuid() {
 
     void *buf = nullptr;
     set_fdt_blob(fdt.finish(), buf);
-    ravyn::bootdev::init();
+    malum::bootdev::init();
 
-    assert(ravyn::bootdev::is_enabled());
-    assert(ravyn::bootdev::has_recorded_root());
-    assert(ravyn::bootdev::boot_transport() == ravyn::bootdev::Transport::Usb);
+    assert(malum::bootdev::is_enabled());
+    assert(malum::bootdev::has_recorded_root());
+    assert(malum::bootdev::boot_transport() == malum::bootdev::Transport::Usb);
     assert(g_set_root_matching_called);
     assert(g_installed_root_matching ==
            "<dict><key>IOProviderClass</key><string>IOMedia</string>"
@@ -340,29 +340,29 @@ void test_bootdev_partuuid() {
     make_gpt_entry(match_fat, false, "12345678-9abc-def0-1234-56789abcdef0");
     make_gpt_entry(other_apfs, true, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
 
-    assert(ravyn::bootdev::entry_is_recorded_root(match_apfs));
-    assert(!ravyn::bootdev::entry_is_recorded_root(match_fat));
-    assert(!ravyn::bootdev::entry_is_recorded_root(other_apfs));
+    assert(malum::bootdev::entry_is_recorded_root(match_apfs));
+    assert(!malum::bootdev::entry_is_recorded_root(match_fat));
+    assert(!malum::bootdev::entry_is_recorded_root(other_apfs));
 
-    using T = ravyn::bootdev::Transport;
-    assert(ravyn::bootdev::publish_before_root(T::Usb, true, true, "usb-root"));
-    assert(!ravyn::bootdev::publish_before_root(T::Usb, true, false, "usb-other"));
-    assert(!ravyn::bootdev::publish_before_root(T::Sd, true, true, "sd-clone"));
-    assert(!ravyn::bootdev::publish_before_root(T::Nvme, true, true, "nvme-clone"));
-    assert(!ravyn::bootdev::publish_before_root(T::Usb, false, false, "usb-fat"));
+    using T = malum::bootdev::Transport;
+    assert(malum::bootdev::publish_before_root(T::Usb, true, true, "usb-root"));
+    assert(!malum::bootdev::publish_before_root(T::Usb, true, false, "usb-other"));
+    assert(!malum::bootdev::publish_before_root(T::Sd, true, true, "sd-clone"));
+    assert(!malum::bootdev::publish_before_root(T::Nvme, true, true, "nvme-clone"));
+    assert(!malum::bootdev::publish_before_root(T::Usb, false, false, "usb-fat"));
 
     char label[64]{};
-    assert(ravyn::bootdev::copy_root_media_matching(label, sizeof(label)) != nullptr);
+    assert(malum::bootdev::copy_root_media_matching(label, sizeof(label)) != nullptr);
     assert(std::strcmp(label, "PARTUUID=12345678-9ABC-DEF0-1234-56789ABCDEF0") == 0);
     assert(g_last_uuid_str == "12345678-9ABC-DEF0-1234-56789ABCDEF0");
 
     // malum_netdisk=2: only the network disk may become root, whatever the firmware booted from.
     g_network_root = true;
-    ravyn::bootdev::init();
-    assert(ravyn::bootdev::boot_transport() == T::Net);
-    assert(ravyn::bootdev::publish_before_root(T::Net, true, true, "net-root"));
+    malum::bootdev::init();
+    assert(malum::bootdev::boot_transport() == T::Net);
+    assert(malum::bootdev::publish_before_root(T::Net, true, true, "net-root"));
     for (const T other : {T::Sd, T::Usb, T::Nvme})
-        assert(!ravyn::bootdev::publish_before_root(other, true, true, "clone"));
+        assert(!malum::bootdev::publish_before_root(other, true, true, "clone"));
     g_network_root = false;
 
     std::free(buf);
@@ -380,8 +380,8 @@ void test_bootdev_last_token_and_malformed() {
         fdt.end_node();
         fdt.end_node();
         set_fdt_blob(fdt.finish(), buf);
-        ravyn::bootdev::init();
-        assert(ravyn::bootdev::has_recorded_root());
+        malum::bootdev::init();
+        assert(malum::bootdev::has_recorded_root());
         assert(g_installed_root_matching.find("22222222-2222-2222-2222-222222222222") != std::string::npos);
     }
     {
@@ -393,8 +393,8 @@ void test_bootdev_last_token_and_malformed() {
         fdt.end_node();
         fdt.end_node();
         set_fdt_blob(fdt.finish(), buf);
-        ravyn::bootdev::init();
-        assert(!ravyn::bootdev::has_recorded_root());
+        malum::bootdev::init();
+        assert(!malum::bootdev::has_recorded_root());
         assert(!g_set_root_matching_called);
     }
     {
@@ -407,8 +407,8 @@ void test_bootdev_last_token_and_malformed() {
         fdt.end_node();
         fdt.end_node();
         set_fdt_blob(fdt.finish(), buf);
-        ravyn::bootdev::init();
-        assert(!ravyn::bootdev::has_recorded_root());
+        malum::bootdev::init();
+        assert(!malum::bootdev::has_recorded_root());
     }
     std::free(buf);
 }
@@ -425,8 +425,8 @@ void test_bootdev_existing_and_fallbacks() {
         fdt.end_node();
         fdt.end_node();
         set_fdt_blob(fdt.finish(), buf);
-        ravyn::bootdev::init();
-        assert(!ravyn::bootdev::has_recorded_root());
+        malum::bootdev::init();
+        assert(!malum::bootdev::has_recorded_root());
         assert(!g_set_root_matching_called);
     }
     {
@@ -441,12 +441,12 @@ void test_bootdev_existing_and_fallbacks() {
         fdt.end_node();
         fdt.end_node();
         set_fdt_blob(fdt.finish(), buf);
-        ravyn::bootdev::init();
-        using T = ravyn::bootdev::Transport;
-        assert(ravyn::bootdev::publish_before_root(T::Usb, true, false, "usb"));
-        assert(!ravyn::bootdev::publish_before_root(T::Usb, false, false, "usb-fat"));
-        assert(!ravyn::bootdev::publish_before_root(T::Sd, true, false, "sd"));
-        assert(!ravyn::bootdev::publish_before_root(T::Nvme, true, false, "nvme"));
+        malum::bootdev::init();
+        using T = malum::bootdev::Transport;
+        assert(malum::bootdev::publish_before_root(T::Usb, true, false, "usb"));
+        assert(!malum::bootdev::publish_before_root(T::Usb, false, false, "usb-fat"));
+        assert(!malum::bootdev::publish_before_root(T::Sd, true, false, "sd"));
+        assert(!malum::bootdev::publish_before_root(T::Nvme, true, false, "nvme"));
     }
     {
         // Network/TFTP boot (boot-mode=2 -> Transport::Other): any APFS disk publishes early
@@ -460,23 +460,23 @@ void test_bootdev_existing_and_fallbacks() {
         fdt.end_node();
         fdt.end_node();
         set_fdt_blob(fdt.finish(), buf);
-        ravyn::bootdev::init();
-        using T = ravyn::bootdev::Transport;
-        assert(ravyn::bootdev::publish_before_root(T::Sd, true, false, "sd"));
-        assert(ravyn::bootdev::publish_before_root(T::Usb, true, false, "usb"));
-        assert(!ravyn::bootdev::publish_before_root(T::Usb, false, false, "usb-fat"));
+        malum::bootdev::init();
+        using T = malum::bootdev::Transport;
+        assert(malum::bootdev::publish_before_root(T::Sd, true, false, "sd"));
+        assert(malum::bootdev::publish_before_root(T::Usb, true, false, "usb"));
+        assert(!malum::bootdev::publish_before_root(T::Usb, false, false, "usb-fat"));
     }
     {
         // Explicit opt-out: malum_bootdev=0
         reset_bootdev_env();
         g_bootdev_arg = 0;
-        ravyn::bootdev::init();
-        using T = ravyn::bootdev::Transport;
-        assert(!ravyn::bootdev::is_enabled());
-        assert(!ravyn::bootdev::has_recorded_root());
-        assert(ravyn::bootdev::publish_before_root(T::Sd, false, false, "sd"));
-        assert(ravyn::bootdev::publish_before_root(T::Usb, false, false, "usb"));
-        assert(ravyn::bootdev::publish_before_root(T::Nvme, false, false, "nvme"));
+        malum::bootdev::init();
+        using T = malum::bootdev::Transport;
+        assert(!malum::bootdev::is_enabled());
+        assert(!malum::bootdev::has_recorded_root());
+        assert(malum::bootdev::publish_before_root(T::Sd, false, false, "sd"));
+        assert(malum::bootdev::publish_before_root(T::Usb, false, false, "usb"));
+        assert(malum::bootdev::publish_before_root(T::Nvme, false, false, "nvme"));
     }
     std::free(buf);
 }
@@ -508,7 +508,7 @@ void write_apfs_part(uint8_t *p, bool is_root) {
 }
 
 void test_gpt_and_block_io() {
-    namespace gpt = ravyn::storage::gpt;
+    namespace gpt = malum::storage::gpt;
     auto is_root = [](const uint8_t *e) noexcept { return e[16] == 7; };
 
     // Prefix scan with unaligned base and 136-byte straddling entries
@@ -557,7 +557,7 @@ void test_gpt_and_block_io() {
 
     // block_io::issue and buffered
     uint64_t next = 100;
-    auto prog = ravyn::storage::issue(100, 10, 512, 4, [&](ravyn::storage::Chunk c) noexcept {
+    auto prog = malum::storage::issue(100, 10, 512, 4, [&](malum::storage::Chunk c) noexcept {
         assert(c.lba == next);
         next += c.blocks;
         return c.lba < 108; // fail on 3rd chunk (lba=108, blocks=2)
@@ -565,8 +565,8 @@ void test_gpt_and_block_io() {
     assert(!prog.complete && prog.bytes == 8 * 512);
 
     std::string order;
-    ravyn::storage::Chunk ch{0, 0, 1, 512};
-    assert(ravyn::storage::buffered(
+    malum::storage::Chunk ch{0, 0, 1, 512};
+    assert(malum::storage::buffered(
         ch, true,
         [&](uint64_t, uint64_t) noexcept {
             order += "C";
@@ -578,7 +578,7 @@ void test_gpt_and_block_io() {
         }));
     assert(order == "CD");
     order.clear();
-    assert(ravyn::storage::buffered(
+    assert(malum::storage::buffered(
         ch, false,
         [&](uint64_t, uint64_t) noexcept {
             order += "C";
@@ -592,7 +592,7 @@ void test_gpt_and_block_io() {
 }
 
 void test_usb_attachment() {
-    using namespace ravyn::usb_stor;
+    using namespace malum::usb_stor;
     static constexpr auto drive = Attachment::ticket(17, 1, 3);
     static constexpr auto next = Attachment::ticket(18, 1, 3);
 
@@ -674,8 +674,8 @@ void test_usb_attachment() {
 }
 
 void test_usb_bot() {
-    using namespace ravyn::usb_stor;
-    using namespace ravyn::usb_stor::bot;
+    using namespace malum::usb_stor;
+    using namespace malum::usb_stor::bot;
 
     constexpr auto small = blocks(false, false, 0x11223344, 0x100);
     constexpr auto wide = blocks(true, false, 0x1020304050607080ULL, 0x23456789);
@@ -791,7 +791,7 @@ void test_usb_bot() {
 
 // Pectin cd33c44: TEST UNIT READY is polled by the xHCI worker, never slept on.
 void test_usb_readiness() {
-    using namespace ravyn::usb_stor::bot;
+    using namespace malum::usb_stor::bot;
     using State = Readiness::State;
 
     Readiness probe{};

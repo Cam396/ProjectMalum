@@ -2,7 +2,7 @@
 #include <cassert>
 #include <cstring>
 
-using namespace ravyn::v3d;
+using namespace malum::v3d;
 
 namespace {
 

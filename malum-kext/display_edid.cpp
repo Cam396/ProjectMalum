@@ -1,7 +1,7 @@
 // Adapted from pectin b428f5c, platform/bcm2712/vc_mailbox.cpp.
 #include "display_edid.hpp"
 
-namespace ravyn::mbox {
+namespace malum::mbox {
 namespace {
 bool edid_block_checksum_ok(const uint8_t block[128]) noexcept {
     uint8_t sum = 0u;
@@ -489,4 +489,4 @@ bool parse_edid_full(const uint8_t *edid, uint32_t edid_len, EdidMode &out) noex
     return have_pref;
 }
 
-} // namespace ravyn::mbox
+} // namespace malum::mbox

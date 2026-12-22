@@ -1,6 +1,6 @@
 #pragma once
 /* Clean-room USB Mass Storage (Bulk-Only Transport / SCSI-10 & SCSI-16) Block Storage
- * Driver (`RavynUSBStorage`) for Project Malum (macOS 27.2.1 on Raspberry Pi 5 RP1 xHCI).
+ * Driver (`MalumUSBStorage`) for Project Malum (macOS 27.2.1 on Raspberry Pi 5 RP1 xHCI).
  *
  * Hot-unplug lifecycle, BOT framing, reset recovery, and deferred root publication
  * ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
@@ -10,12 +10,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn {
+namespace malum {
 struct IORegistryEntry;
 struct IOService;
-} // namespace ravyn
+} // namespace malum
 
-namespace ravyn::usb_stor {
+namespace malum::usb_stor {
 
 struct BulkDeviceConfig;
 using BulkXferFn = bool (*)(const BulkDeviceConfig &port, bool dir_in, void *buf, uint32_t len,
@@ -54,4 +54,4 @@ void detach_slot(uint8_t hc_idx, uint8_t slot_id) noexcept;
  * deferred and hot-plugged disks are published as "External" (removable, ejectable). */
 void root_device_resolved() noexcept;
 
-} // namespace ravyn::usb_stor
+} // namespace malum::usb_stor

@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::wifi_perf {
+namespace malum::wifi_perf {
 
 // Initial F2 FIFO read size (matches brcmfmac / Pectin kSdpcmFirstRead).
 // Small control/event/ARP frames (<= 64 B) complete in a single CMD53.
@@ -166,4 +166,4 @@ inline void pio_write_block(volatile uint32_t *data_port, const uint8_t *src, ui
     }
 }
 
-} // namespace ravyn::wifi_perf
+} // namespace malum::wifi_perf

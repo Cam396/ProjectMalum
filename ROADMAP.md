@@ -38,7 +38,7 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
 
 - [ ] Wire `malum-metal`'s `presentDrawable:` straight to double-buffered `1920×1080×32` HDMI scanout, using the
   VideoCore VII TFU (`3.17–3.43 GB/s`) and a mailbox virtual-offset page flip, paced at 60 Hz vsync.
-  WindowServer already negotiates display-directed swaps with `RavynV3DAccelerator`.
+  WindowServer already negotiates display-directed swaps with `MalumV3DAccelerator`.
 
 ### 3. Wall-clock time (RTC + NTP)
 

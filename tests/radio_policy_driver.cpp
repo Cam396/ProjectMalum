@@ -4,7 +4,7 @@
 #include <cassert>
 #include <cstring>
 
-using namespace ravyn::radio;
+using namespace malum::radio;
 
 static WifiMode mode(const char *text) {
     char arg[kWifiArgBytes]{};

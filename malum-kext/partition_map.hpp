@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::storage::gpt {
+namespace malum::storage::gpt {
 
 // UEFI 2.10 chapter 5. All current targets are little-endian. Media
 // buffers and individual entries need not have native alignment.
@@ -100,4 +100,4 @@ Partitions probe(uint64_t blocks, uint32_t sector, uint32_t batch, Fetch fetch, 
     return result;
 }
 
-} // namespace ravyn::storage::gpt
+} // namespace malum::storage::gpt

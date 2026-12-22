@@ -7,7 +7,7 @@ static void checksum(uint8_t *block) {
 }
 
 int main() {
-    using namespace ravyn::mbox;
+    using namespace malum::mbox;
     EdidMode mode{};
     uint8_t data[256] = {0, 255, 255, 255, 255, 255, 255, 0};
     data[126] = 1;

@@ -10,7 +10,7 @@
 #include "malum_platform.hpp"
 #include "pcie_link_wait.hpp"
 
-namespace ravyn::pcie {
+namespace malum::pcie {
 
 namespace {
 
@@ -241,4 +241,4 @@ bool bring_up_pcie1(MmioRegion &rc, uint8_t max_gen) noexcept {
     return configure_endpoint(rc);
 }
 
-} // namespace ravyn::pcie
+} // namespace malum::pcie

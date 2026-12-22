@@ -5,7 +5,7 @@
  #include "v3d_screen.h"
  
 +#ifdef __APPLE__
-+/* Project Malum: BOs live behind the RavynV3DAccelerator IOKit user client, not a DRM node. libdrm-xnu maps
++/* Project Malum: BOs live behind the MalumV3DAccelerator IOKit user client, not a DRM node. libdrm-xnu maps
 + * the MMAP_BO offset back to an IOConnectMapMemory64 mapping and keeps it until GEM_CLOSE. */
 +#define mmap(a, l, p, f, fd, o) malum_drm_mmap(a, l, p, f, fd, o)
 +#define munmap(a, l) malum_drm_munmap(a, l)

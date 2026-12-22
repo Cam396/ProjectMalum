@@ -2,7 +2,7 @@
 #include "v3d_page_table.hpp"
 #include "v3d_jobs.h"
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 // Zero is the exhausted state. The scanout buffers' memory types are reserved.
 inline uint32_t issue_handle(uint32_t &next) noexcept {
@@ -63,4 +63,4 @@ template <class Contains> bool command_spans(const MalumClJob &commands, Contain
     return render == render_end || contains(render, render_end - render);
 }
 
-} // namespace ravyn::v3d
+} // namespace malum::v3d

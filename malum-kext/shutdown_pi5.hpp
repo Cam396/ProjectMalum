@@ -3,11 +3,11 @@
  *
  * Boot-arg malum_quiesce (default 1): 0 publishes nothing and leaves shutdown exactly as before. */
 
-namespace ravyn::shutdown {
+namespace malum::shutdown {
 
 /* Turn the quiesce on: the patched halt_all_cpus() then calls it before PSCI SYSTEM_OFF / SYSTEM_RESET.
  * Also publishes `MalumPi5Quiesce` under IOResources with an IOPlatformHaltRestartAction priority, for
  * kernels whose halt_all_cpus() still runs that list. */
 bool register_quiesce() noexcept;
 
-} // namespace ravyn::shutdown
+} // namespace malum::shutdown

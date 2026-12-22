@@ -11,9 +11,9 @@
 #include <cstring>
 #include <vector>
 
-using namespace ravyn::bt;
-using namespace ravyn::boot;
-using namespace ravyn::serial;
+using namespace malum::bt;
+using namespace malum::boot;
+using namespace malum::serial;
 using Bytes = std::vector<uint8_t>;
 
 static const Bytes kQuery{1, 0x79, 0xfc, 0};

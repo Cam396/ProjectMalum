@@ -158,7 +158,7 @@ def compile_shim(work: Path) -> tuple[bytes, dict[str, int]]:
     ld_script = work / "el1_shim.ld"
     ld_script.write_text(
         f"""
-ENTRY(ravyn_arm64e_el1_shim)
+ENTRY(malum_arm64e_el1_shim)
 SECTIONS {{
   . = {SHIM_VA:#x};
   .text : {{ *(.text.entry) *(.text.gicv2) *(.text*) *(.rodata*) }}
@@ -208,7 +208,7 @@ def hook_block(syms: dict[str, int]) -> list[int]:
     return [
         0xAA1303E0,  # mov x0, x19            (saved state)
         0x2A1403E1,  # mov w1, w20            (esr)
-        enc_bl(va + 8, syms["ravyn_arm64e_el1_shim"]),
+        enc_bl(va + 8, syms["malum_arm64e_el1_shim"]),
         enc_cbz_w0(va + 12, RET_OK_VA),
         0x7100081F,  # cmp w0, #2
         enc_bne(va + 20, FALL_VA),
@@ -226,7 +226,7 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
     pe_t, iar_t, eoir_t, irq_t = (tramp + i * TRAMP_STRIDE for i in range(TRAMP_COUNT))
     trampolines = {
         pe_t: [
-            enc_bl(pe_t, syms["ravyn_gicv2_pe_fiq_init"]),
+            enc_bl(pe_t, syms["malum_gicv2_pe_fiq_init"]),
             enc_cbz_w0(pe_t + 4, pe_t + 12),  # GICv3 (0): run original instruction
             enc_b(pe_t + 8, 0xFFFFFE000A7F7C88),  # GICv2: pe_fiq_init epilogue
             PE_ORIG,
@@ -234,7 +234,7 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
         ],
         iar_t: [
             0xF81F0FFE,  # str x30, [sp, #-16]!
-            enc_bl(iar_t + 4, syms["ravyn_gic_read_iar0"]),
+            enc_bl(iar_t + 4, syms["malum_gic_read_iar0"]),
             0xAA0003F4,  # mov x20, x0
             0xF84107FE,  # ldr x30, [sp], #16
             0xD65F03C0,  # ret
@@ -242,12 +242,12 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
         eoir_t: [
             0xF81F0FFE,  # str x30, [sp, #-16]!
             0xAA1403E0,  # mov x0, x20
-            enc_bl(eoir_t + 8, syms["ravyn_gic_write_eoir0"]),
+            enc_bl(eoir_t + 8, syms["malum_gic_write_eoir0"]),
             0xF84107FE,  # ldr x30, [sp], #16
             0xD65F03C0,  # ret
         ],
         irq_t: [
-            enc_bl(irq_t, syms["ravyn_gicv2_sleh_irq_hook"]),
+            enc_bl(irq_t, syms["malum_gicv2_sleh_irq_hook"]),
             0xB4000040,  # cbz x0, +8 -> already handled
             enc_b(irq_t + 8, 0xFFFFFE000A0A7E40),  # handleInterrupt (x0 = interrupt controller)
             enc_b(irq_t + 12, 0xFFFFFE000A0A7E64),  # handled in the hook
@@ -261,8 +261,8 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
     wr32(kc, IAR_VA, enc_bl(IAR_VA, iar_t))
     wr32(kc, EOIR_VA, enc_bl(EOIR_VA, eoir_t))
     wr32(kc, IRQ_VA, enc_b(IRQ_VA, irq_t))
-    wr32(kc, INIT_DIST_VA, enc_b(INIT_DIST_VA, syms["ravyn_gicv2_init_dist"]))
-    wr32(kc, INIT_CPU_VA, enc_b(INIT_CPU_VA, syms["ravyn_gicv2_init_cpu"]))
+    wr32(kc, INIT_DIST_VA, enc_b(INIT_DIST_VA, syms["malum_gicv2_init_dist"]))
+    wr32(kc, INIT_CPU_VA, enc_b(INIT_CPU_VA, syms["malum_gicv2_init_cpu"]))
     for i, insn in enumerate(hook_block(syms)):
         wr32(kc, HOOK_VA + i * 4, insn)
 

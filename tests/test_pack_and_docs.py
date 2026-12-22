@@ -42,7 +42,7 @@ class TestMalumPackCli(unittest.TestCase):
         self.assertTrue(args.keep_rtc)
         self.assertEqual(args.mem_gb, 7)
         self.assertEqual(args.console, "rp1")
-        self.assertEqual(args.extra_args, "ravyn_pi5=1")
+        self.assertEqual(args.extra_args, "malum_pi5=1")
         self.assertFalse(args.with_ramdisk)
         self.assertFalse(args.el2_ramdisk_check)
         self.assertFalse(args.deploy_tftp)
@@ -70,7 +70,7 @@ class TestMalumPackCli(unittest.TestCase):
                 "--with-ramdisk",
                 "--el2-ramdisk-check",
                 "--extra-args",
-                "ravyn_pi5=1 malum_sd_bench=0",
+                "malum_pi5=1 malum_sd_bench=0",
             ]
         )
         self.assertEqual(args.cpus, 2)
@@ -79,7 +79,7 @@ class TestMalumPackCli(unittest.TestCase):
         self.assertEqual(args.root_dev, "disk0s3")
         self.assertTrue(args.with_ramdisk)
         self.assertTrue(args.el2_ramdisk_check)
-        self.assertEqual(args.extra_args, "ravyn_pi5=1 malum_sd_bench=0")
+        self.assertEqual(args.extra_args, "malum_pi5=1 malum_sd_bench=0")
 
 
 class TestPlatformProfilesAndPacker(unittest.TestCase):

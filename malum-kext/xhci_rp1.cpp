@@ -9,7 +9,7 @@
  *   - Uncached ml_io_map() DMA rings (DCBAA, Command Ring, Event Ring, Transfer Rings,
  *     Device Contexts, Scratchpad Array) -> zero ARM64 64B cache-line false sharing
  *   - Hot-plug enumerates USB HID keyboards, mice, and combo receivers (class 3)
- *   - Publishes native macOS IOHIDDevice subclasses (`RavynUSBHIDDevice`) feeding raw USB
+ *   - Publishes native macOS IOHIDDevice subclasses (`MalumUSBHIDDevice`) feeding raw USB
  *     HID Interrupt-IN reports directly into stock Apple IOHIDEventDriver -> WindowServer!
  */
 
@@ -24,7 +24,7 @@
 #include "hid_report_fixup.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::xhci {
+namespace malum::xhci {
 
 namespace {
 
@@ -351,7 +351,7 @@ void release_bulk_memory(BulkTransportCtx &b, DeviceDone done) noexcept {
 }
 
 /* =========================================================================
- * Native macOS IOHIDDevice Subclass (`RavynUSBHIDDevice`)
+ * Native macOS IOHIDDevice Subclass (`MalumUSBHIDDevice`)
  * ========================================================================= */
 const OSMetaClass *usb_prov_getMetaClass(const void *) noexcept {
     return g_usb->prov_meta.as_meta();
@@ -455,9 +455,9 @@ bool ensure_hid_classes() noexcept {
     if (!resources) return false;
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool ok1 = g_usb->prov_meta.init("RavynRP1USBHost", &kpi_gMetaClass_IOService, 0x180u, alloc_null);
+    const bool ok1 = g_usb->prov_meta.init("MalumRP1USBHost", &kpi_gMetaClass_IOService, 0x180u, alloc_null);
     const bool ok2 =
-        g_usb->hid_meta.init("RavynUSBHIDDevice", &kpi_gMetaClass_IOHIDDevice, kHidInstanceSz, alloc_null);
+        g_usb->hid_meta.init("MalumUSBHIDDevice", &kpi_gMetaClass_IOHIDDevice, kHidInstanceSz, alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok1 || !ok2) return false;
 
@@ -476,8 +476,8 @@ bool ensure_hid_classes() noexcept {
     install_vptr(prov, g_usb->prov_vptr);
     kpi_OSMetaClass_instanceConstructed(g_usb->prov_meta.as_meta());
     if (!kpi_IOService_init(prov, nullptr)) return false;
-    kpi_IORegistryEntry_setName(prov, "RavynRP1USBHost", nullptr);
-    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "RavynRP1USBHost");
+    kpi_IORegistryEntry_setName(prov, "MalumRP1USBHost", nullptr);
+    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "MalumRP1USBHost");
     if (!kpi_IOService_attach(prov, resources)) return false;
     kpi_IOService_start(prov, resources);
     kpi_IOService_registerService(prov, 0u);
@@ -514,8 +514,8 @@ bool publish_iohid_device(HidDeviceCtx &ctx) noexcept {
     if (!kpi_IOHIDDevice_init(obj, nullptr)) return false;
 
     auto *svc = static_cast<IOService *>(obj);
-    kpi_IORegistryEntry_setName(svc, ctx.proto == 2u ? "RavynUSBMouse" : "RavynUSBKeyboard", nullptr);
-    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynUSBHIDDevice");
+    kpi_IORegistryEntry_setName(svc, ctx.proto == 2u ? "MalumUSBMouse" : "MalumUSBKeyboard", nullptr);
+    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "MalumUSBHIDDevice");
     kpi_IORegistryEntry_setPropStr(svc, "Transport", "USB");
     kpi_IORegistryEntry_setPropU64(svc, "VendorID", ctx.vid, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "ProductID", ctx.pid, 32u);
@@ -527,7 +527,7 @@ bool publish_iohid_device(HidDeviceCtx &ctx) noexcept {
     if (!kpi_IOHIDDevice_start(obj, g_usb->usb_provider)) return false;
     kpi_IOService_registerService(svc, 0u);
     ctx.iohid_obj = obj;
-    klog("[RAVYN-USB] Published native IOHIDDevice (%s vid=0x%04x pid=0x%04x repDesc=%uB) -> WindowServer!\n",
+    klog("[MALUM-USB] Published native IOHIDDevice (%s vid=0x%04x pid=0x%04x repDesc=%uB) -> WindowServer!\n",
          ctx.proto == 2u ? "Mouse" : (ctx.proto == 1u ? "Keyboard" : "HID"), ctx.vid, ctx.pid,
          ctx.report_desc_len);
     return true;
@@ -623,7 +623,7 @@ void dispatch_hid_xfer_event_locked(XhciController &hc, const Trb &ev) noexcept 
                 ++h.reports;
                 if (!h.got_report) {
                     h.got_report = true;
-                    klog("[RAVYN-USB] xHCI%u slot=%u ep=%u: first HID report\n", hc.idx, slot_id, ep_id);
+                    klog("[MALUM-USB] xHCI%u slot=%u ep=%u: first HID report\n", hc.idx, slot_id, ep_id);
                 }
                 if (h.iohid_obj && h.report_md) {
                     __asm__ volatile("dsb ld" ::: "memory");
@@ -633,7 +633,7 @@ void dispatch_hid_xfer_event_locked(XhciController &hc, const Trb &ev) noexcept 
                 ++h.errors;
                 if (h.err_logs < 8u) {
                     ++h.err_logs;
-                    klog("[RAVYN-USB] xHCI%u slot=%u ep=%u: HID xfer cc=%u\n", hc.idx, slot_id, ep_id, cc);
+                    klog("[MALUM-USB] xHCI%u slot=%u ep=%u: HID xfer cc=%u\n", hc.idx, slot_id, ep_id, cc);
                 }
                 /* Recovery runs from the worker loop so command waits never nest */
                 h.reset_cc = static_cast<uint8_t>(cc);
@@ -675,7 +675,7 @@ void recover_hid_eps_locked(XhciController &hc) noexcept {
         h.needs_reset = false;
         h.next_recover_us = now + 250000ULL;
         if (++h.fail_count > kMaxHidRecoveries) {
-            klog("[RAVYN-USB] xHCI%u slot=%u ep=%u: giving up after %u failed recoveries\n", hc.idx,
+            klog("[MALUM-USB] xHCI%u slot=%u ep=%u: giving up after %u failed recoveries\n", hc.idx,
                  h.slot_id, h.ep_dci, kMaxHidRecoveries);
             continue;
         }
@@ -724,7 +724,7 @@ bool readd_hid_ep_locked(XhciController &hc, HidDeviceCtx &h) noexcept {
     const bool ok =
         submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL), static_cast<uint32_t>(in_dma >> 32), 0u,
                    (kTrbConfigEp << 10) | (static_cast<uint32_t>(h.slot_id) << 24), comp);
-    klog("[RAVYN-USB] HIDWD xHCI%u slot=%u if#%u dci=%u re-add: %s cc=%u state=%u\n", hc.idx, h.slot_id,
+    klog("[MALUM-USB] HIDWD xHCI%u slot=%u if#%u dci=%u re-add: %s cc=%u state=%u\n", hc.idx, h.slot_id,
          h.if_num, h.ep_dci, ok ? "ok" : "FAILED", (comp.status >> 24) & 0xFFu, hid_ep_state(hc, h));
     return ok;
 }
@@ -746,7 +746,7 @@ void hid_watchdog_locked(XhciController &hc) noexcept {
             if (s_wd_logs < 16u) {
                 ++s_wd_logs;
                 klog(
-                    "[RAVYN-USB] HIDWD xHCI%u slot=%u if#%u dci=%u context state=%u without an error event\n",
+                    "[MALUM-USB] HIDWD xHCI%u slot=%u if#%u dci=%u context state=%u without an error event\n",
                     hc.idx, h.slot_id, h.if_num, h.ep_dci, st);
             }
             h.reset_cc = 0u;
@@ -766,7 +766,7 @@ void hid_watchdog_locked(XhciController &hc) noexcept {
             const bool changed = h.reports != h.stat_last_reports;
             if (s_stat_logs < 96u && (changed || s_stat_logs < 9u)) {
                 ++s_stat_logs;
-                klog("[RAVYN-USB] HIDSTAT xHCI%u slot=%u if#%u proto=%u dci=%u reports=%u (+%u) errs=%u "
+                klog("[MALUM-USB] HIDSTAT xHCI%u slot=%u if#%u proto=%u dci=%u reports=%u (+%u) errs=%u "
                      "recov=%u "
                      "state=%u\n",
                      hc.idx, h.slot_id, h.if_num, h.proto, h.ep_dci, h.reports,
@@ -1166,7 +1166,7 @@ void configure_and_scan_hub_locked(XhciController &hc, uint8_t hub_slot, uint32_
     const uint64_t in_dma = to_rp1_dma(hc.in_ctx.pa);
     if (!submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL), static_cast<uint32_t>(in_dma >> 32),
                     0u, (kTrbConfigEp << 10) | (static_cast<uint32_t>(hub_slot) << 24), comp)) {
-        klog("[RAVYN-USB] Hub xHCI%u slot=%u: CONFIGURE_ENDPOINT failed cc=%u\n", hc.idx, hub_slot,
+        klog("[MALUM-USB] Hub xHCI%u slot=%u: CONFIGURE_ENDPOINT failed cc=%u\n", hc.idx, hub_slot,
              (comp.status >> 24) & 0xFFu);
     }
 
@@ -1176,7 +1176,7 @@ void configure_and_scan_hub_locked(XhciController &hc, uint8_t hub_slot, uint32_
     udelay(pwr_ms * 1000u);
 
     if (parent_route != 0u) {
-        klog("[RAVYN-USB] Hub xHCI%u slot=%u: behind another hub, its %u port(s) are not used\n", hc.idx,
+        klog("[MALUM-USB] Hub xHCI%u slot=%u: behind another hub, its %u port(s) are not used\n", hc.idx,
              hub_slot, nports);
         return;
     }
@@ -1188,7 +1188,7 @@ void configure_and_scan_hub_locked(XhciController &hc, uint8_t hub_slot, uint32_
     uint32_t enumerated = 0u;
     for (uint8_t p = 1u; p <= nports; ++p)
         enumerated += hc.hub[hub_slot].up[p];
-    klog("[RAVYN-USB] Hub xHCI%u slot=%u: %u downstream port(s), %u device(s) enumerated\n", hc.idx, hub_slot,
+    klog("[MALUM-USB] Hub xHCI%u slot=%u: %u downstream port(s), %u device(s) enumerated\n", hc.idx, hub_slot,
          nports, enumerated);
 }
 
@@ -1224,7 +1224,7 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
         dcbaa[slot_id] = 0ULL;
         __asm__ volatile("dsb st" ::: "memory");
     } else {
-        klog("[RAVYN-USB] xHCI%u slot=%u: Disable Slot not confirmed, keeping its memory\n", hc.idx, slot_id);
+        klog("[MALUM-USB] xHCI%u slot=%u: Disable Slot not confirmed, keeping its memory\n", hc.idx, slot_id);
     }
 
     usb_stor::detach_slot(hc.idx, slot_id);
@@ -1297,7 +1297,7 @@ void scan_hub_locked(XhciController &hc, uint8_t hub_slot, bool powered_up) noex
         uint16_t st = 0u, change = 0u;
         if (!hub_port_status_locked(hc, hub_slot, port, st, change)) {
             if (++hub.silent >= kHubSilentLimit) {
-                klog("[RAVYN-USB] Hub xHCI%u slot=%u does not answer, no longer watching its ports\n", hc.idx,
+                klog("[MALUM-USB] Hub xHCI%u slot=%u does not answer, no longer watching its ports\n", hc.idx,
                      hub_slot);
                 hub.ports = 0u;
             }
@@ -1310,7 +1310,7 @@ void scan_hub_locked(XhciController &hc, uint8_t hub_slot, bool powered_up) noex
             (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortConn, port, 0u, nullptr,
                                    nullptr);
         if (hub.up[port] && (!conn || changed || (st & usb::kHubPortStatEnable) == 0u)) {
-            klog("[RAVYN-USB] Hub xHCI%u slot=%u port %u: %s\n", hc.idx, hub_slot, port,
+            klog("[MALUM-USB] Hub xHCI%u slot=%u port %u: %s\n", hc.idx, hub_slot, port,
                  conn ? "connect changed" : "unplugged");
             hub.up[port] = 0u;
             for (uint32_t s = 1u; s <= kMaxSlotsPerHc; ++s)
@@ -1354,7 +1354,7 @@ bool enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
         psc = op_rd32(hc, p_off);
     }
     if ((psc & 2u) == 0u) {
-        klog("[RAVYN-USB] xHCI%u port %u connected but not enabled after reset (PORTSC=0x%08x)\n", hc.idx,
+        klog("[MALUM-USB] xHCI%u port %u connected but not enabled after reset (PORTSC=0x%08x)\n", hc.idx,
              port_idx + 1u, psc);
         return false;
     }
@@ -1413,7 +1413,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     const uint64_t in_dma = to_rp1_dma(hc.in_ctx.pa);
     if (!submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL), static_cast<uint32_t>(in_dma >> 32),
                     0u, (kTrbAddrDev << 10) | (static_cast<uint32_t>(slot_id) << 24), comp)) {
-        klog("[RAVYN-USB] xHCI%u port %u speed=%u: Address Device failed cc=%u\n", hc.idx, port_idx + 1u,
+        klog("[MALUM-USB] xHCI%u port %u speed=%u: Address Device failed cc=%u\n", hc.idx, port_idx + 1u,
              speed, (comp.status >> 24) & 0xFFu);
         return;
     }
@@ -1434,7 +1434,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             first_ok = usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0100u, 0u, 8u, dev_desc, &got) && got >= 8u;
         }
         if (!first_ok) {
-            klog("[RAVYN-USB] xHCI%u port %u speed=%u: device descriptor (8 B) failed cc=%u\n", hc.idx,
+            klog("[MALUM-USB] xHCI%u port %u speed=%u: device descriptor (8 B) failed cc=%u\n", hc.idx,
                  port_idx + 1u, speed, g_last_ctrl_cc);
             return;
         }
@@ -1447,44 +1447,44 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             if (!submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL),
                             static_cast<uint32_t>(in_dma >> 32), 0u,
                             (usb::kTrbEvaluateCtx << 10) | (static_cast<uint32_t>(slot_id) << 24), comp)) {
-                klog("[RAVYN-USB] xHCI%u port %u: EP0 max packet %u -> %u failed cc=%u\n", hc.idx,
+                klog("[MALUM-USB] xHCI%u port %u: EP0 max packet %u -> %u failed cc=%u\n", hc.idx,
                      port_idx + 1u, ep0_mps, mps0, (comp.status >> 24) & 0xFFu);
                 return;
             }
         }
     }
     if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0100u, 0u, 18u, dev_desc, &got) || got < 14u) {
-        klog("[RAVYN-USB] xHCI%u port %u speed=%u: device descriptor failed cc=%u\n", hc.idx, port_idx + 1u,
+        klog("[MALUM-USB] xHCI%u port %u speed=%u: device descriptor failed cc=%u\n", hc.idx, port_idx + 1u,
              speed, g_last_ctrl_cc);
         return;
     }
     const uint16_t vid = static_cast<uint16_t>(dev_desc[8] | (dev_desc[9] << 8));
     const uint16_t pid = static_cast<uint16_t>(dev_desc[10] | (dev_desc[11] << 8));
-    klog("[RAVYN-USB] xHCI%u port %u speed=%u slot=%u VID:PID=%04x:%04x class=%u\n", hc.idx, port_idx + 1u,
+    klog("[MALUM-USB] xHCI%u port %u speed=%u slot=%u VID:PID=%04x:%04x class=%u\n", hc.idx, port_idx + 1u,
          speed, slot_id, vid, pid, dev_desc[4]);
 
     /* 4. GET_DESCRIPTOR (Configuration) */
     uint8_t cfg[1024];
     mem_zero(cfg, sizeof(cfg));
     if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0200u, 0u, 9u, cfg, &got) || got < 9u) {
-        klog("[RAVYN-USB] slot=%u: configuration descriptor failed cc=%u\n", slot_id, g_last_ctrl_cc);
+        klog("[MALUM-USB] slot=%u: configuration descriptor failed cc=%u\n", slot_id, g_last_ctrl_cc);
         return;
     }
     uint16_t total_cfg = static_cast<uint16_t>(cfg[2] | (cfg[3] << 8));
     if (total_cfg > sizeof(cfg)) {
-        klog("[RAVYN-USB] slot=%u: configuration is %u B, only the first %u B are parsed\n", slot_id,
+        klog("[MALUM-USB] slot=%u: configuration is %u B, only the first %u B are parsed\n", slot_id,
              total_cfg, static_cast<unsigned>(sizeof(cfg)));
         total_cfg = sizeof(cfg);
     }
     if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0200u, 0u, total_cfg, cfg, &got)) {
-        klog("[RAVYN-USB] slot=%u: full configuration descriptor failed cc=%u\n", slot_id, g_last_ctrl_cc);
+        klog("[MALUM-USB] slot=%u: full configuration descriptor failed cc=%u\n", slot_id, g_last_ctrl_cc);
         return;
     }
     const uint8_t cfg_val = cfg[5];
 
     /* 5. SET_CONFIGURATION */
     if (!usb_control_xfer(hc, slot_id, 0x00u, 9u, cfg_val, 0u, 0u, nullptr, nullptr)) {
-        klog("[RAVYN-USB] slot=%u: SET_CONFIGURATION failed cc=%u\n", slot_id, g_last_ctrl_cc);
+        klog("[MALUM-USB] slot=%u: SET_CONFIGURATION failed cc=%u\n", slot_id, g_last_ctrl_cc);
         return;
     }
 
@@ -1514,7 +1514,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             const uint8_t if_cls = cfg[pos + 5u];
             const uint8_t if_sub = cfg[pos + 6u];
             cur_proto = cfg[pos + 7u];
-            klog("[RAVYN-USB] xHCI%u slot=%u if#%u class=0x%02x(%s) sub=0x%02x proto=0x%02x\n", hc.idx,
+            klog("[MALUM-USB] xHCI%u slot=%u if#%u class=0x%02x(%s) sub=0x%02x proto=0x%02x\n", hc.idx,
                  slot_id, cur_if_num, if_cls, usb::class_name(if_cls), if_sub, cur_proto);
             in_hid_if = (if_cls == usb::kClassHid);
             in_msc_if = (if_cls == usb::kClassMassStorage && if_sub == usb::kMscSubScsi &&
@@ -1568,7 +1568,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                     h->report_desc_len = static_cast<uint16_t>(rep_got);
                     if (h->proto == 1u && hid::fix_keyboard_logical_max(h->report_desc, h->report_desc_len,
                                                                         sizeof(h->report_desc))) {
-                        klog("[RAVYN-USB] HID slot=%u if#%u: keyboard Logical Maximum made unsigned (%uB -> "
+                        klog("[MALUM-USB] HID slot=%u if#%u: keyboard Logical Maximum made unsigned (%uB -> "
                              "%uB)\n",
                              static_cast<uint32_t>(slot_id), static_cast<uint32_t>(cur_if_num), rep_got,
                              static_cast<uint32_t>(h->report_desc_len));
@@ -1619,13 +1619,13 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                                 arm_hid_intr_in(hc, *h);
                             }
                         } else {
-                            klog("[RAVYN-USB] xHCI%u slot=%u if#%u: HID CONFIGURE_ENDPOINT failed cc=%u\n",
+                            klog("[MALUM-USB] xHCI%u slot=%u if#%u: HID CONFIGURE_ENDPOINT failed cc=%u\n",
                                  hc.idx, slot_id, cur_if_num, (comp.status >> 24) & 0xFFu);
                         }
                     }
                 }
                 if (!h->active) {
-                    klog("[RAVYN-USB] xHCI%u slot=%u if#%u: HID not published (repDesc=%uB)\n", hc.idx,
+                    klog("[MALUM-USB] xHCI%u slot=%u if#%u: HID not published (repDesc=%uB)\n", hc.idx,
                          slot_id, cur_if_num, rep_got);
                 }
                 in_hid_if = false;
@@ -1774,7 +1774,7 @@ void xhci_worker_thread(void *) {
                         /* Unplug, or a fast replug/soft reconnect between scans (CCS=1 with PED=0 or CSC=1):
                          * retire the old slot, then enumerate again below. From Pectin. */
                         if (conn)
-                            klog("[RAVYN-USB] xHCI%u port %u %s (PORTSC=0x%08x): re-enumerating\n", hc.idx,
+                            klog("[MALUM-USB] xHCI%u port %u %s (PORTSC=0x%08x): re-enumerating\n", hc.idx,
                                  p + 1u, ped ? "connect changed" : "disabled", psc);
                         op_wr32(hc, p_off, (psc & 0x0E01C3E0u) | (1u << 17) | (1u << 9));
                         hc.port_enumerated[p] = 0u;
@@ -1788,7 +1788,7 @@ void xhci_worker_thread(void *) {
                             hc.port_enumerated[p] = 1u;
                             hc.port_tries[p] = 0u;
                         } else if (++hc.port_tries[p] == kMaxPortResetTries) {
-                            klog("[RAVYN-USB] xHCI%u port %u: still disabled after %u resets, waiting for a "
+                            klog("[MALUM-USB] xHCI%u port %u: still disabled after %u resets, waiting for a "
                                  "replug\n",
                                  hc.idx, p + 1u, kMaxPortResetTries);
                         }
@@ -1825,7 +1825,7 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
     const uint32_t caplen = cap0 & 0xFFu;
     const uint32_t hciv = (cap0 >> 16) & 0xFFFFu;
     if (caplen < 0x20u || caplen > 0x80u || hciv == 0xFFFFu || hciv == 0u) {
-        klog("[RAVYN-USB] xHCI%u @ 0x%llx not responsive (cap0=0x%08x)\n", idx,
+        klog("[MALUM-USB] xHCI%u @ 0x%llx not responsive (cap0=0x%08x)\n", idx,
              static_cast<unsigned long long>(phys), cap0);
         return false;
     }
@@ -1879,12 +1879,12 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
         hc.mmio.wr32(dwc3::kGusb3pipectl0, dwc3::pipectl_with_quirks(hc.mmio.rd32(dwc3::kGusb3pipectl0)));
         if (dwc3::has_guctl1(snpsid))
             hc.mmio.wr32(dwc3::kGuctl1, dwc3::guctl1_with_quirks(hc.mmio.rd32(dwc3::kGuctl1)));
-        klog("[RAVYN-USB] xHCI%u DWC3 quirks: GSBUSCFG1 0x%08x->0x%08x GTXTHRCFG=0x%08x GUCTL1=0x%08x "
+        klog("[MALUM-USB] xHCI%u DWC3 quirks: GSBUSCFG1 0x%08x->0x%08x GTXTHRCFG=0x%08x GUCTL1=0x%08x "
              "GUSB3PIPECTL0=0x%08x\n",
              idx, bus1_was, hc.mmio.rd32(dwc3::kGsbuscfg1), hc.mmio.rd32(dwc3::kGtxthrcfg),
              hc.mmio.rd32(dwc3::kGuctl1), hc.mmio.rd32(dwc3::kGusb3pipectl0));
     } else {
-        klog("[RAVYN-USB] xHCI%u DWC3 quirks skipped (%s, GSNPSID=0x%08x)\n", idx,
+        klog("[MALUM-USB] xHCI%u DWC3 quirks skipped (%s, GSNPSID=0x%08x)\n", idx,
              quirks ? "not DWC_usb3" : "malum_usb_quirks=0", snpsid);
     }
 
@@ -1952,7 +1952,7 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
     }
 
     hc.online = ((op_rd32(hc, kOpUsbSts) & 1u) == 0u);
-    klog("[RAVYN-USB] xHCI%u ONLINE! @ 0x%llx DWC3=0x%08x xHCI=0x%04x ports=%u slots=%u ctx=%uB sp=%u "
+    klog("[MALUM-USB] xHCI%u ONLINE! @ 0x%llx DWC3=0x%08x xHCI=0x%04x ports=%u slots=%u ctx=%uB sp=%u "
          "conn=0x%x\n",
          idx, static_cast<unsigned long long>(phys), snpsid, hciv, hc.max_ports, hc.max_slots, hc.ctx_size,
          max_sp, conn_mask);
@@ -1965,7 +1965,7 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
             const uint32_t range = hc.mmio.rd32(xecp + 8u);
             const uint32_t first = range & 0xFFu;
             const uint32_t count = (range >> 8) & 0xFFu;
-            klog("[RAVYN-USB] xHCI%u USB %x.%x root ports %u-%u\n", idx, cap >> 24, (cap >> 20) & 0xFu, first,
+            klog("[MALUM-USB] xHCI%u USB %x.%x root ports %u-%u\n", idx, cap >> 24, (cap >> 20) & 0xFu, first,
                  count ? first + count - 1u : first);
         }
         const uint32_t next = (cap >> 8) & 0xFFu;
@@ -1973,7 +1973,7 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
         xecp += next << 2;
     }
     for (uint32_t p = 0; p < hc.max_ports && p < 16u; ++p)
-        klog("[RAVYN-USB] xHCI%u port %u PORTSC=0x%08x\n", idx, p + 1u,
+        klog("[MALUM-USB] xHCI%u port %u PORTSC=0x%08x\n", idx, p + 1u,
              op_rd32(hc, kOpPortScBase + p * 0x10u));
     return hc.online;
 }
@@ -1986,11 +1986,11 @@ bool register_usb() noexcept {
     if (!g_usb) return false;
     mem_zero(g_usb, sizeof(UsbDriverState));
 
-    const uint64_t rp1_bar1 = ravyn::eth::rp1_bar1_phys();
+    const uint64_t rp1_bar1 = malum::eth::rp1_bar1_phys();
     const bool ok0 = init_controller(g_usb->hc[0], 0u, rp1_bar1 + 0x200000ULL);
     const bool ok1 = init_controller(g_usb->hc[1], 1u, rp1_bar1 + 0x300000ULL);
     if (!ok0 && !ok1) {
-        klog("[RAVYN-USB] No RP1 xHCI controllers active -> skipping\n");
+        klog("[MALUM-USB] No RP1 xHCI controllers active -> skipping\n");
         return false;
     }
 
@@ -2013,9 +2013,9 @@ void quiesce() noexcept {
         const bool halted = platform::wait_us_until(quiesce::kXhciHaltTimeoutUs, 100u, [&]() noexcept {
             return (op_rd32(hc, kOpUsbSts) & quiesce::kXhciStsHch) != 0u;
         });
-        klog("[RAVYN-USB] xHCI%u quiesce: %s (USBSTS=0x%08x)\n", hc.idx, halted ? "halted" : "HALT TIMED OUT",
+        klog("[MALUM-USB] xHCI%u quiesce: %s (USBSTS=0x%08x)\n", hc.idx, halted ? "halted" : "HALT TIMED OUT",
              op_rd32(hc, kOpUsbSts));
     }
 }
 
-} // namespace ravyn::xhci
+} // namespace malum::xhci

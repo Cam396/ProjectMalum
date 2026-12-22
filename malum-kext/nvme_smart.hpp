@@ -1,12 +1,12 @@
 #pragma once
 /* Clean-room NVMe 1.4 SMART / Health Information Log (Log Page 0x02) decoder and refresh policy.
  * Layout follows the NVM Express Base Specification 1.4 (SMART / Health log, 512 bytes).
- * Shared between RavynPi5NVMe registry telemetry and the SMART IOUserClient.
+ * Shared between MalumPi5NVMe registry telemetry and the SMART IOUserClient.
  */
 
 #include <stdint.h>
 
-namespace ravyn::nvme {
+namespace malum::nvme {
 
 struct SmartHealth {
     bool valid;
@@ -88,4 +88,4 @@ struct SmartRefreshPolicy {
     }
 };
 
-} // namespace ravyn::nvme
+} // namespace malum::nvme

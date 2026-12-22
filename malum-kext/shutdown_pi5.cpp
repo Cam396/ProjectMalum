@@ -22,7 +22,7 @@
 #include "vma2_kpi.hpp"
 #include "xhci_rp1.hpp"
 
-namespace ravyn::shutdown {
+namespace malum::shutdown {
 
 namespace {
 
@@ -119,11 +119,11 @@ bool register_quiesce() noexcept {
     return true;
 }
 
-} // namespace ravyn::shutdown
+} // namespace malum::shutdown
 
 /* Called by the patched halt_all_cpus(reboot); see hook_halt() in build_malum_kext.py. */
 extern "C" void malum_halt_hook(uint32_t reboot) {
-    using namespace ravyn;
+    using namespace malum;
     uint64_t daif = 0u;
     __asm__ volatile("mrs %0, daif" : "=r"(daif));
     /* With interrupts masked this is not reboot(2): do not take locks, just let the Pi go down. */

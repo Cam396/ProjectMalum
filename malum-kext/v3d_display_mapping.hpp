@@ -1,7 +1,7 @@
 #pragma once
 #include "v3d71_hw.hpp"
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 // Each display buffer has its own slot. Serialize access under the V3D lock.
 // The BO table owns the underlying pages, until replacement under the same lock.
@@ -30,4 +30,4 @@ struct DisplayMapping {
     }
 };
 
-} // namespace ravyn::v3d
+} // namespace malum::v3d

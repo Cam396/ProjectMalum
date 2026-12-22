@@ -3,7 +3,7 @@
 
 #include "device_memory.hpp"
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 // The system management block remains accessible during reset. Do not query
 // the core or hub until the transition has completed.
@@ -120,4 +120,4 @@ struct TileOverflow {
     }
 };
 
-} // namespace ravyn::v3d
+} // namespace malum::v3d

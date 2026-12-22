@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-side AI Agent CLI & library for ravyn-pico-bmc (Pico WH -> Pi 5).
+"""Host-side AI Agent CLI & library for malum-pico-bmc (Pico WH -> Pi 5).
 
 Supports BOTH:
   - USB CDC JSON-RPC:  --usb COM5   (or /dev/ttyACM0 on Linux/WSL)
@@ -11,7 +11,7 @@ Examples:
   python pico_pi5_bmc.py --usb COM5 uart tail --follow
   python pico_pi5_bmc.py --usb COM5 uart wait "root#" --wait-timeout 30
   python pico_pi5_bmc.py --usb COM5 uart send "uname -a\n"
-  python pico_pi5_bmc.py --usb COM5 --timeout 60 boot-test --wait "RAVYN-"
+  python pico_pi5_bmc.py --usb COM5 --timeout 60 boot-test --wait "MALUM-"
   python pico_pi5_bmc.py --usb COM5 morse "OK"
 """
 

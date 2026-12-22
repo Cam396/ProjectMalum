@@ -2,7 +2,7 @@
 #include "wifi_native_wpa2.hpp"
 #include "wifi_native_sae.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 namespace {
 
 inline uint32_t rotl32(uint32_t v, unsigned s) noexcept {
@@ -640,4 +640,4 @@ bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t o
     return true;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

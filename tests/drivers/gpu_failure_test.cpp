@@ -2,7 +2,7 @@
 #include <cassert>
 #include <cstring>
 
-using namespace ravyn::v3d;
+using namespace malum::v3d;
 
 static void addresses() {
     // The BCL faults of the 2026-12-17 logs: vio 0x00850af0 with a 40-bit VA space.

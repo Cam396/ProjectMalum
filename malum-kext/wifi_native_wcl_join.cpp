@@ -3,7 +3,7 @@
 #include "cyw43455_station.hpp"
 #include "wifi_native_wcl_scan.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 namespace {
 
 constexpr unsigned kCandidateCount = 0x214, kCandidateFirst = 0x218, kCandidateStride = 18;
@@ -94,4 +94,4 @@ void plan_join_channels(const WclJoinRequest &request, const FirmwareScanChannel
     }
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

@@ -1,7 +1,7 @@
 #pragma once
 #include "vma2_kpi.hpp"
 
-namespace ravyn::v3d_svc {
+namespace malum::v3d_svc {
 
 // Classes and their method tables live for the duration of this boot.
 // Clients are ephemeral. Their owning reference passes to IOKit only after start.
@@ -62,4 +62,4 @@ struct Publication {
     }
 };
 
-} // namespace ravyn::v3d_svc
+} // namespace malum::v3d_svc

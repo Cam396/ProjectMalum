@@ -16,8 +16,8 @@
 #include <string>
 #include <vector>
 
-using namespace ravyn::wifi_native;
-using namespace ravyn::wifi_native::native;
+using namespace malum::wifi_native;
+using namespace malum::wifi_native::native;
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -302,10 +302,10 @@ void kpi_nanoseconds_to_absolutetime(uint64_t in, uint64_t *out) { *out = in; }
 void kpi_IOSleep(unsigned ms) { clock_ns += ms * 1000000ull; }
 void *kpi_IOMallocData(size_t n) { return std::calloc(1, n); }
 void kpi_IOFreeData(void *p, size_t) { std::free(p); }
-void ravyn_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
+void malum_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
 }
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 bool Backplane::read32(uint32_t address, uint32_t &value) noexcept {
     clock_ns += 20000;
     static bool started = false;
@@ -341,7 +341,7 @@ bool Dat1Interrupt::wait(uint64_t) noexcept { return true; }
 bool Dat1Interrupt::rearm_after_drain(unsigned) noexcept { return true; }
 void Bcm2712Host::shutdown() noexcept {}
 } // namespace sdio
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native
 
 namespace {
 

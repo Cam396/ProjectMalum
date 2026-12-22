@@ -8,7 +8,7 @@
 
 #include "usb_protocol.hpp"
 
-namespace usb = ravyn::usb;
+namespace usb = malum::usb;
 
 namespace {
 

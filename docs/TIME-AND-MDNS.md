@@ -2,15 +2,15 @@
 
 This document covers Phase 17 of Project Malum: bringing up automatic NTP wall-clock synchronization (for boards without an optional RTC battery) and mDNS / Bonjour (`.local`) name resolution and service advertising over RP1 Gigabit Ethernet (`en0`).
 
-## 1. How Wall-Clock Time Works on Pi 5 (`RavynPi5RTC` + `timed` + `sntp`)
+## 1. How Wall-Clock Time Works on Pi 5 (`MalumPi5RTC` + `timed` + `sntp`)
 
-- **Hardware RTC (`malum-kext/rtc_bcm2712.cpp`):** Exposes the Pi 5 DA9091 PMIC RTC as a native `IORTC` service (`RavynPi5RTC`) through VideoCore mailbox tags `GET_RTC_REG` / `SET_RTC_REG`.
+- **Hardware RTC (`malum-kext/rtc_bcm2712.cpp`):** Exposes the Pi 5 DA9091 PMIC RTC as a native `IORTC` service (`MalumPi5RTC`) through VideoCore mailbox tags `GET_RTC_REG` / `SET_RTC_REG`.
 - **Battery-less boards:** Without the optional 3V rechargeable RTC cell, the DA9091 counts up from `0` (1970-01-01) at every cold power-on. `rtc_bcm2712.cpp` detects epochs below the build floor (`kFloorEpoch`, `2026-12-01 00:00 UTC`), publishes `RTCPlausible = 0` (`RTCBatteryLow = 1`) in `IORegistry`, and reports the floor epoch so early boot does not start in 1970.
 - **Wrong dates in the RTC:** An RTC more than 5 years past the build floor is treated as invalid in the same way. If the RTC was plausible at boot, a time more than 30 days ahead of it is not written to it (`not stored` in the log). This protects the RTC only: the running clock still changes, and `timed` keeps its own saved time.
 - **Automatic NTP sync:** Once `en0` acquires an address, `scripts/malum-time-mdns.sh`:
   1. Dynamically locates the `timed` LaunchDaemon label in `/System/Library/LaunchDaemons` and enables it.
   2. Sets the NTP server (`systemsetup -setnetworktimeserver <server>`) and enables network time (`systemsetup -setusingnetworktime on`).
-  3. Runs a one-shot `sntp -sS <server>` step so a battery-less board jumps immediately from the build floor to real UTC time (and XNU writes the corrected epoch back to the DA9091 PMIC RTC via `PESetGMTTimeOfDay` -> `RavynPi5RTC::rtc_setGMTTimeOfDay`).
+  3. Runs a one-shot `sntp -sS <server>` step so a battery-less board jumps immediately from the build floor to real UTC time (and XNU writes the corrected epoch back to the DA9091 PMIC RTC via `PESetGMTTimeOfDay` -> `MalumPi5RTC::rtc_setGMTTimeOfDay`).
   4. Kickstarts `timed` to maintain continuous NTP discipline (non-fatal under SIP `rc=150`, falling back to `killall -HUP timed` so mDNS setup still runs).
 
 ## 2. How mDNS / Bonjour (`.local`) Works over `en0`
@@ -63,7 +63,7 @@ Run these checks on the physical Pi 5 (without an RTC battery) after booting to 
 1. **Before sync (battery-less baseline):**
    ```bash
    bash scripts/malum-time-mdns.sh --status
-   ioreg -r -l -n RavynPi5RTC | grep -E 'RTC(EpochSeconds|Plausible|BatteryLow)'
+   ioreg -r -l -n MalumPi5RTC | grep -E 'RTC(EpochSeconds|Plausible|BatteryLow)'
    ```
    Expect `RTCPlausible = 0` before the first NTP step.
 
@@ -78,7 +78,7 @@ Run these checks on the physical Pi 5 (without an RTC battery) after booting to 
    date -u
    systemsetup -getusingnetworktime
    systemsetup -getnetworktimeserver
-   ioreg -r -l -n RavynPi5RTC | grep -E 'RTC(EpochSeconds|Plausible)'
+   ioreg -r -l -n MalumPi5RTC | grep -E 'RTC(EpochSeconds|Plausible)'
    ```
    Expect real UTC wall-clock time, `Network Time: On`, and `RTCPlausible = 1` after `sntp`/`timed` writes back through `IORTC`.
 

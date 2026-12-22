@@ -148,7 +148,7 @@ static bool partial(Scene *scene) {
 
 int main(void) {
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault,
-                                                      IOServiceMatching("RavynV3DAccelerator"));
+                                                      IOServiceMatching("MalumV3DAccelerator"));
     if (!service) return 1;
     io_connect_t connection = 0;
     kern_return_t result = IOServiceOpen(service, mach_task_self(), 0, &connection);

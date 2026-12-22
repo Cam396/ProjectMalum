@@ -1,4 +1,4 @@
-/* IOKit IOAccelerator service (`RavynV3DAccelerator`) & Sandbox-compatible
+/* IOKit IOAccelerator service (`MalumV3DAccelerator`) & Sandbox-compatible
  * `IOAccelV3DUserClient` for Broadcom VideoCore VII (V3D 7.1.7) on macOS 27.2.1.
  *
  * v3d_jobs.h defines the requests shared with Metal. Framebuffer access
@@ -12,7 +12,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::v3d_svc {
+namespace malum::v3d_svc {
 
 namespace {
 
@@ -460,7 +460,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
 }
 
 /* =========================================================================
- * RavynV3DAccelerator IOService virtual methods
+ * MalumV3DAccelerator IOService virtual methods
  * ========================================================================= */
 const OSMetaClass *svc_getMetaClass(const void *) noexcept {
     return accelerator.type.as_meta();
@@ -501,9 +501,9 @@ AcceleratorBase accelerator_base() noexcept {
 bool define_classes(const OSMetaClass *base_meta, bool &hasNode) noexcept {
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     hasNode =
-        profilerNode.type.init("RavynPi5SGXNode", &kpi_gMetaClass_IOService, kSgxInstanceSize, svc_alloc);
+        profilerNode.type.init("MalumPi5SGXNode", &kpi_gMetaClass_IOService, kSgxInstanceSize, svc_alloc);
     if (!clients.type.init("IOAccelV3DUserClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize, uc_alloc) ||
-        !accelerator.type.init("RavynV3DAccelerator", base_meta, kSvcInstanceSize, svc_alloc)) {
+        !accelerator.type.init("MalumV3DAccelerator", base_meta, kSvcInstanceSize, svc_alloc)) {
         if (mod) kpi_OSMetaClass_postModLoad(mod);
         klog("[malum:gpu] failed to init OSMetaClass\n");
         return false;
@@ -529,12 +529,12 @@ template <class Meta> void permanent_methods(uint64_t *methods, Meta meta) noexc
 }
 
 void describe_gpu(IOService *svc, const v3d::DeviceInfo &gpu) noexcept {
-    kpi_IORegistryEntry_setName(svc, "RavynV3DAccelerator", nullptr);
-    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynV3DAccelerator");
+    kpi_IORegistryEntry_setName(svc, "MalumV3DAccelerator", nullptr);
+    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "MalumV3DAccelerator");
     kpi_IORegistryEntry_setPropStr(svc, "IOMatchCategory", "IOAccelerator");
     kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "IOAccelV3DUserClient");
-    kpi_IORegistryEntry_setPropStr(svc, "MetalPluginName", "RavynV3DMetal");
-    kpi_IORegistryEntry_setPropStr(svc, "MetalPluginClassName", "RavynV3DMTLDevice");
+    kpi_IORegistryEntry_setPropStr(svc, "MetalPluginName", "MalumV3DMetal");
+    kpi_IORegistryEntry_setPropStr(svc, "MetalPluginClassName", "MalumV3DMTLDevice");
     /* No IOGLBundleName / IOGLESBundleName: OpenGL's gfxInitializeLibrary loads the bundle a
      * service names, and Apple's GL-on-Metal renderers only run on AMD, NVIDIA, Intel or Apple
      * GPUs of family Apple5 or later (AppleMetalOpenGLRenderer GLDDeviceRec::initWithDisplayMask
@@ -571,7 +571,7 @@ IOService *profiler_parent(IOService *resources, uint32_t cores) noexcept {
     auto *sgx = profilerNode.create(kpi_IOService_ctor);
     if (!sgx || !kpi_IOService_init(sgx, nullptr)) return resources;
     kpi_IORegistryEntry_setName(sgx, "sgx", nullptr);
-    kpi_IORegistryEntry_setPropStr(sgx, "IOClass", "RavynPi5SGXNode");
+    kpi_IORegistryEntry_setPropStr(sgx, "IOClass", "MalumPi5SGXNode");
     kpi_IORegistryEntry_setPropStr(sgx, "device_type", "sgx");
     kpi_IORegistryEntry_setPropU64(sgx, "gpu-core-count", cores, 32u);
     const uint32_t phandle = 0x56334401u;
@@ -744,4 +744,4 @@ void charge_client(uintptr_t owner, uint64_t busy_us) noexcept {
     if (owner && busy_us) usage_update(owner, owner, busy_us);
 }
 
-}  // namespace ravyn::v3d_svc
+}  // namespace malum::v3d_svc

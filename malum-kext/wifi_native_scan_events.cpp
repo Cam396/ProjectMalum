@@ -1,7 +1,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_scan_worker.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 void ScanEvents::report(const ScanBss &bss) noexcept {
     if (completed_ || !post_) return;
@@ -16,4 +16,4 @@ void ScanEvents::complete(uint32_t status) noexcept {
     post_(context_, kWclScanDone, {storage_, sizeof(status)});
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

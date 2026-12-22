@@ -4,7 +4,7 @@
 #include "firmware_fdt.hpp"
 #include "rp1_msi.hpp"
 
-namespace ravyn::rp1 {
+namespace malum::rp1 {
 inline constexpr char kPcie2Path[] = "/axi/pcie@1000120000";
 inline constexpr char kRp1Path[] = "/axi/pcie@1000120000/rp1";
 
@@ -45,4 +45,4 @@ inline unsigned usbInterrupts(firmware::Tree t) noexcept {
     return (host("/axi/pcie@1000120000/rp1/usb@200000", 0x40200000, msi::usb0) ? 1u : 0u) |
            (host("/axi/pcie@1000120000/rp1/usb@300000", 0x40300000, msi::usb1) ? 2u : 0u);
 }
-} // namespace ravyn::rp1
+} // namespace malum::rp1

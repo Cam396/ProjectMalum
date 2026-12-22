@@ -18,8 +18,8 @@
 #include <string_view>
 #include <vector>
 
-using namespace ravyn::wifi_native::sdio;
-using namespace ravyn::wifi_native;
+using namespace malum::wifi_native::sdio;
+using namespace malum::wifi_native;
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -425,7 +425,7 @@ void descriptor_and_crc() {
 }
 
 void bluetooth_handoff() {
-    using namespace ravyn::boot;
+    using namespace malum::boot;
     std::array<uint8_t, kBluetoothHcdDescriptorBytes> data{};
     store_le32(data.data(), kBluetoothHcdPa);
     store_le32(data.data() + 8, kBluetoothHcdBytes);
@@ -679,8 +679,8 @@ void nvram(const char *path) {
 
 
 void wpa2_supplicant() {
-    using ravyn::wifi_native::native::Wpa2Supplicant;
-    using ravyn::wifi_native::native::aes128_decrypt_block;
+    using malum::wifi_native::native::Wpa2Supplicant;
+    using malum::wifi_native::native::aes128_decrypt_block;
 
     // 1. NIST SHA-1 ("abc")
     uint8_t digest[20]{};
@@ -784,7 +784,7 @@ void wpa2_supplicant() {
 }
 
 void rate_and_power() {
-    using namespace ravyn::wifi_native::native;
+    using namespace malum::wifi_native::native;
     RateDetails rate{};
     CHECK(decode_rate_word(0x02030018u, rate) && rate.vht && rate.mcs == 8 && rate.streams == 1 &&
           rate.mhz == 80 && rate.guard_ns == 800);

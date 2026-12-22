@@ -4,7 +4,7 @@
 #include "wifi_native_sae.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 namespace {
 
 constexpr uint16_t kGroup = 19;
@@ -648,4 +648,4 @@ SaeExchange::Step SaeExchange::input(ByteView body) noexcept {
     return Step::None;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

@@ -13,7 +13,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::display::hotplug {
+namespace malum::display::hotplug {
 
 // GET_DISPLAY_ID returns the firmware output ID. Firmware display indices
 // are compacted, so index zero can represent either HDMI connector.
@@ -433,4 +433,4 @@ template <typename Port> struct NotifyTable {
     }
 };
 
-} // namespace ravyn::display::hotplug
+} // namespace malum::display::hotplug

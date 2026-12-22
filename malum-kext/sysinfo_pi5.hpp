@@ -9,7 +9,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::sysinfo {
+namespace malum::sysinfo {
 
 inline bool str_eq_prefix(const char *s, const char *prefix) noexcept {
     for (; *prefix; ++s, ++prefix)
@@ -184,7 +184,7 @@ inline const char *decode_soc_name(uint32_t rev) noexcept {
     }
 }
 
-/* Needs ravyn::mbox::init() first. Safe to call once; failures only leave fields unset. */
+/* Needs malum::mbox::init() first. Safe to call once; failures only leave fields unset. */
 void publish() noexcept;
 
-} // namespace ravyn::sysinfo
+} // namespace malum::sysinfo

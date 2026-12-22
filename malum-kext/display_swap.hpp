@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include "display_bcm2712.hpp"
 
-namespace ravyn::display {
+namespace malum::display {
 
 // Only the display's presentation lock may update this history. A rejected
 // transfer never got as far as the GPU. It cannot change either buffer or
@@ -119,4 +119,4 @@ struct SwapReceipts {
     }
 };
 
-} // namespace ravyn::display
+} // namespace malum::display

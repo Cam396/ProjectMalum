@@ -63,7 +63,7 @@ def add_v3d_node(dt: DeviceTree) -> None:
         raise ValueError("unexpected vma2 V3D node or invalid GIC phandle")
     dt.nodes[v3d_path] = {
         "name": Property("name", b"v3d\x00"),
-        "compatible": Property("compatible", b"ravyn,pi5-v3d\x00"),
+        "compatible": Property("compatible", b"malum,pi5-v3d\x00"),
         "reg": Property("reg", struct.pack("<QQQQ", 0x02000000, 0x4000, 0x02008000, 0x6000)),
         "interrupt-parent": Property("interrupt-parent", gic_phandle),
         "interrupts": Property("interrupts", struct.pack("<IIII", 282, 1, 281, 1)),
@@ -286,7 +286,7 @@ def build_parser():
                     help="put this CYW43455 bin/txt/clm_blob set in the image; without it malum-install adds one")
     ap.add_argument("--allow-unpinned-wifi-firmware", action="store_true",
                     help="stage a CYW43455 set from --wifi-firmware-dir that does not match the pinned SHA-256s")
-    ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
+    ap.add_argument("--extra-args", default="malum_pi5=1", help="Extra XNU boot-args (default: malum_pi5=1)")
     ap.add_argument("--apple-usb-layout", type=Path, default=None,
                     help="apple_usb.json of a build_malum_kext.py --apple-usb kernelcache: add its PCIe bridge to the "
                          "device tree, and malum_usb=apple unless --extra-args sets malum_usb")
@@ -566,7 +566,7 @@ def main():
     dt.nodes[disp_path] = {
         "name": Property("name", b"disp0\x00"),
         "device_type": Property("device_type", b"display-subsystem\x00"),
-        "compatible": Property("compatible", b"ravyn,pi5-display\x00"),
+        "compatible": Property("compatible", b"malum,pi5-display\x00"),
     }
     dt.children.setdefault("/device-tree/arm-io", []).append(disp_path)
     dt.children[disp_path] = []

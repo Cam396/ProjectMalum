@@ -22,16 +22,16 @@ SAMPLE_UART = """\
  27.05 Stopping network
  27.19 MESS:00:00:27.190000:0: Starting OS
 pmap_startup() init/release time: 20511 microsec
-[RAVYN-PI5] Stage 1: VideoCore Property Mailbox...
-[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...
-[RAVYN-SDHCI] ONLINE! mode=UHS-SDR104 clk=200MHz dma=ADMA2-64 cmd23=1 bench=83MB/s
-[RAVYN-PI5] Stage 2b: BCM2712 PCIe1 NVMe 1.4+...
+[MALUM-PI5] Stage 1: VideoCore Property Mailbox...
+[MALUM-PI5] Stage 2: BCM2712 SDHCI microSD...
+[MALUM-SDHCI] ONLINE! mode=UHS-SDR104 clk=200MHz dma=ADMA2-64 cmd23=1 bench=83MB/s
+[MALUM-PI5] Stage 2b: BCM2712 PCIe1 NVMe 1.4+...
 [PI5-PCIE] Link did not train in 100 ms (status=0x0001e08f)
-[RAVYN-V3D] TFU 1024x768 BGRA8 HW BLIT PASS! err=0 1f=2153us 8f=17203us (~2925 MB/s)
-[RAVYN-V3D] CSD QPU FP32 self-test FAIL: 1d=910us 8d=7272us
-[RAVYN-ETH] PHY no link after auto-negotiation wait; continuing
-[RAVYN-PI5] Boot timings (ms): total=1420 mbox=40 rtc=10 sd=180 nvme=105 v3d=35 disp=120 eth=165 fan=5 usb=90 wifi=210 pwr=5
-[RAVYN-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot
+[MALUM-V3D] TFU 1024x768 BGRA8 HW BLIT PASS! err=0 1f=2153us 8f=17203us (~2925 MB/s)
+[MALUM-V3D] CSD QPU FP32 self-test FAIL: 1d=910us 8d=7272us
+[MALUM-ETH] PHY no link after auto-negotiation wait; continuing
+[MALUM-PI5] Boot timings (ms): total=1420 mbox=40 rtc=10 sd=180 nvme=105 v3d=35 disp=120 eth=165 fan=5 usb=90 wifi=210 pwr=5
+[MALUM-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot
 nx_mount:1508: disk0s3 reloading after unclean unmount, checkpoint xid 100, superblock xid 99
 nx_mount:1508: disk3 reloading after unclean unmount, checkpoint xid 100, superblock xid 99
 load_init_program: attempting to load /sbin/launchd

@@ -1,7 +1,7 @@
 #pragma once
 #include "v3d_page_arena.hpp"
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 struct PhysicalRun {
     uint64_t address, bytes;
@@ -48,4 +48,4 @@ struct PageTable {
     }
 };
 
-} // namespace ravyn::v3d
+} // namespace malum::v3d

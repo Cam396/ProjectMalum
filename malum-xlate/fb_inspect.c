@@ -48,8 +48,8 @@ int main(int argc, char **argv) {
         printf("[fb_inspect] IOKit entry points unavailable\n");
         return 1;
     }
-    io_object_t svc = pGet(0, pMatch("RavynV3DAccelerator"));
-    if (!svc) { printf("[fb_inspect] RavynV3DAccelerator not found\n"); return 2; }
+    io_object_t svc = pGet(0, pMatch("MalumV3DAccelerator"));
+    if (!svc) { printf("[fb_inspect] MalumV3DAccelerator not found\n"); return 2; }
     io_object_t conn = 0;
     kern_return_t kr = pOpen(svc, mach_task_self_, 0, &conn);
     pRel(svc);

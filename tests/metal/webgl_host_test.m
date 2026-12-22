@@ -250,7 +250,7 @@ static void watch(Class c, SEL s) {
 /* --- what ANGLE sends to each kind (its selector references in macOS 27.2.1). A selector it sends to another kind of object as well is listed where Metal has it. */
 static NSDictionary<NSString *, NSString *> *expected(void) {
     return @{
-        @"RavynV3DMTLDevice" :
+        @"MalumV3DMTLDevice" :
             @"areProgrammableSamplePositionsSupported areRasterOrderGroupsSupported "
              "hasUnifiedMemory isDepth24Stencil8PixelFormatSupported isHeadless isLowPower "
              "isRemovable maxBufferLength name newBufferWithLength:options: newCommandQueue "

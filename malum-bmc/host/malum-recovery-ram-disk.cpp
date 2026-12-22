@@ -14,8 +14,8 @@
 
 extern "C" void ravyn_pi5_start_drivers(void);
 
-class RavynRecoveryRAMDisk final : public IOBlockStorageDevice {
-    OSDeclareDefaultStructors(RavynRecoveryRAMDisk)
+class MalumRecoveryRAMDisk final : public IOBlockStorageDevice {
+    OSDeclareDefaultStructors(MalumRecoveryRAMDisk)
 public:
     bool start(IOService *) override;
     void stop(IOService *) override;
@@ -95,7 +95,7 @@ private:
     bool online_ = false;
 };
 
-OSDefineMetaClassAndStructors(RavynRecoveryRAMDisk, IOBlockStorageDevice)
+OSDefineMetaClassAndStructors(MalumRecoveryRAMDisk, IOBlockStorageDevice)
 
 /* SDHCI command response flags (placed in upper 16 bits of 0x0C) */
 static constexpr uint32_t kSdhciRespNone    = 0x00u;
@@ -104,7 +104,7 @@ static constexpr uint32_t kSdhciResp48      = 0x02u | 0x08u | 0x10u; /* R1/R6/R7
 static constexpr uint32_t kSdhciResp48NoCrc = 0x02u; /* R3 (ACMD41) */
 static constexpr uint32_t kSdhciResp48Busy  = 0x03u | 0x08u | 0x10u; /* R1b (CMD7/CMD12) */
 
-bool RavynRecoveryRAMDisk::sdhciResetLines(uint32_t mask)
+bool MalumRecoveryRAMDisk::sdhciResetLines(uint32_t mask)
 {
     uint32_t reg = sdhciRead(0x2C);
     sdhciWrite(0x2C, (reg & 0x00FFFFFFu) | ((mask & 0x07u) << 24));
@@ -116,7 +116,7 @@ bool RavynRecoveryRAMDisk::sdhciResetLines(uint32_t mask)
     return false;
 }
 
-bool RavynRecoveryRAMDisk::sdhciSetClock(uint32_t targetHz)
+bool MalumRecoveryRAMDisk::sdhciSetClock(uint32_t targetHz)
 {
     /* Stop SD clock first while preserving timeout = 0x0E */
     sdhciWrite(0x2C, (0x0Eu << 16));
@@ -143,7 +143,7 @@ bool RavynRecoveryRAMDisk::sdhciSetClock(uint32_t targetHz)
         IODelay(2);
     }
     if (!stable) {
-        IOLog("RAVYN PI5 SDHCI: internal clock failed to stabilize (target=%u Hz)\n", targetHz);
+        IOLog("MALUM PI5 SDHCI: internal clock failed to stabilize (target=%u Hz)\n", targetHz);
         return false;
     }
 
@@ -152,7 +152,7 @@ bool RavynRecoveryRAMDisk::sdhciSetClock(uint32_t targetHz)
     return true;
 }
 
-bool RavynRecoveryRAMDisk::sdhciWaitInhibit(uint32_t mask, uint32_t timeoutMs)
+bool MalumRecoveryRAMDisk::sdhciWaitInhibit(uint32_t mask, uint32_t timeoutMs)
 {
     const uint32_t iters = timeoutMs * 200u;
     for (uint32_t i = 0; i < iters; ++i) {
@@ -163,14 +163,14 @@ bool RavynRecoveryRAMDisk::sdhciWaitInhibit(uint32_t mask, uint32_t timeoutMs)
     return false;
 }
 
-bool RavynRecoveryRAMDisk::sdhciSendCmd(uint32_t cmdIdx, uint32_t arg, uint32_t respFlags, uint32_t outResp[4])
+bool MalumRecoveryRAMDisk::sdhciSendCmd(uint32_t cmdIdx, uint32_t arg, uint32_t respFlags, uint32_t outResp[4])
 {
     uint32_t inhibitMask = 0x01u; /* CMD_INHIBIT */
     if ((respFlags & 0x03u) == 0x03u && cmdIdx != 12)
         inhibitMask |= 0x02u; /* DAT_INHIBIT for busy responses */
 
     if (!sdhciWaitInhibit(inhibitMask, 500)) {
-        IOLog("RAVYN PI5 SDHCI: CMD%u inhibit timeout (PSTATE=0x%08x)\n", cmdIdx, sdhciRead(0x24));
+        IOLog("MALUM PI5 SDHCI: CMD%u inhibit timeout (PSTATE=0x%08x)\n", cmdIdx, sdhciRead(0x24));
         return false;
     }
 
@@ -227,7 +227,7 @@ bool RavynRecoveryRAMDisk::sdhciSendCmd(uint32_t cmdIdx, uint32_t arg, uint32_t 
     return true;
 }
 
-bool RavynRecoveryRAMDisk::sdhciInitCard()
+bool MalumRecoveryRAMDisk::sdhciInitCard()
 {
     const uint32_t cap0 = sdhciRead(0x40);
     const uint32_t cap1 = sdhciRead(0x44);
@@ -235,7 +235,7 @@ bool RavynRecoveryRAMDisk::sdhciInitCard()
     const uint32_t hctl0 = sdhciRead(0x28);
     const uint32_t clk0 = sdhciRead(0x2C);
     const uint32_t hctl2 = sdhciRead(0x3C);
-    IOLog("RAVYN PI5 SDHCI: regs CAP0=0x%08x CAP1=0x%08x PSTATE=0x%08x HCTL=0x%08x CLK=0x%08x HCTL2=0x%08x\n",
+    IOLog("MALUM PI5 SDHCI: regs CAP0=0x%08x CAP1=0x%08x PSTATE=0x%08x HCTL=0x%08x CLK=0x%08x HCTL2=0x%08x\n",
           cap0, cap1, pstate0, hctl0, clk0, hctl2);
 
     uint32_t baseMhz = (cap0 >> 8) & 0xFFu;
@@ -244,7 +244,7 @@ bool RavynRecoveryRAMDisk::sdhciInitCard()
     sdhciBaseClockHz_ = baseMhz * 1000000u;
 
     if (!sdhciResetLines(0x01u)) {
-        IOLog("RAVYN PI5 SDHCI: SW_RESET_ALL failed\n");
+        IOLog("MALUM PI5 SDHCI: SW_RESET_ALL failed\n");
         return false;
     }
 
@@ -269,7 +269,7 @@ bool RavynRecoveryRAMDisk::sdhciInitCard()
 
     /* CMD0: GO_IDLE_STATE */
     if (!sdhciSendCmd(0, 0, kSdhciRespNone, nullptr)) {
-        IOLog("RAVYN PI5 SDHCI: CMD0 failed\n");
+        IOLog("MALUM PI5 SDHCI: CMD0 failed\n");
         return false;
     }
     IODelay(2000);
@@ -299,28 +299,28 @@ bool RavynRecoveryRAMDisk::sdhciInitCard()
         IODelay(2000);
     }
     if (!ready) {
-        IOLog("RAVYN PI5 SDHCI: ACMD41 card ready timeout (v2=%d last_ocr=0x%08x)\n", v2 ? 1 : 0, ocr);
+        IOLog("MALUM PI5 SDHCI: ACMD41 card ready timeout (v2=%d last_ocr=0x%08x)\n", v2 ? 1 : 0, ocr);
         return false;
     }
     sdhciSdhc_ = ((ocr & 0x40000000u) != 0);
 
     /* CMD2: ALL_SEND_CID */
     if (!sdhciSendCmd(2, 0, kSdhciResp136, resp)) {
-        IOLog("RAVYN PI5 SDHCI: CMD2 failed\n");
+        IOLog("MALUM PI5 SDHCI: CMD2 failed\n");
         return false;
     }
     const uint32_t cid3 = resp[3], cid2 = resp[2];
 
     /* CMD3: SEND_RELATIVE_ADDR */
     if (!sdhciSendCmd(3, 0, kSdhciResp48, resp)) {
-        IOLog("RAVYN PI5 SDHCI: CMD3 failed\n");
+        IOLog("MALUM PI5 SDHCI: CMD3 failed\n");
         return false;
     }
     sdhciRca_ = resp[0] & 0xFFFF0000u;
 
     /* CMD9: SEND_CSD (capacity calculation) */
     if (!sdhciSendCmd(9, sdhciRca_, kSdhciResp136, resp)) {
-        IOLog("RAVYN PI5 SDHCI: CMD9 failed\n");
+        IOLog("MALUM PI5 SDHCI: CMD9 failed\n");
         return false;
     }
     const uint32_t csdVer = (resp[3] >> 22) & 0x3u;
@@ -340,7 +340,7 @@ bool RavynRecoveryRAMDisk::sdhciInitCard()
 
     /* CMD7: SELECT_CARD */
     if (!sdhciSendCmd(7, sdhciRca_, kSdhciResp48Busy, resp)) {
-        IOLog("RAVYN PI5 SDHCI: CMD7 select card failed\n");
+        IOLog("MALUM PI5 SDHCI: CMD7 select card failed\n");
         return false;
     }
 
@@ -366,16 +366,16 @@ bool RavynRecoveryRAMDisk::sdhciInitCard()
     if (PE_parse_boot_argn("ravyn_sdhci_ro", &roArg, sizeof(roArg)) && roArg == 1)
         sdhciReadOnly_ = true;
 
-    IOLog("RAVYN PI5 SDHCI: card online! RCA=0x%04x SDHC=%d CSDv%u CID=%08x:%08x clk=%dMHz ro=%d sectors=%llu (%llu MiB)\n",
+    IOLog("MALUM PI5 SDHCI: card online! RCA=0x%04x SDHC=%d CSDv%u CID=%08x:%08x clk=%dMHz ro=%d sectors=%llu (%llu MiB)\n",
           sdhciRca_ >> 16, sdhciSdhc_ ? 1 : 0, csdVer + 1u, cid3, cid2,
           targetMhz, sdhciReadOnly_ ? 1 : 0, blockCount_, capacity_ / (1024ULL * 1024ULL));
     return true;
 }
 
-bool RavynRecoveryRAMDisk::sdhciTransferOnce(UInt64 lba, uint32_t count, bool isRead, uint8_t *buf)
+bool MalumRecoveryRAMDisk::sdhciTransferOnce(UInt64 lba, uint32_t count, bool isRead, uint8_t *buf)
 {
     if (!sdhciWaitInhibit(0x03u, 1000)) {
-        IOLog("RAVYN PI5 SDHCI: xfer inhibit timeout lba=%llu cnt=%u PSTATE=0x%08x\n",
+        IOLog("MALUM PI5 SDHCI: xfer inhibit timeout lba=%llu cnt=%u PSTATE=0x%08x\n",
               lba, count, sdhciRead(0x24));
         return false;
     }
@@ -402,7 +402,7 @@ bool RavynRecoveryRAMDisk::sdhciTransferOnce(UInt64 lba, uint32_t count, bool is
     for (uint32_t i = 0; i < 200000; ++i) {
         uint32_t st = sdhciRead(0x30);
         if (st & 0x8000u) {
-            IOLog("RAVYN PI5 SDHCI: CMD%u err lba=%llu cnt=%u INT=0x%08x\n", cmdIdx, lba, count, st);
+            IOLog("MALUM PI5 SDHCI: CMD%u err lba=%llu cnt=%u INT=0x%08x\n", cmdIdx, lba, count, st);
             sdhciWrite(0x30, st);
             return false;
         }
@@ -414,7 +414,7 @@ bool RavynRecoveryRAMDisk::sdhciTransferOnce(UInt64 lba, uint32_t count, bool is
         IODelay(1);
     }
     if (!cmdOk) {
-        IOLog("RAVYN PI5 SDHCI: CMD%u timeout lba=%llu cnt=%u\n", cmdIdx, lba, count);
+        IOLog("MALUM PI5 SDHCI: CMD%u timeout lba=%llu cnt=%u\n", cmdIdx, lba, count);
         return false;
     }
 
@@ -425,7 +425,7 @@ bool RavynRecoveryRAMDisk::sdhciTransferOnce(UInt64 lba, uint32_t count, bool is
         for (uint32_t i = 0; i < 400000; ++i) {
             uint32_t st = sdhciRead(0x30);
             if (st & 0x8000u) {
-                IOLog("RAVYN PI5 SDHCI: data err blk=%u/%u lba=%llu rd=%d INT=0x%08x\n",
+                IOLog("MALUM PI5 SDHCI: data err blk=%u/%u lba=%llu rd=%d INT=0x%08x\n",
                       b, count, lba, isRead ? 1 : 0, st);
                 sdhciWrite(0x30, st);
                 return false;
@@ -438,7 +438,7 @@ bool RavynRecoveryRAMDisk::sdhciTransferOnce(UInt64 lba, uint32_t count, bool is
             IODelay(1);
         }
         if (!blkReady) {
-            IOLog("RAVYN PI5 SDHCI: data ready timeout blk=%u/%u lba=%llu rd=%d INT=0x%08x PSTATE=0x%08x\n",
+            IOLog("MALUM PI5 SDHCI: data ready timeout blk=%u/%u lba=%llu rd=%d INT=0x%08x PSTATE=0x%08x\n",
                   b, count, lba, isRead ? 1 : 0, sdhciRead(0x30), sdhciRead(0x24));
             return false;
         }
@@ -459,7 +459,7 @@ bool RavynRecoveryRAMDisk::sdhciTransferOnce(UInt64 lba, uint32_t count, bool is
     for (uint32_t i = 0; i < 500000; ++i) {
         uint32_t st = sdhciRead(0x30);
         if (st & 0x8000u) {
-            IOLog("RAVYN PI5 SDHCI: xfer complete err lba=%llu cnt=%u rd=%d INT=0x%08x\n",
+            IOLog("MALUM PI5 SDHCI: xfer complete err lba=%llu cnt=%u rd=%d INT=0x%08x\n",
                   lba, count, isRead ? 1 : 0, st);
             sdhciWrite(0x30, st);
             return false;
@@ -472,7 +472,7 @@ bool RavynRecoveryRAMDisk::sdhciTransferOnce(UInt64 lba, uint32_t count, bool is
         IODelay(1);
     }
     if (!xferOk) {
-        IOLog("RAVYN PI5 SDHCI: xfer complete timeout lba=%llu cnt=%u rd=%d\n",
+        IOLog("MALUM PI5 SDHCI: xfer complete timeout lba=%llu cnt=%u rd=%d\n",
               lba, count, isRead ? 1 : 0);
         return false;
     }
@@ -483,7 +483,7 @@ bool RavynRecoveryRAMDisk::sdhciTransferOnce(UInt64 lba, uint32_t count, bool is
     return true;
 }
 
-bool RavynRecoveryRAMDisk::sdhciTransfer(UInt64 lba, uint32_t count, bool isRead, uint8_t *buf)
+bool MalumRecoveryRAMDisk::sdhciTransfer(UInt64 lba, uint32_t count, bool isRead, uint8_t *buf)
 {
     for (int attempt = 0; attempt < 3; ++attempt) {
         if (sdhciTransferOnce(lba, count, isRead, buf))
@@ -498,7 +498,7 @@ bool RavynRecoveryRAMDisk::sdhciTransfer(UInt64 lba, uint32_t count, bool isRead
     return false;
 }
 
-bool RavynRecoveryRAMDisk::start(IOService *provider)
+bool MalumRecoveryRAMDisk::start(IOService *provider)
 {
     int enabled = 0;
     const bool ramDiskArg = PE_parse_boot_argn("ravyn_recovery_ram_disk", &enabled, sizeof(enabled)) && (enabled == 1);
@@ -533,14 +533,14 @@ bool RavynRecoveryRAMDisk::start(IOService *provider)
                     if (sdhciTransfer(0, 2, true, sdhciBounce_)) {
                         const uint16_t mbrSig = static_cast<uint16_t>(sdhciBounce_[510]) |
                                                 (static_cast<uint16_t>(sdhciBounce_[511]) << 8);
-                        IOLog("RAVYN PI5 SDHCI: LBA0 MBR=0x%04x LBA1 GPT='%.8s'\n",
+                        IOLog("MALUM PI5 SDHCI: LBA0 MBR=0x%04x LBA1 GPT='%.8s'\n",
                               mbrSig, reinterpret_cast<const char *>(sdhciBounce_ + 512));
                     } else {
-                        IOLog("RAVYN PI5 SDHCI: warning: initial LBA0/1 probe read failed\n");
+                        IOLog("MALUM PI5 SDHCI: warning: initial LBA0/1 probe read failed\n");
                     }
                     ravyn_pi5_start_drivers();
                 } else {
-                    IOLog("RAVYN PI5 SDHCI: card init failed at PA 0x%llx\n", range[0]);
+                    IOLog("MALUM PI5 SDHCI: card init failed at PA 0x%llx\n", range[0]);
                     if (sdhciBounce_) {
                         IOFree(sdhciBounce_, maxChunkSectors * blockSize);
                         sdhciBounce_ = nullptr;
@@ -584,9 +584,9 @@ bool RavynRecoveryRAMDisk::start(IOService *provider)
         if (PE_parse_boot_argn("rvn_main_disk", &mainStorage, sizeof(mainStorage)) &&
             mainStorage == 1) {
             setProperty("EmbeddedDeviceTypeRoot", kOSBooleanTrue);
-            IOLog("RAVYN RECOVERY DISK: embedded main-storage controller\n");
+            IOLog("MALUM RECOVERY DISK: embedded main-storage controller\n");
         }
-        IOLog("RAVYN RECOVERY DISK: %s online, %llu bytes, %llu sectors\n",
+        IOLog("MALUM RECOVERY DISK: %s online, %llu bytes, %llu sectors\n",
               sdhci_ ? "Pi 5 native SDHCI" : "persistent MMIO",
               capacity_, blockCount_);
     } else {
@@ -594,7 +594,7 @@ bool RavynRecoveryRAMDisk::start(IOService *provider)
         if (!volatileBytes_)
             return false;
         bzero(volatileBytes_, capacity_);
-        IOLog("RAVYN RAM DISK: online, %llu bytes, independent volatile storage\n", capacity_);
+        IOLog("MALUM RAM DISK: online, %llu bytes, independent volatile storage\n", capacity_);
     }
 
     online_ = true;
@@ -602,7 +602,7 @@ bool RavynRecoveryRAMDisk::start(IOService *provider)
     return true;
 }
 
-void RavynRecoveryRAMDisk::stop(IOService *provider)
+void MalumRecoveryRAMDisk::stop(IOService *provider)
 {
     if (lock_) {
         IOLockLock(lock_);
@@ -612,7 +612,7 @@ void RavynRecoveryRAMDisk::stop(IOService *provider)
     IOBlockStorageDevice::stop(provider);
 }
 
-void RavynRecoveryRAMDisk::free()
+void MalumRecoveryRAMDisk::free()
 {
     if (sdhciBounce_) {
         IOFree(sdhciBounce_, maxChunkSectors * blockSize);
@@ -631,7 +631,7 @@ void RavynRecoveryRAMDisk::free()
     IOBlockStorageDevice::free();
 }
 
-UInt32 RavynRecoveryRAMDisk::doGetFormatCapacities(UInt64 *values, UInt32 count) const
+UInt32 MalumRecoveryRAMDisk::doGetFormatCapacities(UInt64 *values, UInt32 count) const
 {
     if (!values)
         return 1;
@@ -641,21 +641,21 @@ UInt32 RavynRecoveryRAMDisk::doGetFormatCapacities(UInt64 *values, UInt32 count)
     return 1;
 }
 
-IOReturn RavynRecoveryRAMDisk::reportBlockSize(UInt64 *out)
+IOReturn MalumRecoveryRAMDisk::reportBlockSize(UInt64 *out)
 {
     if (!out) return kIOReturnBadArgument;
     *out = blockSize;
     return kIOReturnSuccess;
 }
 
-IOReturn RavynRecoveryRAMDisk::reportMaxValidBlock(UInt64 *out)
+IOReturn MalumRecoveryRAMDisk::reportMaxValidBlock(UInt64 *out)
 {
     if (!out) return kIOReturnBadArgument;
     *out = blockCount_ ? (blockCount_ - 1) : 0;
     return kIOReturnSuccess;
 }
 
-IOReturn RavynRecoveryRAMDisk::reportMediaState(bool *present, bool *changed)
+IOReturn MalumRecoveryRAMDisk::reportMediaState(bool *present, bool *changed)
 {
     if (!present || !lock_) return kIOReturnBadArgument;
     IOLockLock(lock_);
@@ -665,28 +665,28 @@ IOReturn RavynRecoveryRAMDisk::reportMediaState(bool *present, bool *changed)
     return kIOReturnSuccess;
 }
 
-IOReturn RavynRecoveryRAMDisk::reportEjectability(bool *out)
+IOReturn MalumRecoveryRAMDisk::reportEjectability(bool *out)
 {
     if (!out) return kIOReturnBadArgument;
     *out = false;
     return kIOReturnSuccess;
 }
 
-IOReturn RavynRecoveryRAMDisk::reportRemovability(bool *out)
+IOReturn MalumRecoveryRAMDisk::reportRemovability(bool *out)
 {
     if (!out) return kIOReturnBadArgument;
     *out = false;
     return kIOReturnSuccess;
 }
 
-IOReturn RavynRecoveryRAMDisk::reportWriteProtection(bool *out)
+IOReturn MalumRecoveryRAMDisk::reportWriteProtection(bool *out)
 {
     if (!out) return kIOReturnBadArgument;
     *out = sdhci_ ? sdhciReadOnly_ : false;
     return kIOReturnSuccess;
 }
 
-IOReturn RavynRecoveryRAMDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer,
+IOReturn MalumRecoveryRAMDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer,
     UInt64 block, UInt64 count, IOStorageAttributes *, IOStorageCompletion *completion)
 {
     if (!buffer || !completion || !completion->action || !lock_ || !count ||
@@ -810,7 +810,7 @@ IOReturn RavynRecoveryRAMDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer,
     return kIOReturnSuccess;
 }
 
-IOReturn RavynRecoveryRAMDisk::doSynchronize(UInt64 block, UInt64 count,
+IOReturn MalumRecoveryRAMDisk::doSynchronize(UInt64 block, UInt64 count,
     IOStorageSynchronizeOptions)
 {
     if (!lock_ || block > blockCount_ || count > blockCount_ - block)

@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::usb_stor {
+namespace malum::usb_stor {
 
 // The xHCI unplug callback holds the controller lock. It cannot wait for an
 // I/O thread that has taken the disk lock and is waiting for the controller.
@@ -87,4 +87,4 @@ class Attachment {
     }
 };
 
-} // namespace ravyn::usb_stor
+} // namespace malum::usb_stor

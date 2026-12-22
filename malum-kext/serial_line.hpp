@@ -2,7 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "serial_stream.hpp"
 
-namespace ravyn::serial {
+namespace malum::serial {
 // IOSerialFamily gives rates and frame lengths in half units. PL011
 // latches the full 16.6 divisor on the following LCR_H write.
 struct Line {
@@ -50,4 +50,4 @@ struct Queue {
                (count >= capacity * 3 / 4 ? kPdSTxqHighWater : 0) | (count == capacity ? kPdSTxqFull : 0);
     }
 };
-} // namespace ravyn::serial
+} // namespace malum::serial

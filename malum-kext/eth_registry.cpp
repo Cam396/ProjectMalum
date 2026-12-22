@@ -4,7 +4,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::eth {
+namespace malum::eth {
 namespace {
 inline constexpr uint32_t kProvInstanceSize = 0x180u;
 inline constexpr uint32_t kEthInstanceSize = 0x200u;
@@ -37,7 +37,7 @@ uint32_t eth_if_getUnitNumber(const void *) noexcept {
     return 0u;
 }
 void *eth_if_getIfnet(const void *) noexcept {
-    return ravyn::eth::get_ifnet();
+    return malum::eth::get_ifnet();
 }
 OSObject *alloc_null(const OSMetaClass *) noexcept {
     return nullptr;
@@ -80,14 +80,14 @@ void register_timesync_ethernet_stub() noexcept {
         (krc == 0) &&
         (*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOEthernetInterface) != 0ULL);
     if (!has_eth) {
-        klog("[RAVYN-ETH] IONetworkingFamily load rc=0x%x (skipping stub)\n", krc);
+        klog("[MALUM-ETH] IONetworkingFamily load rc=0x%x (skipping stub)\n", krc);
         return;
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok =
-        g_eth_ctrl_meta.init("RavynPi5EtherCtrl", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null) &&
-        g_eth_if_meta.init("RavynPi5EthernetStub", &kpi_gMetaClass_IOEthernetInterface, kEthInstanceSize,
+        g_eth_ctrl_meta.init("MalumPi5EtherCtrl", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null) &&
+        g_eth_if_meta.init("MalumPi5EthernetStub", &kpi_gMetaClass_IOEthernetInterface, kEthInstanceSize,
                            alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok) return;
@@ -111,7 +111,7 @@ void register_timesync_ethernet_stub() noexcept {
     kpi_OSMetaClass_instanceConstructed(g_eth_ctrl_meta.as_meta());
     if (!kpi_IOService_init(ctrl, nullptr)) return;
     kpi_IORegistryEntry_setName(ctrl, "ethernet", nullptr);
-    kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "RavynPi5EtherCtrl");
+    kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "MalumPi5EtherCtrl");
     if (have_mac) (void)set_mac_property(ctrl, mac);
     kpi_IORegistryEntry_setPropBool(ctrl, "IOBuiltin", true);
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkStatus", 3ULL, 32u);
@@ -151,7 +151,7 @@ void register_timesync_ethernet_stub() noexcept {
     kpi_OSMetaClass_instanceConstructed(g_eth_if_meta.as_meta());
     if (!kpi_IOService_init(eth, nullptr)) return;
     kpi_IORegistryEntry_setName(eth, "en0", nullptr);
-    kpi_IORegistryEntry_setPropStr(eth, "IOClass", "RavynPi5EthernetStub");
+    kpi_IORegistryEntry_setPropStr(eth, "IOClass", "MalumPi5EthernetStub");
     kpi_IORegistryEntry_setPropStr(eth, "BSD Name", "en0");
     kpi_IORegistryEntry_setPropStr(eth, "IOInterfaceNamePrefix", eth_if_getNamePrefix(eth));
     kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceUnit", 0ULL, 32u);
@@ -166,7 +166,7 @@ void register_timesync_ethernet_stub() noexcept {
     if (!kpi_IOService_attach(eth, ctrl)) return;
     kpi_IOService_start(eth, ctrl);
     kpi_IOService_registerService(eth, 0u);
-    klog("[RAVYN-ETH] Registered IOEthernetInterface stub (MAC %02x:%02x:%02x:%02x:%02x:%02x) for "
+    klog("[MALUM-ETH] Registered IOEthernetInterface stub (MAC %02x:%02x:%02x:%02x:%02x:%02x) for "
          "IOTimeSyncClockManager\n",
          mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
@@ -175,7 +175,7 @@ void update_ethernet_stub_mac(const uint8_t mac[6]) noexcept {
     if (!mac || !g_eth_ctrl_instance || !g_eth_if_instance) return;
     const bool ctrl_ok = set_mac_property(g_eth_ctrl_instance, mac);
     const bool if_ok = set_mac_property(g_eth_if_instance, mac);
-    klog("[RAVYN-ETH] TimeSync en0 stub MAC updated (controller=%u interface=%u)\n", ctrl_ok, if_ok);
+    klog("[MALUM-ETH] TimeSync en0 stub MAC updated (controller=%u interface=%u)\n", ctrl_ok, if_ok);
 }
 
 void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept {
@@ -190,4 +190,4 @@ void publish_ethernet_counter(const char *key, uint64_t value) noexcept {
     if (g_eth_ctrl_instance) kpi_IORegistryEntry_setPropU64(g_eth_ctrl_instance, key, value, 64u);
 }
 
-} // namespace ravyn::eth
+} // namespace malum::eth

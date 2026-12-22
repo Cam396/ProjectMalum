@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Put a Metal plug-in build on an installed Malum drive that is attached to a Mac.
 
-    sudo malum-xlate/update_metal_bundle.py /dev/diskN RavynV3DMetal.bundle
+    sudo malum-xlate/update_metal_bundle.py /dev/diskN MalumV3DMetal.bundle
 
 The bundle goes to the drive's System volume, the one place every process can load it from, Safari's GPU
 process included (see METAL_BUNDLE_DIR in build_nvme_image.py). The running Malum system can't write that volume.
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import build_nvme_image as bni
 
-BUNDLE_NAME = "RavynV3DMetal.bundle"
+BUNDLE_NAME = "MalumV3DMetal.bundle"
 
 
 def replace_bundle(bundle: Path, system: Path, data: Path) -> None:
@@ -69,7 +69,7 @@ def main() -> None:
     args = ap.parse_args()
     if os.geteuid() != 0:
         sys.exit("run it with sudo")
-    if not (args.bundle / "Contents/MacOS/RavynV3DMetal").is_file():
+    if not (args.bundle / "Contents/MacOS/MalumV3DMetal").is_file():
         sys.exit(f"{args.bundle} is not a {BUNDLE_NAME}")
     bni.run("codesign", "--verify", "--strict", "--all-architectures", str(args.bundle))
     system, data = malum_volumes(args.disk)

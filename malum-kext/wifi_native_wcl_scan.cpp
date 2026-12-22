@@ -2,7 +2,7 @@
 #include "wifi_native_wcl_scan.hpp"
 #include "cyw43455_station.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 namespace {
 
 constexpr unsigned kChannelCount = 0x54, kChannelFirst = 0x58, kChannelStride = 12;
@@ -102,4 +102,4 @@ uint32_t wcl_scan_status(uint32_t firmware_status) noexcept {
     return firmware_status <= 255 ? 0xe0820400u | firmware_status : 0xe3ff8100u;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

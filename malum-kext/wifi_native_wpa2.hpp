@@ -6,7 +6,7 @@
 
 #include "cyw43455_station.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 /* 4-Way Handshake and Group Key Handshake engine for WPA2-PSK and, after an SAE exchange, WPA3-Personal.
  *
@@ -198,4 +198,4 @@ EapolStep service_pending_eapol(PendingEapolReply &p, InstalledKey &key, Link &l
 bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept;
 void aes128_encrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept;
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

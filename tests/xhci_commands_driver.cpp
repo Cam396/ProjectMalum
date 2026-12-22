@@ -12,8 +12,8 @@
 #include "device_memory.hpp"
 #include "usb_protocol.hpp"
 
-namespace usb = ravyn::usb;
-using ravyn::DeviceDone;
+namespace usb = malum::usb;
+using malum::DeviceDone;
 
 namespace {
 

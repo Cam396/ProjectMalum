@@ -16,7 +16,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::display::ring {
+namespace malum::display::ring {
 
 inline constexpr unsigned kMaxBuffers = 4;
 inline constexpr unsigned kLists = 3;
@@ -155,4 +155,4 @@ struct Ring {
     }
 };
 
-} // namespace ravyn::display::ring
+} // namespace malum::display::ring

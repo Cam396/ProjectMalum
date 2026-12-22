@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include "vc_mailbox.hpp"
 
-namespace ravyn::hdmi_kms {
+namespace malum::hdmi_kms {
 
 struct ModeSetResult {
     bool ok;
@@ -31,4 +31,4 @@ void disable_port(uint32_t port) noexcept;
 bool set_mode(uint32_t port, const mbox::EdidTiming &timing, uint64_t fb_pa, uint32_t fb_stride,
               uint32_t dlist_slot, bool is_hdmi, bool scdc_supported, ModeSetResult &out) noexcept;
 
-} // namespace ravyn::hdmi_kms
+} // namespace malum::hdmi_kms

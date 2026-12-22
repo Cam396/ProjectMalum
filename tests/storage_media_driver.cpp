@@ -19,23 +19,23 @@ int g_failures = 0;
     } while (0)
 
 struct FakeDisk {
-    ravyn::storage::Media media{};
+    malum::storage::Media media{};
     int flush_calls = 0;
-    ravyn::IOReturn flush_ret = ravyn::kIOReturnSuccess;
+    malum::IOReturn flush_ret = malum::kIOReturnSuccess;
 };
 
-ravyn::storage::Media fake_describe(void *self) noexcept {
+malum::storage::Media fake_describe(void *self) noexcept {
     return static_cast<FakeDisk *>(self)->media;
 }
 
-ravyn::IOReturn fake_flush(void *self) noexcept {
+malum::IOReturn fake_flush(void *self) noexcept {
     auto *d = static_cast<FakeDisk *>(self);
     ++d->flush_calls;
     return d->flush_ret;
 }
 
 void test_storage_media() {
-    using namespace ravyn;
+    using namespace malum;
     using Removable = storage::BlockService<fake_describe, fake_flush, kIOReturnSuccess>;
     using Fixed = storage::BlockService<fake_describe, fake_flush, kIOReturnUnsupported>;
 

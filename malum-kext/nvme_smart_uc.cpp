@@ -1,6 +1,6 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
  *
- * NVMe SMART / Health Information IOUserClient (`RavynPi5NVMeSMARTClient`) for macOS
+ * NVMe SMART / Health Information IOUserClient (`MalumPi5NVMeSMARTClient`) for macOS
  * `NVMeSMARTLib.plugin`. One IOUserClient instance per connection; never holds the
  * NVMe controller lock across kpi_copyout().
  */
@@ -8,7 +8,7 @@
 #include "nvme_smart_uc.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::nvme::smart {
+namespace malum::nvme::smart {
 
 namespace {
 
@@ -104,7 +104,7 @@ IOReturn smart_open_basic(void *self, task_t task, void *security, uint32_t type
 bool init_metaclass() noexcept {
     g_client_size = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOUserClient);
     if (g_client_size == 0u) return false;
-    return g_client_meta.init("RavynPi5NVMeSMARTClient", &kpi_gMetaClass_IOUserClient, g_client_size,
+    return g_client_meta.init("MalumPi5NVMeSMARTClient", &kpi_gMetaClass_IOUserClient, g_client_size,
                               meta_alloc_null);
 }
 
@@ -139,4 +139,4 @@ bool publish(IOService *block, uint64_t *blk_vptr, const Backend &backend) noexc
     return true;
 }
 
-} // namespace ravyn::nvme::smart
+} // namespace malum::nvme::smart

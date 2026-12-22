@@ -2,7 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "i2c_designware.hpp"
 
-namespace ravyn::i2c {
+namespace malum::i2c {
 // One transaction under the bus lock. Keep at most one read outstanding,
 // independent of the synthesized RX FIFO depth. STOP belongs on the last
 // command, including a write-only transaction.
@@ -69,4 +69,4 @@ Result transfer(IO &io, Time now, uint32_t clock, uint32_t rate, uint32_t addres
     (void)io.rd32(kDwIcClrIntr);
     return disabled ? result : Result::failed;
 }
-} // namespace ravyn::i2c
+} // namespace malum::i2c

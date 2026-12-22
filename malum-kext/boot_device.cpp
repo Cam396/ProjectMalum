@@ -10,7 +10,7 @@
 #include "rp1_interrupts.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::bootdev {
+namespace malum::bootdev {
 
 namespace {
 
@@ -411,7 +411,7 @@ bool install_root_matching() noexcept {
     OSObject *boot_uuid = kpi_IORegistryEntry_copyProperty(chosen, "boot-uuid");
     bool ok = false;
     if (existing || boot_uuid) {
-        klog("[RAVYN-BOOT] /chosen already selects root (%s); the recorded partition is not installed\n",
+        klog("[MALUM-BOOT] /chosen already selects root (%s); the recorded partition is not installed\n",
              existing ? "root-matching" : "boot-uuid");
     } else {
         /* XNU IOFindBSDRoot: OSUnserializeXML(/chosen "root-matching") before rd= / boot-uuid. */
@@ -522,17 +522,17 @@ void boot_uuid_thread(void *arg) noexcept {
     if (chosen) {
         if (OSObject *existing = kpi_IORegistryEntry_copyProperty(chosen, "boot-uuid")) {
             kpi_OSObject_release(existing);
-            klog("[RAVYN-BOOT] /chosen boot-uuid already set; kept\n");
+            klog("[MALUM-BOOT] /chosen boot-uuid already set; kept\n");
         } else if (OSData *data = kpi_OSData_withBytes(text, sizeof(text))) {
             const bool set =
                 kpi_IORegistryEntry_setPropObj(chosen, "boot-uuid", reinterpret_cast<OSObject *>(data));
             kpi_OSObject_release(reinterpret_cast<const OSObject *>(data));
-            klog("[RAVYN-BOOT] /chosen boot-uuid=%s (startup volume group) %s\n", text,
+            klog("[MALUM-BOOT] /chosen boot-uuid=%s (startup volume group) %s\n", text,
                  set ? "set" : "NOT set");
         }
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(chosen));
     } else {
-        klog("[RAVYN-BOOT] no mounted volume group after %u ms; kern.bootuuid stays empty\n", tries * 100u);
+        klog("[MALUM-BOOT] no mounted volume group after %u ms; kern.bootuuid stays empty\n", tries * 100u);
     }
     kpi_IOExitThread();
 }
@@ -555,20 +555,20 @@ void init() noexcept {
     int enabled_arg = 1;
     if (kpi_PE_parse_boot_argn("malum_bootdev", &enabled_arg, sizeof(enabled_arg)) && enabled_arg == 0) {
         g.enabled = false;
-        klog("[RAVYN-BOOT] deterministic root selection disabled (malum_bootdev=0)\n");
+        klog("[MALUM-BOOT] deterministic root selection disabled (malum_bootdev=0)\n");
         return;
     }
     g.enabled = true;
 
     const char *why = read_firmware_fdt();
     if (why) {
-        klog("[RAVYN-BOOT] firmware device tree unavailable: %s\n", why);
+        klog("[MALUM-BOOT] firmware device tree unavailable: %s\n", why);
     }
     if (auto *pe = kpi_IOService_getPlatform()) {
         if (g.have_rsts) kpi_IORegistryEntry_setPropU64(pe, "Pi5ResetStatus", g.rsts, 32u);
         if (g.have_power_reset) kpi_IORegistryEntry_setPropU64(pe, "Pi5PowerReset", g.power_reset, 32u);
     }
-    klog("[RAVYN-BOOT] last reset: PM_RSTS=0x%x (%s) power_reset=0x%x (%s)\n", g.rsts,
+    klog("[MALUM-BOOT] last reset: PM_RSTS=0x%x (%s) power_reset=0x%x (%s)\n", g.rsts,
          g.have_rsts ? "from firmware" : "not given", g.power_reset,
          g.have_power_reset ? "from firmware" : "not given");
     if (g.have_boot_mode) {
@@ -586,27 +586,27 @@ void init() noexcept {
             g.transport = Transport::Other;
             break;
         }
-        klog("[RAVYN-BOOT] firmware booted from %s (boot-mode %u), boot partition %u\n",
+        klog("[MALUM-BOOT] firmware booted from %s (boot-mode %u), boot partition %u\n",
              boot_mode_name(g.boot_mode), g.boot_mode, g.have_partition ? g.partition : 0u);
     } else if (g.fdt_ok) {
-        klog("[RAVYN-BOOT] firmware device tree has no /chosen/bootloader boot-mode\n");
+        klog("[MALUM-BOOT] firmware device tree has no /chosen/bootloader boot-mode\n");
     }
     if (netdisk::is_root()) g.transport = Transport::Net;
     if (g.have_usb) {
-        klog("[RAVYN-BOOT] firmware USB boot device: usb-version %u, root-hub-port %u, route 0x%x, "
+        klog("[MALUM-BOOT] firmware USB boot device: usb-version %u, root-hub-port %u, route 0x%x, "
              "lun %u\n",
              g.usb_version, g.usb_port, g.usb_route, g.usb_lun);
     }
     if (g.record_malformed) {
-        klog("[RAVYN-BOOT] cmdline.txt root=PARTUUID= is not a GPT partition GUID; ignored\n");
+        klog("[MALUM-BOOT] cmdline.txt root=PARTUUID= is not a GPT partition GUID; ignored\n");
     }
     if (g.recorded) {
         g.matching_installed = install_root_matching();
-        klog("[RAVYN-BOOT] startup partition recorded on the boot partition: PARTUUID=%s -> %s\n", g.text,
+        klog("[MALUM-BOOT] startup partition recorded on the boot partition: PARTUUID=%s -> %s\n", g.text,
              g.matching_installed ? "root-matching installed (rd= is not used)" : "NOT installed");
         if (!g.matching_installed) g.recorded = false;
     } else {
-        klog("[RAVYN-BOOT] no startup partition recorded (cmdline.txt root=PARTUUID=); using rd= "
+        klog("[MALUM-BOOT] no startup partition recorded (cmdline.txt root=PARTUUID=); using rd= "
              "with %s disks published first\n",
              transport_name(g.transport));
     }
@@ -657,7 +657,7 @@ bool publish_before_root(Transport transport, bool has_apfs, bool holds_recorded
             early = true;
             why = "holds the recorded startup partition";
             if (__atomic_add_fetch(&g.record_hits, 1u, __ATOMIC_ACQ_REL) > 1u) {
-                klog("[RAVYN-BOOT] WARNING: PARTUUID=%s is on more than one %s disk; root follows "
+                klog("[MALUM-BOOT] WARNING: PARTUUID=%s is on more than one %s disk; root follows "
                      "the first one published\n",
                      g.text, transport_name(transport));
             }
@@ -671,7 +671,7 @@ bool publish_before_root(Transport transport, bool has_apfs, bool holds_recorded
         why = known ? "has an Apple APFS partition on the firmware boot transport"
                     : "has an Apple APFS partition (boot transport unknown)";
     }
-    klog("[RAVYN-BOOT] %s disk %s %s -> %s\n", transport_name(transport), who ? who : "", why,
+    klog("[MALUM-BOOT] %s disk %s %s -> %s\n", transport_name(transport), who ? who : "", why,
          early ? "startup disk, published now" : "published after root");
     return early;
 }
@@ -718,7 +718,7 @@ uint64_t root_resolved(const char *root_name) noexcept {
     }
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(matching));
     if (!media) {
-        klog("[RAVYN-BOOT] BSD root %s: no IOMedia found\n", root_name);
+        klog("[MALUM-BOOT] BSD root %s: no IOMedia found\n", root_name);
         return 0u;
     }
     const uint64_t id = kpi_IORegistryEntry_getRegistryEntryID(media);
@@ -735,11 +735,11 @@ uint64_t root_resolved(const char *root_name) noexcept {
     char text[37] = "none";
     if (have_uuid) format_uuid(canonical, text);
     if (!g.recorded) {
-        klog("[RAVYN-BOOT] BSD root %s (PARTUUID=%s) selected by rd=\n", root_name, text);
+        klog("[MALUM-BOOT] BSD root %s (PARTUUID=%s) selected by rd=\n", root_name, text);
     } else if (have_uuid && bytes_eq(canonical, g.canonical, 16u)) {
-        klog("[RAVYN-BOOT] BSD root %s is the recorded startup partition PARTUUID=%s\n", root_name, text);
+        klog("[MALUM-BOOT] BSD root %s is the recorded startup partition PARTUUID=%s\n", root_name, text);
     } else {
-        klog("[RAVYN-BOOT] ERROR: BSD root %s (PARTUUID=%s) is not the recorded startup partition "
+        klog("[MALUM-BOOT] ERROR: BSD root %s (PARTUUID=%s) is not the recorded startup partition "
              "%s\n",
              root_name, text, g.text);
     }
@@ -749,8 +749,8 @@ uint64_t root_resolved(const char *root_name) noexcept {
 void publish_boot_uuid(uint64_t root_id) noexcept {
     if (!g.enabled || !root_id) return;
     if (!kpi_IOCreateThread(boot_uuid_thread, reinterpret_cast<void *>(static_cast<uintptr_t>(root_id)))) {
-        klog("[RAVYN-BOOT] boot-uuid thread NOT started\n");
+        klog("[MALUM-BOOT] boot-uuid thread NOT started\n");
     }
 }
 
-} // namespace ravyn::bootdev
+} // namespace malum::bootdev

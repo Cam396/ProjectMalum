@@ -8,7 +8,7 @@
 
 #include "vma2_kpi.hpp"
 
-namespace ravyn::cpu_report {
+namespace malum::cpu_report {
 namespace {
 
 constexpr uint64_t kChannel = 0x5043505500000000ull;             /* PCPU */
@@ -38,7 +38,7 @@ void release(void *object) noexcept {
 bool publish(Clock *clock, IOService *manager, IOService *service, OSData *points,
              uint32_t initial) noexcept {
     if (!kpi_IOService_init(service, nullptr)) return false;
-    kpi_IORegistryEntry_setName(service, "RavynCPUClock", nullptr);
+    kpi_IORegistryEntry_setName(service, "MalumCPUClock", nullptr);
     if (!kpi_IOService_attach(service, manager)) return false;
 
     /* The reporter needs an attached provider's registry ID. Only the new
@@ -105,4 +105,4 @@ void acknowledged(uint32_t hz) noexcept {
                                             dvfs::index_of_rate(clock->levels, hz));
 }
 
-} // namespace ravyn::cpu_report
+} // namespace malum::cpu_report

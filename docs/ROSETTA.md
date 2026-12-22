@@ -159,7 +159,7 @@ Two pieces of that are in the kernel, both on by default; the boot-arg `malum_fl
 - `3`: both. With `malum_trapstat=1` the vector path is off, so the census still counts every trap; NOPs show up
   as `word` rewrites.
 
-`ioreg -rn RavynPi5Status -w0 | grep -A8 TrapShim` shows what the kernel applied. On the Pi, before the FP
+`ioreg -rn MalumPi5Status -w0 | grep -A8 TrapShim` shows what the kernel applied. On the Pi, before the FP
 instructions were added to the vector, `3` took gzip to 4.1 s, bzip2 to 63 s and sqlite3 to 23 s (13.0, 297 and
 175 s with `0`).
 

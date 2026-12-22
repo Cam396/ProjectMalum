@@ -11,7 +11,7 @@
 
 #include "vma2_kpi_slots.hpp"
 
-namespace ravyn {
+namespace malum {
 
 using IOReturn = int32_t;
 using IOOptionBits = uint32_t;
@@ -210,7 +210,7 @@ struct IOExternalMethodDispatch;
 
 using IOThreadFunc = void (*)(void *arg);
 
-} // namespace ravyn
+} // namespace malum
 
 /* Kernel KPI symbols provided by vma2_kpi_addrs.ld */
 extern "C" {
@@ -221,38 +221,38 @@ void kpi_IOSleep(unsigned int milliseconds);
 uintptr_t kpi_ml_io_map(uint64_t phys_addr, uint64_t size);
 void *kpi_IOMallocData(size_t size);
 void kpi_IOFreeData(void *address, size_t size);
-ravyn::IOLock *kpi_IOLockAlloc(void);
-void kpi_IOLockLock(ravyn::IOLock *lock);
-void kpi_IOLockUnlock(ravyn::IOLock *lock);
-void kpi_IOLockFree(ravyn::IOLock *lock);
-int kpi_IOLockSleep(ravyn::IOLock *lock, void *event, uint32_t interType);
-int kpi_IOLockSleepDeadline(ravyn::IOLock *lock, void *event, uint64_t deadline, uint32_t interType);
-void kpi_IOLockWakeup(ravyn::IOLock *lock, void *event, bool oneThread);
-ravyn::IOSimpleLock *kpi_IOSimpleLockAlloc(void);
-void kpi_IOSimpleLockFree(ravyn::IOSimpleLock *lock);
-void kpi_IOSimpleLockLock(ravyn::IOSimpleLock *lock);
-void kpi_IOSimpleLockUnlock(ravyn::IOSimpleLock *lock);
-void kpi_IORecursiveLockLock(ravyn::IORecursiveLock *lock);
-void kpi_IORecursiveLockUnlock(ravyn::IORecursiveLock *lock);
-extern ravyn::IORecursiveLock *kpi_OSKext_sKextLock;
+malum::IOLock *kpi_IOLockAlloc(void);
+void kpi_IOLockLock(malum::IOLock *lock);
+void kpi_IOLockUnlock(malum::IOLock *lock);
+void kpi_IOLockFree(malum::IOLock *lock);
+int kpi_IOLockSleep(malum::IOLock *lock, void *event, uint32_t interType);
+int kpi_IOLockSleepDeadline(malum::IOLock *lock, void *event, uint64_t deadline, uint32_t interType);
+void kpi_IOLockWakeup(malum::IOLock *lock, void *event, bool oneThread);
+malum::IOSimpleLock *kpi_IOSimpleLockAlloc(void);
+void kpi_IOSimpleLockFree(malum::IOSimpleLock *lock);
+void kpi_IOSimpleLockLock(malum::IOSimpleLock *lock);
+void kpi_IOSimpleLockUnlock(malum::IOSimpleLock *lock);
+void kpi_IORecursiveLockLock(malum::IORecursiveLock *lock);
+void kpi_IORecursiveLockUnlock(malum::IORecursiveLock *lock);
+extern malum::IORecursiveLock *kpi_OSKext_sKextLock;
 bool kpi_ml_set_interrupts_enabled(bool enable);
 int kpi_assert_wait_deadline(void *event, uint32_t interruptible, uint64_t deadline);
 int kpi_thread_block(void (*continuation)(void *, int));
 int kpi_thread_wakeup_prim(void *event, bool one_thread, int result);
-ravyn::IOReturn kpi_IOService_registerInterrupt(ravyn::IOService *self, int source, ravyn::OSObject *target,
-                                                void (*handler)(ravyn::OSObject *, void *, ravyn::IOService *,
+malum::IOReturn kpi_IOService_registerInterrupt(malum::IOService *self, int source, malum::OSObject *target,
+                                                void (*handler)(malum::OSObject *, void *, malum::IOService *,
                                                                 int),
                                                 void *refCon);
-ravyn::IOReturn kpi_IOService_enableInterrupt(ravyn::IOService *self, int source);
-ravyn::IOReturn kpi_IOService_disableInterrupt(ravyn::IOService *self, int source);
-ravyn::IOReturn kpi_IOService_unregisterInterrupt(ravyn::IOService *self, int source);
+malum::IOReturn kpi_IOService_enableInterrupt(malum::IOService *self, int source);
+malum::IOReturn kpi_IOService_disableInterrupt(malum::IOService *self, int source);
+malum::IOReturn kpi_IOService_unregisterInterrupt(malum::IOService *self, int source);
 char *kpi_PE_boot_args(void);
 int kpi_PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
 void kpi_clock_get_uptime(uint64_t *result);
 void kpi_read_random(void *buffer, uint32_t bytes);
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 uint64_t kpi_mach_absolute_time(void);
-void *kpi_IOCreateThread(ravyn::IOThreadFunc fn, void *arg);
+void *kpi_IOCreateThread(malum::IOThreadFunc fn, void *arg);
 void kpi_IOExitThread(void);
 void *kpi_current_thread(void);
 int kpi_thread_policy_set(void *thread, uint32_t flavor, const uint32_t *policy_info, uint32_t count);
@@ -270,15 +270,15 @@ void *kpi_OSMetaClass_preModLoad_raw(const char *kmodName);
 int kpi_OSMetaClass_postModLoad_raw(void *loadHandle);
 void *kpi_OSMetaClass_preModLoad(const char *kmodName);
 int kpi_OSMetaClass_postModLoad(void *loadHandle);
-void kpi_OSMetaClass_ctor(ravyn::OSMetaClass *self, const char *className,
-                          const ravyn::OSMetaClass *superClass, unsigned int classSize);
-void kpi_OSMetaClass_instanceConstructed(const ravyn::OSMetaClass *self);
-uint32_t kpi_OSMetaClass_getClassSize(const ravyn::OSMetaClass *self);
-const ravyn::OSObject *kpi_OSMetaClassBase_metaCast(const ravyn::OSObject *self, const char *className);
-ravyn::OSObject *kpi_OSCollectionIterator_getNextObject(void *iterator);
-void kpi_OSObject_retain(const ravyn::OSObject *self);
-void kpi_OSObject_release(const ravyn::OSObject *self);
-ravyn::OSData *kpi_OSData_withBytes(const void *bytes, unsigned int numBytes);
+void kpi_OSMetaClass_ctor(malum::OSMetaClass *self, const char *className,
+                          const malum::OSMetaClass *superClass, unsigned int classSize);
+void kpi_OSMetaClass_instanceConstructed(const malum::OSMetaClass *self);
+uint32_t kpi_OSMetaClass_getClassSize(const malum::OSMetaClass *self);
+const malum::OSObject *kpi_OSMetaClassBase_metaCast(const malum::OSObject *self, const char *className);
+malum::OSObject *kpi_OSCollectionIterator_getNextObject(void *iterator);
+void kpi_OSObject_retain(const malum::OSObject *self);
+void kpi_OSObject_release(const malum::OSObject *self);
+malum::OSData *kpi_OSData_withBytes(const void *bytes, unsigned int numBytes);
 
 /* IORegistryEntry / IOService / Display */
 struct PE_Video {
@@ -297,465 +297,465 @@ struct PE_Video {
     long reserved2;
 };
 
-ravyn::IOService *kpi_IOService_getResourceService(void);
-ravyn::IOService *kpi_IOService_getPlatform(void);
-ravyn::OSDictionary *kpi_IOService_serviceMatching(const char *name, ravyn::OSDictionary *table);
-ravyn::IOService *kpi_IOService_copyMatchingService(ravyn::OSDictionary *matching);
-void *kpi_IOService_getMatchingServices(ravyn::OSDictionary *matching);
-ravyn::IOReturn kpi_IOPlatformExpert_getConsoleInfo(ravyn::IOService *platform, PE_Video *displayInfo);
-ravyn::IOReturn kpi_IOPlatformExpert_setConsoleInfo(ravyn::IOService *platform, PE_Video *displayInfo,
+malum::IOService *kpi_IOService_getResourceService(void);
+malum::IOService *kpi_IOService_getPlatform(void);
+malum::OSDictionary *kpi_IOService_serviceMatching(const char *name, malum::OSDictionary *table);
+malum::IOService *kpi_IOService_copyMatchingService(malum::OSDictionary *matching);
+void *kpi_IOService_getMatchingServices(malum::OSDictionary *matching);
+malum::IOReturn kpi_IOPlatformExpert_getConsoleInfo(malum::IOService *platform, PE_Video *displayInfo);
+malum::IOReturn kpi_IOPlatformExpert_setConsoleInfo(malum::IOService *platform, PE_Video *displayInfo,
                                                     unsigned int op);
-ravyn::IOService *kpi_IOBootFramebuffer_alloc(const ravyn::OSMetaClass *mc);
-ravyn::IOService *kpi_IOBootFramebuffer_probe(ravyn::IOService *self, ravyn::IOService *provider,
+malum::IOService *kpi_IOBootFramebuffer_alloc(const malum::OSMetaClass *mc);
+malum::IOService *kpi_IOBootFramebuffer_probe(malum::IOService *self, malum::IOService *provider,
                                               int32_t *score);
-ravyn::IOService *kpi_IOService_alloc(const ravyn::OSMetaClass *mc);
-void kpi_IOService_ctor(ravyn::IOService *self, const ravyn::OSMetaClass *mc);
-bool kpi_IOService_init(ravyn::IOService *self, ravyn::OSDictionary *props);
-bool kpi_IOService_attach(ravyn::IOService *self, ravyn::IOService *provider);
-void kpi_IOService_detach(ravyn::IOService *self, ravyn::IOService *provider);
-bool kpi_IOService_start(ravyn::IOService *self, ravyn::IOService *provider);
-void kpi_IOService_registerService(ravyn::IOService *self, ravyn::IOOptionBits options);
-void kpi_IOService_publishResource(const char *key, ravyn::OSObject *value);
-ravyn::IOStateReporter *kpi_IOStateReporter_with(ravyn::IOService *driver, uint16_t categories, int nstates,
+malum::IOService *kpi_IOService_alloc(const malum::OSMetaClass *mc);
+void kpi_IOService_ctor(malum::IOService *self, const malum::OSMetaClass *mc);
+bool kpi_IOService_init(malum::IOService *self, malum::OSDictionary *props);
+bool kpi_IOService_attach(malum::IOService *self, malum::IOService *provider);
+void kpi_IOService_detach(malum::IOService *self, malum::IOService *provider);
+bool kpi_IOService_start(malum::IOService *self, malum::IOService *provider);
+void kpi_IOService_registerService(malum::IOService *self, malum::IOOptionBits options);
+void kpi_IOService_publishResource(const char *key, malum::OSObject *value);
+malum::IOStateReporter *kpi_IOStateReporter_with(malum::IOService *driver, uint16_t categories, int nstates,
                                                  uint64_t unit);
-ravyn::IOReturn kpi_IOStateReporter_setChannelState(ravyn::IOStateReporter *self, uint64_t channel_id,
+malum::IOReturn kpi_IOStateReporter_setChannelState(malum::IOStateReporter *self, uint64_t channel_id,
                                                     uint64_t new_state_id);
-ravyn::IOReturn kpi_IOReporter_addChannel(ravyn::IOReporter *self, uint64_t channel_id,
+malum::IOReturn kpi_IOReporter_addChannel(malum::IOReporter *self, uint64_t channel_id,
                                           const char *channel_name);
-ravyn::IOReturn kpi_IOReporter_configureReport(ravyn::IOReporter *self, ravyn::IOReportChannelList *channels,
+malum::IOReturn kpi_IOReporter_configureReport(malum::IOReporter *self, malum::IOReportChannelList *channels,
                                                uint32_t action, void *result, void *destination);
-ravyn::IOReturn kpi_IOReporter_updateReport(ravyn::IOReporter *self, ravyn::IOReportChannelList *channels,
+malum::IOReturn kpi_IOReporter_updateReport(malum::IOReporter *self, malum::IOReportChannelList *channels,
                                             uint32_t action, void *result, void *destination);
-ravyn::IOReturn kpi_IOReportLegend_addReporterLegend(ravyn::IOService *reportingService,
-                                                     ravyn::IOReporter *reporter, const char *groupName,
+malum::IOReturn kpi_IOReportLegend_addReporterLegend(malum::IOService *reportingService,
+                                                     malum::IOReporter *reporter, const char *groupName,
                                                      const char *subGroupName);
-void kpi_IORTC_ctor(ravyn::IOService *self, const ravyn::OSMetaClass *mc);
-void kpi_IONVRAMController_ctor(ravyn::IOService *self, const ravyn::OSMetaClass *mc);
-void kpi_IONVRAMController_registerService(ravyn::IOService *self, ravyn::IOOptionBits options);
-bool kpi_IOService_terminate(ravyn::IOService *self, ravyn::IOOptionBits options);
+void kpi_IORTC_ctor(malum::IOService *self, const malum::OSMetaClass *mc);
+void kpi_IONVRAMController_ctor(malum::IOService *self, const malum::OSMetaClass *mc);
+void kpi_IONVRAMController_registerService(malum::IOService *self, malum::IOOptionBits options);
+bool kpi_IOService_terminate(malum::IOService *self, malum::IOOptionBits options);
 void kpi_clock_initialize_calendar(void);
-ravyn::IORegistryEntry *kpi_IORegistryEntry_alloc(const ravyn::OSMetaClass *mc);
-bool kpi_IORegistryEntry_init(void *self, ravyn::OSDictionary *props);
-void kpi_IORegistryEntry_setName(void *self, const char *name, const ravyn::IORegistryPlane *plane);
+malum::IORegistryEntry *kpi_IORegistryEntry_alloc(const malum::OSMetaClass *mc);
+bool kpi_IORegistryEntry_init(void *self, malum::OSDictionary *props);
+void kpi_IORegistryEntry_setName(void *self, const char *name, const malum::IORegistryPlane *plane);
 bool kpi_IORegistryEntry_setPropStr(void *self, const char *key, const char *val);
 bool kpi_IORegistryEntry_setPropU64(void *self, const char *key, uint64_t val, unsigned int bits);
 bool kpi_IORegistryEntry_setPropBool(void *self, const char *key, bool val);
-bool kpi_IORegistryEntry_setPropObj(void *self, const char *key, ravyn::OSObject *val);
+bool kpi_IORegistryEntry_setPropObj(void *self, const char *key, malum::OSObject *val);
 uint64_t kpi_IORegistryEntry_getRegistryEntryID(void *self);
-ravyn::IORegistryEntry *kpi_IORegistryEntry_getRegistryRoot(void);
-const ravyn::IORegistryPlane *kpi_IORegistryEntry_getPlane(const char *name);
-const ravyn::IORegistryPlane *kpi_IORegistryEntry_makePlane(const char *name);
-bool kpi_IORegistryEntry_attachToParent(void *self, ravyn::IORegistryEntry *parent,
-                                        const ravyn::IORegistryPlane *plane);
-void kpi_IORegistryEntry_detachFromParent(void *self, ravyn::IORegistryEntry *parent,
-                                          const ravyn::IORegistryPlane *plane);
-ravyn::IORegistryEntry *kpi_IORegistryEntry_copyParentEntry(const void *self,
-                                                            const ravyn::IORegistryPlane *plane);
-bool kpi_IORegistryEntry_isParent(const void *self, ravyn::IORegistryEntry *parent,
-                                  const ravyn::IORegistryPlane *plane, bool onlyParent);
-ravyn::OSObject *kpi_IORegistryEntry_copyProperty(const void *self, const char *key);
-ravyn::IORegistryEntry *kpi_IORegistryEntry_fromPath(const char *path, const ravyn::IORegistryPlane *plane,
+malum::IORegistryEntry *kpi_IORegistryEntry_getRegistryRoot(void);
+const malum::IORegistryPlane *kpi_IORegistryEntry_getPlane(const char *name);
+const malum::IORegistryPlane *kpi_IORegistryEntry_makePlane(const char *name);
+bool kpi_IORegistryEntry_attachToParent(void *self, malum::IORegistryEntry *parent,
+                                        const malum::IORegistryPlane *plane);
+void kpi_IORegistryEntry_detachFromParent(void *self, malum::IORegistryEntry *parent,
+                                          const malum::IORegistryPlane *plane);
+malum::IORegistryEntry *kpi_IORegistryEntry_copyParentEntry(const void *self,
+                                                            const malum::IORegistryPlane *plane);
+bool kpi_IORegistryEntry_isParent(const void *self, malum::IORegistryEntry *parent,
+                                  const malum::IORegistryPlane *plane, bool onlyParent);
+malum::OSObject *kpi_IORegistryEntry_copyProperty(const void *self, const char *key);
+malum::IORegistryEntry *kpi_IORegistryEntry_fromPath(const char *path, const malum::IORegistryPlane *plane,
                                                      char *residualPath, int *residualLength,
-                                                     ravyn::IORegistryEntry *fromEntry);
-extern const ravyn::OSMetaClass kpi_gMetaClass_IORegistryEntry;
-extern const ravyn::IORegistryPlane *const kpi_gIODTPlane;
-extern const ravyn::IORegistryPlane *const kpi_gIOServicePlane;
-ravyn::OSDictionary *kpi_IOBSDNameMatching(const char *name, ravyn::OSDictionary *table);
-ravyn::IORegistryEntry *kpi_IOBSDRegistryEntryForDeviceTree(const char *path);
+                                                     malum::IORegistryEntry *fromEntry);
+extern const malum::OSMetaClass kpi_gMetaClass_IORegistryEntry;
+extern const malum::IORegistryPlane *const kpi_gIODTPlane;
+extern const malum::IORegistryPlane *const kpi_gIOServicePlane;
+malum::OSDictionary *kpi_IOBSDNameMatching(const char *name, malum::OSDictionary *table);
+malum::IORegistryEntry *kpi_IOBSDRegistryEntryForDeviceTree(const char *path);
 int kpi_uuid_parse(const char *in, uint8_t *uu);
 
 /* IOBlockStorageDevice */
-void kpi_IOBlockStorageDevice_ctor(void *self, const ravyn::OSMetaClass *mc);
-bool kpi_IOBlockStorageDevice_init(void *self, ravyn::OSDictionary *props);
+void kpi_IOBlockStorageDevice_ctor(void *self, const malum::OSMetaClass *mc);
+bool kpi_IOBlockStorageDevice_init(void *self, malum::OSDictionary *props);
 
 /* IOBlockStorageDriver of the startup disk (apple_block_raw.cpp) */
-ravyn::IOReturn kpi_IOStorage_read(void *self, void *client, uint64_t byteStart,
-                                   ravyn::IOMemoryDescriptor *buffer, ravyn::IOStorageAttributes *attributes,
+malum::IOReturn kpi_IOStorage_read(void *self, void *client, uint64_t byteStart,
+                                   malum::IOMemoryDescriptor *buffer, malum::IOStorageAttributes *attributes,
                                    uint64_t *actualByteCount);
-ravyn::IOReturn kpi_IOStorage_write(void *self, void *client, uint64_t byteStart,
-                                    ravyn::IOMemoryDescriptor *buffer, ravyn::IOStorageAttributes *attributes,
+malum::IOReturn kpi_IOStorage_write(void *self, void *client, uint64_t byteStart,
+                                    malum::IOMemoryDescriptor *buffer, malum::IOStorageAttributes *attributes,
                                     uint64_t *actualByteCount);
-ravyn::IOReturn kpi_IOBlockStorageDriver_synchronize(void *self, void *client, uint64_t byteStart,
+malum::IOReturn kpi_IOBlockStorageDriver_synchronize(void *self, void *client, uint64_t byteStart,
                                                      uint64_t byteCount, uint32_t options);
 bool kpi_IOService_isInactive(const void *self);
-uint64_t kpi_OSNumber_unsigned64BitValue(const ravyn::OSObject *self);
+uint64_t kpi_OSNumber_unsigned64BitValue(const malum::OSObject *self);
 
 /* IOUserClient, IOAccelerator, IOGPU, IOMobileFramebuffer, IOEthernetInterface */
-void kpi_IOUserClient_ctor(void *self, const ravyn::OSMetaClass *mc);
-ravyn::IOReturn kpi_IOUserClient_clientHasPrivilege(void *securityToken, const char *privilegeName);
-ravyn::OSObject *kpi_IOUserClient_copyClientEntitlement(ravyn::task_t task, const char *entitlement);
+void kpi_IOUserClient_ctor(void *self, const malum::OSMetaClass *mc);
+malum::IOReturn kpi_IOUserClient_clientHasPrivilege(void *securityToken, const char *privilegeName);
+malum::OSObject *kpi_IOUserClient_copyClientEntitlement(malum::task_t task, const char *entitlement);
 void kpi_IOUserClient_setAsyncReference64(uint64_t *asyncRef, void *wakePort, uint64_t callback,
-                                          uint64_t refcon, ravyn::task_t task);
+                                          uint64_t refcon, malum::task_t task);
 void kpi_ipc_port_release_send(void *port);
 int kpi_copyout(const void *kaddr, uint64_t uaddr, size_t nbytes);
 uint32_t kpi_kauth_getuid(void);
 void *kpi_kauth_cred_get(void);
 uint32_t kpi_kauth_cred_getuid(void *cred);
-bool kpi_IOUserClient_initWithTask4(void *self, ravyn::task_t task, void *securityID, uint32_t type,
-                                    ravyn::OSDictionary *properties);
-void kpi_IOAccelerator_ctor(void *self, const ravyn::OSMetaClass *mc);
-void kpi_IOGPU_ctor(void *self, const ravyn::OSMetaClass *mc);
-void kpi_IOMobileFramebuffer_ctor(void *self, const ravyn::OSMetaClass *mc);
-void kpi_IOMobileFramebufferLegacy_ctor(void *self, const ravyn::OSMetaClass *mc);
-void kpi_IOEthernetInterface_ctor(void *self, const ravyn::OSMetaClass *mc);
+bool kpi_IOUserClient_initWithTask4(void *self, malum::task_t task, void *securityID, uint32_t type,
+                                    malum::OSDictionary *properties);
+void kpi_IOAccelerator_ctor(void *self, const malum::OSMetaClass *mc);
+void kpi_IOGPU_ctor(void *self, const malum::OSMetaClass *mc);
+void kpi_IOMobileFramebuffer_ctor(void *self, const malum::OSMetaClass *mc);
+void kpi_IOMobileFramebufferLegacy_ctor(void *self, const malum::OSMetaClass *mc);
+void kpi_IOEthernetInterface_ctor(void *self, const malum::OSMetaClass *mc);
 
 /* IOMobileFramebufferLegacy display driver (iomfb_pi5.cpp) */
-bool kpi_IOMobileFramebufferLegacy_init(void *self, ravyn::OSDictionary *props);
+bool kpi_IOMobileFramebufferLegacy_init(void *self, malum::OSDictionary *props);
 void kpi_IOMFBLegacy_update_swap_info_state_gated(void *self, void *swap_request, uint32_t state);
 void kpi_IOMFBLegacy_swap_info_notify_dispatch_gated(void *self, void *swap_info_blob);
-ravyn::IOReturn kpi_IOUserClient_sendAsyncResult64WithOptions(uint64_t *reference, ravyn::IOReturn result,
+malum::IOReturn kpi_IOUserClient_sendAsyncResult64WithOptions(uint64_t *reference, malum::IOReturn result,
                                                               uint64_t *args, uint32_t num_args,
                                                               uint32_t options);
-ravyn::OSObject *kpi_IOAVVideoTimingElement_withData(const void *timing_data, uint32_t standard_type,
+malum::OSObject *kpi_IOAVVideoTimingElement_withData(const void *timing_data, uint32_t standard_type,
                                                      uint32_t timing_standard);
-void kpi_IOAVVideoTimingElement_setIsPreferred(ravyn::OSObject *elem, bool preferred);
-void kpi_IOAVVideoTimingElement_setColorElements(ravyn::OSObject *elem, ravyn::OSObject *array);
-ravyn::OSObject *kpi_IOAVVideoColorElement_withCapabilities(uint32_t standard_type, uint32_t depth,
+void kpi_IOAVVideoTimingElement_setIsPreferred(malum::OSObject *elem, bool preferred);
+void kpi_IOAVVideoTimingElement_setColorElements(malum::OSObject *elem, malum::OSObject *array);
+malum::OSObject *kpi_IOAVVideoColorElement_withCapabilities(uint32_t standard_type, uint32_t depth,
                                                             uint32_t pixel_encoding, uint32_t dynamic_range,
                                                             uint32_t eotf, uint32_t colorimetry, bool dsc,
-                                                            const ravyn::OSDictionary *a,
-                                                            const ravyn::OSDictionary *b,
-                                                            const ravyn::OSDictionary *c, const void *set);
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOAVVideoTimingElement;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOAVVideoColorElement;
-ravyn::OSObject *kpi_OSArray_withCapacity(unsigned int capacity);
-bool kpi_OSArray_setObject(ravyn::OSObject *array, const ravyn::OSObject *object);
-ravyn::OSObject *kpi_OSDictionary_withCapacity(unsigned int capacity);
-bool kpi_OSDictionary_setObject(ravyn::OSObject *dict, const char *key, const ravyn::OSObject *object);
-ravyn::OSObject *kpi_OSDictionary_getObject(const ravyn::OSObject *dict, const char *key);
-ravyn::OSObject *kpi_OSBoolean_withBoolean(bool value);
+                                                            const malum::OSDictionary *a,
+                                                            const malum::OSDictionary *b,
+                                                            const malum::OSDictionary *c, const void *set);
+extern const malum::OSMetaClass kpi_gMetaClass_IOAVVideoTimingElement;
+extern const malum::OSMetaClass kpi_gMetaClass_IOAVVideoColorElement;
+malum::OSObject *kpi_OSArray_withCapacity(unsigned int capacity);
+bool kpi_OSArray_setObject(malum::OSObject *array, const malum::OSObject *object);
+malum::OSObject *kpi_OSDictionary_withCapacity(unsigned int capacity);
+bool kpi_OSDictionary_setObject(malum::OSObject *dict, const char *key, const malum::OSObject *object);
+malum::OSObject *kpi_OSDictionary_getObject(const malum::OSObject *dict, const char *key);
+malum::OSObject *kpi_OSBoolean_withBoolean(bool value);
 /* XNU declares these as `OSBoolean * const &`: the symbol holds the address of the singleton pointer. */
-extern ravyn::OSObject *const *const kpi_kOSBooleanTrue;
-extern ravyn::OSObject *const *const kpi_kOSBooleanFalse;
-uint32_t kpi_IOSurface_getLockSeed(const ravyn::IOSurface *surf);
+extern malum::OSObject *const *const kpi_kOSBooleanTrue;
+extern malum::OSObject *const *const kpi_kOSBooleanFalse;
+uint32_t kpi_IOSurface_getLockSeed(const malum::IOSurface *surf);
 /* IOSurface::getImageOriginAndExtents() returns this 24-byte struct indirectly (x8), in surface pixels. */
 struct IOSurfaceImageExtents {
     uint32_t origin_x, origin_y;
     uint32_t width, height;
     uint32_t hotspot_x, hotspot_y;
 };
-IOSurfaceImageExtents kpi_IOSurface_getImageOriginAndExtents(ravyn::IOSurface *surf);
+IOSurfaceImageExtents kpi_IOSurface_getImageOriginAndExtents(malum::IOSurface *surf);
 /* Records a vertical blank: frame counter, VBL timestamp and interval (the swap-done notification carries it). */
 void kpi_IOMFBLegacy_note_vbl_ISR(void *self, uint32_t nominal_period_ns);
 void *kpi_memcpy(void *dst, const void *src, size_t len);
 void kpi_bzero(void *dst, size_t len);
 
 /* IOSurface */
-ravyn::IOSurface *kpi_IOSurfaceRoot_lookupSurface(ravyn::IOSurfaceRoot *root, uint32_t surfaceID,
-                                                  ravyn::task_t task);
-ravyn::IOMemoryDescriptor *kpi_IOSurface_getMemoryDescriptor(const ravyn::IOSurface *surf);
-uint32_t kpi_IOSurface_getWidth(const ravyn::IOSurface *surf);
-uint32_t kpi_IOSurface_getHeight(const ravyn::IOSurface *surf);
-uint32_t kpi_IOSurface_getBytesPerRow(const ravyn::IOSurface *surf);
-uint32_t kpi_IOSurface_getBytesPerElement(const ravyn::IOSurface *surf);
-uint32_t kpi_IOSurface_getPixelFormat(const ravyn::IOSurface *surf);
+malum::IOSurface *kpi_IOSurfaceRoot_lookupSurface(malum::IOSurfaceRoot *root, uint32_t surfaceID,
+                                                  malum::task_t task);
+malum::IOMemoryDescriptor *kpi_IOSurface_getMemoryDescriptor(const malum::IOSurface *surf);
+uint32_t kpi_IOSurface_getWidth(const malum::IOSurface *surf);
+uint32_t kpi_IOSurface_getHeight(const malum::IOSurface *surf);
+uint32_t kpi_IOSurface_getBytesPerRow(const malum::IOSurface *surf);
+uint32_t kpi_IOSurface_getBytesPerElement(const malum::IOSurface *surf);
+uint32_t kpi_IOSurface_getPixelFormat(const malum::IOSurface *surf);
 /* Returns a retained object (caller releases) or null. */
-ravyn::OSObject *kpi_IOSurface_copyValue(const ravyn::IOSurface *surf, const char *key, uint32_t *err);
+malum::OSObject *kpi_IOSurface_copyValue(const malum::IOSurface *surf, const char *key, uint32_t *err);
 /* Fills an IOSurfaceColorAndSpatialKeysStruct (private layout); *size is in/out. */
-int32_t kpi_IOSurface_getBulkAttachments(const ravyn::IOSurface *surf, void *out, unsigned long *size);
-const char *kpi_OSMetaClass_getClassName(const ravyn::OSMetaClass *meta);
-const char *kpi_OSString_getCStringNoCopy(const ravyn::OSObject *str);
-const void *kpi_OSData_getBytesNoCopy(const ravyn::OSObject *data);
-unsigned int kpi_OSData_getLength(const ravyn::OSObject *data);
+int32_t kpi_IOSurface_getBulkAttachments(const malum::IOSurface *surf, void *out, unsigned long *size);
+const char *kpi_OSMetaClass_getClassName(const malum::OSMetaClass *meta);
+const char *kpi_OSString_getCStringNoCopy(const malum::OSObject *str);
+const void *kpi_OSData_getBytesNoCopy(const malum::OSObject *data);
+unsigned int kpi_OSData_getLength(const malum::OSObject *data);
 
 /* IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap */
-ravyn::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withPhysicalAddress(ravyn::addr64_t address,
-                                                                      ravyn::IOByteCount withLength,
-                                                                      ravyn::IODirection withDirection);
-ravyn::IOMemoryMap *kpi_IOMemoryDescriptor_map(ravyn::IOMemoryDescriptor *self, ravyn::IOOptionBits options);
-uintptr_t kpi_IOMemoryMap_getVirtualAddress(ravyn::IOMemoryMap *self);
-ravyn::IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(ravyn::IOOptionBits options,
+malum::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withPhysicalAddress(malum::addr64_t address,
+                                                                      malum::IOByteCount withLength,
+                                                                      malum::IODirection withDirection);
+malum::IOMemoryMap *kpi_IOMemoryDescriptor_map(malum::IOMemoryDescriptor *self, malum::IOOptionBits options);
+uintptr_t kpi_IOMemoryMap_getVirtualAddress(malum::IOMemoryMap *self);
+malum::IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(malum::IOOptionBits options,
                                                                           size_t capacity, size_t alignment);
-void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(ravyn::IOBufferMemoryDescriptor *self);
-ravyn::IODirection kpi_IOMemoryDescriptor_getDirection(const ravyn::IOMemoryDescriptor *self);
-ravyn::IOByteCount kpi_IOMemoryDescriptor_getLength(const ravyn::IOMemoryDescriptor *self);
-ravyn::IOByteCount kpi_IOMemoryDescriptor_readBytes(ravyn::IOMemoryDescriptor *self,
-                                                    ravyn::IOByteCount offset, void *bytes,
-                                                    ravyn::IOByteCount withLength);
-ravyn::IOByteCount kpi_IOMemoryDescriptor_writeBytes(ravyn::IOMemoryDescriptor *self,
-                                                     ravyn::IOByteCount offset, const void *bytes,
-                                                     ravyn::IOByteCount withLength);
-ravyn::IOReturn kpi_IOGeneralMemoryDescriptor_prepare(ravyn::IOMemoryDescriptor *self,
-                                                      ravyn::IODirection forDirection);
-ravyn::IOReturn kpi_IOGeneralMemoryDescriptor_complete(ravyn::IOMemoryDescriptor *self,
-                                                       ravyn::IODirection forDirection);
-ravyn::addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(ravyn::IOMemoryDescriptor *self,
-                                                                 ravyn::IOByteCount offset,
-                                                                 ravyn::IOByteCount *length,
-                                                                 ravyn::IOOptionBits options);
+void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(malum::IOBufferMemoryDescriptor *self);
+malum::IODirection kpi_IOMemoryDescriptor_getDirection(const malum::IOMemoryDescriptor *self);
+malum::IOByteCount kpi_IOMemoryDescriptor_getLength(const malum::IOMemoryDescriptor *self);
+malum::IOByteCount kpi_IOMemoryDescriptor_readBytes(malum::IOMemoryDescriptor *self,
+                                                    malum::IOByteCount offset, void *bytes,
+                                                    malum::IOByteCount withLength);
+malum::IOByteCount kpi_IOMemoryDescriptor_writeBytes(malum::IOMemoryDescriptor *self,
+                                                     malum::IOByteCount offset, const void *bytes,
+                                                     malum::IOByteCount withLength);
+malum::IOReturn kpi_IOGeneralMemoryDescriptor_prepare(malum::IOMemoryDescriptor *self,
+                                                      malum::IODirection forDirection);
+malum::IOReturn kpi_IOGeneralMemoryDescriptor_complete(malum::IOMemoryDescriptor *self,
+                                                       malum::IODirection forDirection);
+malum::addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(malum::IOMemoryDescriptor *self,
+                                                                 malum::IOByteCount offset,
+                                                                 malum::IOByteCount *length,
+                                                                 malum::IOOptionBits options);
 
 /* BSD Networking KPI (ifnet, ether, mbuf, bpf) */
-ravyn::errno_t kpi_ifnet_allocate(const ravyn::ifnet_init_params *init, ravyn::ifnet_t *interface);
-ravyn::errno_t kpi_ifnet_attach(ravyn::ifnet_t interface, const ravyn::sockaddr_dl *ll_addr);
-ravyn::errno_t kpi_ifnet_release(ravyn::ifnet_t interface);
-ravyn::errno_t kpi_ifnet_event(ravyn::ifnet_t interface, void *ev_msg);
-ravyn::errno_t kpi_ifnet_input_extended(ravyn::ifnet_t interface, ravyn::mbuf_t first_packet,
-                                        ravyn::mbuf_t last_packet,
-                                        const ravyn::ifnet_stat_increment_param *stats);
-void *kpi_ifnet_softc(ravyn::ifnet_t interface);
-uint16_t kpi_ifnet_flags(ravyn::ifnet_t interface);
-ravyn::errno_t kpi_ifnet_set_flags(ravyn::ifnet_t interface, uint16_t new_flags, uint16_t mask);
-ravyn::errno_t kpi_ifnet_set_eflags(ravyn::ifnet_t interface, uint32_t new_flags, uint32_t mask);
-ravyn::errno_t kpi_ifnet_set_offload(ravyn::ifnet_t interface, ravyn::ifnet_offload_t offload);
-ravyn::errno_t kpi_ifnet_set_mtu(ravyn::ifnet_t interface, uint32_t mtu);
-ravyn::errno_t kpi_ifnet_set_tso_mtu(ravyn::ifnet_t interface, uint32_t family, uint32_t mtu);
-ravyn::errno_t kpi_ifnet_set_addrlen(ravyn::ifnet_t interface, uint8_t addrlen);
-ravyn::errno_t kpi_ifnet_set_hdrlen(ravyn::ifnet_t interface, uint8_t hdrlen);
-ravyn::errno_t kpi_ifnet_set_baudrate(ravyn::ifnet_t interface, uint64_t baudrate);
-ravyn::errno_t kpi_ifnet_set_lladdr(ravyn::ifnet_t interface, const void *lladdr, size_t lladdr_len);
-ravyn::errno_t kpi_ifnet_stat_increment_out(ravyn::ifnet_t interface, uint64_t packets_out,
+malum::errno_t kpi_ifnet_allocate(const malum::ifnet_init_params *init, malum::ifnet_t *interface);
+malum::errno_t kpi_ifnet_attach(malum::ifnet_t interface, const malum::sockaddr_dl *ll_addr);
+malum::errno_t kpi_ifnet_release(malum::ifnet_t interface);
+malum::errno_t kpi_ifnet_event(malum::ifnet_t interface, void *ev_msg);
+malum::errno_t kpi_ifnet_input_extended(malum::ifnet_t interface, malum::mbuf_t first_packet,
+                                        malum::mbuf_t last_packet,
+                                        const malum::ifnet_stat_increment_param *stats);
+void *kpi_ifnet_softc(malum::ifnet_t interface);
+uint16_t kpi_ifnet_flags(malum::ifnet_t interface);
+malum::errno_t kpi_ifnet_set_flags(malum::ifnet_t interface, uint16_t new_flags, uint16_t mask);
+malum::errno_t kpi_ifnet_set_eflags(malum::ifnet_t interface, uint32_t new_flags, uint32_t mask);
+malum::errno_t kpi_ifnet_set_offload(malum::ifnet_t interface, malum::ifnet_offload_t offload);
+malum::errno_t kpi_ifnet_set_mtu(malum::ifnet_t interface, uint32_t mtu);
+malum::errno_t kpi_ifnet_set_tso_mtu(malum::ifnet_t interface, uint32_t family, uint32_t mtu);
+malum::errno_t kpi_ifnet_set_addrlen(malum::ifnet_t interface, uint8_t addrlen);
+malum::errno_t kpi_ifnet_set_hdrlen(malum::ifnet_t interface, uint8_t hdrlen);
+malum::errno_t kpi_ifnet_set_baudrate(malum::ifnet_t interface, uint64_t baudrate);
+malum::errno_t kpi_ifnet_set_lladdr(malum::ifnet_t interface, const void *lladdr, size_t lladdr_len);
+malum::errno_t kpi_ifnet_stat_increment_out(malum::ifnet_t interface, uint64_t packets_out,
                                             uint64_t bytes_out, uint64_t errors_out);
-ravyn::errno_t kpi_ifnet_link_status_report(ravyn::ifnet_t interface, const void *buffer, size_t buffer_len);
-ravyn::errno_t kpi_ether_demux(ravyn::ifnet_t interface, ravyn::mbuf_t packet, char *header,
-                               ravyn::protocol_family_t *protocol_family);
-ravyn::errno_t kpi_ether_frameout(ravyn::ifnet_t interface, ravyn::mbuf_t *packet,
-                                  const ravyn::sockaddr *dest, const char *dest_lladdr,
+malum::errno_t kpi_ifnet_link_status_report(malum::ifnet_t interface, const void *buffer, size_t buffer_len);
+malum::errno_t kpi_ether_demux(malum::ifnet_t interface, malum::mbuf_t packet, char *header,
+                               malum::protocol_family_t *protocol_family);
+malum::errno_t kpi_ether_frameout(malum::ifnet_t interface, malum::mbuf_t *packet,
+                                  const malum::sockaddr *dest, const char *dest_lladdr,
                                   const char *frame_type, uint32_t *prepend_len, uint32_t *postpend_len);
-ravyn::errno_t kpi_ether_add_proto(ravyn::ifnet_t interface, ravyn::protocol_family_t protocol_family,
+malum::errno_t kpi_ether_add_proto(malum::ifnet_t interface, malum::protocol_family_t protocol_family,
                                    const void *demux_list, uint32_t demux_count);
-ravyn::errno_t kpi_ether_del_proto(ravyn::ifnet_t interface, ravyn::protocol_family_t protocol_family);
-ravyn::errno_t kpi_ether_check_multi(ravyn::ifnet_t interface, const ravyn::sockaddr *multicast);
-ravyn::errno_t kpi_ether_ioctl(ravyn::ifnet_t interface, uint32_t command, void *data);
-ravyn::errno_t kpi_mbuf_allocpacket(ravyn::mbuf_how_t how, size_t packetlen, unsigned int *maxchunks,
-                                    ravyn::mbuf_t *mbuf);
-void kpi_mbuf_freem(ravyn::mbuf_t mbuf);
-void *kpi_mbuf_data(ravyn::mbuf_t mbuf);
-size_t kpi_mbuf_len(const ravyn::mbuf_t mbuf);
-void kpi_mbuf_setlen(ravyn::mbuf_t mbuf, size_t len);
-ravyn::errno_t kpi_mbuf_setdata(ravyn::mbuf_t mbuf, void *data, size_t len);
-ravyn::addr64_t kpi_mbuf_data_to_physical(void *ptr);
-ravyn::mbuf_t kpi_mbuf_next(const ravyn::mbuf_t mbuf);
-ravyn::errno_t kpi_mbuf_setnextpkt(ravyn::mbuf_t mbuf, ravyn::mbuf_t next);
-size_t kpi_mbuf_pkthdr_len(const ravyn::mbuf_t mbuf);
-void kpi_mbuf_pkthdr_setlen(ravyn::mbuf_t mbuf, size_t len);
-ravyn::errno_t kpi_mbuf_pkthdr_setrcvif(ravyn::mbuf_t mbuf, ravyn::ifnet_t ifp);
-void kpi_mbuf_pkthdr_setheader(ravyn::mbuf_t mbuf, void *header);
-ravyn::errno_t kpi_mbuf_set_csum_performed(ravyn::mbuf_t mbuf, ravyn::mbuf_csum_performed_flags_t flags,
+malum::errno_t kpi_ether_del_proto(malum::ifnet_t interface, malum::protocol_family_t protocol_family);
+malum::errno_t kpi_ether_check_multi(malum::ifnet_t interface, const malum::sockaddr *multicast);
+malum::errno_t kpi_ether_ioctl(malum::ifnet_t interface, uint32_t command, void *data);
+malum::errno_t kpi_mbuf_allocpacket(malum::mbuf_how_t how, size_t packetlen, unsigned int *maxchunks,
+                                    malum::mbuf_t *mbuf);
+void kpi_mbuf_freem(malum::mbuf_t mbuf);
+void *kpi_mbuf_data(malum::mbuf_t mbuf);
+size_t kpi_mbuf_len(const malum::mbuf_t mbuf);
+void kpi_mbuf_setlen(malum::mbuf_t mbuf, size_t len);
+malum::errno_t kpi_mbuf_setdata(malum::mbuf_t mbuf, void *data, size_t len);
+malum::addr64_t kpi_mbuf_data_to_physical(void *ptr);
+malum::mbuf_t kpi_mbuf_next(const malum::mbuf_t mbuf);
+malum::errno_t kpi_mbuf_setnextpkt(malum::mbuf_t mbuf, malum::mbuf_t next);
+size_t kpi_mbuf_pkthdr_len(const malum::mbuf_t mbuf);
+void kpi_mbuf_pkthdr_setlen(malum::mbuf_t mbuf, size_t len);
+malum::errno_t kpi_mbuf_pkthdr_setrcvif(malum::mbuf_t mbuf, malum::ifnet_t ifp);
+void kpi_mbuf_pkthdr_setheader(malum::mbuf_t mbuf, void *header);
+malum::errno_t kpi_mbuf_set_csum_performed(malum::mbuf_t mbuf, malum::mbuf_csum_performed_flags_t flags,
                                            uint32_t value);
-ravyn::errno_t kpi_mbuf_get_tso_requested(ravyn::mbuf_t mbuf, uint32_t *request, uint32_t *value);
-ravyn::errno_t kpi_mbuf_copydata(const ravyn::mbuf_t mbuf, size_t offset, size_t length, void *out_data);
-void kpi_bpfattach(ravyn::ifnet_t ifp, uint32_t dlt, uint32_t hdrlen);
-void kpi_bpf_tap_in(ravyn::ifnet_t ifp, uint32_t dlt, ravyn::mbuf_t packet, void *header, size_t header_len);
-void kpi_bpf_tap_out(ravyn::ifnet_t ifp, uint32_t dlt, ravyn::mbuf_t packet, void *header, size_t header_len);
+malum::errno_t kpi_mbuf_get_tso_requested(malum::mbuf_t mbuf, uint32_t *request, uint32_t *value);
+malum::errno_t kpi_mbuf_copydata(const malum::mbuf_t mbuf, size_t offset, size_t length, void *out_data);
+void kpi_bpfattach(malum::ifnet_t ifp, uint32_t dlt, uint32_t hdrlen);
+void kpi_bpf_tap_in(malum::ifnet_t ifp, uint32_t dlt, malum::mbuf_t packet, void *header, size_t header_len);
+void kpi_bpf_tap_out(malum::ifnet_t ifp, uint32_t dlt, malum::mbuf_t packet, void *header, size_t header_len);
 
 /* IOHIDDevice & OSString/OSNumber KPIs (RP1 USB 3.0 xHCI HID) */
-ravyn::OSObject *kpi_OSString_withCString(const char *cstr);
-ravyn::OSObject *kpi_OSNumber_withNumber(uint64_t value, uint32_t num_bits);
-void kpi_IOHIDDevice_ctor(void *self, const ravyn::OSMetaClass *meta);
-bool kpi_IOHIDDevice_init(void *self, ravyn::OSDictionary *dict);
-bool kpi_IOHIDDevice_start(void *self, ravyn::IOService *provider);
-ravyn::IOReturn kpi_IOHIDDevice_handleReport(void *self, ravyn::IOMemoryDescriptor *report,
+malum::OSObject *kpi_OSString_withCString(const char *cstr);
+malum::OSObject *kpi_OSNumber_withNumber(uint64_t value, uint32_t num_bits);
+void kpi_IOHIDDevice_ctor(void *self, const malum::OSMetaClass *meta);
+bool kpi_IOHIDDevice_init(void *self, malum::OSDictionary *dict);
+bool kpi_IOHIDDevice_start(void *self, malum::IOService *provider);
+malum::IOReturn kpi_IOHIDDevice_handleReport(void *self, malum::IOMemoryDescriptor *report,
                                              uint32_t report_type, uint32_t options);
 
 /* AppleSMC & IOHIDEventService (thermal sensors, power button, IOWorkLoop) */
-extern const ravyn::OSMetaClass kpi_gMetaClass_AppleSMC;
+extern const malum::OSMetaClass kpi_gMetaClass_AppleSMC;
 extern const uint64_t kpi_vtable_AppleSMC[];
 extern const uint64_t kpi_vtable_IOHIDEventService[];
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOHIDEventService;
-void kpi_IOHIDEventService_ctor(void *self, const ravyn::OSMetaClass *meta);
-bool kpi_IOHIDEventService_init(void *self, ravyn::OSDictionary *dict);
-bool kpi_IOHIDEventService_start(void *self, ravyn::IOService *provider);
-bool kpi_IOHIDEventService_handleStart(void *self, ravyn::IOService *provider);
-void kpi_IOHIDEventService_dispatchEvent(void *self, ravyn::IOHIDEvent *event, uint32_t options);
-ravyn::IOHIDEvent *kpi_IOHIDEvent_keyboardEvent(uint64_t timestamp, uint32_t usagePage, uint32_t usage,
+extern const malum::OSMetaClass kpi_gMetaClass_IOHIDEventService;
+void kpi_IOHIDEventService_ctor(void *self, const malum::OSMetaClass *meta);
+bool kpi_IOHIDEventService_init(void *self, malum::OSDictionary *dict);
+bool kpi_IOHIDEventService_start(void *self, malum::IOService *provider);
+bool kpi_IOHIDEventService_handleStart(void *self, malum::IOService *provider);
+void kpi_IOHIDEventService_dispatchEvent(void *self, malum::IOHIDEvent *event, uint32_t options);
+malum::IOHIDEvent *kpi_IOHIDEvent_keyboardEvent(uint64_t timestamp, uint32_t usagePage, uint32_t usage,
                                                 bool down, uint32_t options);
-ravyn::IOHIDEvent *kpi_IOHIDEvent_temperatureEvent(uint64_t timestamp, int32_t level_fixed16_16,
+malum::IOHIDEvent *kpi_IOHIDEvent_temperatureEvent(uint64_t timestamp, int32_t level_fixed16_16,
                                                    uint32_t options);
-int32_t kpi_IOHIDEvent_getIntegerValue(ravyn::IOHIDEvent *event, uint32_t field, uint32_t options);
-ravyn::IOWorkLoop *kpi_IOWorkLoop_workLoop(void);
+int32_t kpi_IOHIDEvent_getIntegerValue(malum::IOHIDEvent *event, uint32_t field, uint32_t options);
+malum::IOWorkLoop *kpi_IOWorkLoop_workLoop(void);
 
 /* Serial (IORS232SerialStreamSync) & sysctl/proc helpers */
 int kpi_sysctl_handle_int(void *oidp, void *arg1, int arg2, void *req);
 void kpi_proc_selfname(char *buf, int size);
 bool kpi_PE_get_default(const char *property_name, void *property_ptr, unsigned int max_property);
-void kpi_IORS232SerialStreamSync_ctor(void *self, const ravyn::OSMetaClass *meta);
+void kpi_IORS232SerialStreamSync_ctor(void *self, const malum::OSMetaClass *meta);
 extern const uint64_t kpi_vtable_IORS232SerialStreamSync[];
-extern const ravyn::OSMetaClass kpi_gMetaClass_IORS232SerialStreamSync;
+extern const malum::OSMetaClass kpi_gMetaClass_IORS232SerialStreamSync;
 
 /* IOAudioFamily & IOTimerEventSource */
 extern const uint64_t kpi_vtable_IOAudioDevice[];
 extern const uint64_t kpi_vtable_IOAudioEngine[];
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOAudioDevice;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOAudioEngine;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOAudioStream;
-void kpi_IOAudioDevice_ctor(void *self, const ravyn::OSMetaClass *meta);
+extern const malum::OSMetaClass kpi_gMetaClass_IOAudioDevice;
+extern const malum::OSMetaClass kpi_gMetaClass_IOAudioEngine;
+extern const malum::OSMetaClass kpi_gMetaClass_IOAudioStream;
+void kpi_IOAudioDevice_ctor(void *self, const malum::OSMetaClass *meta);
 void kpi_IOAudioDevice_dtor(void *self);
-bool kpi_IOAudioDevice_start(void *self, ravyn::IOService *provider);
-bool kpi_IOAudioDevice_init(void *self, ravyn::OSDictionary *props);
-bool kpi_IOAudioDevice_initHardware(void *self, ravyn::IOService *provider);
+bool kpi_IOAudioDevice_start(void *self, malum::IOService *provider);
+bool kpi_IOAudioDevice_init(void *self, malum::OSDictionary *props);
+bool kpi_IOAudioDevice_initHardware(void *self, malum::IOService *provider);
 uint32_t kpi_IOAudioDevice_getPowerState(void *self);
 uint32_t kpi_IOAudioDevice_getPendingPowerState(void *self);
 void kpi_IOAudioDevice_setDeviceName(void *self, const char *name);
 void kpi_IOAudioDevice_setManufacturerName(void *self, const char *name);
 void kpi_IOAudioDevice_setDeviceModelName(void *self, const char *name);
 void kpi_IOAudioDevice_setDeviceTransportType(void *self, uint32_t transportType);
-ravyn::IOReturn kpi_IOAudioDevice_activateAudioEngine(void *self, ravyn::IOAudioEngine *engine);
-ravyn::IOTimerEventSource *kpi_IOTimerEventSource_create(uint32_t options, ravyn::OSObject *owner,
-                                                         void (*action)(ravyn::OSObject *,
-                                                                        ravyn::IOTimerEventSource *));
-ravyn::IOReturn kpi_IOTimerEventSource_setTimeoutMS(ravyn::IOTimerEventSource *timer, uint32_t ms);
-void kpi_IOTimerEventSource_cancelTimeout(ravyn::IOTimerEventSource *timer);
-ravyn::IOReturn kpi_IOWorkLoop_addEventSource(ravyn::IOWorkLoop *wl, ravyn::IOEventSource *es);
-ravyn::IOReturn kpi_IOWorkLoop_removeEventSource(ravyn::IOWorkLoop *wl, ravyn::IOEventSource *es);
-void kpi_IOAudioEngine_ctor(void *self, const ravyn::OSMetaClass *meta);
+malum::IOReturn kpi_IOAudioDevice_activateAudioEngine(void *self, malum::IOAudioEngine *engine);
+malum::IOTimerEventSource *kpi_IOTimerEventSource_create(uint32_t options, malum::OSObject *owner,
+                                                         void (*action)(malum::OSObject *,
+                                                                        malum::IOTimerEventSource *));
+malum::IOReturn kpi_IOTimerEventSource_setTimeoutMS(malum::IOTimerEventSource *timer, uint32_t ms);
+void kpi_IOTimerEventSource_cancelTimeout(malum::IOTimerEventSource *timer);
+malum::IOReturn kpi_IOWorkLoop_addEventSource(malum::IOWorkLoop *wl, malum::IOEventSource *es);
+malum::IOReturn kpi_IOWorkLoop_removeEventSource(malum::IOWorkLoop *wl, malum::IOEventSource *es);
+void kpi_IOAudioEngine_ctor(void *self, const malum::OSMetaClass *meta);
 void kpi_IOAudioEngine_dtor(void *self);
 void kpi_IOAudioEngine_free(void *self);
-bool kpi_IOAudioEngine_init(void *self, ravyn::OSDictionary *props);
-bool kpi_IOAudioEngine_initHardware(void *self, ravyn::IOService *provider);
+bool kpi_IOAudioEngine_init(void *self, malum::OSDictionary *props);
+bool kpi_IOAudioEngine_initHardware(void *self, malum::IOService *provider);
 uint32_t kpi_IOAudioEngine_getState(void *self);
-ravyn::IOWorkLoop *kpi_IOAudioEngine_getWorkLoop(const void *self);
-void kpi_IOAudioEngine_stop(void *self, ravyn::IOService *provider);
-ravyn::IOReturn kpi_IOAudioEngine_startAudioEngine(void *self);
-ravyn::IOReturn kpi_IOAudioEngine_stopAudioEngine(void *self);
-ravyn::IOReturn kpi_IOAudioEngine_incrementActiveUserClients(void *self);
-ravyn::IOReturn kpi_IOAudioEngine_decrementActiveUserClients(void *self);
-ravyn::IOReturn kpi_IOAudioEngine_startClient(void *self, ravyn::IOAudioEngineUserClient *client);
-void kpi_IOAudioEngine_setSampleRate(void *self, const ravyn::_IOAudioSampleRate *rate);
-ravyn::IOReturn kpi_IOAudioEngine_addAudioStream(void *self, ravyn::IOAudioStream *stream);
-ravyn::IOReturn kpi_IOAudioEngine_hardwareSampleRateChanged(void *self,
-                                                            const ravyn::_IOAudioSampleRate *rate);
-ravyn::IOReturn kpi_IOAudioEngine_pauseAudioEngine(void *self);
-ravyn::IOReturn kpi_IOAudioEngine_resumeAudioEngine(void *self);
+malum::IOWorkLoop *kpi_IOAudioEngine_getWorkLoop(const void *self);
+void kpi_IOAudioEngine_stop(void *self, malum::IOService *provider);
+malum::IOReturn kpi_IOAudioEngine_startAudioEngine(void *self);
+malum::IOReturn kpi_IOAudioEngine_stopAudioEngine(void *self);
+malum::IOReturn kpi_IOAudioEngine_incrementActiveUserClients(void *self);
+malum::IOReturn kpi_IOAudioEngine_decrementActiveUserClients(void *self);
+malum::IOReturn kpi_IOAudioEngine_startClient(void *self, malum::IOAudioEngineUserClient *client);
+void kpi_IOAudioEngine_setSampleRate(void *self, const malum::_IOAudioSampleRate *rate);
+malum::IOReturn kpi_IOAudioEngine_addAudioStream(void *self, malum::IOAudioStream *stream);
+malum::IOReturn kpi_IOAudioEngine_hardwareSampleRateChanged(void *self,
+                                                            const malum::_IOAudioSampleRate *rate);
+malum::IOReturn kpi_IOAudioEngine_pauseAudioEngine(void *self);
+malum::IOReturn kpi_IOAudioEngine_resumeAudioEngine(void *self);
 void kpi_IOAudioEngine_beginConfigurationChange(void *self);
 void kpi_IOAudioEngine_completeConfigurationChange(void *self);
 void kpi_IOAudioEngine_setDescription(void *self, const char *description);
 void kpi_IOAudioEngine_setSampleOffset(void *self, uint32_t numSamples);
 void kpi_IOAudioEngine_setNumSampleFramesPerBuffer(void *self, uint32_t numFrames);
 void kpi_IOAudioEngine_takeTimeStamp(void *self, bool incrementLoopCount, uint64_t *timestamp);
-ravyn::IOReturn kpi_IOAudioEngine_eraseOutputSamples(void *self, const void *mixBuf, void *sampleBuf,
+malum::IOReturn kpi_IOAudioEngine_eraseOutputSamples(void *self, const void *mixBuf, void *sampleBuf,
                                                      uint32_t firstSampleFrame, uint32_t numSampleFrames,
-                                                     const ravyn::_IOAudioStreamFormat *format,
-                                                     ravyn::IOAudioStream *stream);
-ravyn::IOAudioStream *kpi_IOAudioStream_alloc(const ravyn::OSMetaClass *meta);
-bool kpi_IOAudioStream_initWithAudioEngine(ravyn::IOAudioStream *self, ravyn::IOAudioEngine *engine,
+                                                     const malum::_IOAudioStreamFormat *format,
+                                                     malum::IOAudioStream *stream);
+malum::IOAudioStream *kpi_IOAudioStream_alloc(const malum::OSMetaClass *meta);
+bool kpi_IOAudioStream_initWithAudioEngine(malum::IOAudioStream *self, malum::IOAudioEngine *engine,
                                            uint32_t direction, uint32_t startingChannelID, const char *desc,
-                                           ravyn::OSDictionary *props);
-void kpi_IOAudioStream_setSampleBuffer(ravyn::IOAudioStream *self, void *buffer, uint32_t size);
-void kpi_IOAudioStream_addAvailableFormat(ravyn::IOAudioStream *self,
-                                          const ravyn::_IOAudioStreamFormat *format,
-                                          const ravyn::_IOAudioSampleRate *minRate,
-                                          const ravyn::_IOAudioSampleRate *maxRate, const void *driverExt,
+                                           malum::OSDictionary *props);
+void kpi_IOAudioStream_setSampleBuffer(malum::IOAudioStream *self, void *buffer, uint32_t size);
+void kpi_IOAudioStream_addAvailableFormat(malum::IOAudioStream *self,
+                                          const malum::_IOAudioStreamFormat *format,
+                                          const malum::_IOAudioSampleRate *minRate,
+                                          const malum::_IOAudioSampleRate *maxRate, const void *driverExt,
                                           uint32_t driverExtSize);
-void kpi_IOAudioStream_clearAvailableFormats(ravyn::IOAudioStream *self);
-ravyn::IOReturn kpi_IOAudioStream_hardwareFormatChanged(ravyn::IOAudioStream *self,
-                                                        const ravyn::_IOAudioStreamFormat *format);
-ravyn::IOReturn kpi_IOAudioStream_setFormat(ravyn::IOAudioStream *self,
-                                            const ravyn::_IOAudioStreamFormat *format, bool callDriver);
+void kpi_IOAudioStream_clearAvailableFormats(malum::IOAudioStream *self);
+malum::IOReturn kpi_IOAudioStream_hardwareFormatChanged(malum::IOAudioStream *self,
+                                                        const malum::_IOAudioStreamFormat *format);
+malum::IOReturn kpi_IOAudioStream_setFormat(malum::IOAudioStream *self,
+                                            const malum::_IOAudioStreamFormat *format, bool callDriver);
 /* IOAudioFamily controls (IOAudioLevelControl / IOAudioToggleControl / IOAudioControl).
  * createVolumeControl(initialValue, minValue, maxValue, minDB, maxDB, channelID, channelName, cntrlID, usage):
  * minDB/maxDB are IOFixed (16.16) decibels. createMuteControl(initialValue, channelID, channelName, cntrlID,
  * usage). Both return a new control holding one reference (nullptr on failure). The int value-change handler
  * runs on the owning engine's work loop when a client changes the value; its return value is the IOReturn
  * of the change. addDefaultAudioControl attaches the control to the engine and retains it. */
-ravyn::IOAudioControl *kpi_IOAudioLevelControl_createVolumeControl(int32_t initialValue, int32_t minValue,
+malum::IOAudioControl *kpi_IOAudioLevelControl_createVolumeControl(int32_t initialValue, int32_t minValue,
                                                                    int32_t maxValue, int32_t minDB,
                                                                    int32_t maxDB, uint32_t channelID,
                                                                    const char *channelName, uint32_t cntrlID,
                                                                    uint32_t usage);
-ravyn::IOAudioControl *kpi_IOAudioToggleControl_createMuteControl(bool initialValue, uint32_t channelID,
+malum::IOAudioControl *kpi_IOAudioToggleControl_createMuteControl(bool initialValue, uint32_t channelID,
                                                                   const char *channelName, uint32_t cntrlID,
                                                                   uint32_t usage);
-void kpi_IOAudioControl_setValueChangeHandler(ravyn::IOAudioControl *control,
-                                              ravyn::IOReturn (*handler)(ravyn::OSObject *target,
-                                                                         ravyn::IOAudioControl *control,
+void kpi_IOAudioControl_setValueChangeHandler(malum::IOAudioControl *control,
+                                              malum::IOReturn (*handler)(malum::OSObject *target,
+                                                                         malum::IOAudioControl *control,
                                                                          int32_t oldValue, int32_t newValue),
-                                              ravyn::OSObject *target);
-int32_t kpi_IOAudioControl_getIntValue(ravyn::IOAudioControl *control);
-ravyn::IOReturn kpi_IOAudioEngine_addDefaultAudioControl(void *self, ravyn::IOAudioControl *control);
+                                              malum::OSObject *target);
+int32_t kpi_IOAudioControl_getIntValue(malum::IOAudioControl *control);
+malum::IOReturn kpi_IOAudioEngine_addDefaultAudioControl(void *self, malum::IOAudioControl *control);
 
 /* IO80211 / IOSkywalk / CoreCapture (native macOS Wi-Fi) */
-void kpi_IO80211Controller_ctor(void *self, const ravyn::OSMetaClass *meta);
+void kpi_IO80211Controller_ctor(void *self, const malum::OSMetaClass *meta);
 void *kpi_IO80211Controller_alloc(size_t size);
-bool kpi_IO80211Controller_init(void *self, ravyn::OSDictionary *props);
-bool kpi_IO80211Controller_start(void *self, ravyn::IOService *provider);
-void kpi_IO80211Controller_stop(void *self, ravyn::IOService *provider);
-bool kpi_IONetworkController_publishMediumDictionary(void *self, const ravyn::OSDictionary *dict);
-bool kpi_IONetworkController_setSelectedMedium(void *self, const ravyn::IONetworkMedium *medium);
-ravyn::IONetworkMedium *kpi_IONetworkMedium_medium(uint32_t type, uint64_t speed, uint32_t flags,
+bool kpi_IO80211Controller_init(void *self, malum::OSDictionary *props);
+bool kpi_IO80211Controller_start(void *self, malum::IOService *provider);
+void kpi_IO80211Controller_stop(void *self, malum::IOService *provider);
+bool kpi_IONetworkController_publishMediumDictionary(void *self, const malum::OSDictionary *dict);
+bool kpi_IONetworkController_setSelectedMedium(void *self, const malum::IONetworkMedium *medium);
+malum::IONetworkMedium *kpi_IONetworkMedium_medium(uint32_t type, uint64_t speed, uint32_t flags,
                                                    uint32_t index, const char *name);
-bool kpi_IONetworkMedium_addMedium(ravyn::OSDictionary *dict, const ravyn::IONetworkMedium *medium);
-ravyn::IOReturn kpi_IO80211Controller_postMessage(void *self, ravyn::IO80211SkywalkInterface *iface,
+bool kpi_IONetworkMedium_addMedium(malum::OSDictionary *dict, const malum::IONetworkMedium *medium);
+malum::IOReturn kpi_IO80211Controller_postMessage(void *self, malum::IO80211SkywalkInterface *iface,
                                                   uint32_t msg, void *data, size_t dataLen, bool sync);
-ravyn::IOReturn kpi_IO80211Controller_postMessageSync(void *self, ravyn::IO80211SkywalkInterface *iface,
+malum::IOReturn kpi_IO80211Controller_postMessageSync(void *self, malum::IO80211SkywalkInterface *iface,
                                                       uint32_t msg, void *data, size_t dataLen, bool sync);
-ravyn::IO80211ControllerMonitor *kpi_IO80211Controller_getControllerMonitor(void *self);
-bool kpi_IO80211ControllerMonitor_getDriverAvailable(ravyn::IO80211ControllerMonitor *mon);
-ravyn::IO80211CommandGate *kpi_IO80211Controller_getCommandGate(const void *self);
-ravyn::IOReturn kpi_IO80211CommandGate_runAction(ravyn::IO80211CommandGate *gate,
-                                                 ravyn::IOReturn (*action)(ravyn::OSObject *, void *, void *,
+malum::IO80211ControllerMonitor *kpi_IO80211Controller_getControllerMonitor(void *self);
+bool kpi_IO80211ControllerMonitor_getDriverAvailable(malum::IO80211ControllerMonitor *mon);
+malum::IO80211CommandGate *kpi_IO80211Controller_getCommandGate(const void *self);
+malum::IOReturn kpi_IO80211CommandGate_runAction(malum::IO80211CommandGate *gate,
+                                                 malum::IOReturn (*action)(malum::OSObject *, void *, void *,
                                                                            void *, void *),
                                                  void *arg0, void *arg1, void *arg2, void *arg3);
-bool kpi_IO80211Controller_attachInterface(void *self, ravyn::OSObject *iface, ravyn::IOService *provider);
-void kpi_IO80211Controller_detachInterface(void *self, ravyn::OSObject *iface, bool sync);
-extern const ravyn::OSMetaClass kpi_gMetaClass_IO80211Controller;
+bool kpi_IO80211Controller_attachInterface(void *self, malum::OSObject *iface, malum::IOService *provider);
+void kpi_IO80211Controller_detachInterface(void *self, malum::OSObject *iface, bool sync);
+extern const malum::OSMetaClass kpi_gMetaClass_IO80211Controller;
 extern const uint64_t kpi_vtable_IO80211Controller[];
-void kpi_IO80211InfraProtocol_ctor(void *self, const ravyn::OSMetaClass *meta);
+void kpi_IO80211InfraProtocol_ctor(void *self, const malum::OSMetaClass *meta);
 void *kpi_IO80211InfraProtocol_alloc(size_t size);
 bool kpi_IO80211InfraInterface_init(void *self);
-bool kpi_IO80211SkywalkInterface_init(void *self, ravyn::IOService *provider, const void *etherAddr);
-bool kpi_IO80211InfraInterface_start(void *self, ravyn::IOService *provider);
-void kpi_IO80211InfraInterface_stop(void *self, ravyn::IOService *provider);
+bool kpi_IO80211SkywalkInterface_init(void *self, malum::IOService *provider, const void *etherAddr);
+bool kpi_IO80211InfraInterface_start(void *self, malum::IOService *provider);
+void kpi_IO80211InfraInterface_stop(void *self, malum::IOService *provider);
 void kpi_IO80211SkywalkInterface_setInterfaceRole(void *self, uint32_t role);
-ravyn::IOReturn kpi_IO80211InfraInterface_registerInfraEthernetInterface(
-    void *self, void *regInfo, ravyn::IOSkywalkPacketQueue **queues, uint32_t numQueues,
-    ravyn::IOSkywalkPacketBufferPool *txPool, ravyn::IOSkywalkPacketBufferPool *rxPool);
-extern const ravyn::OSMetaClass kpi_gMetaClass_IO80211InfraProtocol;
+malum::IOReturn kpi_IO80211InfraInterface_registerInfraEthernetInterface(
+    void *self, void *regInfo, malum::IOSkywalkPacketQueue **queues, uint32_t numQueues,
+    malum::IOSkywalkPacketBufferPool *txPool, malum::IOSkywalkPacketBufferPool *rxPool);
+extern const malum::OSMetaClass kpi_gMetaClass_IO80211InfraProtocol;
 extern const uint64_t kpi_vtable_IO80211InfraProtocol[];
 void *kpi_IO80211WorkQueue_workQueue(void);
-ravyn::CCPipe *kpi_CCPipe_withOwnerNameCapacity(ravyn::IOService *owner, const char *name, const char *dir,
+malum::CCPipe *kpi_CCPipe_withOwnerNameCapacity(malum::IOService *owner, const char *name, const char *dir,
                                                 const void *options);
-bool kpi_CCLogPipe_start(ravyn::CCPipe *pipe, ravyn::IOService *provider);
-bool kpi_CCDataPipe_start(ravyn::CCPipe *pipe, ravyn::IOService *provider);
-ravyn::CCLogStream *kpi_CCLogStream_withPipeAndName(ravyn::CCPipe *pipe, const char *name,
+bool kpi_CCLogPipe_start(malum::CCPipe *pipe, malum::IOService *provider);
+bool kpi_CCDataPipe_start(malum::CCPipe *pipe, malum::IOService *provider);
+malum::CCLogStream *kpi_CCLogStream_withPipeAndName(malum::CCPipe *pipe, const char *name,
                                                     const void *options);
-ravyn::CCDataStream *kpi_CCDataStream_withPipeAndName(ravyn::CCPipe *pipe, const char *name,
+malum::CCDataStream *kpi_CCDataStream_withPipeAndName(malum::CCPipe *pipe, const char *name,
                                                       const void *options);
-ravyn::CCFaultReporter *kpi_CCFaultReporter_withStreamWorkloop(ravyn::CCDataStream *stream,
-                                                               ravyn::IOWorkLoop *wl);
-ravyn::IO80211FaultReporter *kpi_IO80211FaultReporter_allocWithParams(ravyn::CCFaultReporter *reporter);
+malum::CCFaultReporter *kpi_CCFaultReporter_withStreamWorkloop(malum::CCDataStream *stream,
+                                                               malum::IOWorkLoop *wl);
+malum::IO80211FaultReporter *kpi_IO80211FaultReporter_allocWithParams(malum::CCFaultReporter *reporter);
 bool kpi_IOSkywalkEthernetInterface_initRegistrationInfo(void *self, void *regInfo, uint32_t version,
                                                          size_t size);
-ravyn::IOReturn kpi_IOSkywalkNetworkInterface_deferBSDAttach(void *self, bool defer);
-ravyn::IOSkywalkPacketBufferPool *kpi_IOSkywalkPacketBufferPool_withName(const char *name,
-                                                                         ravyn::OSObject *owner,
+malum::IOReturn kpi_IOSkywalkNetworkInterface_deferBSDAttach(void *self, bool defer);
+malum::IOSkywalkPacketBufferPool *kpi_IOSkywalkPacketBufferPool_withName(const char *name,
+                                                                         malum::OSObject *owner,
                                                                          uint32_t flags,
                                                                          const void *poolOptions);
-ravyn::IOSkywalkPacketQueue *kpi_IOSkywalkRxCompletionQueue_withPool(ravyn::IOSkywalkPacketBufferPool *pool,
+malum::IOSkywalkPacketQueue *kpi_IOSkywalkRxCompletionQueue_withPool(malum::IOSkywalkPacketBufferPool *pool,
                                                                      uint32_t capacity, uint32_t queueId,
-                                                                     ravyn::OSObject *target, void *action,
+                                                                     malum::OSObject *target, void *action,
                                                                      void *refCon, uint32_t flags);
-ravyn::IOSkywalkPacketQueue *kpi_IOSkywalkTxCompletionQueue_withPool(ravyn::IOSkywalkPacketBufferPool *pool,
+malum::IOSkywalkPacketQueue *kpi_IOSkywalkTxCompletionQueue_withPool(malum::IOSkywalkPacketBufferPool *pool,
                                                                      uint32_t capacity, uint32_t queueId,
-                                                                     ravyn::OSObject *target, void *action,
+                                                                     malum::OSObject *target, void *action,
                                                                      void *refCon, uint32_t flags);
-ravyn::IOSkywalkPacketQueue *kpi_IOSkywalkTxSubmissionQueue_withPool(ravyn::IOSkywalkPacketBufferPool *pool,
+malum::IOSkywalkPacketQueue *kpi_IOSkywalkTxSubmissionQueue_withPool(malum::IOSkywalkPacketBufferPool *pool,
                                                                      uint32_t capacity, uint32_t queueId,
-                                                                     ravyn::OSObject *target, void *action,
+                                                                     malum::OSObject *target, void *action,
                                                                      void *refCon, uint32_t flags);
-ravyn::IOReturn kpi_SkywalkPool_allocatePacket(ravyn::IOSkywalkPacketBufferPool *pool,
-                                               ravyn::IOSkywalkPacket **pkt, uint32_t options);
-void kpi_SkywalkPool_deallocatePacket(ravyn::IOSkywalkPacketBufferPool *pool, ravyn::IOSkywalkPacket *pkt);
-ravyn::IOReturn kpi_SkywalkPacket_prepare(ravyn::IOSkywalkPacket *pkt, ravyn::IOSkywalkPacketQueue *queue,
+malum::IOReturn kpi_SkywalkPool_allocatePacket(malum::IOSkywalkPacketBufferPool *pool,
+                                               malum::IOSkywalkPacket **pkt, uint32_t options);
+void kpi_SkywalkPool_deallocatePacket(malum::IOSkywalkPacketBufferPool *pool, malum::IOSkywalkPacket *pkt);
+malum::IOReturn kpi_SkywalkPacket_prepare(malum::IOSkywalkPacket *pkt, malum::IOSkywalkPacketQueue *queue,
                                           uint64_t flags, uint32_t options);
-uint32_t kpi_SkywalkPacket_getPacketBuffers(const ravyn::IOSkywalkPacket *pkt,
-                                            ravyn::IOSkywalkPacketBuffer **bufs, uint32_t maxBufs);
-uint32_t kpi_SkywalkPacket_getPacketBufferCount(const ravyn::IOSkywalkPacket *pkt);
-ravyn::IOReturn kpi_SkywalkPacket_setDataOffsetAndLength(ravyn::IOSkywalkPacket *pkt, uint16_t offset,
+uint32_t kpi_SkywalkPacket_getPacketBuffers(const malum::IOSkywalkPacket *pkt,
+                                            malum::IOSkywalkPacketBuffer **bufs, uint32_t maxBufs);
+uint32_t kpi_SkywalkPacket_getPacketBufferCount(const malum::IOSkywalkPacket *pkt);
+malum::IOReturn kpi_SkywalkPacket_setDataOffsetAndLength(malum::IOSkywalkPacket *pkt, uint16_t offset,
                                                          uint32_t length);
-ravyn::IOReturn kpi_SkywalkNetworkPacket_setLinkHeaderLength(ravyn::IOSkywalkPacket *pkt, uint8_t len);
-uint32_t kpi_SkywalkBuffer_getBufferSize(const ravyn::IOSkywalkPacketBuffer *buf);
-uint32_t kpi_SkywalkBuffer_getDataLength(const ravyn::IOSkywalkPacketBuffer *buf);
-uint32_t kpi_SkywalkBuffer_getDataOffset(const ravyn::IOSkywalkPacketBuffer *buf);
-ravyn::IOSkywalkMemorySegment *kpi_SkywalkBuffer_getMemorySegment(const ravyn::IOSkywalkPacketBuffer *buf);
-uint64_t kpi_SkywalkBuffer_getMemorySegmentOffset(const ravyn::IOSkywalkPacketBuffer *buf);
-uintptr_t kpi_SkywalkMemorySegment_getVirtualAddress(const ravyn::IOSkywalkMemorySegment *seg);
-uint32_t kpi_SkywalkRxQueue_enqueuePackets(ravyn::IOSkywalkPacketQueue *queue,
-                                           ravyn::IOSkywalkPacket *const *pkts, uint32_t count,
+malum::IOReturn kpi_SkywalkNetworkPacket_setLinkHeaderLength(malum::IOSkywalkPacket *pkt, uint8_t len);
+uint32_t kpi_SkywalkBuffer_getBufferSize(const malum::IOSkywalkPacketBuffer *buf);
+uint32_t kpi_SkywalkBuffer_getDataLength(const malum::IOSkywalkPacketBuffer *buf);
+uint32_t kpi_SkywalkBuffer_getDataOffset(const malum::IOSkywalkPacketBuffer *buf);
+malum::IOSkywalkMemorySegment *kpi_SkywalkBuffer_getMemorySegment(const malum::IOSkywalkPacketBuffer *buf);
+uint64_t kpi_SkywalkBuffer_getMemorySegmentOffset(const malum::IOSkywalkPacketBuffer *buf);
+uintptr_t kpi_SkywalkMemorySegment_getVirtualAddress(const malum::IOSkywalkMemorySegment *seg);
+uint32_t kpi_SkywalkRxQueue_enqueuePackets(malum::IOSkywalkPacketQueue *queue,
+                                           malum::IOSkywalkPacket *const *pkts, uint32_t count,
                                            uint32_t flags);
-uint32_t kpi_SkywalkTxQueue_enqueuePackets(ravyn::IOSkywalkPacketQueue *queue,
-                                           ravyn::IOSkywalkPacket *const *pkts, uint32_t count,
+uint32_t kpi_SkywalkTxQueue_enqueuePackets(malum::IOSkywalkPacketQueue *queue,
+                                           malum::IOSkywalkPacket *const *pkts, uint32_t count,
                                            uint32_t flags);
-uint32_t kpi_SkywalkTxQueue_completePackets(ravyn::IOSkywalkPacketQueue *queue, ravyn::IOSkywalkPacket **pkts,
+uint32_t kpi_SkywalkTxQueue_completePackets(malum::IOSkywalkPacketQueue *queue, malum::IOSkywalkPacket **pkts,
                                             uint32_t count);
 
 /* Base vtable symbols & gMetaClass singletons */
@@ -771,28 +771,28 @@ extern const uint64_t kpi_vtable_IOEthernetInterface[];
 extern const uint64_t kpi_vtable_IOHIDDevice[];
 extern const uint64_t kpi_vtable_IORTC[];
 extern const uint64_t kpi_vtable_IONVRAMController[];
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOService;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOBlockStorageDevice;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOUserClient;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOAccelerator;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOGPU;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOBootFramebuffer;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOMobileFramebuffer;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOMobileFramebufferLegacy;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOEthernetInterface;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOHIDDevice;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IORTC;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IONVRAMController;
-extern const ravyn::OSMetaClass kpi_gMetaClass_AppleARMIODevice;
-extern const ravyn::OSMetaClass kpi_gMetaClass_AppleUSBHostController;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOUSBHostDevice;
-extern const ravyn::OSMetaClass kpi_gMetaClass_AppleSDXC;
-extern const ravyn::OSMetaClass kpi_gMetaClass_AppleSDXCSlot;
-extern const ravyn::OSMetaClass kpi_gMetaClass_IOPCIDevice;
+extern const malum::OSMetaClass kpi_gMetaClass_IOService;
+extern const malum::OSMetaClass kpi_gMetaClass_IOBlockStorageDevice;
+extern const malum::OSMetaClass kpi_gMetaClass_IOUserClient;
+extern const malum::OSMetaClass kpi_gMetaClass_IOAccelerator;
+extern const malum::OSMetaClass kpi_gMetaClass_IOGPU;
+extern const malum::OSMetaClass kpi_gMetaClass_IOBootFramebuffer;
+extern const malum::OSMetaClass kpi_gMetaClass_IOMobileFramebuffer;
+extern const malum::OSMetaClass kpi_gMetaClass_IOMobileFramebufferLegacy;
+extern const malum::OSMetaClass kpi_gMetaClass_IOEthernetInterface;
+extern const malum::OSMetaClass kpi_gMetaClass_IOHIDDevice;
+extern const malum::OSMetaClass kpi_gMetaClass_IORTC;
+extern const malum::OSMetaClass kpi_gMetaClass_IONVRAMController;
+extern const malum::OSMetaClass kpi_gMetaClass_AppleARMIODevice;
+extern const malum::OSMetaClass kpi_gMetaClass_AppleUSBHostController;
+extern const malum::OSMetaClass kpi_gMetaClass_IOUSBHostDevice;
+extern const malum::OSMetaClass kpi_gMetaClass_AppleSDXC;
+extern const malum::OSMetaClass kpi_gMetaClass_AppleSDXCSlot;
+extern const malum::OSMetaClass kpi_gMetaClass_IOPCIDevice;
 
 } // extern "C"
 
-namespace ravyn {
+namespace malum {
 
 /* Put the calling kernel thread on the time-constraint (real-time) policy: every `period_us` it needs up to
  * `computation_us` of CPU. Real-time threads run ahead of every timeshare thread and their timers are not
@@ -810,11 +810,11 @@ inline int make_current_thread_realtime(uint32_t period_us, uint32_t computation
     return kpi_thread_policy_set(kpi_current_thread(), kThreadTimeConstraintPolicy, policy, 4u);
 }
 
-} // namespace ravyn
+} // namespace malum
 
-namespace ravyn {
+namespace malum {
 
-extern "C" void ravyn_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count);
+extern "C" void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count);
 
 /* Own pointer trait: `__is_pointer` is a builtin in some clangs but a libstdc++ template name in
  * hosted test builds (clang 18 + libstdc++ treats it as an identifier and fails). */
@@ -837,10 +837,10 @@ template <typename T> inline uint64_t to_darwin_vararg(T v) noexcept {
  * klog() marshals all arguments cleanly onto [sp + 0..] before calling XNU's _IOLog. */
 template <typename... Args> inline void klog(const char *fmt, Args... args) noexcept {
     if constexpr (sizeof...(Args) == 0) {
-        ravyn_darwin_iolog_tramp(fmt, nullptr, 0u);
+        malum_darwin_iolog_tramp(fmt, nullptr, 0u);
     } else {
         const uint64_t packed[sizeof...(Args)] = {to_darwin_vararg(args)...};
-        ravyn_darwin_iolog_tramp(fmt, packed, sizeof...(Args));
+        malum_darwin_iolog_tramp(fmt, packed, sizeof...(Args));
     }
 }
 
@@ -1018,10 +1018,10 @@ struct alignas(8) CustomMetaClass {
     }
 };
 
-} // namespace ravyn
+} // namespace malum
 
-/* Forward bridge for the Ravyn -> Malum rename (chore/rename-malum-2): the clean-room HDMI audio sources
+/* Forward bridge for the Malum -> Malum rename (chore/rename-malum-2): the clean-room HDMI audio sources
  * (hdmi_audio_*) are already written against malum::. Drop this block when the rename lands. */
-namespace ravyn {
-using namespace ravyn;
-} // namespace ravyn
+namespace malum {
+using namespace malum;
+} // namespace malum

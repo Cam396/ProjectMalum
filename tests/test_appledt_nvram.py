@@ -71,7 +71,7 @@ class TestDeviceTree(unittest.TestCase):
         add_v3d_node(dt)
         gpu = "/device-tree/arm-io/v3d"
         tree = appledt.DeviceTree(dt.serialize())
-        self.assertEqual(tree.get(gpu, "compatible"), b"ravyn,pi5-v3d\0")
+        self.assertEqual(tree.get(gpu, "compatible"), b"malum,pi5-v3d\0")
         self.assertEqual(tree.get(gpu, "interrupt-parent"), struct.pack("<I", 17))
         self.assertEqual(tree.get(gpu, "interrupts"), struct.pack("<4I", 282, 1, 281, 1))
         self.assertEqual(tree.get(gpu, "reg"), struct.pack("<4Q", 0x2000000, 0x4000, 0x2008000, 0x6000))

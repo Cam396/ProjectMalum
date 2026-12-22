@@ -57,7 +57,7 @@ Requires Python 3.10+. Run from the repository root.
    python3 malum-kext/build_malum_kext.py    # rewrites vma2_arm64_e.img in place
    ```
 
-4. For the graphics desktop, build [RavynV3DMetal](../malum-metal/README.md) on
+4. For the graphics desktop, build [MalumV3DMetal](../malum-metal/README.md) on
    an Apple silicon Mac from the same commit. Make the signed bundle available
    to the packer and stage it intact in the target System volume's
    `/System/Library/Extensions/` (Safari can't load it from
@@ -65,7 +65,7 @@ Requires Python 3.10+. Run from the repository root.
    slices of the executable in the trust cache.
 
    ```bash
-   binary=build/malum-metal/RavynV3DMetal.bundle/Contents/MacOS/RavynV3DMetal
+   binary=build/malum-metal/MalumV3DMetal.bundle/Contents/MacOS/MalumV3DMetal
    python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
      --extra-bins "$binary"
    ```
@@ -135,7 +135,7 @@ silences the interrupt line later, as the vma2 IOSurface mapper did about 1.4 s 
 
 With the relay, a core never sleeps for more than 2 ms, so it also hides a wakeup that software forgot to send. With
 native interrupts that core sleeps until its next interrupt. `malum_hb=1` publishes the counters of both modes as
-`MalumInterrupts` on `RavynPi5Status`; `tests/pi/irqbench.c` compares them. `tests/test_el2_irq.py` runs both modes
+`MalumInterrupts` on `MalumPi5Status`; `tests/pi/irqbench.c` compares them. `tests/test_el2_irq.py` runs both modes
 and the fallback under QEMU.
 
 The check and the native mode follow Pectin (ef7a2d3, 039e2a3, d31ba9e, adf68d7) by Cosmo.
@@ -302,7 +302,7 @@ single-user pass. On the Pi, pack with `-s` and both tools' CDHashes:
 ```bash
 python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
   --extra-bins build/work/apfs_grow,build/work/apfs_grow_xart --root-dev system \
-  --extra-args "ravyn_pi5=1 pi5_pcie_gen=3 -s"
+  --extra-args "malum_pi5=1 pi5_pcie_gen=3 -s"
 sudo cp build/work/kernel_2712_macos27.img /boot/firmware/malum/kernel_2712.img
 sudo reboot '0 tryboot'
 ```
@@ -322,7 +322,7 @@ Then repack without `-s` and boot; `ssh root@10.0.2.250` comes up on its own:
 ```bash
 python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
   --extra-bins build/work/apfs_grow,build/work/apfs_grow_xart --root-dev system \
-  --extra-args "ravyn_pi5=1 pi5_pcie_gen=3"
+  --extra-args "malum_pi5=1 pi5_pcie_gen=3"
 sudo cp build/work/kernel_2712_macos27.img /boot/firmware/malum/kernel_2712.img
 sudo reboot '0 tryboot'
 ```

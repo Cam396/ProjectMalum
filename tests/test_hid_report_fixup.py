@@ -30,7 +30,7 @@ int main() {
             buf[n++] = static_cast<uint8_t>(b);
         }
         uint16_t len = static_cast<uint16_t>(n);
-        const bool changed = ravyn::hid::fix_keyboard_logical_max(buf, len, static_cast<uint16_t>(cap));
+        const bool changed = malum::hid::fix_keyboard_logical_max(buf, len, static_cast<uint16_t>(cap));
         std::printf("%d ", changed ? 1 : 0);
         for (unsigned i = 0; i < len; ++i) std::printf("%02x", buf[i]);
         std::printf("\n");

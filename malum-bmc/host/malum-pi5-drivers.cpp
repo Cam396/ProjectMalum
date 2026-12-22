@@ -55,11 +55,11 @@ extern errno_t ether_attach_inet6(ifnet_t ifp, protocol_family_t proto_family);
  * 0. Pi 5 Virtual HID Mouse & Keyboard (IOHIPointing + IOHIKeyboard)
  *    Driven over 1 Gbps RP1 Ethernet UDP :9999 ("RVMS" / "RVKY")
  * ========================================================================= */
-class RavynPi5Mouse final : public IOHIPointing {
-    OSDeclareDefaultStructors(RavynPi5Mouse)
+class MalumPi5Mouse final : public IOHIPointing {
+    OSDeclareDefaultStructors(MalumPi5Mouse)
 public:
     bool start(IOService *provider) override {
-        setName("Ravyn Pi 5 HID Mouse");
+        setName("Malum Pi 5 HID Mouse");
         return IOHIPointing::start(provider);
     }
     IOItemCount buttonCount() override { return 3; }
@@ -69,13 +69,13 @@ public:
         dispatchRelativePointerEvent(dx, dy, buttons, now);
     }
 };
-OSDefineMetaClassAndStructors(RavynPi5Mouse, IOHIPointing)
+OSDefineMetaClassAndStructors(MalumPi5Mouse, IOHIPointing)
 
-class RavynPi5Keyboard final : public IOHIKeyboard {
-    OSDeclareDefaultStructors(RavynPi5Keyboard)
+class MalumPi5Keyboard final : public IOHIKeyboard {
+    OSDeclareDefaultStructors(MalumPi5Keyboard)
 public:
     bool start(IOService *provider) override {
-        setName("Ravyn Pi 5 HID Keyboard");
+        setName("Malum Pi 5 HID Keyboard");
         return IOHIKeyboard::start(provider);
     }
     UInt32 interfaceID() override { return NX_EVS_DEVICE_INTERFACE_ADB; }
@@ -301,13 +301,13 @@ public:
         dispatchKeyboardEvent(keyCode, down, now);
     }
 };
-OSDefineMetaClassAndStructors(RavynPi5Keyboard, IOHIKeyboard)
+OSDefineMetaClassAndStructors(MalumPi5Keyboard, IOHIKeyboard)
 
-static RavynPi5Mouse    *gPi5Mouse = nullptr;
-static RavynPi5Keyboard *gPi5Kbd   = nullptr;
+static MalumPi5Mouse    *gPi5Mouse = nullptr;
+static MalumPi5Keyboard *gPi5Kbd   = nullptr;
 
 /* =========================================================================
- * 0b. Pi 5 4-Core SMP Bring-Up (RavynPi5CPU : IOCPU + PSCI CPU_ON + GICv2 SGI)
+ * 0b. Pi 5 4-Core SMP Bring-Up (MalumPi5CPU : IOCPU + PSCI CPU_ON + GICv2 SGI)
  * ========================================================================= */
 static constexpr uint64_t kPi5SmpTrampPa   = 0x04080000ULL;
 static constexpr uint64_t kPi5SmpHandoffPa = 0x04080100ULL;
@@ -328,8 +328,8 @@ static int64_t pi5PsciCpuOn(uint64_t mpidr, uint64_t entryPa, uint64_t ctxId) {
     return static_cast<int64_t>(x0);
 }
 
-class RavynPi5CPU final : public IOCPU {
-    OSDeclareDefaultStructors(RavynPi5CPU)
+class MalumPi5CPU final : public IOCPU {
+    OSDeclareDefaultStructors(MalumPi5CPU)
 public:
     uint32_t cpuNum_ = 0;
     uint32_t physId_ = 0;
@@ -362,10 +362,10 @@ public:
         perfmon_interrupt_handler_func pmi = nullptr;
         kern_return_t kr = ml_processor_register(&pinfo, &machProcessor, &ipi_handler, &pmi);
         if (kr != KERN_SUCCESS) {
-            IOLog("RAVYN PI5 SMP: ml_processor_register(cpu=%u) failed kr=0x%x\n", num, kr);
+            IOLog("MALUM PI5 SMP: ml_processor_register(cpu=%u) failed kr=0x%x\n", num, kr);
             return false;
         }
-        IOLog("RAVYN PI5 SMP: registered cpu=%u mpidr=0x%x machProcessor=%p\n",
+        IOLog("MALUM PI5 SMP: registered cpu=%u mpidr=0x%x machProcessor=%p\n",
               num, physId, machProcessor);
         return true;
     }
@@ -388,7 +388,7 @@ public:
             return KERN_FAILURE;
         uint64_t startPa = 0, bootArgsPa = 0, cpuDataPa = 0;
         if (!ravyn_pi5_get_cpu_boot_info(cpuNum_, &startPa, &bootArgsPa, &cpuDataPa)) {
-            IOLog("RAVYN PI5 SMP: boot info unavailable for cpu=%u\n", cpuNum_);
+            IOLog("MALUM PI5 SMP: boot info unavailable for cpu=%u\n", cpuNum_);
             return KERN_FAILURE;
         }
         volatile uint64_t *slot = gPi5SmpHandoffVa + (cpuNum_ * 4u);
@@ -400,7 +400,7 @@ public:
 
         const uint64_t slotPa = kPi5SmpHandoffPa + static_cast<uint64_t>(cpuNum_) * 32ULL;
         const int64_t rc = pi5PsciCpuOn(static_cast<uint64_t>(physId_), kPi5SmpTrampPa, slotPa);
-        IOLog("RAVYN PI5 SMP: PSCI CPU_ON cpu=%u mpidr=0x%x start=0x%llx ba=0x%llx cd=0x%llx -> rc=%lld\n",
+        IOLog("MALUM PI5 SMP: PSCI CPU_ON cpu=%u mpidr=0x%x start=0x%llx ba=0x%llx cd=0x%llx -> rc=%lld\n",
               cpuNum_, physId_, startPa, bootArgsPa, cpuDataPa, rc);
         return (rc == 0) ? KERN_SUCCESS : KERN_FAILURE;
     }
@@ -419,12 +419,12 @@ public:
         return cpuNameSym_;
     }
 };
-OSDefineMetaClassAndStructors(RavynPi5CPU, IOCPU)
+OSDefineMetaClassAndStructors(MalumPi5CPU, IOCPU)
 
 static void pi5SmpBringup() {
     const unsigned int ncpus = ml_get_cpu_count();
     if (ncpus <= 1) {
-        IOLog("RAVYN PI5 SMP: single-core mode (avail_cpus=%u)\n", ncpus);
+        IOLog("MALUM PI5 SMP: single-core mode (avail_cpus=%u)\n", ncpus);
         return;
     }
     IOService *plat = IOService::getPlatform();
@@ -433,15 +433,15 @@ static void pi5SmpBringup() {
     gPi5SmpMd = IOMemoryDescriptor::withPhysicalAddress(kPi5SmpTrampPa, 0x1000, kIODirectionInOut);
     gPi5SmpMap = gPi5SmpMd ? gPi5SmpMd->map(kIOMapInhibitCache) : nullptr;
     if (!gPi5SmpMap || !gPi5SmpMap->getVirtualAddress()) {
-        IOLog("RAVYN PI5 SMP: failed to map handoff region @ 0x%llx\n", kPi5SmpTrampPa);
+        IOLog("MALUM PI5 SMP: failed to map handoff region @ 0x%llx\n", kPi5SmpTrampPa);
         return;
     }
     gPi5SmpHandoffVa = reinterpret_cast<volatile uint64_t *>(gPi5SmpMap->getVirtualAddress() + 0x100);
 
     const unsigned int count = (ncpus > 4) ? 4 : ncpus;
-    RavynPi5CPU *cpus[4] = {};
+    MalumPi5CPU *cpus[4] = {};
     for (unsigned int i = 0; i < count; ++i) {
-        auto *c = new RavynPi5CPU;
+        auto *c = new MalumPi5CPU;
         if (c && c->init() && c->attach(plat) && c->startWithId(plat, i, i << 8)) {
             cpus[i] = c;
         } else if (c) {
@@ -452,14 +452,14 @@ static void pi5SmpBringup() {
     /* Start secondary Cortex-A76 cores sequentially so XNU serializes bring-up cleanly */
     for (unsigned int i = 1; i < count; ++i) {
         if (cpus[i] && cpus[i]->getMachProcessor()) {
-            IOLog("RAVYN PI5 SMP: starting secondary core cpu=%u via processor_start()...\n", i);
+            IOLog("MALUM PI5 SMP: starting secondary core cpu=%u via processor_start()...\n", i);
             kern_return_t kr = processor_start(cpus[i]->getMachProcessor());
-            IOLog("RAVYN PI5 SMP: processor_start(cpu=%u) -> kr=0x%x state=%u\n",
+            IOLog("MALUM PI5 SMP: processor_start(cpu=%u) -> kr=0x%x state=%u\n",
                   i, kr, static_cast<unsigned>(cpus[i]->getCPUState()));
             IOSleep(50);
         }
     }
-    IOLog("RAVYN PI5 SMP: 4-core bring-up complete (avail_cpus=%u)!\n", count);
+    IOLog("MALUM PI5 SMP: 4-core bring-up complete (avail_cpus=%u)!\n", count);
 }
 
 /* =========================================================================
@@ -490,7 +490,7 @@ public:
         (void)args;
         static uint32_t sCallLogs = 0;
         if (__atomic_fetch_add(&sCallLogs, 1, __ATOMIC_RELAXED) < 12) {
-            IOLog("RAVYN-AKS: externalMethod sel=%u -> kIOReturnUnsupported (fast no-SEP)\n", selector);
+            IOLog("MALUM-AKS: externalMethod sel=%u -> kIOReturnUnsupported (fast no-SEP)\n", selector);
         }
         return kIOReturnUnsupported;
     }
@@ -768,7 +768,7 @@ static void rp1EthEnsureFbMapped() {
         gEth.fbPitch = static_cast<uint32_t>(video.v_rowBytes);
         const uint64_t fbBytes = static_cast<uint64_t>(gEth.fbPitch) * gEth.fbH;
         if (gEth.fb.init(gEth.fbPhys, fbBytes, false)) {
-            IOLog("RAVYN PI5 RP1-ETH: mapped live framebuffer %ux%u pitch=%u @ PA 0x%llx\n",
+            IOLog("MALUM PI5 RP1-ETH: mapped live framebuffer %ux%u pitch=%u @ PA 0x%llx\n",
                   gEth.fbW, gEth.fbH, gEth.fbPitch, gEth.fbPhys);
         }
     }
@@ -869,7 +869,7 @@ static void rp1EthHandleControlPacket(const uint8_t *pkt, uint32_t len) {
 
     rp1EthEnsureFbMapped();
     if (!gEth.fb.bytes || !gEth.fbW || !gEth.fbH) {
-        IOLog("RAVYN PI5 RP1-ETH: screenshot req received but framebuffer unavailable\n");
+        IOLog("MALUM PI5 RP1-ETH: screenshot req received but framebuffer unavailable\n");
         return;
     }
 
@@ -902,7 +902,7 @@ static void rp1EthHandleControlPacket(const uint8_t *pkt, uint32_t len) {
             IODelay(40);
         }
     }
-    if (seq <= 6) IOLog("RAVYN PI5 RP1-ETH: streamed live framebuffer rows %u..%u (seq=%u, %ux%u) over 1Gbps Ethernet!\n",
+    if (seq <= 6) IOLog("MALUM PI5 RP1-ETH: streamed live framebuffer rows %u..%u (seq=%u, %ux%u) over 1Gbps Ethernet!\n",
           reqStart, static_cast<uint32_t>(reqStart + reqCount - 1), seq, gEth.fbW, gEth.fbH);
 }
 
@@ -968,7 +968,7 @@ static void rp1EthSendGratuitousArp() {
 }
 
 static void rp1EthPollLoop(void *) {
-    IOLog("RAVYN PI5 RP1-ETH: RX/TX polling thread active (MAC=%02x:%02x:%02x:%02x:%02x:%02x, UDP SS :9999)\n",
+    IOLog("MALUM PI5 RP1-ETH: RX/TX polling thread active (MAC=%02x:%02x:%02x:%02x:%02x:%02x, UDP SS :9999)\n",
           gEth.mac[0], gEth.mac[1], gEth.mac[2], gEth.mac[3], gEth.mac[4], gEth.mac[5]);
 
     rp1EthSendGratuitousArp();
@@ -1039,7 +1039,7 @@ static void rp1EthPollLoop(void *) {
                 const uint32_t txOk  = mmioRead32(gEth.mmio.reg, 0x108);
                 const uint32_t rxOk  = mmioRead32(gEth.mmio.reg, 0x158);
                 const uint32_t rxRes = mmioRead32(gEth.mmio.reg, 0x1A0);
-                IOLog("RAVYN PI5 RP1-ETH DIAG#%u: NCR=0x%x TSR=0x%x RSR=0x%x TX_OK=%u RX_OK=%u RX_RES=%u RBQP=0x%08x TBQP=0x%08x rx0=%08x/%08x tx0=%08x/%08x sw=%llu/%llu\n",
+                IOLog("MALUM PI5 RP1-ETH DIAG#%u: NCR=0x%x TSR=0x%x RSR=0x%x TX_OK=%u RX_OK=%u RX_RES=%u RBQP=0x%08x TBQP=0x%08x rx0=%08x/%08x tx0=%08x/%08x sw=%llu/%llu\n",
                       diagPrints, ncr, tsr, rsr, txOk, rxOk, rxRes, rbqp, tbqp,
                       gEth.rxRing[0].addr_lo, gEth.rxRing[0].ctrl,
                       gEth.txRing[0].addr_lo, gEth.txRing[0].ctrl,
@@ -1055,11 +1055,11 @@ static void rp1EthPollLoop(void *) {
 
 static bool rp1EthInit() {
     if (!gEth.mmio.init(kRp1EthPhys, kRp1EthSize, true)) {
-        IOLog("RAVYN PI5 RP1-ETH: failed to map MMIO 0x%llx\n", kRp1EthPhys);
+        IOLog("MALUM PI5 RP1-ETH: failed to map MMIO 0x%llx\n", kRp1EthPhys);
         return false;
     }
     if (!gEth.dma.init(kEthDmaPhys, kEthDmaSize, true)) {
-        IOLog("RAVYN PI5 RP1-ETH: failed to map DMA pool 0x%llx\n", kEthDmaPhys);
+        IOLog("MALUM PI5 RP1-ETH: failed to map DMA pool 0x%llx\n", kEthDmaPhys);
         return false;
     }
 
@@ -1075,11 +1075,11 @@ static bool rp1EthInit() {
     const uint32_t rbqpLo0 = mmioRead32(gEth.mmio.reg, 0x018);
     const uint32_t tbqpLo0 = mmioRead32(gEth.mmio.reg, 0x01C);
 
-    IOLog("RAVYN PI5 RP1-ETH: GEM MID=0x%08x NCR=0x%08x NCFGR=0x%08x NSR=0x%08x DCFGR=0x%08x RBQP=%08x:%08x TBQP=%08x:%08x\n",
+    IOLog("MALUM PI5 RP1-ETH: GEM MID=0x%08x NCR=0x%08x NCFGR=0x%08x NSR=0x%08x DCFGR=0x%08x RBQP=%08x:%08x TBQP=%08x:%08x\n",
           mid, ncr0, ncfgr0, nsr0, dcfgr0, rbqpHi0, rbqpLo0, tbqpHi0, tbqpLo0);
 
     if (mid == 0xFFFFFFFFu || mid == 0) {
-        IOLog("RAVYN PI5 RP1-ETH: RP1 GEM not responding (check pciex4_reset=0)\n");
+        IOLog("MALUM PI5 RP1-ETH: RP1 GEM not responding (check pciex4_reset=0)\n");
         return false;
     }
 
@@ -1108,7 +1108,7 @@ static bool rp1EthInit() {
     const uint16_t phyBmsr = rp1MdioRead(1, 1);
     const uint16_t phyId1  = rp1MdioRead(1, 2);
     const uint16_t phyId2  = rp1MdioRead(1, 3);
-    IOLog("RAVYN PI5 RP1-ETH: BCM54213PE PHY1 BMCR=0x%04x BMSR=0x%04x ID=%04x:%04x TXBD=0x%x RXBD=0x%x\n",
+    IOLog("MALUM PI5 RP1-ETH: BCM54213PE PHY1 BMCR=0x%04x BMSR=0x%04x ID=%04x:%04x TXBD=0x%x RXBD=0x%x\n",
           phyBmcr, phyBmsr, phyId1, phyId2,
           mmioRead32(gEth.mmio.reg, 0x4CC), mmioRead32(gEth.mmio.reg, 0x4D0));
     if (phyBmcr & (1u << 11)) {
@@ -1161,7 +1161,7 @@ static bool rp1EthInit() {
     mmioWrite32(gEth.mmio.reg, 0x4C8, dmaHi); /* TBQP_HI */
     mmioWrite32(gEth.mmio.reg, 0x018, static_cast<uint32_t>(kEthDmaPhys + 0x0000u));
     mmioWrite32(gEth.mmio.reg, 0x01C, static_cast<uint32_t>(kEthDmaPhys + 0x1000u));
-    IOLog("RAVYN PI5 RP1-ETH: rings programmed with RP1 DMA_HI=0x%08x (RBQP=%08x:%08x TBQP=%08x:%08x)\n",
+    IOLog("MALUM PI5 RP1-ETH: rings programmed with RP1 DMA_HI=0x%08x (RBQP=%08x:%08x TBQP=%08x:%08x)\n",
           dmaHi, dmaHi, static_cast<uint32_t>(kEthDmaPhys), dmaHi, static_cast<uint32_t>(kEthDmaPhys + 0x1000u));
 
     /* Enable RX + TX + MGT */
@@ -1207,14 +1207,14 @@ static bool rp1EthInit() {
         if (err == 0) {
             ether_attach_inet(gEth.ifp, PF_INET);
             ether_attach_inet6(gEth.ifp, PF_INET6);
-            IOLog("RAVYN PI5 RP1-ETH: attached native macOS BSD interface en0 (1Gbps, MAC %02x:%02x:%02x:%02x:%02x:%02x)\n",
+            IOLog("MALUM PI5 RP1-ETH: attached native macOS BSD interface en0 (1Gbps, MAC %02x:%02x:%02x:%02x:%02x:%02x)\n",
                   gEth.mac[0], gEth.mac[1], gEth.mac[2], gEth.mac[3], gEth.mac[4], gEth.mac[5]);
         } else {
-            IOLog("RAVYN PI5 RP1-ETH: ifnet_attach failed err=%d (UDP screenshot server still active)\n", err);
+            IOLog("MALUM PI5 RP1-ETH: ifnet_attach failed err=%d (UDP screenshot server still active)\n", err);
             gEth.ifp = nullptr;
         }
     } else {
-        IOLog("RAVYN PI5 RP1-ETH: ifnet_allocate failed err=%d (UDP screenshot server still active)\n", err);
+        IOLog("MALUM PI5 RP1-ETH: ifnet_allocate failed err=%d (UDP screenshot server still active)\n", err);
     }
 
     IOCreateThread(rp1EthPollLoop, nullptr);
@@ -1330,13 +1330,13 @@ static void xhciEnumeratePort(Rp1XhciCtrl &x, uint32_t portNum) {
     }
     const uint32_t speed = (sc >> 10) & 0xFu;
     if (!(sc & 2u)) {
-        IOLog("RAVYN PI5 RP1-USB%d: port %u reset did not enable (PORTSC=0x%08x)\n", x.idx, portNum, sc);
+        IOLog("MALUM PI5 RP1-USB%d: port %u reset did not enable (PORTSC=0x%08x)\n", x.idx, portNum, sc);
         return;
     }
 
     uint32_t cc = 0, slotId = 0;
     if (!xhciSubmitCmd(x, 0, 0, 0, (9u << 10), &cc, &slotId) || slotId == 0 || slotId > 16) {
-        IOLog("RAVYN PI5 RP1-USB%d: port %u EnableSlot failed cc=%u slot=%u\n", x.idx, portNum, cc, slotId);
+        IOLog("MALUM PI5 RP1-USB%d: port %u EnableSlot failed cc=%u slot=%u\n", x.idx, portNum, cc, slotId);
         return;
     }
 
@@ -1368,7 +1368,7 @@ static void xhciEnumeratePort(Rp1XhciCtrl &x, uint32_t portNum) {
 
     if (!xhciSubmitCmd(x, static_cast<uint32_t>(slotPa + 0x1000u), kRp1DmaAddrHi, 0,
                        (11u << 10) | (slotId << 24), &cc, nullptr)) {
-        IOLog("RAVYN PI5 RP1-USB%d: port %u slot %u AddressDevice failed cc=%u\n", x.idx, portNum, slotId, cc);
+        IOLog("MALUM PI5 RP1-USB%d: port %u slot %u AddressDevice failed cc=%u\n", x.idx, portNum, slotId, cc);
         return;
     }
 
@@ -1399,10 +1399,10 @@ static void xhciEnumeratePort(Rp1XhciCtrl &x, uint32_t portNum) {
         const uint16_t vid = uint16_t(devDesc[8]) | (uint16_t(devDesc[9]) << 8);
         const uint16_t pid = uint16_t(devDesc[10]) | (uint16_t(devDesc[11]) << 8);
         const uint16_t bcd = uint16_t(devDesc[2]) | (uint16_t(devDesc[3]) << 8);
-        IOLog("RAVYN PI5 RP1-USB%d: ENUMERATED USB DEVICE! port=%u slot=%u speed=%u VID=0x%04x PID=0x%04x class=%02x:%02x:%02x USB=%x.%02x\n",
+        IOLog("MALUM PI5 RP1-USB%d: ENUMERATED USB DEVICE! port=%u slot=%u speed=%u VID=0x%04x PID=0x%04x class=%02x:%02x:%02x USB=%x.%02x\n",
               x.idx, portNum, slotId, speed, vid, pid, devDesc[4], devDesc[5], devDesc[6], bcd >> 8, bcd & 0xFFu);
     } else {
-        IOLog("RAVYN PI5 RP1-USB%d: port %u slot %u GET_DESCRIPTOR timeout/err cc=%u\n", x.idx, portNum, slotId, xferCc);
+        IOLog("MALUM PI5 RP1-USB%d: port %u slot %u GET_DESCRIPTOR timeout/err cc=%u\n", x.idx, portNum, slotId, xferCc);
     }
 }
 
@@ -1416,11 +1416,11 @@ static void rp1UsbHotplugThread(void *) {
                 const bool connected = (sc & 1u) != 0;
                 if (connected && !x.portEnumerated[p]) {
                     x.portEnumerated[p] = true;
-                    IOLog("RAVYN PI5 RP1-USB%d: HOTPLUG DETECTED on port %u (PORTSC=0x%08x)\n", c, p, sc);
+                    IOLog("MALUM PI5 RP1-USB%d: HOTPLUG DETECTED on port %u (PORTSC=0x%08x)\n", c, p, sc);
                     xhciEnumeratePort(x, p);
                 } else if (!connected && x.portEnumerated[p]) {
                     x.portEnumerated[p] = false;
-                    IOLog("RAVYN PI5 RP1-USB%d: device disconnected from port %u\n", c, p);
+                    IOLog("MALUM PI5 RP1-USB%d: device disconnected from port %u\n", c, p);
                 }
             }
         }
@@ -1433,7 +1433,7 @@ static void rp1UsbProbeController(int idx, uint64_t phys) {
     x.idx = idx;
     x.phys = phys;
     if (!x.reg.init(phys, kRp1UsbSize, true)) {
-        IOLog("RAVYN PI5 RP1-USB%d: failed to map 0x%llx\n", idx, phys);
+        IOLog("MALUM PI5 RP1-USB%d: failed to map 0x%llx\n", idx, phys);
         return;
     }
     const uint32_t capLenVer  = mmioRead32(x.reg.reg, 0x0000);
@@ -1449,11 +1449,11 @@ static void rp1UsbProbeController(int idx, uint64_t phys) {
     x.dbOff    = mmioRead32(x.reg.reg, 0x0014) & ~0x3u;
     x.rtsOff   = mmioRead32(x.reg.reg, 0x0018) & ~0x1Fu;
 
-    IOLog("RAVYN PI5 RP1-USB%d: PA=0x%llx DWC3_ID=0x%08x GCTL=0x%08x xHCI=v%x.%02x capLen=0x%x slots=%u ports=%u hcc1=0x%08x\n",
+    IOLog("MALUM PI5 RP1-USB%d: PA=0x%llx DWC3_ID=0x%08x GCTL=0x%08x xHCI=v%x.%02x capLen=0x%x slots=%u ports=%u hcc1=0x%08x\n",
           idx, phys, dwc3Id, dwc3Gctl, hciVer >> 8, hciVer & 0xFFu, x.opBase, x.maxSlots, x.maxPorts, hccparams1);
 
     if (x.opBase == 0 || x.opBase > 0x100 || x.maxPorts == 0 || x.maxPorts > 16) {
-        IOLog("RAVYN PI5 RP1-USB%d: controller not active/clocked yet\n", idx);
+        IOLog("MALUM PI5 RP1-USB%d: controller not active/clocked yet\n", idx);
         return;
     }
 
@@ -1514,12 +1514,12 @@ static void rp1UsbProbeController(int idx, uint64_t phys) {
     }
 
     const uint32_t usbsts = mmioRead32(x.reg.reg, x.opBase + 0x04);
-    IOLog("RAVYN PI5 RP1-USB%d: xHCI running! USBSTS=0x%08x NOOP_DMA=%s SLOT_DMA=%s(slot=%u) scanning %u root-hub ports:\n",
+    IOLog("MALUM PI5 RP1-USB%d: xHCI running! USBSTS=0x%08x NOOP_DMA=%s SLOT_DMA=%s(slot=%u) scanning %u root-hub ports:\n",
           idx, usbsts, noopOk ? "PASS" : "wait", slotOk ? "PASS" : "fail", testSlot, x.maxPorts);
     for (uint32_t p = 0; p < x.maxPorts; ++p) {
         const uint32_t portsc = mmioRead32(x.reg.reg, x.opBase + 0x400 + p * 0x10);
         const uint32_t speed = (portsc >> 10) & 0xFu;
-        IOLog("RAVYN PI5 RP1-USB%d:   port %u PORTSC=0x%08x (CCS=%u PED=%u PP=%u speed=%u)\n",
+        IOLog("MALUM PI5 RP1-USB%d:   port %u PORTSC=0x%08x (CCS=%u PED=%u PP=%u speed=%u)\n",
               idx, p + 1, portsc, portsc & 1u, (portsc >> 1) & 1u, (portsc >> 9) & 1u, speed);
     }
 }
@@ -1558,7 +1558,7 @@ static bool btUartGetc(volatile uint32_t *u, uint8_t *out, uint32_t timeoutMs) {
 static void pi5BluetoothProbe(MappedRegion &gio) {
     MappedRegion uart;
     if (!uart.init(kBcmBtUartPhys, 0x1000, true)) {
-        IOLog("RAVYN PI5 BT: failed to map uarta 0x%llx\n", kBcmBtUartPhys);
+        IOLog("MALUM PI5 BT: failed to map uarta 0x%llx\n", kBcmBtUartPhys);
         return;
     }
 
@@ -1592,7 +1592,7 @@ static void pi5BluetoothProbe(MappedRegion &gio) {
     uint8_t rx[32] = {};
     int got = 0;
     while (got < 7 && btUartGetc(uart.reg, &rx[got], 400)) got++;
-    IOLog("RAVYN PI5 BT: HCI_RESET rx(%d): %02x %02x %02x %02x %02x %02x %02x (LSR=0x%02x MSR=0x%02x)\n",
+    IOLog("MALUM PI5 BT: HCI_RESET rx(%d): %02x %02x %02x %02x %02x %02x %02x (LSR=0x%02x MSR=0x%02x)\n",
           got, rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6],
           mmioRead32(uart.reg, 0x14) & 0xFFu, mmioRead32(uart.reg, 0x18) & 0xFFu);
 
@@ -1606,7 +1606,7 @@ static void pi5BluetoothProbe(MappedRegion &gio) {
         if (vgot >= 15) {
             uint16_t mfg = uint16_t(rx[11]) | (uint16_t(rx[12]) << 8);
             uint16_t rev = uint16_t(rx[8]) | (uint16_t(rx[9]) << 8);
-            IOLog("RAVYN PI5 BT: CYW43455 LIVE! HCI_Ver=0x%02x Rev=0x%04x LMP=0x%02x Mfg=0x%04x\n",
+            IOLog("MALUM PI5 BT: CYW43455 LIVE! HCI_Ver=0x%02x Rev=0x%04x LMP=0x%02x Mfg=0x%04x\n",
                   rx[7], rev, rx[10], mfg);
         }
         /* HCI_READ_BD_ADDR (01 09 10 00) */
@@ -1616,7 +1616,7 @@ static void pi5BluetoothProbe(MappedRegion &gio) {
         int bgot = 0;
         while (bgot < 13 && btUartGetc(uart.reg, &rx[bgot], 400)) bgot++;
         if (bgot >= 13) {
-            IOLog("RAVYN PI5 BT: BD_ADDR=%02x:%02x:%02x:%02x:%02x:%02x\n",
+            IOLog("MALUM PI5 BT: BD_ADDR=%02x:%02x:%02x:%02x:%02x:%02x\n",
                   rx[12], rx[11], rx[10], rx[9], rx[8], rx[7]);
         }
 
@@ -1644,19 +1644,19 @@ static void pi5BluetoothProbe(MappedRegion &gio) {
         uint8_t ev[64] = {};
         static const uint8_t cmdFeat[4] = { 0x01, 0x03, 0x10, 0x00 };
         if (hciCmd(cmdFeat, sizeof(cmdFeat), ev, sizeof(ev)) >= 15 && ev[6] == 0) {
-            IOLog("RAVYN PI5 BT: LMP_Features=%02x%02x%02x%02x%02x%02x%02x%02x\n",
+            IOLog("MALUM PI5 BT: LMP_Features=%02x%02x%02x%02x%02x%02x%02x%02x\n",
                   ev[14], ev[13], ev[12], ev[11], ev[10], ev[9], ev[8], ev[7]);
         }
         static const uint8_t cmdBuf[4] = { 0x01, 0x05, 0x10, 0x00 };
         if (hciCmd(cmdBuf, sizeof(cmdBuf), ev, sizeof(ev)) >= 14 && ev[6] == 0) {
             uint16_t aclLen = uint16_t(ev[7]) | (uint16_t(ev[8]) << 8);
             uint16_t aclNum = uint16_t(ev[10]) | (uint16_t(ev[11]) << 8);
-            IOLog("RAVYN PI5 BT: HCI_Buffers ACL=%uB x %u, SCO=%uB\n", aclLen, aclNum, ev[9]);
+            IOLog("MALUM PI5 BT: HCI_Buffers ACL=%uB x %u, SCO=%uB\n", aclLen, aclNum, ev[9]);
         }
         /* HCI_LE_READ_LOCAL_SUPPORTED_FEATURES (0x2003) */
         static const uint8_t cmdLeFeat[4] = { 0x01, 0x03, 0x20, 0x00 };
         if (hciCmd(cmdLeFeat, sizeof(cmdLeFeat), ev, sizeof(ev)) >= 15 && ev[6] == 0) {
-            IOLog("RAVYN PI5 BT: BLE_Features=%02x%02x%02x%02x%02x%02x%02x%02x\n",
+            IOLog("MALUM PI5 BT: BLE_Features=%02x%02x%02x%02x%02x%02x%02x%02x\n",
                   ev[14], ev[13], ev[12], ev[11], ev[10], ev[9], ev[8], ev[7]);
         }
 
@@ -1684,12 +1684,12 @@ static void pi5BluetoothProbe(MappedRegion &gio) {
                     const uint8_t *addr = &p[4];
                     const int8_t rssi = static_cast<int8_t>(p[h2 - 1]);
                     bleFound++;
-                    IOLog("RAVYN PI5 BT: BLE_ADV#%d addr=%02x:%02x:%02x:%02x:%02x:%02x type=%u rssi=%d dBm\n",
+                    IOLog("MALUM PI5 BT: BLE_ADV#%d addr=%02x:%02x:%02x:%02x:%02x:%02x type=%u rssi=%d dBm\n",
                           bleFound, addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], p[3], rssi);
                 }
             }
             hciCmd(cmdLeScanOff, sizeof(cmdLeScanOff), ev, sizeof(ev));
-            IOLog("RAVYN PI5 BT: BLE 5.0 passive scan complete (%d live nearby devices heard)\n", bleFound);
+            IOLog("MALUM PI5 BT: BLE 5.0 passive scan complete (%d live nearby devices heard)\n", bleFound);
         }
     }
 }
@@ -1731,7 +1731,7 @@ static bool sdioCmd52(volatile uint32_t *r, bool write, uint32_t func, uint32_t 
 static void pi5WifiSdioProbe(MappedRegion &gio) {
     MappedRegion s;
     if (!s.init(kBcmWifiSdioPhys, 0x1000, true)) {
-        IOLog("RAVYN PI5 WIFI: failed to map sdio2 0x%llx\n", kBcmWifiSdioPhys);
+        IOLog("MALUM PI5 WIFI: failed to map sdio2 0x%llx\n", kBcmWifiSdioPhys);
         return;
     }
 
@@ -1763,7 +1763,7 @@ static void pi5WifiSdioProbe(MappedRegion &gio) {
     /* SDIO init: CMD5 (inquiry) -> CMD5 (3.3V OCR) -> CMD3 (RCA) -> CMD7 (select) */
     uint32_t r0 = 0;
     if (!sdioCmd(s.reg, 5, 0, 0x02u, &r0)) {
-        IOLog("RAVYN PI5 WIFI: CMD5 inquiry failed (CAP0=0x%08x PSTATE=0x%08x)\n",
+        IOLog("MALUM PI5 WIFI: CMD5 inquiry failed (CAP0=0x%08x PSTATE=0x%08x)\n",
               cap0, mmioRead32(s.reg, 0x24));
         return;
     }
@@ -1777,13 +1777,13 @@ static void pi5WifiSdioProbe(MappedRegion &gio) {
         IOSleep(5);
     }
     if (!ready) {
-        IOLog("RAVYN PI5 WIFI: CMD5 OCR ready timeout (r0=0x%08x)\n", r0);
+        IOLog("MALUM PI5 WIFI: CMD5 OCR ready timeout (r0=0x%08x)\n", r0);
         return;
     }
 
     uint32_t rca = 0;
     if (!sdioCmd(s.reg, 3, 0, 0x1Au, &rca) || !sdioCmd(s.reg, 7, rca & 0xFFFF0000u, 0x1Bu, &r0)) {
-        IOLog("RAVYN PI5 WIFI: CMD3/CMD7 failed (rca=0x%08x)\n", rca);
+        IOLog("MALUM PI5 WIFI: CMD3/CMD7 failed (rca=0x%08x)\n", rca);
         return;
     }
 
@@ -1853,7 +1853,7 @@ static void pi5WifiSdioProbe(MappedRegion &gio) {
 
         chipId = bpRead32(0x18000000u);
         const uint32_t eromPtr = bpRead32(0x180000FCu);
-        IOLog("RAVYN PI5 WIFI: CYW43455 SDIO 4-bit 25MHz LIVE! RCA=0x%04x funcs=%u CCCR=0x%02x CIS=0x%x VID=0x%04x PID=0x%04x ChipID=0x%08x EROM=0x%08x\n",
+        IOLog("MALUM PI5 WIFI: CYW43455 SDIO 4-bit 25MHz LIVE! RCA=0x%04x funcs=%u CCCR=0x%02x CIS=0x%x VID=0x%04x PID=0x%04x ChipID=0x%08x EROM=0x%08x\n",
               rca >> 16, numFuncs, cccr0, cisPtr, vid, pid, chipId, eromPtr);
 
         /* Walk Broadcom AXI Backplane EROM to discover ChipCommon, D11 802.11ac MAC, SDIO Dev, ARM CR4, SOCRAM */
@@ -1883,7 +1883,7 @@ static void pi5WifiSdioProbe(MappedRegion &gio) {
                                         (cid == 0x829) ? "SDIO-Dev" :
                                         (cid == 0x83E) ? "ARM-CR4" :
                                         (cid == 0x80E) ? "SOCRAM" : "PMU";
-                    IOLog("RAVYN PI5 WIFI:   AXI core #%d: %s (id=0x%03x rev=%u base=0x%08x)\n",
+                    IOLog("MALUM PI5 WIFI:   AXI core #%d: %s (id=0x%03x rev=%u base=0x%08x)\n",
                           coresFound, cname, cid, rev, coreBase);
                 }
             }
@@ -1891,14 +1891,14 @@ static void pi5WifiSdioProbe(MappedRegion &gio) {
         return;
     }
 
-    IOLog("RAVYN PI5 WIFI: CYW43455 SDIO LIVE! RCA=0x%04x funcs=%u CCCR=0x%02x CIS=0x%x VID=0x%04x PID=0x%04x ChipID=0x%08x\n",
+    IOLog("MALUM PI5 WIFI: CYW43455 SDIO LIVE! RCA=0x%04x funcs=%u CCCR=0x%02x CIS=0x%x VID=0x%04x PID=0x%04x ChipID=0x%08x\n",
           rca >> 16, numFuncs, cccr0, cisPtr, vid, pid, chipId);
 }
 
 static void bcm2712ConfigureWifiBtPinmux() {
     MappedRegion pc;
     if (!pc.init(kBcmPinctrlPhys, 0x100, true)) {
-        IOLog("RAVYN PI5 PINCTRL: failed to map 0x%llx\n", kBcmPinctrlPhys);
+        IOLog("MALUM PI5 PINCTRL: failed to map 0x%llx\n", kBcmPinctrlPhys);
         return;
     }
     const uint32_t old3 = mmioRead32(pc.reg, 0x0C);
@@ -1915,14 +1915,14 @@ static void bcm2712ConfigureWifiBtPinmux() {
     pad9 |= (2u << 4)  | (2u << 8)  | /* gpio25 CTS=UP, gpio27 RXD=UP */
             (2u << 16) | (2u << 18) | (2u << 20) | (2u << 22) | (2u << 24); /* CMD + D0..D3 = UP */
     mmioWrite32(pc.reg, 0x24, pad9);
-    IOLog("RAVYN PI5 PINCTRL: muxed BT uart0 (gpio24..27) + Wi-Fi sd2 (gpio30..35) (old=%08x/%08x/%08x -> new=%08x/%08x/%08x)\n",
+    IOLog("MALUM PI5 PINCTRL: muxed BT uart0 (gpio24..27) + Wi-Fi sd2 (gpio30..35) (old=%08x/%08x/%08x -> new=%08x/%08x/%08x)\n",
           old3, old4, old9, mmioRead32(pc.reg, 0x0C), mmioRead32(pc.reg, 0x10), mmioRead32(pc.reg, 0x24));
 }
 
 static void bcm2712Pcie2EnableRp1Dma() {
     MappedRegion pcie;
     if (!pcie.init(kBcmPcie2Phys, 0xA000, true)) {
-        IOLog("RAVYN PI5 PCIE2: failed to map 0x%llx\n", kBcmPcie2Phys);
+        IOLog("MALUM PI5 PCIE2: failed to map 0x%llx\n", kBcmPcie2Phys);
         return;
     }
 
@@ -1948,9 +1948,9 @@ static void bcm2712Pcie2EnableRp1Dma() {
     const uint32_t epVidDid = mmioRead32(pcie.reg, 0x8000);
     const uint32_t epCmd0   = mmioRead32(pcie.reg, 0x8004);
 
-    IOLog("RAVYN PI5 PCIE2: RC=%08x CMD=%08x EP=%08x EPCMD=%08x MISC=%08x\n",
+    IOLog("MALUM PI5 PCIE2: RC=%08x CMD=%08x EP=%08x EPCMD=%08x MISC=%08x\n",
           rcVidDid, rcCmd0, epVidDid, epCmd0, miscCtrl);
-    IOLog("RAVYN PI5 PCIE2: BAR1=%08x:%08x UBUS1=%08x:%08x BAR2=%08x:%08x UBUS2=%08x BAR3=%08x:%08x BAR4=%08x:%08x UBUS4=%08x:%08x\n",
+    IOLog("MALUM PI5 PCIE2: BAR1=%08x:%08x UBUS1=%08x:%08x BAR2=%08x:%08x UBUS2=%08x BAR3=%08x:%08x BAR4=%08x:%08x UBUS4=%08x:%08x\n",
           bar1Hi, bar1Lo, ubus1Hi, ubus1Lo, bar2Hi, bar2Lo, ubus2, bar3Hi, bar3Lo, bar4Hi, bar4Lo, ubus4Hi, ubus4Lo);
 
     /* Ensure Root Complex and RP1 Endpoint both have Memory Space + Bus Master Enable */
@@ -1960,7 +1960,7 @@ static void bcm2712Pcie2EnableRp1Dma() {
     if ((epVidDid != 0xFFFFFFFFu) && ((epCmd0 & 0x0006u) != 0x0006u)) {
         mmioWrite32(pcie.reg, 0x9000, 0x00100000u);
         mmioWrite32(pcie.reg, 0x8004, epCmd0 | 0x0006u);
-        IOLog("RAVYN PI5 PCIE2: enabled RP1 PCIe Bus Master! EPCMD %08x -> %08x\n",
+        IOLog("MALUM PI5 PCIE2: enabled RP1 PCIe Bus Master! EPCMD %08x -> %08x\n",
               epCmd0, mmioRead32(pcie.reg, 0x8004));
     }
 
@@ -1970,14 +1970,14 @@ static void bcm2712Pcie2EnableRp1Dma() {
     mmioWrite32(pcie.reg, 0x4034, 0x0000000Fu); /* RC_BAR2_LO: base=0x0, size=1GiB (log2(1G)-15 = 0x0F) */
     mmioWrite32(pcie.reg, 0x4038, 0x00000000u); /* RC_BAR2_HI: 0x0 */
     mmioWrite32(pcie.reg, 0x40B4, 0x00000001u); /* UBUS_BAR2_REMAP: cpu_base=0x0 | ACCESS_ENABLE */
-    IOLog("RAVYN PI5 PCIE2: widened RC_BAR2 -> 0x00000000..0x3FFFFFFF (1 GiB 1:1 DMA, BAR2=%08x:%08x UBUS2=%08x)\n",
+    IOLog("MALUM PI5 PCIE2: widened RC_BAR2 -> 0x00000000..0x3FFFFFFF (1 GiB 1:1 DMA, BAR2=%08x:%08x UBUS2=%08x)\n",
           mmioRead32(pcie.reg, 0x4038), mmioRead32(pcie.reg, 0x4034), mmioRead32(pcie.reg, 0x40B4));
 
     /* Inspect BCM2712 IOMMU5 (PCIe2/RP1) status */
     MappedRegion iommu;
     if (iommu.init(kBcmIommu5Phys & ~0xFFFULL, 0x1000, true)) {
         const uint32_t off = static_cast<uint32_t>(kBcmIommu5Phys & 0xFFFULL);
-        IOLog("RAVYN PI5 IOMMU5: r0=%08x r1=%08x r2=%08x r3=%08x\n",
+        IOLog("MALUM PI5 IOMMU5: r0=%08x r1=%08x r2=%08x r3=%08x\n",
               mmioRead32(iommu.reg, off + 0x00), mmioRead32(iommu.reg, off + 0x04),
               mmioRead32(iommu.reg, off + 0x08), mmioRead32(iommu.reg, off + 0x0C));
     }
@@ -1991,32 +1991,32 @@ static void pi5DriversBootstrapThread(void *) {
     clock_get_calendar_microtime(&secs, &usecs);
     if (secs < 1600000000) {
         clock_set_calendar_microtime(1633114800, 0);
-        IOLog("RAVYN PI5 RTC: initialized wall clock -> 2021-10-01 19:00:00 UTC (epoch=1633114800)\n");
+        IOLog("MALUM PI5 RTC: initialized wall clock -> 2021-10-01 19:00:00 UTC (epoch=1633114800)\n");
     }
 
     IOSleep(500); /* let early console & APFS root mount kick off without contention */
-    IOLog("RAVYN PI5 DRIVERS: bringing up native RP1 Ethernet (en0 + SS), RP1 USB xHCI, BT HCI, Wi-Fi SDIO...\n");
+    IOLog("MALUM PI5 DRIVERS: bringing up native RP1 Ethernet (en0 + SS), RP1 USB xHCI, BT HCI, Wi-Fi SDIO...\n");
 
     bcm2712Pcie2EnableRp1Dma();
 
     rp1EthInit();
 
     if (IOService *plat = IOService::getPlatform()) {
-        auto *m = new RavynPi5Mouse;
+        auto *m = new MalumPi5Mouse;
         if (m && m->init() && m->attach(plat) && m->start(plat)) {
             gPi5Mouse = m;
         } else if (m) {
             m->detach(plat);
             m->release();
         }
-        auto *k = new RavynPi5Keyboard;
+        auto *k = new MalumPi5Keyboard;
         if (k && k->init() && k->attach(plat) && k->start(plat)) {
             gPi5Kbd = k;
         } else if (k) {
             k->detach(plat);
             k->release();
         }
-        IOLog("RAVYN PI5 HID: virtual input registered with IOHIDSystem (mouse=%d kbd=%d, UDP :9999 RVMS/RVKY ready!)\n",
+        IOLog("MALUM PI5 HID: virtual input registered with IOHIDSystem (mouse=%d kbd=%d, UDP :9999 RVMS/RVKY ready!)\n",
               gPi5Mouse ? 1 : 0, gPi5Kbd ? 1 : 0);
     }
 
@@ -2029,7 +2029,7 @@ static void pi5DriversBootstrapThread(void *) {
                 aks->detach(res);
             aks->release();
             if (started)
-                IOLog("RAVYN-AKS: registered IOService:/IOResources/AppleKeyStore (no-SEP fast fail)\n");
+                IOLog("MALUM-AKS: registered IOService:/IOResources/AppleKeyStore (no-SEP fast fail)\n");
         }
     }
 
@@ -2048,10 +2048,10 @@ static void pi5DriversBootstrapThread(void *) {
         pi5WifiSdioProbe(gio);
         pi5BluetoothProbe(gio);
     } else {
-        IOLog("RAVYN PI5 DRIVERS: failed to map BCM2712 GIO @ 0x%llx\n", kBcmGioPhys);
+        IOLog("MALUM PI5 DRIVERS: failed to map BCM2712 GIO @ 0x%llx\n", kBcmGioPhys);
     }
 
-    IOLog("RAVYN PI5 DRIVERS: hardware bring-up pass complete!\n");
+    IOLog("MALUM PI5 DRIVERS: hardware bring-up pass complete!\n");
 }
 
 } // namespace

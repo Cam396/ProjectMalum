@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::boot {
+namespace malum::boot {
 
 inline constexpr uint32_t kRadioStart = 0x42e00000u;
 inline constexpr uint32_t kBluetoothHcdPa = 0x42ef0000u;
@@ -79,4 +79,4 @@ template <typename WordReader> uint32_t firmware_crc32(WordReader read_word, uin
     return ~crc;
 }
 
-} // namespace ravyn::boot
+} // namespace malum::boot

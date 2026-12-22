@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::sd {
+namespace malum::sd {
 
 /* SCR SD_SPEC / SD_SPEC3 / SD_SPEC4 / SD_SPECX -> "Specification Version" as System Information prints it. */
 inline const char *spec_version(const uint8_t scr[8]) noexcept {
@@ -67,4 +67,4 @@ constexpr uint16_t cid_application_id(const uint32_t resp[4]) noexcept {
     return (a >= 0x20u && a < 0x7Fu && b >= 0x20u && b < 0x7Fu) ? static_cast<uint16_t>((a << 8) | b) : 0u;
 }
 
-} // namespace ravyn::sd
+} // namespace malum::sd

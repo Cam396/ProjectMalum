@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::hdmi_kms::calc {
+namespace malum::hdmi_kms::calc {
 
 /* ------------------------------------------------------------------ */
 /* Timing model (spec 3) and acceptance rules (spec 6.1).             */
@@ -474,4 +474,4 @@ inline constexpr uint32_t video_control_value(uint32_t r, bool hpos, bool vpos) 
     return v;
 }
 
-} // namespace ravyn::hdmi_kms::calc
+} // namespace malum::hdmi_kms::calc

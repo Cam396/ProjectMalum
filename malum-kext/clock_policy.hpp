@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::mbox::clock_policy {
+namespace malum::mbox::clock_policy {
 
 inline constexpr uint32_t kThermalSafeArmHz = 2400000000u;
 inline constexpr uint32_t kThermalSafeV3dHz = 800000000u;
@@ -66,4 +66,4 @@ struct Policy {
     }
 };
 
-} // namespace ravyn::mbox::clock_policy
+} // namespace malum::mbox::clock_policy

@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::radio {
+namespace malum::radio {
 
 enum class WifiMode : uint8_t {
     Auto,   /* native driver when firmware was staged, otherwise off with the pins untouched */
@@ -64,4 +64,4 @@ class RestartBudget {
     unsigned used_ = 0;
 };
 
-} // namespace ravyn::radio
+} // namespace malum::radio

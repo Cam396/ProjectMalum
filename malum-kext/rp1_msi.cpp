@@ -6,7 +6,7 @@
 #include "malum_platform.hpp"
 #include "rp1_endpoint.hpp"
 
-namespace ravyn::rp1::msi {
+namespace malum::rp1::msi {
 namespace {
 constexpr unsigned kTableOffset = 0x410000, kApbsOffset = 0x108000;
 constexpr uint64_t kSpiRelaySet = 0x77770008;
@@ -84,9 +84,9 @@ bool route(unsigned line, unsigned vector, Trigger trigger, unsigned lines) noex
 void acknowledge(unsigned line) noexcept {
     g_bridge.wr32(apbs::set + apbs::config(line), apbs::iack);
 }
-} // namespace ravyn::rp1::msi
+} // namespace malum::rp1::msi
 
-namespace ravyn::header {
+namespace malum::header {
 bool Interrupts::prepare(uint64_t base) noexcept {
     if (!rp1::msi::prepare(base)) return false;
     auto *entry = kpi_IOBSDRegistryEntryForDeviceTree(const_cast<char *>("/arm-io/rp1-msi"));
@@ -114,4 +114,4 @@ bool Interrupts::route(unsigned vector, IOInterruptHandlerFn handler, void *argu
     enabled |= bit(vector);
     return true;
 }
-} // namespace ravyn::header
+} // namespace malum::header

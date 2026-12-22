@@ -6,7 +6,7 @@
 #include "nvram_persist.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::nvram {
+namespace malum::nvram {
 namespace {
 
 static_assert(in_bank(0, 0x4000, 0x4000) && in_bank(0x3fff, 1, 0x4000));
@@ -150,4 +150,4 @@ void quiesce() noexcept {
     if (!ok) klog("[MALUM-NVRAM] the save before the shutdown did not finish\n");
 }
 
-} // namespace ravyn::nvram
+} // namespace malum::nvram

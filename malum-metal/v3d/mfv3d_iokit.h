@@ -64,7 +64,7 @@ extern const struct mf_backend_ops mf_iokit_ops;
  * handles are shared with it; close does not close the connection. */
 bool mf_iokit_attach(struct mf_iokit *k, uint32_t conn, FILE *log);
 
-/* Find RavynV3DAccelerator, open a user client and read GET_INFO. */
+/* Find MalumV3DAccelerator, open a user client and read GET_INFO. */
 bool mf_iokit_open(struct mf_iokit *k, FILE *log);
 /* Close the user client; the kernel frees any BO this client still owns. */
 void mf_iokit_close(struct mf_iokit *k);

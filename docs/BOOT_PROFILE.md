@@ -53,7 +53,7 @@ audits:
 | 9 | Firmware post-TFTP network teardown & handoff | **2.60 s** | Firmware | `24.59 TFTP complete -> 27.05 Stopping network -> 27.19` | Pi 5 EEPROM firmware |
 | 10 | Serial UART log churn (`219–345` AMFI LCV + `234–738` AppleVPKeyStore errors) | **~1.2–2.0 s** | Userspace / UART | 115200 baud synchronous serial output during early userspace | Non-enforcing; quiet serial / reduce verbose boot-args when not debugging |
 | 11 | Ethernet PHY synchronous auto-negotiation timeout spin | **1.00 s** | `malum-kext` (Stage 5) | `eth_rp1_macb.cpp`: `wait_us_until(1000000u)` timed out 100% of boots | **Fixed** on `perf/boot-cuts`, `perf/boot-time`, and `perf/boot-200s` (`423251c`) |
-| 12 | Post-Stage-8 `ravyn::udelay(300000u)` busy-spin | **0.30 s** | `malum-kext` (entry) | `malum_pi5_entry.cpp`: obsolete holdover before `IOFindBSDRoot` | **Fixed** on `perf/boot-time` and `perf/boot-200s` (`be00c07`) |
+| 12 | Post-Stage-8 `malum::udelay(300000u)` busy-spin | **0.30 s** | `malum-kext` (entry) | `malum_pi5_entry.cpp`: obsolete holdover before `IOFindBSDRoot` | **Fixed** on `perf/boot-time` and `perf/boot-200s` (`be00c07`) |
 | 13 | PCIe1 empty-slot link training wait | **0.20 s** | `malum-kext` (Stage 2b) | `pcie_bcm2712.cpp`: blind 100 ms sleep + 100 ms poll when no NVMe HAT present | **Fixed** on `perf/boot-cuts` and `perf/boot-200s` (`b93eb88`: 200->100 ms default, 0 ms with `malum_nvme=0`) |
 | 14 | `sdio_bcm2712.cpp` `WL_REG_ON` + `eth_rp1_macb.cpp` GPIO32 reset busy-spins | **0.325 s** CPU-0 stall (`170 ms + 155 ms`) | `malum-kext` (Stages 5 & 7) | `udelay()` stalled CPU 0 while APFS/USB/IOMFB threads were runnable | **Fixed** on `perf/boot-time` and `perf/boot-200s` (converted to cooperative `kpi_IOSleep`) |
 | 15 | SDHCI 8 MiB sequential read boot self-benchmark | **~0.096 s** (higher on slower cards) | `malum-kext` (Stage 2) | `sdhci_bcm2712.cpp`: 16x512 KiB ADMA2 reads every boot | **Fixed** on `perf/boot-time` and `perf/boot-200s` (`malum_sd_bench=0` default) |
@@ -68,8 +68,8 @@ Branch `perf/boot-200s` (worktree `/mnt/build/ProjectMalum/wt-r3-boot200`, branc
 2. `perf(pcie)`: shorten empty-slot PCIe1 link wait (`200 ms -> 100 ms`, preserving 100 ms CEM
    `T_pvperl` when a device trains) and add `malum_nvme=0` opt-out.
 3. `perf(boot)`: drop obsolete 300 ms post-Stage-8 `udelay`, default `malum_sd_bench=0` (~96 ms),
-   convert 170 ms `WL_REG_ON` `udelay` to `kpi_IOSleep`, add `[RAVYN-PI5] Boot timings (ms): ...`
-   UART telemetry and `BootInitMs` on `RavynPi5Status`.
+   convert 170 ms `WL_REG_ON` `udelay` to `kpi_IOSleep`, add `[MALUM-PI5] Boot timings (ms): ...`
+   UART telemetry and `BootInitMs` on `MalumPi5Status`.
 4. `scripts/boot_timeline.py` + `scripts/boot_profile.py` + `docs/BOOT_PROFILE.md`: waterfall,
    stall ranking, and 3-boot median comparison table generator.
 

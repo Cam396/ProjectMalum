@@ -1,6 +1,6 @@
 #include "radio_pins.hpp"
 
-namespace ravyn::radio {
+namespace malum::radio {
 namespace {
 IOSimpleLock *g_lock = nullptr;
 } // namespace
@@ -17,4 +17,4 @@ uint32_t update_pins(const MmioRegion &region, uint32_t offset, uint32_t mask, u
     return original & mask;
 }
 
-} // namespace ravyn::radio
+} // namespace malum::radio

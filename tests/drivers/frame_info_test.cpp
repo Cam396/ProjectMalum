@@ -7,8 +7,8 @@
 #include "display_frame_info.hpp"
 #include "display_hotplug.hpp"
 
-using namespace ravyn::display;
-using namespace ravyn::display::frameinfo;
+using namespace malum::display;
+using namespace malum::display::frameinfo;
 
 namespace {
 

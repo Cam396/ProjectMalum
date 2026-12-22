@@ -35,7 +35,7 @@ uint32_t g_pi5_hb = 0;
 
 bool g_thread_create_ok = true;
 int g_thread_create_calls = 0;
-ravyn::IOThreadFunc g_last_thread_fn = nullptr;
+malum::IOThreadFunc g_last_thread_fn = nullptr;
 
 uint64_t g_fake_uptime_ns = 123000000000ULL;
 std::vector<std::string> g_logs;
@@ -66,7 +66,7 @@ struct MockMmio {
     mutable uint32_t hppir_reads = 0u;
 
     uint32_t rd32(uint32_t off) const noexcept {
-        if (off == ravyn::freeze_probe::kGiccHppir) {
+        if (off == malum::freeze_probe::kGiccHppir) {
             const uint32_t idx = (hppir_reads < 4u) ? hppir_reads : 3u;
             ++hppir_reads;
             return hppir_seq[idx];
@@ -97,7 +97,7 @@ struct MockSysRegs {
 };
 
 void test_timer_overdue() {
-    using ravyn::freeze_probe::compute_timer_overdue_us;
+    using malum::freeze_probe::compute_timer_overdue_us;
     // Disabled (enable=0) or masked (imask=1) -> 0
     assert(compute_timer_overdue_us(0u, 100ULL, 54000000ULL, 54000000ULL) == 0u);
     assert(compute_timer_overdue_us(3u, 100ULL, 54000000ULL, 54000000ULL) == 0u);
@@ -113,7 +113,7 @@ void test_timer_overdue() {
 }
 
 void test_collect_sample() {
-    using namespace ravyn::freeze_probe;
+    using namespace malum::freeze_probe;
 
     // Case 1: Stuck pending IRQ (HPPIR=27 on all 3 reads, ISR_EL1.I=0 on all 3 reads)
     MockMmio gicd{};
@@ -183,7 +183,7 @@ void test_collect_sample() {
 }
 
 void test_tracker() {
-    using namespace ravyn::freeze_probe;
+    using namespace malum::freeze_probe;
     Tracker tr{};
     tr.last_report_us = 1000000ULL;
 
@@ -222,7 +222,7 @@ void test_tracker() {
 }
 
 void test_start_and_boot_args() {
-    using namespace ravyn::freeze_probe;
+    using namespace malum::freeze_probe;
 
     // Default off when neither malum_hb nor pi5_hb is set
     reset_runtime_stubs();
@@ -270,23 +270,23 @@ void test_start_and_boot_args() {
 
 } // namespace
 
-ravyn::trap_census::Abi ravyn_trap_census_abi = {};
+malum::trap_census::Abi malum_trap_census_abi = {};
 
-namespace ravyn {
+namespace malum {
 uint64_t apple_usb::lost_interrupts(unsigned) noexcept {
     return ~0ULL;
 }
 bool status::set_object(const char *, OSObject *) noexcept {
     return true;
 }
-} // namespace ravyn
+} // namespace malum
 
 extern "C" {
-ravyn::OSData *kpi_OSData_withBytes(const void *, unsigned int) {
+malum::OSData *kpi_OSData_withBytes(const void *, unsigned int) {
     return nullptr;
 }
-void kpi_OSObject_release(const ravyn::OSObject *) {}
-void ravyn_darwin_iolog_tramp(const char *fmt, const uint64_t *, size_t) {
+void kpi_OSObject_release(const malum::OSObject *) {}
+void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *, size_t) {
     if (fmt) g_logs.emplace_back(fmt);
 }
 
@@ -320,7 +320,7 @@ void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result) {
 
 void kpi_IOSleep(unsigned int) {}
 
-void *kpi_IOCreateThread(ravyn::IOThreadFunc fn, void *) {
+void *kpi_IOCreateThread(malum::IOThreadFunc fn, void *) {
     ++g_thread_create_calls;
     g_last_thread_fn = fn;
     return g_thread_create_ok ? reinterpret_cast<void *>(0x1) : nullptr;
