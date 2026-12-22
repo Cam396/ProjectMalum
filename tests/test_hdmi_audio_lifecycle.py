@@ -177,7 +177,10 @@ class TestHdmiAudioHardwareRules(unittest.TestCase):
 
     def test_sink_is_checked_before_any_port_register(self) -> None:
         body = self._body("start_transport")
-        self._in_order(body, "pick_port(", "rd32(", "link_and_clock_unchanged()", "recover_tmds_hz(")
+        self._in_order(body, "choose_port(", "rd32(", "link_and_clock_unchanged()", "recover_tmds_hz(")
+        self._in_order(self._body("choose_port"), "return calc::pick_port(")
+        self._in_order(self._body("hw_format_fits"), "choose_port(", "kNoPort) return true", "rd32(",
+                       "sink_word(p) != word[p]")
 
     def test_teardown_order(self) -> None:
         """Specification 6.5: no sample or ACR packet goes out while the slot describes the old stream."""
@@ -205,9 +208,8 @@ class TestHdmiAudioHardwareRules(unittest.TestCase):
                        "(after & kMaiCtlEnable) != 0u", "mai_abandoned[g_hw->port] = false")
         self.assertEqual(self.code.count("] = false;"), 1 + self.code.count("route_ok[p] = false;"))
 
-    def test_snapshot_reads_the_mai_only_with_a_link(self) -> None:
-        self.assertRegex(self._body("hw_read_transport_snapshot"),
-                         r"link_and_clock_unchanged\(\) \? mai_rd\(kMaiCtl\) : 0u")
+    def test_wire_state_is_read_only_with_a_link(self) -> None:
+        self._in_order(self._body("hw_read_wire_state"), "link_and_clock_unchanged()", "return false", "mai_rd(")
 
     def test_halt_path_does_not_sleep(self) -> None:
         for name in ("quiesce", "dma_halt"):

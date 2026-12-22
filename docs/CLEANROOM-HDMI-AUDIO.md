@@ -109,7 +109,11 @@ threshold register for tuning.
     Not tried with a receiver yet. The addendum marks what no source settles, and that stays off:
     - 20 and 24 bit, and 7.1 at 176.4 and 192 kHz, need `malum_hdmi_audio_unproven`.
     - A descriptor for 8 channels does not count for 2 or 6. Odd channel counts and layouts with gaps do not exist.
-    - More than two channels play only at the pixel clocks of CTA-861 modes, whose blanking has room for them.
+    - A rate that the blanking of the current video mode has no room for is neither offered nor accepted.
+
+    After the copy check of round 12, the checksum behind `malum-audio-probe exact` covers what is read back from the
+    DMA buffer. The one-shot start diagnostic of round 8 is gone, which departs from the specification; the published
+    counters carry the figures needed since round 10.
 
 ## Living with the null output device
 

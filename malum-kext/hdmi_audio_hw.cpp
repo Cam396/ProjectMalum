@@ -168,6 +168,12 @@ void restore_dvp_gate() noexcept {
     g_hw->mmio.dvp.wr32(kDvpMiscConfigOffset, g_hw->mmio.dvp.rd32(kDvpMiscConfigOffset) | (1u << bit));
 }
 
+/* The connector to play on, given both state words, or calc::kNoPort. */
+uint32_t choose_port(const uint32_t (&word)[2]) noexcept {
+    return calc::pick_port(__atomic_load_n(&g_preferred_port, __ATOMIC_ACQUIRE),
+                           g_hw->route_ok[0] ? word[0] : 0u, g_hw->route_ok[1] ? word[1] : 0u);
+}
+
 uint32_t mai_ctl_run() noexcept {
     return kMaiCtlRun | static_cast<uint32_t>(g_hw->format.channels) << kMaiCtlChnumShift;
 }
@@ -581,9 +587,7 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     /* The sink comes first: without a live link the display driver may have the port's clocks off, and
      * no register of it is read. */
     const uint32_t word[2] = {sink_word(0u), sink_word(1u)};
-    const uint32_t chosen =
-        calc::pick_port(__atomic_load_n(&g_preferred_port, __ATOMIC_ACQUIRE),
-                        g_hw->route_ok[0] ? word[0] : 0u, g_hw->route_ok[1] ? word[1] : 0u);
+    const uint32_t chosen = choose_port(word);
     if (chosen == calc::kNoPort) {
         klog("[MALUM-AUDIO] cannot start: no monitor that takes audio (port states %x and %x)\n", word[0],
              word[1]);
@@ -650,9 +654,9 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
         return kOfflineReturn;
     }
 
-    if (channels > 2u && rate_hz > calc::multichannel_limit_hz(tmds_hz)) {
-        klog("[MALUM-AUDIO] cannot start: this display mode may have no room for %u channels at %u Hz\n",
-             channels, rate_hz);
+    if (!calc::format_fits(g_sinks[chosen].caps, tmds_hz, channels, rate_hz)) {
+        klog("[MALUM-AUDIO] cannot start: this display mode has no room for %u channels at %u Hz\n", channels,
+             rate_hz);
         return kOfflineReturn;
     }
 
@@ -917,6 +921,18 @@ uint32_t hw_ring_bytes() noexcept {
     return ring_bytes_for(g_hw->format.channels);
 }
 
+bool hw_format_fits(uint32_t channels, uint32_t rate_hz) noexcept {
+    const uint32_t word[2] = {sink_word(0u), sink_word(1u)};
+    const uint32_t p = choose_port(word);
+    if (p == calc::kNoPort) return true;
+    const port_blocks &r = g_hw->ports[p];
+    const calc::phy_rm_readback rb = {r.phy.rd32(kPhyPllRefclk), r.phy.rd32(kPhyPostKdiv),
+                                      r.phy.rd32(kPhyVcoClkDiv), r.rm.rd32(kRmOffset)};
+    const uint64_t tmds_hz = calc::recover_tmds_hz(rb);
+    return tmds_hz == 0u || sink_word(p) != word[p] ||
+           calc::format_fits(g_sinks[p].caps, tmds_hz, channels, rate_hz);
+}
+
 uint32_t hw_unproven() noexcept {
     uint32_t v = 0u;
     kpi_PE_parse_boot_argn("malum_hdmi_audio_unproven", &v, static_cast<int>(sizeof(v)));
@@ -1007,17 +1023,6 @@ uint32_t hw_thr_override() noexcept {
     uint32_t thr = 0u;
     kpi_PE_parse_boot_argn("malum_hdmi_audio_thr", &thr, static_cast<int>(sizeof(thr)));
     return thr;
-}
-
-bool hw_read_transport_snapshot(hw_transport_snapshot &out) noexcept {
-    if (!g_hw->mmio.dma.valid()) return false;
-    out.cs = dma_rd(kDmaCs);
-    out.src = dma_rd(kDmaSrc);
-    out.srci = dma_rd(kDmaSrci);
-    out.len = dma_rd(kDmaLen) & 0x3FFFFFFFu;
-    out.debug = dma_rd(kDmaDebug);
-    out.mai_ctl = link_and_clock_unchanged() ? mai_rd(kMaiCtl) : 0u; /* a port register: spec 6.1 */
-    return true;
 }
 
 bool hw_read_wire_state(hw_wire_state &out) noexcept {

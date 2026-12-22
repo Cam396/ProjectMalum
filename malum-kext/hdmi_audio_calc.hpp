@@ -337,11 +337,18 @@ struct lpcm_descriptor {
 inline constexpr uint8_t kSpeakers51 = 0x0Fu; /* FL/FR, LFE, FC, surround pair */
 inline constexpr uint8_t kSpeakers71 = 0x4Fu; /* and RLC/RRC */
 
+/* Horizontal timing of a video mode. */
+struct line_timing {
+    uint16_t clock_10khz, h_total, h_blank;
+};
+
 struct lpcm_caps {
     static constexpr uint32_t kMax = 6u;
     lpcm_descriptor list[kMax];
     uint8_t speakers;
     uint32_t count;
+    line_timing timings[kMax]; /* of the EDID's detailed timing descriptors */
+    uint32_t timing_count;
 };
 
 inline constexpr void add_lpcm(lpcm_caps &caps, uint8_t b0, uint8_t b1, uint8_t b2) noexcept {
@@ -389,19 +396,44 @@ inline constexpr uint32_t channel_in_slot(uint32_t slot, uint32_t channels) noex
     return channels > 2u && (slot == 2u || slot == 3u) ? slot ^ 1u : slot;
 }
 
-/* The highest rate for more than 2 channels: every frame then takes a packet of its own, and the blanking has
- * to have room for them (spec 19.H). The timing is known by its clock: those of the CTA-861 modes from 720p up
- * have room for 192 kHz, the two of the 480-line modes for 48 kHz. Any other clock belongs to a computer timing
- * whose blanking may be too short for even one packet, so it gets none. */
-inline constexpr uint32_t multichannel_limit_hz(uint64_t tmds_hz) noexcept {
-    constexpr struct {
-        uint32_t clock_hz, limit_hz;
-    } kClocks[] = {{25200000u, 48000u},   {27000000u, 48000u},   {74250000u, 192000u},
-                   {148500000u, 192000u}, {297000000u, 192000u}, {594000000u, 192000u}};
-    for (const auto &c : kClocks) /* up to 1000/1001 slower, with 100 ppm to spare on both sides */
-        if (tmds_hz >= c.clock_hz - c.clock_hz / 900u && tmds_hz <= c.clock_hz + c.clock_hz / 10000u)
-            return c.limit_hz;
-    return 0u;
+/* An EDID detailed timing descriptor: pixel clock in 10 kHz, then the low bytes of the active and blanking
+ * width, then their high nibbles. A clock of 0 marks other descriptors. */
+inline constexpr void add_timing(lpcm_caps &caps, const uint8_t *d) noexcept {
+    const uint32_t clock = d[0] | static_cast<uint32_t>(d[1]) << 8;
+    if (clock == 0u || caps.timing_count >= lpcm_caps::kMax) return;
+    const uint32_t blank = d[3] | (d[4] & 0x0Fu) << 8, active = d[2] | (d[4] & 0xF0u) << 4;
+    caps.timings[caps.timing_count++] = {static_cast<uint16_t>(clock), static_cast<uint16_t>(active + blank),
+                                         static_cast<uint16_t>(blank)};
+}
+
+/* Has the blanking of the current video mode room for a format (spec 19.H, with the reserve HDMI assumes)?
+ * More than 2 channels need a packet per frame, stereo one for 4 frames; ACR and control packets come on top.
+ * The mode is known by its clock: from the monitor's own timings, else from the CTA-861 modes. In a mode that is
+ * neither, only what every sink takes is allowed, stereo at up to 48 kHz, as it is in all modes. */
+inline constexpr uint32_t kIslandOverhead = 74u, kPacketClocks = 32u, kControlPackets = 1500u;
+inline constexpr line_timing kCtaTimings[] = {{2520u, 800u, 160u},   {2700u, 858u, 138u},
+                                              {7425u, 2200u, 280u},  {14850u, 2200u, 280u},
+                                              {29700u, 4400u, 560u}, {59400u, 4400u, 560u}};
+
+inline constexpr bool format_fits(const lpcm_caps &caps, uint64_t tmds_hz, uint32_t channels,
+                                  uint32_t hz) noexcept {
+    if (channels == 2u && hz <= 48000u) return true;
+    const uint64_t need = (channels > 2u ? hz : hz / 4u) + kControlPackets;
+    bool known = false;
+    const auto check = [&](const line_timing *t, uint32_t count) {
+        bool fits = true;
+        for (uint32_t i = 0u; i < count; ++i) {
+            const uint64_t clock = t[i].clock_10khz * 10000ULL;
+            if (tmds_hz + clock / 900u < clock || tmds_hz > clock + clock / 900u) continue; /* 1000/1001 */
+            known = true;
+            const uint32_t blank = t[i].h_blank < kIslandOverhead ? 0u : t[i].h_blank - kIslandOverhead;
+            fits = fits && blank / kPacketClocks * tmds_hz >= need * t[i].h_total;
+        }
+        return fits;
+    };
+    const bool own = check(caps.timings, caps.timing_count);
+    if (known) return own;
+    return check(kCtaTimings, sizeof(kCtaTimings) / sizeof(kCtaTimings[0])) && known;
 }
 
 /* Collect the LPCM descriptors of a raw EDID. Nothing is found on any structural failure (spec 12.1): null
@@ -418,6 +450,8 @@ inline constexpr lpcm_caps parse_edid_lpcm(const uint8_t *edid, size_t length) n
     for (size_t i = 0; i < 128u; ++i)
         base_sum += edid[i];
     if ((base_sum & 0xFFu) != 0u) return caps;
+    for (size_t d = 54u; d < 126u; d += 18u)
+        add_timing(caps, edid + d);
 
     const size_t blocks = length / 128u; /* whole 128-byte blocks (spec 12.1 step 1) */
     const size_t ext_count = edid[126];  /* extension count advertised in base byte 126 */
@@ -436,6 +470,8 @@ inline constexpr lpcm_caps parse_edid_lpcm(const uint8_t *edid, size_t length) n
             continue;       /* unusable DTD offset: skip this block */
         if (ext[3] & 0x40u) /* Basic Audio flag: 32/44.1/48 kHz LPCM */
             add_lpcm(caps, 0x09u, 0x07u, 0x01u);
+        for (size_t d = dtd_off; d != 0u && d + 18u <= 127u; d += 18u)
+            add_timing(caps, ext + d);
         size_t p = 4u; /* walk the Data Block Collection */
         while (p < dtd_off) {
             const uint8_t hdr = ext[p];
@@ -558,6 +594,11 @@ inline mix_kind convert_mix(const mix_word *mix, uint32_t frames, uint32_t chann
         emit(i, out);
     }
     return kind;
+}
+
+/* The sample in a subframe word, as the low 24 bits. */
+inline constexpr int32_t slot_of(uint32_t subframe) noexcept {
+    return static_cast<int32_t>((subframe >> 4) & 0xFFFFFFu);
 }
 
 /* Running checksum of the samples sent, two channels at a time and without the silent pairs: a test program that knows what it played can
@@ -1200,124 +1241,6 @@ inline constexpr bool probe_runaway(uint64_t delta_b, uint64_t dt_ns, uint32_t f
                                     uint32_t rate_factor, uint32_t frame_bytes = 8u) noexcept {
     if (delta_b <= min_bytes || dt_ns == 0u) return false;
     return raw_rate_frames_per_s(delta_b, dt_ns, frame_bytes) > static_cast<uint64_t>(rate_factor) * fs_hz;
-}
-
-/* ------------------------------------------------------------------ */
-/* Section 13.4 revision 7.2: deferred position-source fault.            */
-/* ------------------------------------------------------------------ */
-
-/* The recorded deferred position-source fault (spec 13.4 / 14 item 14, revision 7.2):
- * the explicit fault reason, the measured raw rate R_raw, the probe byte advance dB,
- * the measured probe duration T_probe (dt_ns) and the consecutive-rejected-reading
- * count at detection. Recorded once while the one-shot first-start capture runs;
- * raised through the normal fault path only after the diagnostic flush. */
-struct deferred_position_fault {
-    bool pending = false;         /* a detection has been recorded for this start */
-    const char *reason = nullptr; /* explicit fault reason (which trigger detected it) */
-    uint32_t rejects = 0;         /* consecutive-rejected-reading count at detection */
-    uint64_t db = 0;              /* probe byte advance dB (bytes) */
-    uint64_t dt_ns = 0;           /* measured probe duration T_probe (ns) */
-    uint64_t rate = 0;            /* measured raw rate R_raw (frames/s) */
-};
-
-/* The deferral decision (spec 13.4 revision 7.2): a detected position-source fault
- * (first-tick probe, consecutive-rejects trigger or reject-path probe) is deferred
- * only while the one-shot 20-poll first-start capture is running — the first engine
- * start after boot, which is exactly the window in which the capture has not yet
- * been flushed (diag_done false): the detection is recorded once and the fault is
- * raised only after the diag lines and summary have been flushed, so a broken
- * transport on tick 1 still delivers the full capture. Every later start in the
- * same boot (capture already flushed or complete) raises position-source faults
- * immediately (revision 7.1 behaviour). DMA stall, link loss, clock change and
- * timer-rearm failure are never deferred: they flush any partial capture first and
- * fault immediately, without consulting this decision. Returns true when the
- * detection is recorded and the fault waits for the flush. */
-inline constexpr bool defer_position_fault(bool one_shot_capture_running) noexcept {
-    return one_shot_capture_running;
-}
-
-/* Record one position-source fault detection into the deferral record (spec 13.4
- * revision 7.2): first detection wins — a later position-source trigger in the same
- * capture window preserves the first recorded detection. A no-op once a detection
- * has been recorded. */
-inline constexpr void record_deferred_position_fault(deferred_position_fault &rec, const char *reason,
-                                                     uint32_t rejects, uint64_t db, uint64_t dt_ns,
-                                                     uint64_t rate) noexcept {
-    if (rec.pending) return;
-    rec.pending = true;
-    rec.reason = reason;
-    rec.rejects = rejects;
-    rec.db = db;
-    rec.dt_ns = dt_ns;
-    rec.rate = rate;
-}
-
-/* ------------------------------------------------------------------ */
-/* Section 14 item 14: one-shot first-start diagnostic summary math.     */
-/* ------------------------------------------------------------------ */
-
-struct diag_move_stats {
-    uint64_t total_bytes; /* total wrapped byte movement across the captured polls */
-    uint32_t min_bytes;
-    uint32_t mean_bytes;
-    uint32_t max_bytes;
-    uint32_t min_frames; /* floor(dB / 8) per poll sample */
-    uint32_t mean_frames;
-    uint32_t max_frames;
-};
-
-/* Per-poll-sample movement summary (spec 14 item 14 summary item 1): compute the
- * single-wrap movement dB_i = (A_i - A_{i-1} + B_ring) mod B_ring between consecutive
- * polled source addresses, then total and min/mean/max in bytes and in frames.
- * Fewer than 2 samples give zeroed min/mean/max with total_bytes = 0. */
-inline constexpr diag_move_stats diag_movement_summary(const uint64_t *addresses, uint32_t count,
-                                                       uint32_t ring_bytes) noexcept {
-    diag_move_stats s = {};
-    if (count < 2u) return s;
-    uint32_t min_b = 0xFFFFFFFFu, max_b = 0u;
-    uint32_t min_f = 0xFFFFFFFFu, max_f = 0u;
-    uint64_t sum_b = 0u, sum_f = 0u;
-    for (uint32_t i = 1u; i < count; ++i) {
-        const uint32_t db =
-            static_cast<uint32_t>(probe_delta_bytes(addresses[i - 1u], addresses[i], ring_bytes));
-        const uint32_t df = db / 8u;
-        sum_b += db;
-        sum_f += df;
-        if (db < min_b) min_b = db;
-        if (db > max_b) max_b = db;
-        if (df < min_f) min_f = df;
-        if (df > max_f) max_f = df;
-    }
-    s.total_bytes = sum_b;
-    s.min_bytes = min_b;
-    s.max_bytes = max_b;
-    s.mean_bytes = static_cast<uint32_t>(sum_b / (count - 1u));
-    s.min_frames = min_f;
-    s.max_frames = max_f;
-    s.mean_frames = static_cast<uint32_t>(sum_f / (count - 1u));
-    return s;
-}
-
-/* Burst-implied consumption rate (spec 14 item 14 summary item 2): over the total span
- * dt_ns = t_7 - t_0 of the 8-sample back-to-back burst, report bytes/s and frames/s
- * (both 0 when dt_ns = 0). */
-inline constexpr void diag_burst_rate(uint64_t delta_b, uint64_t dt_ns, uint64_t *bytes_per_s,
-                                      uint64_t *frames_per_s) noexcept {
-    if (dt_ns == 0u) {
-        *bytes_per_s = 0u;
-        *frames_per_s = 0u;
-        return;
-    }
-    *bytes_per_s = (delta_b * 1000000000ULL + (dt_ns >> 1)) / dt_ns;
-    *frames_per_s = raw_rate_frames_per_s(delta_b, dt_ns);
-}
-
-/* BUSY/FULL/EMPTY change detection (spec 14 item 14 summary item 3): fold every captured
- * HDMI_MAI_CTL word into an OR and an AND; a bit took both values across samples exactly
- * when the OR and AND disagree. The result's bit 14 = BUSY changed, bit 11 = FULL changed,
- * bit 10 = EMPTY changed (other bits may also be set; the summary only reads those three). */
-inline constexpr uint32_t ctl_flag_change_mask(uint32_t or_all, uint32_t and_all) noexcept {
-    return or_all ^ and_all;
 }
 
 } // namespace malum::hdmi_audio::calc

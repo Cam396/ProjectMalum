@@ -531,7 +531,7 @@ static int run_pattern(AudioObjectID dev, io_registry_entry_t engine, float offs
     }
     const bool ok = sent == p.length && frames == sent && channels == p.channels && hash == p.hash &&
                     dithered == 0 && mismatch == 0;
-    printf("%s exact: every sample in the DMA buffer is %sthe one played\n", ok ? "PASS" : "FAIL",
+    printf("%s exact: every sample read back from the DMA buffer is %sthe one played\n", ok ? "PASS" : "FAIL",
            ok ? "" : "NOT ");
     return !ok;
 }

@@ -87,19 +87,6 @@ static_assert([] {
 /* never freed, so it stays valid on every failure path (spec 3.5).     */
 /* ------------------------------------------------------------------ */
 
-/* Spec 14 item 14 one-shot diagnostic sample: one DMA40 + MAI register snapshot with its
- * nanoseconds-since-stream-start timestamp. 28 samples x (1 x uint64 + 6 x uint32) = 896
- * bytes of driver-persistent buffer (spec 14 item 14). */
-struct diag_sample {
-    uint64_t t_ns;
-    uint32_t cs;
-    uint32_t src;
-    uint32_t srci; /* bits [7:0] = A[39:32]; A = src | ((srci & 0xFF) << 32) */
-    uint32_t len;
-    uint32_t debug;
-    uint32_t mai_ctl;
-};
-
 struct engine_state {
     void *device_obj = nullptr;                   /* the IOAudioDevice instance */
     void *engine_obj = nullptr;                   /* the IOAudioEngine instance */
@@ -111,7 +98,6 @@ struct engine_state {
     uint32_t sample_rate_hz = 48000u;             /* configured sample rate */
     uint32_t format = 0u;                         /* index into calc::kPcmFormats */
     uint32_t rates[calc::kPcmFormatCount] = {};   /* CTA-861 rate bits offered per format */
-    bool diag = false;                            /* malum_hdmi_audio_diag=1 */
     IOTimerEventSource *timer = nullptr;          /* watchdog timer event source, kept across starts */
     bool running = false;                         /* between startEngine and stopEngine (work loop only) */
     bool active = false;                          /* atomic: stream actively running */
@@ -142,38 +128,12 @@ struct engine_state {
     uint32_t backward_log_count = 0;  /* per-stream individual backward-step log state */
     uint32_t late_ticks = 0;          /* late-tick diagnostic counter (13.4) */
     uint32_t late_log_count = 0;      /* per-stream individual late-tick log state */
-    uint32_t diag_wrap_bucket = 0;    /* periodic diagnostic cadence state (14 item 12) */
-    uint32_t diag_time_bucket = 0;
-
-    /* Spec 14 item 14 one-shot first-start diagnostic capture: 8 back-to-back burst
-     * samples at the first watchdog tick plus 20 poll-cadence samples, buffered in
-     * memory (no klog during capture) and flushed as "[MALUM-AUDIO] diag" lines plus
-     * one summary line when all 20 poll samples are captured or the stream stops
-     * early. One capture per boot: diag_done stays set after the first flush. */
-    bool diag_done = false;
-    uint32_t diag_burst_count = 0;
-    uint32_t diag_poll_count = 0;
-    diag_sample diag_burst[kDiagBurstSamples];
-    diag_sample diag_poll[kDiagPollSamples];
 
     /* Spec 13.4 trigger 2 point 1 / spec 14 item 14 summary item 3: the first-tick
      * deliberate-delay raw-rate probe. Runs exactly once per stream start, on the
-     * first readable watchdog tick; the recorded (dB, measured T_probe in ns,
-     * R_raw) feed the diag summary line. first_tick_probe_done stays false while
+     * first readable watchdog tick; first_tick_probe_done stays false while
      * the DMA is unreadable so a later tick retries the one-shot. */
     bool first_tick_probe_done = false;
-    uint64_t first_tick_probe_db = 0;
-    uint64_t first_tick_probe_dt_ns = 0;
-    uint64_t first_tick_probe_rate = 0;
-
-    /* Spec 13.4 revision 7.2 deferred position-source fault state. On the first
-     * engine start after boot, while the one-shot 20-poll capture is running, a
-     * position-source fault (first-tick probe, consecutive-rejects trigger or
-     * reject-path probe) is recorded here once — reason, R_raw, dB, measured
-     * T_probe and the consecutive-reject count at detection — and acted on (the
-     * transport is dropped) only after the diag flush, so a broken transport on
-     * tick 1 still delivers the full capture. Reset per start (13.4 step 3). */
-    calc::deferred_position_fault deferred_fault = {};
 
     /* Spec 13.9: single atomic gain-and-mute word — bits [16:0] the unmuted Q0.16
      * gain (0..65536), bit [31] the mute bit. Value-change handlers store with
@@ -206,7 +166,7 @@ struct engine_state {
     calc::clip_stats clips = {};
     uint32_t applied_gain = 0u; /* gain at the end of the last clip call */
     uint64_t dither_state = 0u;
-    uint64_t sent_hash = 0u;     /* calc::sent_hash() over this run */
+    uint64_t sent_hash = 0u; /* calc::sent_hash() over the exact writes of this run, as read from the ring */
     uint64_t sent_frames = 0u;   /* frames in it, all but the silent ones */
     uint32_t exact_writes = 0u;  /* clip calls passed on bit for bit */
     uint32_t dither_writes = 0u; /* clip calls that had to be rounded */
@@ -243,8 +203,6 @@ uint8_t current_fs_code(const engine_state *es) noexcept {
 /* ------------------------------------------------------------------ */
 /* Watchdog (spec 13.4).                                                */
 /* ------------------------------------------------------------------ */
-
-void flush_diag(engine_state *es) noexcept; /* defined with the diag helpers below */
 
 bool hw_is_up(const engine_state *es) noexcept {
     return __atomic_load_n(&es->hw_up, __ATOMIC_ACQUIRE);
@@ -357,7 +315,6 @@ void fault_stop(engine_state *es, const char *reason) noexcept {
     __atomic_store_n(&es->active, false, __ATOMIC_RELEASE);
     es->post_fault_restart = true;
     es->last_fault = reason;
-    flush_diag(es); /* early-stop flush of a partially-captured one-shot diag (14 item 14) */
     const int32_t rc = kpi_IOAudioEngine_stopAudioEngine(es->engine_obj);
     klog("[MALUM-AUDIO] fault stop: %s: stopAudioEngine returned 0x%x, engine state %u\n", reason, rc,
          kpi_IOAudioEngine_getState(es->engine_obj));
@@ -390,7 +347,6 @@ void transport_down(engine_state *es, const char *reason) noexcept {
     es->soft_time = es->t_L;
     es->last_fault = reason;
     ++es->transport_drops;
-    flush_diag(es);
     hw_dump_transport(reason, es->last_polled_frame); /* spec 14.9 DMA/MAI dump */
     (void)hw_stop_stream();
     const uint64_t now = kpi_mach_absolute_time();
@@ -407,10 +363,6 @@ void transport_reset_tracking(engine_state *es) noexcept {
     es->len_prev = 0u;
     es->consecutive_rejects = 0u;
     es->first_tick_probe_done = false;
-    es->first_tick_probe_db = 0u;
-    es->first_tick_probe_dt_ns = 0u;
-    es->first_tick_probe_rate = 0u;
-    es->deferred_fault = calc::deferred_position_fault{};
     es->t_move = kpi_mach_absolute_time();
 }
 
@@ -445,30 +397,13 @@ void transport_poll(engine_state *es) noexcept {
 }
 
 /* Act on a position-source fault detected on this tick (spec 13.4): log it and drop the transport; the
- * stream carries on from the software clock and the retry schedule decides when to try again. Returns true
- * when that happened. While the one-shot capture of the first start is still running the fault is only
- * noted (the first one counts) and false is returned: raise_deferred_position_fault() acts on it once the
- * capture has been written out. */
-bool raise_position_fault(engine_state *es, const char *reason, uint32_t rejects, uint64_t db, uint64_t dt_ns,
+ * stream carries on from the software clock and the retry schedule decides when to try again. */
+void raise_position_fault(engine_state *es, const char *reason, uint32_t rejects, uint64_t db, uint64_t dt_ns,
                           uint64_t rate) noexcept {
-    if (calc::defer_position_fault(!es->diag_done)) {
-        calc::record_deferred_position_fault(es->deferred_fault, reason, rejects, db, dt_ns, rate);
-        return false;
-    }
     klog("[MALUM-AUDIO] position-source fault: %s: R_raw=%llu fps (probe dB=%llu bytes over "
          "%llu ns; %u consecutive rejects)\n",
          reason, rate, db, dt_ns, rejects);
     transport_down(es, reason);
-    return true;
-}
-
-/* Act on the fault noted during the one-shot capture, now that all of its lines are in the log. */
-void raise_deferred_position_fault(engine_state *es) noexcept {
-    const calc::deferred_position_fault d = es->deferred_fault;
-    klog("[MALUM-AUDIO] position-source fault (deferred for the diagnostic capture): %s: "
-         "R_raw=%llu fps (probe dB=%llu bytes over %llu ns; %u consecutive rejects)\n",
-         d.reason, d.rate, d.db, d.dt_ns, d.rejects);
-    transport_down(es, d.reason);
 }
 
 /* Deliver exactly one loop-wrap timestamp for a wrap at position offset `m_frames`
@@ -491,29 +426,6 @@ void emit_wrap_timestamp(engine_state *es, uint64_t t_now, uint64_t m_frames) no
     es->t_prev = t_wrap;
     ++es->counted_wraps;
     kpi_IOAudioEngine_takeTimeStamp(es->engine_obj, true, &t_wrap);
-}
-
-/* Spec 14 item 12: one periodic playback-rate and position-tracking diagnostic line
- * while a stream runs, at the bounded cadence documented in NOTES.md — one line per
- * kPeriodicWrapCadence counted wraps OR per kPeriodicTimeCadenceS seconds since
- * stream start, whichever comes first. The single fixed prefix after "[MALUM-AUDIO]"
- * is "periodic: ". */
-void maybe_periodic_diagnostic(engine_state *es, uint64_t t_now) noexcept {
-    if (!es->diag) return; /* the same numbers are in the published counters */
-    uint64_t elapsed_ns = 0;
-    kpi_absolutetime_to_nanoseconds(t_now - es->t_stream_start, &elapsed_ns);
-    constexpr uint64_t kNsPerSecond = 1000000000ULL;
-    const bool wrap_hit = es->counted_wraps >= kPeriodicWrapCadence &&
-                          (es->counted_wraps / kPeriodicWrapCadence) != es->diag_wrap_bucket;
-    const bool time_hit = elapsed_ns >= kPeriodicTimeCadenceS * kNsPerSecond &&
-                          elapsed_ns / (kPeriodicTimeCadenceS * kNsPerSecond) != es->diag_time_bucket;
-    if (!wrap_hit && !time_hit) return;
-    if (wrap_hit) es->diag_wrap_bucket = static_cast<uint32_t>(es->counted_wraps / kPeriodicWrapCadence);
-    es->diag_time_bucket = static_cast<uint32_t>(elapsed_ns / (kPeriodicTimeCadenceS * kNsPerSecond));
-    klog("[MALUM-AUDIO] periodic: wraps=%llu elapsed=%llu ns rate=%llu fps rejected=%u "
-         "max_back=%u late_ticks=%u\n",
-         es->counted_wraps, elapsed_ns, calc::consumption_rate(es->consumed_frames, elapsed_ns),
-         es->rejected_steps, es->max_backward, es->late_ticks);
 }
 
 /* Spec 10.4 / 13.4 trigger 2: deliberate-delay non-aliasing raw-rate probe. Takes two
@@ -557,125 +469,6 @@ bool probe_runaway(engine_state *es, uint64_t *out_db, uint64_t *out_dt_ns, uint
                                frame_bytes);
 }
 
-/* Capture one diagnostic sample into `out`: t_ns since stream start plus the full
- * DMA40 / MAI register snapshot, with no klog during capture so logging latency cannot
- * perturb DMA or timer timing (spec 14 item 14). */
-bool diag_capture_one(engine_state *es, uint64_t t_snapshot, diag_sample &out) noexcept {
-    hw_transport_snapshot snap = {};
-    if (!hw_read_transport_snapshot(snap)) return false;
-    uint64_t t_ns = 0;
-    kpi_absolutetime_to_nanoseconds(t_snapshot - es->t_stream_start, &t_ns);
-    out.t_ns = t_ns;
-    out.cs = snap.cs;
-    out.src = snap.src;
-    out.srci = snap.srci;
-    out.len = snap.len;
-    out.debug = snap.debug;
-    out.mai_ctl = snap.mai_ctl;
-    return true;
-}
-
-/* Fold every captured sample's A into one array (raw 40-bit address reconstruction). */
-uint32_t diag_collect_addresses(const diag_sample *samples, uint32_t count, uint64_t *out) noexcept {
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        out[n++] =
-            static_cast<uint64_t>(samples[i].src) | ((static_cast<uint64_t>(samples[i].srci & 0xFFu)) << 32);
-    }
-    return n;
-}
-
-/* Spec 14 item 14: flush the one-shot first-start diagnostic buffer — one
- * "[MALUM-AUDIO] diag" line per captured sample plus one summary line reporting
- * (1) per-poll-sample movement in bytes and frames (min/mean/max/total via single-wrap
- * ring arithmetic), (2) the burst-implied consumption rate over the full burst span
- * t_7 - t_0, (3) the first-tick deliberate-delay raw-rate probe result (spec 10.4:
- * dB bytes, measured T_probe in ns, R_raw frames/s; all zero when no measurement was
- * ever taken), and (4) whether HDMI_MAI_CTL BUSY (bit 14), FULL (bit 11) and EMPTY
- * (bit 10) changed across all captured samples. Idempotent: diag_done marks the
- * one-shot complete so later starts in the same boot do not repeat the capture. */
-void flush_diag(engine_state *es) noexcept {
-    if (es->diag_done) return;
-    es->diag_done = true;
-    for (uint32_t i = 0; i < es->diag_burst_count; ++i) {
-        const diag_sample &s = es->diag_burst[i];
-        klog("[MALUM-AUDIO] diag burst[%u]: t=%llu ns CS=0x%08x SRC=0x%08x SRCI=0x%08x "
-             "LEN=0x%08x DEBUG=0x%08x CTL=0x%08x\n",
-             i, s.t_ns, s.cs, s.src, s.srci, s.len, s.debug, s.mai_ctl);
-    }
-    for (uint32_t i = 0; i < es->diag_poll_count; ++i) {
-        const diag_sample &s = es->diag_poll[i];
-        klog("[MALUM-AUDIO] diag poll[%u]: t=%llu ns CS=0x%08x SRC=0x%08x SRCI=0x%08x "
-             "LEN=0x%08x DEBUG=0x%08x CTL=0x%08x\n",
-             i, s.t_ns, s.cs, s.src, s.srci, s.len, s.debug, s.mai_ctl);
-    }
-    /* Summary item 1: per-poll-sample movement in bytes and frames. */
-    uint64_t poll_addrs[kDiagPollSamples];
-    const uint32_t poll_n = diag_collect_addresses(es->diag_poll, es->diag_poll_count, poll_addrs);
-    const calc::diag_move_stats move = calc::diag_movement_summary(poll_addrs, poll_n, hw_ring_bytes());
-    /* Summary item 2: burst-implied consumption rate over the full burst span t_7 - t_0. */
-    uint64_t burst_addrs[kDiagBurstSamples];
-    const uint32_t burst_n = diag_collect_addresses(es->diag_burst, es->diag_burst_count, burst_addrs);
-    uint64_t burst_db = 0u;
-    for (uint32_t i = 1u; i < burst_n; ++i)
-        burst_db += calc::probe_delta_bytes(burst_addrs[i - 1u], burst_addrs[i], hw_ring_bytes());
-    uint64_t burst_dt = 0u;
-    if (burst_n >= 2u) burst_dt = es->diag_burst[burst_n - 1u].t_ns - es->diag_burst[0].t_ns;
-    uint64_t bytes_per_s = 0u, frames_per_s = 0u;
-    calc::diag_burst_rate(burst_db, burst_dt, &bytes_per_s, &frames_per_s);
-    /* Summary item 3: BUSY / FULL / EMPTY change detection across all captured samples.
-     * Fold every CTL word into an OR and an AND; a bit that took both values across
-     * samples makes the two disagree (calc::ctl_flag_change_mask). */
-    uint32_t changed = 0u;
-    if (es->diag_burst_count + es->diag_poll_count > 0u) {
-        uint32_t ctl_or = 0u;
-        uint32_t ctl_and = 0xFFFFFFFFu;
-        for (uint32_t i = 0; i < es->diag_burst_count; ++i) {
-            ctl_or |= es->diag_burst[i].mai_ctl;
-            ctl_and &= es->diag_burst[i].mai_ctl;
-        }
-        for (uint32_t i = 0; i < es->diag_poll_count; ++i) {
-            ctl_or |= es->diag_poll[i].mai_ctl;
-            ctl_and &= es->diag_poll[i].mai_ctl;
-        }
-        changed = calc::ctl_flag_change_mask(ctl_or, ctl_and);
-    }
-    klog("[MALUM-AUDIO] diag summary: poll move total=%llu bytes (min=%u mean=%u max=%u; "
-         "frames min=%u mean=%u max=%u) | burst %u samples: %llu bytes/s %llu frames/s "
-         "(dB=%llu over %llu ns) | first-tick probe: dB=%llu bytes over %llu ns -> R_raw=%llu "
-         "fps | CTL changed: BUSY=%s FULL=%s EMPTY=%s\n",
-         move.total_bytes, move.min_bytes, move.mean_bytes, move.max_bytes, move.min_frames, move.mean_frames,
-         move.max_frames, es->diag_burst_count, bytes_per_s, frames_per_s, burst_db, burst_dt,
-         es->first_tick_probe_db, es->first_tick_probe_dt_ns, es->first_tick_probe_rate,
-         (changed & kMaiCtlBusy) ? "yes" : "no", (changed & kMaiCtlFull) ? "yes" : "no",
-         (changed & kMaiCtlEmpty) ? "yes" : "no");
-}
-
-/* Spec 14 item 14 one-shot first-start capture, driven from the watchdog tick:
- * - First tick: 8 back-to-back burst samples with zero sleep or delay between them,
- *   then poll sample 1 (taken alongside the burst, spec 14 item 14).
- * - Ticks 2..20: poll samples 2..20 at the normal watchdog poll period.
- * - When all 20 poll samples are captured, flush immediately; the early-stop paths
- *   (fault or client stop) flush whatever was captured via flush_diag.
- * The 8-sample zero-delay burst is diagnostic ONLY (spec 13.4 / 14 item 14): it must
- * never trigger a position-source fault — only the deliberate-delay T_probe = 750 µs
- * probe (probe_runaway above, run at the first tick of every stream start, on the
- * first rejected reading and at the consecutive-rejects threshold) may. */
-void diag_capture_tick(engine_state *es, uint64_t t_now) noexcept {
-    if (es->diag_done) return;
-    if (es->diag_burst_count == 0u) {
-        for (uint32_t i = 0; i < kDiagBurstSamples; ++i) {
-            diag_sample s = {};
-            if (diag_capture_one(es, kpi_mach_absolute_time(), s)) es->diag_burst[es->diag_burst_count++] = s;
-        }
-    }
-    if (es->diag_poll_count < kDiagPollSamples) {
-        diag_sample s = {};
-        if (diag_capture_one(es, t_now, s)) es->diag_poll[es->diag_poll_count++] = s;
-    }
-    if (es->diag_poll_count >= kDiagPollSamples) flush_diag(es);
-}
-
 /* One poll of the stream: advances the loop tracking from the DMA position, or from the software clock
  * while the HDMI transport is down. */
 void track_position(engine_state *es) noexcept {
@@ -688,25 +481,21 @@ void track_position(engine_state *es) noexcept {
      * the deliberate-delay T_probe = 750 µs probe exactly once, when the DMA is active
      * and readable. The probe itself returns no measurement (all outputs zero, dt_ns = 0)
      * when either read is invalid, so first_tick_probe_done stays false and a later
-     * tick retries the one-shot until a measurement exists. A valid measurement is
-     * recorded for the spec 14 item 14 summary. Revision 7.2: a runaway measured here
+     * tick retries the one-shot until a measurement exists. A runaway measured here
      * does NOT stop the tick — the detection goes through the position-source fault
-     * check below, after this tick's reading has been classified, so the recorded
-     * detection carries the consecutive-reject count at detection (spec 16.9 seq 5).
+     * check below, after this tick's reading has been classified, so the log line
+     * carries the consecutive-reject count at detection (spec 16.9 seq 5).
      * probe_measured marks the per-tick "a probe already measured" state so the
      * reject-path triggers below never spin twice on the same tick. */
     bool probe_measured = false;
     bool first_tick_runaway = false;
+    uint64_t pos_db = 0, pos_dt = 0, pos_rate = 0;
     if (hw && !es->first_tick_probe_done) {
-        uint64_t db = 0, dt_probe_ns = 0, rate = 0;
-        const bool run = probe_runaway(es, &db, &dt_probe_ns, &rate);
-        if (dt_probe_ns > 0u) { /* a valid measurement happened: record it for 14 item 14 */
+        const bool run = probe_runaway(es, &pos_db, &pos_dt, &pos_rate);
+        if (pos_dt > 0u) { /* a valid measurement happened */
             probe_measured = true;
             es->first_tick_probe_done = true;
-            es->first_tick_probe_db = db;
-            es->first_tick_probe_dt_ns = dt_probe_ns;
-            es->first_tick_probe_rate = rate;
-            if (run) first_tick_runaway = true;
+            first_tick_runaway = run;
         }
     }
 
@@ -718,21 +507,6 @@ void track_position(engine_state *es) noexcept {
     const uint64_t t_now = kpi_mach_absolute_time();
     if (!hw) k = soft_position(es);
     if (!hw || hw_dma_frame_index(k, a, len_rem)) {
-        /* Spec 14 item 14: one-shot first-start capture. The 8-sample back-to-back
-         * burst is diagnostic only and never raises a fault (spec 13.4 / 14 item 14);
-         * only the deliberate-delay probe above and below may. */
-        if (hw) diag_capture_tick(es, t_now);
-
-        /* Spec 13.4 revision 7.2: if the one-shot capture just completed — poll 20
-         * captured, diag_capture_tick flushed every diag line and the summary and
-         * marked the capture complete — act on the position-source fault noted
-         * meanwhile: the transport is dropped and the next tick runs on the software
-         * clock. */
-        if (hw && es->diag_done && es->deferred_fault.pending) {
-            raise_deferred_position_fault(es);
-            return;
-        }
-
         /* Spec 13.4 step 4 raw-motion tracking (stall separation): reset t_move on any
          * (A, L_rem) change, regardless of whether k is accepted or rejected by the
          * forward-distance filter below — a reading rejected as an apparent backward
@@ -847,32 +621,20 @@ void track_position(engine_state *es) noexcept {
          * detection (first_tick_runaway) is handled here too, AFTER this tick's reading
          * has been classified, so the recorded detection carries the consecutive-reject
          * count at detection (spec 16.9 seq 5 row 1).
-         * Revision 7.2: raise_position_fault defers the fault while the one-shot
-         * first-start capture is running — the detection is recorded once and acted on
-         * only after the diag flush; every later start in the same boot acts at once.
-         * True means the transport is down now and this tick has nothing left to do. */
+         * The transport is down after that and this tick has nothing left to do. */
         const char *pos_reason = nullptr;
-        uint64_t pos_db = 0, pos_dt = 0, pos_rate = 0;
         if (first_tick_runaway) {
             pos_reason = "first-tick probe measured a runaway DMA rate";
-            pos_db = es->first_tick_probe_db;
-            pos_dt = es->first_tick_probe_dt_ns;
-            pos_rate = es->first_tick_probe_rate;
         } else if (hw && !probe_measured &&
                    (es->consecutive_rejects >= kConsecutiveRejectFault || es->consecutive_rejects == 1u)) {
-            uint64_t db = 0, dt_probe_ns = 0, rate = 0;
-            const bool run = probe_runaway(es, &db, &dt_probe_ns, &rate);
-            if (run || es->consecutive_rejects >= kConsecutiveRejectFault) {
+            const bool run = probe_runaway(es, &pos_db, &pos_dt, &pos_rate);
+            if (run || es->consecutive_rejects >= kConsecutiveRejectFault)
                 pos_reason = "moving DMA with implausible or runaway readings";
-                pos_db = db;
-                pos_dt = dt_probe_ns;
-                pos_rate = rate;
-            }
         }
-        if (pos_reason &&
-            raise_position_fault(es, pos_reason, es->consecutive_rejects, pos_db, pos_dt, pos_rate))
+        if (pos_reason) {
+            raise_position_fault(es, pos_reason, es->consecutive_rejects, pos_db, pos_dt, pos_rate);
             return;
-        maybe_periodic_diagnostic(es, t_now);
+        }
     }
 
     /* Spec 13.4 step 5: stall handling. The stall timer runs from t_move, the last raw
@@ -1295,8 +1057,6 @@ int32_t eng_start_engine(void *self) noexcept {
     es->backward_log_count = 0u;
     es->late_ticks = 0u;
     es->late_log_count = 0u;
-    es->diag_wrap_bucket = 0u;
-    es->diag_time_bucket = 0u;
     transport_reset_tracking(es);
     es->fifo_error_checks = 0u;
     es->fifo_error_flags = 0u;
@@ -1364,7 +1124,6 @@ int32_t eng_stop_engine(void *self) noexcept {
     if (!es) return kIOReturnError;
     __atomic_store_n(&es->active, false, __ATOMIC_RELEASE); /* spec 13.4 step 1 */
     if (es->timer) kpi_IOTimerEventSource_cancelTimeout(es->timer);
-    if (hw_is_up(es)) flush_diag(es); /* early-stop flush of the one-shot diag (spec 14 item 14) */
     __atomic_store_n(&es->hw_up, false, __ATOMIC_RELEASE);
     /* A stuck channel is remembered by the hardware side; the engine itself has stopped. */
     (void)hw_stop_stream();
@@ -1406,7 +1165,12 @@ int32_t format_change(void *self, const _IOAudioStreamFormat *format,
         return kIOReturnUnsupported;
     }
     if (hz == es->sample_rate_hz && wanted == es->format) return kIOReturnSuccess;
-    if (es->running) return kIOReturnBusy; /* IOAudioFamily pauses the engine first (spec 13.7) */
+    if (es->running) return kIOReturnBusy; /* spec 13.7: not while the engine runs */
+    if (!hw_format_fits(calc::kPcmFormats[wanted].channels, hz)) {
+        klog("[MALUM-AUDIO] rate rejected: the display mode has no room for %u channels at %u Hz\n",
+             calc::kPcmFormats[wanted].channels, hz);
+        return kIOReturnUnsupported;
+    }
     es->sample_rate_hz = hz;
     es->format = wanted;
     kpi_IOAudioEngine_setSampleOffset(self, sample_offset(hz));
@@ -1474,7 +1238,8 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
     const bool wide = pf.container == 32u; /* sample at the top of the container */
     const int32_t to_slot = 1 << (24u - pf.bits);
     volatile uint64_t *at = ring + pairs * first_sample_frame;
-    uint64_t hash = es->sent_hash, sent = es->sent_frames, last_word = 0u;
+    uint64_t last_word = 0u;
+    uint32_t sent = 0u;
     const calc::mix_kind kind = calc::convert_mix(
         static_cast<const calc::mix_word *>(mix_buf) + channels * first_sample_frame, num_sample_frames,
         channels, pf.bits, g_from, g_target, ramp, es->dither_state,
@@ -1490,7 +1255,6 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
                     *pcm16++ = static_cast<int16_t>(out[c]);
                     *pcm16++ = static_cast<int16_t>(out[c + 1u]);
                 }
-                hash = calc::sent_hash(hash, a, b);
                 any |= a | b;
                 const int32_t s0 = out[calc::channel_in_slot(c, channels)] * to_slot;
                 const int32_t s1 = out[calc::channel_in_slot(c + 1u, channels)] * to_slot;
@@ -1501,8 +1265,6 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
             }
             if (any != 0) ++sent;
         });
-    __atomic_store_n(&es->sent_hash, hash, __ATOMIC_RELAXED);
-    __atomic_store_n(&es->sent_frames, sent, __ATOMIC_RELAXED);
     const auto count = [](uint32_t &field) noexcept {
         __atomic_store_n(&field, field + 1u, __ATOMIC_RELAXED);
     };
@@ -1510,8 +1272,21 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
     if (kind == calc::mix_kind::rounded) count(es->dither_writes);
     if (num_sample_frames != 0u) es->applied_gain = g_target;
     platform::dsb_sy(); /* one barrier after the loop (spec 13.5) */
-    /* one pair per call is read back from the memory the DMA reads */
+    /* At least the last pair is read back from the memory the DMA reads. Of writes that passed unchanged all of
+     * it is, for the checksum that `malum-audio-probe exact` compares with the samples it played. */
     if (num_sample_frames != 0u && at[-1] != last_word) count(es->ring_mismatch);
+    if (kind == calc::mix_kind::exact) {
+        uint64_t hash = es->sent_hash;
+        for (const volatile uint64_t *p = ring + pairs * first_sample_frame; p != at; ++p) {
+            const uint64_t w = *p;
+            const int32_t s0 = calc::slot_of(static_cast<uint32_t>(w)),
+                          s1 = calc::slot_of(static_cast<uint32_t>(w >> 32));
+            const bool swapped = channels > 2u && static_cast<uint32_t>(p - ring) % pairs == 1u;
+            hash = swapped ? calc::sent_hash(hash, s1, s0) : calc::sent_hash(hash, s0, s1);
+        }
+        __atomic_store_n(&es->sent_hash, hash, __ATOMIC_RELAXED);
+        __atomic_store_n(&es->sent_frames, es->sent_frames + sent, __ATOMIC_RELAXED);
+    }
     return kIOReturnSuccess;
 }
 
@@ -1606,15 +1381,12 @@ bool engine_register_device(const char *compatible) noexcept {
     }
     mem_zero(es, sizeof(engine_state));
     es->dither_state = calc::kDitherSeed;
-    /* Spec 14 item 14 capture (28 log lines at the first start): only when asked for. */
-    int diag = 0;
-    kpi_PE_parse_boot_argn("malum_hdmi_audio_diag", &diag, static_cast<int>(sizeof(diag)));
-    es->diag = diag != 0;
-    es->diag_done = !es->diag;
     for (uint32_t n = 0; n < calc::kPcmFormatCount; ++n) {
         const calc::pcm_format &f = calc::kPcmFormats[n];
         if (f.channels <= hw_max_channels())
             es->rates[n] = calc::format_rates(hw_sink_caps(), f, hw_unproven());
+        for (const calc::rate_info &r : calc::kRates) /* the EDID does not know the mode it is used in */
+            if (!hw_format_fits(f.channels, r.hz)) es->rates[n] &= ~(1u << r.cta_bit);
         if (es->rates[n] != 0u) es->channels = f.channels; /* the table goes up */
         if (es->sample_rate_hz != 0u || es->rates[n] == 0u) continue;
         es->format = n;

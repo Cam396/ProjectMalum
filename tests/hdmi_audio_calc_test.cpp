@@ -1294,149 +1294,10 @@ void test_watchdog_sequences() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Spec 13.4 revision 7.2 / 16.9 sequence 5: the deferred                */
-/* position-source fault during the one-shot first-start capture.        */
+/* Spec 10.4 / 16.9: the non-aliasing raw-rate probe.                  */
 /* ------------------------------------------------------------------ */
 
-/* Minimal mirror of the engine's deferral state machine (spec 13.4 revision 7.2),
- * used to drive the 16.9 sequence-5 rows on the host: `diag_done` false models the
- * one-shot first-start capture still running (the first engine start after boot,
- * up to its flush — completed at poll 20 or cut short by a non-deferrable fault or
- * a client stop); true models the flushed/complete capture of a later start. */
-struct seq5_engine {
-    calc::deferred_position_fault deferred = {}; /* record-once deferral record */
-    bool diag_done = false;                      /* one-shot capture flushed/complete */
-    bool active = true;                          /* stream actively running */
-    bool deferred_raised = false;                /* recorded deferred fault was raised */
-
-    /* Position-source fault detection on this tick (mirrors raise_position_fault):
-     * deferred — detection recorded once, stream stays active, timer rearms — while
-     * the one-shot capture is running; otherwise raised now through the normal fault
-     * path (fault line + item 9 dump + engine stop, no rearm). Returns true when
-     * raised now. */
-    bool position_fault(const char *reason, uint32_t rejects, uint64_t db, uint64_t dt_ns, uint64_t rate) {
-        if (calc::defer_position_fault(!diag_done)) {
-            calc::record_deferred_position_fault(deferred, reason, rejects, db, dt_ns, rate);
-            return false;
-        }
-        active = false; /* fault line + item 9 dump + stopAudioEngine; no rearm */
-        return true;
-    }
-
-    /* Non-deferrable fault (DMA stall, link loss, clock change, timer rearm
-     * failure): never consults the deferral decision — fault_stop flushes any
-     * partial capture first, then faults immediately. */
-    void non_deferrable_fault() {
-        diag_done = true; /* flush the partial capture + summary line (fault_stop) */
-        active = false;   /* engine stop; the deferred record drops with it */
-    }
-
-    /* Poll-20 capture completion (mirrors diag_capture_tick's flush + the raise
-     * gate): flush every diag line + the summary, mark the capture complete, then
-     * raise the recorded deferred fault through the normal fault path (fault line
-     * saying it was deferred for the diagnostic capture + item 9 dump + engine
-     * stop). Returns true when the deferred fault was raised. */
-    bool complete_capture() {
-        diag_done = true; /* flush 8 burst + 20 poll diag lines + summary; complete */
-        if (!deferred.pending) return false;
-        deferred_raised = true;
-        active = false; /* fault line (deferred note) + item 9 dump + engine stop */
-        return true;
-    }
-};
-
-void test_deferred_position_fault() {
-    /* The deferral decision itself (spec 13.4 revision 7.2): defer only while the
-     * one-shot first-start capture is running — the first engine start after boot,
-     * exactly the window in which diag_done is still false. Every later start in
-     * the same boot raises position-source faults immediately (7.1 behaviour). */
-    report_bool("rev7.2: capture running -> defer", true, calc::defer_position_fault(true));
-    report_bool("rev7.2: capture complete -> raise now", false, calc::defer_position_fault(false));
-
-    /* 16.9 seq 5 rows 1-5: start #1 (first after boot) defers the tick-1
-     * first-tick-probe runaway while the one-shot capture runs. */
-    {
-        seq5_engine e = {};
-        /* Tick 1 (t = 10 ms): the first-tick 750 µs probe reads dB = 4,800 B /
-         * 750,000 ns -> R_raw = 800,000 fps > 192,000 -> position-source fault;
-         * the tick's reading is rejected (consecutive rejects = 1). The capture is
-         * running (1/20 polls): defer — record the detection once (reason, R_raw,
-         * dB, T_probe, rejects = 1), keep the stream active, rearm the timer. */
-        report_bool("16.9 seq5 start1 tick1: defers, detection recorded", true,
-                    !e.position_fault("runaway raw-rate probe", 1u, 4800u, 750000u, 800000u));
-        report_bool("16.9 seq5 start1 tick1: stream stays active", true, e.active);
-        report_bool("16.9 seq5 start1 tick1: detection recorded", true, e.deferred.pending);
-        report("16.9 seq5 start1 tick1: recorded R_raw", 800000u, e.deferred.rate);
-        report("16.9 seq5 start1 tick1: recorded dB", 4800u, e.deferred.db);
-        report("16.9 seq5 start1 tick1: recorded T_probe", 750000u, e.deferred.dt_ns);
-        report("16.9 seq5 start1 tick1: recorded rejects", 1u, e.deferred.rejects);
-        report_bool("16.9 seq5 start1 tick1: recorded reason", true,
-                    e.deferred.reason != nullptr &&
-                        std::strcmp(e.deferred.reason, "runaway raw-rate probe") == 0);
-
-        /* Ticks 2-4 (t = 20..40 ms): moving-but-aliased polls 2-4 captured,
-         * consecutive rejects 2..4 — no trigger fires; the stream stays active and
-         * the timer rearms every tick. Ticks 6-19 (t = 60..190 ms): no link loss,
-         * clock change, DMA stall or rearm failure — polls 6-19 captured, stream
-         * active, nothing disturbs the record. */
-
-        /* Tick 5 (t = 50 ms): poll 5 captured; consecutive rejects reaches the
-         * threshold 5 — the trigger fires again, but record-once preserves the
-         * tick-1 detection: still deferred. */
-        report_bool("16.9 seq5 start1 tick5: trigger still defers", true,
-                    !e.position_fault("moving DMA with implausible or runaway readings", 5u, 4800u, 750000u,
-                                      800000u));
-        report("16.9 seq5 start1 tick5: first detection rejects preserved", 1u, e.deferred.rejects);
-        report("16.9 seq5 start1 tick5: first detection R_raw preserved", 800000u, e.deferred.rate);
-
-        /* Tick 20 (t = 200 ms): poll 20 captured -> capture complete. Flush the
-         * 8 burst + 20 poll diag lines + the summary line, mark the one-shot
-         * complete, THEN raise the recorded deferred fault through the normal
-         * fault path (fault log line saying it was deferred for the diagnostic
-         * capture + item 9 transport dump + engine stop); no rearm. */
-        report_bool("16.9 seq5 start1 tick20: raised only after the capture flush", true,
-                    e.complete_capture());
-        report_bool("16.9 seq5 start1 tick20: engine stopped", true, !e.active);
-    }
-
-    /* 16.9 seq 5 alternate row: a non-deferrable fault interrupts the capture at
-     * tick 6 even with the tick-1 position-source fault deferred. DMA stall, link
-     * loss, clock change and timer rearm failure are never deferred: flush the
-     * partial capture and fault immediately. */
-    {
-        seq5_engine e = {};
-        e.position_fault("runaway raw-rate probe", 1u, 4800u, 750000u, 800000u); /* tick 1 */
-        /* Tick 6 (t = 60 ms): link loss (or DMA stall) while the capture is still
-         * running (6/20 polls captured). The non-deferrable path never consults
-         * the deferral decision: fault_stop flushes the partial capture (8 burst +
-         * polls 1-6 + summary line), marks it complete, and stops the engine
-         * immediately — the deferred record drops with the stopped start and is
-         * never raised. */
-        e.non_deferrable_fault();
-        report_bool("16.9 seq5 alt: partial capture flushed before the fault", true, e.diag_done);
-        report_bool("16.9 seq5 alt: engine stopped immediately", true, !e.active);
-        report_bool("16.9 seq5 alt: deferred record dropped, not raised", true, !e.deferred_raised);
-    }
-
-    /* 16.9 seq 5 row 6: start #2 (later in the same boot) — the one-shot capture
-     * is already complete, so the tick-1 probe runaway raises immediately
-     * (7.1 behaviour: fault line + item 9 dump + engine stop, no deferral). */
-    {
-        seq5_engine e = {};
-        e.diag_done = true; /* the capture flushed on start #1 */
-        const bool raised = e.position_fault("runaway raw-rate probe", 0u, 4800u, 750000u, 800000u);
-        report_bool("16.9 seq5 start2: raises immediately", true, raised);
-        report_bool("16.9 seq5 start2: engine stopped", true, !e.active);
-        report_bool("16.9 seq5 start2: no deferral recorded", true, !e.deferred.pending);
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* Spec 10.4 / 16.9: the non-aliasing raw-rate probe; spec 14 item 14:  */
-/* the one-shot diagnostic summary math.                                */
-/* ------------------------------------------------------------------ */
-
-void test_probe_and_diag() {
+void test_raw_rate_probe() {
     char name[64];
 
     /* 16.9 probe table, spec revision 7.1 (P_ring = 0x005D2E0000,
@@ -1495,73 +1356,6 @@ void test_probe_and_diag() {
     report("10.4 floor B=3/SIZE_128", 128u, calc::probe_floor_bytes(3u, 16u));
     report("10.4 floor B=0/SIZE_128", 32u, calc::probe_floor_bytes(0u, 16u));
     report("10.4 floor B=0/SIZE_32", 8u, calc::probe_floor_bytes(0u, 4u));
-
-    /* Spec 14 item 14 summary item 1: per-poll-sample movement statistics.
-     * Three 48 kHz poll addresses 3840 bytes apart: uniform 3840-byte /
-     * 480-frame movement in every statistic. */
-    {
-        const uint64_t addrs[3] = {0x005D2E0000ULL, 0x005D2E0F00ULL, 0x005D2E1E00ULL};
-        const calc::diag_move_stats s = calc::diag_movement_summary(addrs, 3u, 0x18000u);
-        report("14.14 move total_bytes", 7680u, s.total_bytes);
-        report("14.14 move min_bytes", 3840u, s.min_bytes);
-        report("14.14 move mean_bytes", 3840u, s.mean_bytes);
-        report("14.14 move max_bytes", 3840u, s.max_bytes);
-        report("14.14 move min_frames", 480u, s.min_frames);
-        report("14.14 move mean_frames", 480u, s.mean_frames);
-        report("14.14 move max_frames", 480u, s.max_frames);
-    }
-    /* A wrapped poll step: A1 sits 97280 bytes past the ring head, A2 wraps to
-     * 768 bytes -> the second step measures (768 - 97280 + 98304) mod 98304 =
-     * 1792 bytes. Min/mean/max must reflect the two distinct movements. */
-    {
-        const uint64_t addrs[3] = {0x005D2E0000ULL, 0x005D2F7C00ULL, 0x005D2E0300ULL};
-        const calc::diag_move_stats s = calc::diag_movement_summary(addrs, 3u, 0x18000u);
-        report("14.14 wrap-step total_bytes", 99072u, s.total_bytes);
-        report("14.14 wrap-step min_bytes", 1792u, s.min_bytes);
-        report("14.14 wrap-step mean_bytes", 49536u, s.mean_bytes);
-        report("14.14 wrap-step max_bytes", 97280u, s.max_bytes);
-        report("14.14 wrap-step min_frames", 224u, s.min_frames);
-        report("14.14 wrap-step mean_frames", 6192u, s.mean_frames);
-        report("14.14 wrap-step max_frames", 12160u, s.max_frames);
-    }
-    /* Fewer than two samples: zeroed statistics, total 0. */
-    {
-        const uint64_t addrs[2] = {0x005D2E0000ULL, 0x005D2E0F00ULL};
-        const calc::diag_move_stats s = calc::diag_movement_summary(addrs, 1u, 0x18000u);
-        report("14.14 single-sample total_bytes", 0u, s.total_bytes);
-        report("14.14 single-sample min_bytes", 0u, s.min_bytes);
-        report("14.14 single-sample mean_bytes", 0u, s.mean_bytes);
-        report("14.14 single-sample max_bytes", 0u, s.max_bytes);
-        report("14.14 single-sample min_frames", 0u, s.min_frames);
-        report("14.14 single-sample mean_frames", 0u, s.mean_frames);
-        report("14.14 single-sample max_frames", 0u, s.max_frames);
-    }
-
-    /* Summary item 2: burst-implied consumption rate over the full burst span
-     * t_7 - t_0, in bytes/s and frames/s; both 0 when dt_ns = 0. */
-    {
-        uint64_t bps = 0u, fps = 0u;
-        calc::diag_burst_rate(1024u, 10000u, &bps, &fps);
-        report("14.14 burst bytes/s", 102400000u, bps);
-        report("14.14 burst frames/s", 12800000u, fps);
-        calc::diag_burst_rate(1024u, 0u, &bps, &fps);
-        report("14.14 burst dt-zero bytes/s", 0u, bps);
-        report("14.14 burst dt-zero frames/s", 0u, fps);
-    }
-
-    /* Summary item 3: BUSY (bit 14) / FULL (bit 11) / EMPTY (bit 10) change
-     * detection. Sample 1 carries BUSY|FULL (0x4800), sample 2 carries FULL
-     * only (0x0800): OR = 0x4800, AND = 0x0800, XOR = 0x4000 -> only BUSY
-     * changed; FULL (stable in both samples) and EMPTY (absent from both) are
-     * not flagged. */
-    {
-        const uint32_t or_all = 0x4800u;
-        const uint32_t and_all = 0x0800u;
-        const uint32_t changed = calc::ctl_flag_change_mask(or_all, and_all);
-        report_bool("14.14 BUSY change flagged", true, (changed & 0x4000u) != 0u);
-        report_bool("14.14 FULL change not flagged", false, (changed & 0x800u) != 0u);
-        report_bool("14.14 EMPTY change not flagged", false, (changed & 0x400u) != 0u);
-    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2195,14 +1989,9 @@ void test_multichannel_path() {
         report("frames converted", 4096u, frames);
     }
 
-    /* 19.H: the CTA-861 clocks and their 1000/1001 neighbours, and the two computer timings of the table. */
-    report("720p", 192000u, calc::multichannel_limit_hz(74250000u));
-    report("1080p59.94", 192000u, calc::multichannel_limit_hz(148351648u));
-    report("2160p60", 192000u, calc::multichannel_limit_hz(594000000u));
-    report("480p59.94", 48000u, calc::multichannel_limit_hz(27000000u));
-    report("640x480p59.94", 48000u, calc::multichannel_limit_hz(25174825u));
-    report("1440p reduced blanking", 0u, calc::multichannel_limit_hz(241500000u));
-    report("2160p reduced blanking", 0u, calc::multichannel_limit_hz(522614000u));
+    for (const int32_t s : {1, -2, 0x5A3C7E, -0x800000})
+        report("sample read back from a subframe", static_cast<uint32_t>(s) & 0xFFFFFFu,
+               static_cast<uint32_t>(calc::slot_of(calc::subframe_word(s, 5u, 1u, 0x2u, 24u))));
 
     /* A join in mid ring with 24 and 32 bytes per frame. */
     calc::cb_geometry g = {};
@@ -2221,9 +2010,68 @@ void test_multichannel_path() {
                 calc::probe_runaway(144u * 32u, 750000u, 32000u + 160000u, 128u, 4u, 32u));
 }
 
+/* The highest rate that fits, 0 when none does. */
+uint32_t top_rate(const calc::lpcm_caps &caps, uint64_t tmds_hz, uint32_t channels) {
+    uint32_t top = 0u;
+    for (const calc::rate_info &r : calc::kRates)
+        if (calc::format_fits(caps, tmds_hz, channels, r.hz)) top = r.hz;
+    return top;
+}
+
+void test_blanking() {
+    /* The table of 19.H, first figure of each pair, with the timing taken from the monitor's descriptors. */
+    const struct {
+        uint32_t clock_hz, h_total, h_blank, multi, stereo;
+    } v[] = {{25174825u, 800u, 160u, 48000u, 192000u},    {27000000u, 858u, 138u, 48000u, 192000u},
+             {74250000u, 1650u, 370u, 192000u, 192000u},  {74250000u, 2750u, 830u, 192000u, 192000u},
+             {148500000u, 2200u, 280u, 192000u, 192000u}, {297000000u, 4400u, 560u, 192000u, 192000u},
+             {241500000u, 2720u, 160u, 96000u, 192000u},  {522614000u, 3920u, 80u, 0u, 48000u}};
+    const calc::lpcm_caps none = {};
+    for (const auto &x : v) {
+        const uint32_t clock = (x.clock_hz + 5000u) / 10000u, active = x.h_total - x.h_blank;
+        const uint8_t d[5] = {static_cast<uint8_t>(clock), static_cast<uint8_t>(clock >> 8),
+                              static_cast<uint8_t>(active), static_cast<uint8_t>(x.h_blank),
+                              static_cast<uint8_t>((active >> 8) << 4 | x.h_blank >> 8)};
+        calc::lpcm_caps caps = {};
+        calc::add_timing(caps, d);
+        report("descriptor line length", x.h_total, caps.timings[0].h_total);
+        report("descriptor blanking", x.h_blank, caps.timings[0].h_blank);
+        for (const uint32_t ch : {6u, 8u})
+            report("19.H, 6 and 8 channels", x.multi, top_rate(caps, x.clock_hz, ch));
+        /* stereo at 48 kHz is always allowed, also where the table with HDMI's full reserve has none */
+        report("19.H, 2 channels", x.stereo, top_rate(caps, x.clock_hz, 2u));
+        const bool cta = x.clock_hz != 241500000u && x.clock_hz != 522614000u;
+        report("without descriptor, 8 channels", cta ? x.multi : 0u, top_rate(none, x.clock_hz, 8u));
+        report("without descriptor, 2 channels", cta ? 192000u : 48000u, top_rate(none, x.clock_hz, 2u));
+    }
+    report("1080p at 59.94 Hz", 192000u, top_rate(none, 148351648u, 8u));
+    report("2160p at 60 Hz", 192000u, top_rate(none, 594000000u, 8u));
+
+    /* Two timings with one clock: the tighter one decides. Found in the base block and in the extension. */
+    uint8_t edid[256], cta[128];
+    const uint8_t roomy[5] = {0x02, 0x3A, 0x80, 0x18, 0x71}, tight[5] = {0x02, 0x3A, 0x80, 0x50, 0x70};
+    fill_cta_block(cta, 0x40u, 4u, nullptr, 0u, false);
+    std::memcpy(cta + 4, tight, sizeof(tight));
+    cta[127] = 0u;
+    uint32_t sum = 0u;
+    for (const uint8_t x : cta)
+        sum += x;
+    cta[127] = static_cast<uint8_t>(256u - (sum & 0xFFu));
+    make_edid(edid, cta);
+    std::memcpy(edid + 54, roomy, sizeof(roomy));
+    edid[127] = 0u, sum = 0u;
+    for (int i = 0; i < 128; ++i)
+        sum += edid[i];
+    edid[127] = static_cast<uint8_t>(256u - (sum & 0xFFu));
+    const calc::lpcm_caps caps = calc::parse_edid_lpcm(edid, 256u);
+    report("timings found", 2u, caps.timing_count);
+    report("the tighter timing decides", 0u, top_rate(caps, 148500000u, 8u));
+}
+
 } // namespace
 
 int main() {
+    test_blanking();
     test_wide_subframes();
     test_multichannel_infoframe();
     test_offered_formats();
@@ -2252,8 +2100,7 @@ int main() {
     test_dmas_cell_decode();
     test_loop_tracking();
     test_watchdog_sequences();
-    test_deferred_position_fault();
-    test_probe_and_diag();
+    test_raw_rate_probe();
     test_volume_mute();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures != 0 ? 1 : 0;
