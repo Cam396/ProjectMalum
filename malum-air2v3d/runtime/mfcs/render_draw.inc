@@ -817,13 +817,18 @@ static int rp_draw_stencil(struct mfrp_pass *ps, const struct mfrp_draw_state *s
     if (!rp_draw(ps, &s, dr, -1, err, err_size) || !on) return !err[0];
     s.stencil_ref_front = s.stencil_ref_back = 0xff;
     s.depth_write = 0;
-    for (int bit = 0; bit < 8; bit++) {
+    /* the first draw has counted the samples */
+    const uint32_t count_entry = ps->count_entry;
+    ps->count_entry = 0;
+    int ok = 1;
+    for (int bit = 0; bit < 8 && ok; bit++) {
         s.stencil_front.write_mask = st->stencil_front.write_mask & (1u << bit);
         s.stencil_back.write_mask = st->stencil_back.write_mask & (1u << bit);
         if (!s.stencil_front.write_mask && !s.stencil_back.write_mask) continue;
-        if (!rp_draw(ps, &s, dr, bit, err, err_size)) return 0;
+        ok = rp_draw(ps, &s, dr, bit, err, err_size);
     }
-    return 1;
+    ps->count_entry = count_entry;
+    return ok;
 }
 
 int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
