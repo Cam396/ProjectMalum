@@ -1,6 +1,7 @@
 /* Clean-room BCM2712 VideoCore Property Mailbox implementation. */
 
 #include "vc_mailbox.hpp"
+#include "malum_platform.hpp"
 #include "nvme_bcm2712.hpp"
 #include "board_info.hpp"
 #include "status_bcm2712.hpp"
@@ -303,13 +304,18 @@ void thermal_watchdog_thread(void *) {
     }
 }
 
+/* Held for one transfer on the HDMI ports' control buses (EDID and SCDC). A transfer is a sequence of register
+ * writes and a wait: a second one started in between ends both. Not held between tries. Taken last. */
+IOLock *g_ddc_lock = nullptr;
+
 }  // namespace
 
 bool init() noexcept {
     if (g.ready) return true;
     g.lock = kpi_IOLockAlloc();
     g.policy_lock = kpi_IOLockAlloc();
-    if (!g.lock || !g.policy_lock) return false;
+    if (!g_ddc_lock) g_ddc_lock = kpi_IOLockAlloc();
+    if (!g.lock || !g.policy_lock || !g_ddc_lock) return false;
     if (!g.reg.map(kVcMboxPhys, 0x1000u) || !g.dma.map(kMboxDmaPhys, 0x1000u)) {
         klog("[RAVYN-MBOX] failed to map VideoCore mailbox MMIO/DMA\n");
         return false;
@@ -683,6 +689,7 @@ MmioRegion g_ddc[2]{};
 
 bool ddc_region(uint32_t port, MmioRegion &out) noexcept {
     if (port >= 2u) return false;
+    platform::ScopedIoLock bus(g_ddc_lock);
     if (!g_ddc[port].valid() && !g_ddc[port].map(kBcm2712DdcPhys[port], 0x58u)) return false;
     out = g_ddc[port];
     return true;
@@ -700,8 +707,16 @@ bool bsc_wait_intrp(const MmioRegion &bsc, uint32_t *out_st) noexcept {
     return (st & kBscIicIntrp) != 0u && (st & kBscIicNoAck) == 0u;
 }
 
-bool bsc_ddc_read_32(const MmioRegion &bsc, uint8_t reg_off, uint8_t out[32], uint32_t clk_bits,
-                     uint32_t *out_st) noexcept {
+/* The bus clock the firmware chose, or 93 kHz. */
+uint32_t bsc_clock_locked(const MmioRegion &bsc) noexcept {
+    const uint32_t ctl = bsc.rd32(kBscRegCtl);
+    return (ctl & 0x80u) ? (ctl & 0xB0u) : kBscCtl93k;
+}
+
+/* Leaves the bus idle, whether it worked or not. */
+bool bsc_ddc_read_32(const MmioRegion &bsc, uint8_t reg_off, uint8_t out[32], uint32_t *out_st) noexcept {
+    platform::ScopedIoLock bus(g_ddc_lock);
+    const uint32_t clk_bits = bsc_clock_locked(bsc);
     bsc.wr32(kBscRegIicEn, 0u);
     bsc.wr32(kBscRegCtlHi, kBscCtlHiData4B);
 
@@ -735,10 +750,10 @@ bool bsc_ddc_read_32(const MmioRegion &bsc, uint8_t reg_off, uint8_t out[32], ui
     return true;
 }
 
-bool bsc_ddc_read_block(const MmioRegion &bsc, uint32_t base_off, uint8_t block[128], uint32_t clk_bits,
+bool bsc_ddc_read_block(const MmioRegion &bsc, uint32_t base_off, uint8_t block[128],
                         uint32_t *out_st) noexcept {
     for (uint32_t off = 0u; off < 128u; off += 32u) {
-        if (!bsc_ddc_read_32(bsc, static_cast<uint8_t>(base_off + off), block + off, clk_bits, out_st)) {
+        if (!bsc_ddc_read_32(bsc, static_cast<uint8_t>(base_off + off), block + off, out_st)) {
             return false;
         }
     }
@@ -768,12 +783,9 @@ bool read_ddc_edid_mask(uint32_t port_mask, uint8_t out_edid[256], uint32_t *out
         if (out_attempts) *out_attempts = attempt;
         for (uint32_t port = 0u; port < 2u; ++port) {
             if (!bsc[port].valid()) continue;
-            const uint32_t init_ctl = bsc[port].rd32(kBscRegCtl);
-            const uint32_t clk_bits = (init_ctl & 0x80u) ? (init_ctl & 0xB0u) : kBscCtl93k;
             uint32_t last_st = 0u;
-            const bool rd_ok = bsc_ddc_read_block(bsc[port], 0u, out_edid, clk_bits, &last_st);
+            const bool rd_ok = bsc_ddc_read_block(bsc[port], 0u, out_edid, &last_st);
             if (!rd_ok || !edid_header_ok(out_edid)) {
-                bsc[port].wr32(kBscRegIicEn, 0u);
                 mem_zero(out_edid, 128u);
                 continue;
             }
@@ -781,12 +793,11 @@ bool read_ddc_edid_mask(uint32_t port_mask, uint8_t out_edid[256], uint32_t *out
             if (out_edid[126] >= 1u) {
                 for (uint32_t ext_try = 0u; ext_try < 2u; ++ext_try) {
                     uint32_t st1 = 0u;
-                    if (bsc_ddc_read_block(bsc[port], 128u, out_edid + 128u, clk_bits, &st1) &&
+                    if (bsc_ddc_read_block(bsc[port], 128u, out_edid + 128u, &st1) &&
                         edid_sum_ok(out_edid + 128u)) {
                         len = 256u;
                         break;
                     }
-                    bsc[port].wr32(kBscRegIicEn, 0u);
                     mem_zero(out_edid + 128u, 128u);
                     if (ext_try == 0u) kpi_IOSleep(10u);
                 }
@@ -814,12 +825,7 @@ DdcProbe probe_ddc(uint32_t port, uint8_t out_head[32], uint32_t *out_st) noexce
     mem_zero(out_head, 32u);
     MmioRegion bsc{};
     if (!ddc_region(port, bsc)) return DdcProbe::kUnavailable;
-    const uint32_t init_ctl = bsc.rd32(kBscRegCtl);
-    const uint32_t clk_bits = (init_ctl & 0x80u) ? (init_ctl & 0xB0u) : kBscCtl93k;
-    if (!bsc_ddc_read_32(bsc, 0u, out_head, clk_bits, out_st)) {
-        bsc.wr32(kBscRegIicEn, 0u);
-        return DdcProbe::kNoAnswer;
-    }
+    if (!bsc_ddc_read_32(bsc, 0u, out_head, out_st)) return DdcProbe::kNoAnswer;
     static constexpr uint8_t kHeader[8] = {0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
     for (uint32_t i = 0u; i < 8u; ++i) {
         if (out_head[i] != kHeader[i]) return DdcProbe::kNotEdid;
@@ -841,8 +847,8 @@ bool read_ddc_edid_on_port(uint32_t port, uint8_t out_edid[256], uint32_t *out_l
 bool scdc_write(uint32_t port, uint8_t reg, uint8_t val) noexcept {
     MmioRegion bsc{};
     if (!ddc_region(port, bsc)) return false;
-    const uint32_t init_ctl = bsc.rd32(kBscRegCtl);
-    const uint32_t clk_bits = (init_ctl & 0x80u) ? (init_ctl & 0xB0u) : kBscCtl93k;
+    platform::ScopedIoLock bus(g_ddc_lock);
+    const uint32_t clk_bits = bsc_clock_locked(bsc);
     bsc.wr32(kBscRegIicEn, 0u);
     bsc.wr32(kBscRegCtlHi, kBscCtlHiData4B);
     bsc.wr32(kBscRegChipAddr, 0x54u << 1);
