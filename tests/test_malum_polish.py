@@ -163,14 +163,31 @@ class TestMalumPolish(unittest.TestCase):
         report("ManagedClient-2026-12-21-160500.ips", "NOW", 214200)
         report("ManagedClient-2026-12-21-160600.ips", "NOW", 2142001)
         report("Setup Assistant-2026-12-21-160700.ips", "OLD", 1)
-        proc = subprocess.run(["bash", "-uc", f'FAILS=0 KNOWNS=0 session=NOW HOME_DIR="{self.tmp}"\n{helpers}{block}'
-                               'echo "$FAILS $KNOWNS"'], capture_output=True, text=True, check=True)
-        lines = proc.stdout.splitlines()
-        self.assertEqual(lines[-1], "1 2", proc.stdout)
-        self.assertTrue(lines[0].startswith("KNOWN 2 mobileactivationd"), proc.stdout)
-        self.assertTrue(lines[1].startswith("KNOWN 1 ManagedClient"), proc.stdout)
-        self.assertTrue(lines[2].startswith("FAIL  1 ManagedClient"), proc.stdout)
+        # launchctl print, as seen on a Pi
+        job = "\tstate = spawn scheduled\n\truns = 8\n\tsuccessive crashes = 8\n\tlast terminating signal = Trace/BPT trap: 5"
+        launchctl = "launchctl() { [ -z \"$JOB\" ] || printf '%s\\n' \"$JOB\"; }\n"
+
+        def check(job: str) -> list[str]:
+            proc = subprocess.run(["bash", "-uc", f'FAILS=0 KNOWNS=0 session=NOW HOME_DIR="{self.tmp}"\n{helpers}{launchctl}'
+                                   f'{block}echo "$FAILS $KNOWNS"'],
+                                  capture_output=True, text=True, check=True, env=dict(os.environ, JOB=job))
+            return proc.stdout.splitlines()
+
+        lines = check(job)
+        self.assertEqual(lines[-1], "1 2", lines)
+        self.assertTrue(lines[0].startswith(
+            "KNOWN mobileactivationd crashed 8 time(s) in a row in 8 launches, 2 report(s)"), lines)
+        self.assertTrue(lines[1].startswith("KNOWN 1 ManagedClient"), lines)
+        self.assertTrue(lines[2].startswith("FAIL  1 ManagedClient"), lines)
         self.assertIn("PASS  no Setup Assistant report this boot", lines)
+
+        for path in logs.glob("**/mobileactivationd-*.ips"):  # it crashes without leaving a report, too
+            path.unlink()
+        self.assertTrue(check(job)[0].startswith("KNOWN mobileactivationd crashed 8 time(s)"))
+        self.assertTrue(check(job.replace("Trace/BPT trap: 5", "Segmentation fault: 11"))[0].startswith("FAIL"))
+        self.assertEqual(check("\truns = 1\n\tlast exit code = (never exited)")[0],
+                         "PASS  mobileactivationd hasn't crashed (1 launches)")
+        self.assertTrue(check("")[0].startswith("INFO"))
 
     def test_bad_arguments_change_nothing(self) -> None:
         for args in (("--user", "cam", "--hostname", "a b"), ("--user",), ("--nope",), ("--undo",)):

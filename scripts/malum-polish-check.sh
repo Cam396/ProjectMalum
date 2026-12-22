@@ -82,7 +82,28 @@ check_reports() {
     if [ "$all" -gt "$same" ]; then fail "$((all - same)) $1 report(s) this boot, not the known crash"; fi
     if [ "$all" -eq 0 ]; then pass "no $1 report this boot"; fi
 }
-check_reports mobileactivationd 369668 "needs a Secure Enclave, and launchd doesn't allow disabling it"
+# mobileactivationd crashes far more often than it leaves a report, so launchd's own counters decide.
+check_activation() {
+    local job runs crashes signal all same
+    job="$(launchctl print system/com.apple.mobileactivationd 2>/dev/null)"
+    runs="$(sed -n 's/^[[:space:]]*runs = //p' <<< "$job")"
+    crashes="$(sed -n 's/^[[:space:]]*successive crashes = //p' <<< "$job")"  # no such line without a crash
+    signal="$(sed -n 's/^[[:space:]]*last terminating signal = //p' <<< "$job")"
+    all="$(count_reports mobileactivationd)"
+    same="$(count_reports mobileactivationd 369668)"
+    if [ "$all" -gt "$same" ]; then fail "$((all - same)) mobileactivationd report(s) this boot, not the known crash"; fi
+    if [ "${crashes:-0}" -gt 0 ] && [ "$signal" != "Trace/BPT trap: 5" ]; then
+        fail "mobileactivationd crashed $crashes time(s) in a row, last with '${signal:-no signal}', not the known crash"
+    elif [ "${crashes:-0}" -gt 0 ] || [ "$same" -gt 0 ]; then
+        known "mobileactivationd crashed ${crashes:-0} time(s) in a row in ${runs:-?} launches, $same report(s) this boot:" \
+            "it needs a Secure Enclave, and launchd doesn't allow disabling it"
+    elif [ -z "$job" ]; then
+        info "launchd has no mobileactivationd job, so its crashes can't be counted"
+    elif [ "$all" -eq 0 ]; then
+        pass "mobileactivationd hasn't crashed (${runs:-?} launches)"
+    fi
+}
+check_activation
 check_reports ManagedClient 214200 "Apple's race at login, when login takes longer than 20 seconds"
 count="$(count_reports "Setup Assistant")"
 if [ "$count" -gt 0 ]; then fail "$count Setup Assistant report(s) this boot"; else pass "no Setup Assistant report this boot"; fi
