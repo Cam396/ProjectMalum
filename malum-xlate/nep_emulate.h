@@ -43,8 +43,8 @@
  * branches on integer parity was seen in Rosetta's output for compiled code. x86 OF reads 1 after an
  * unordered ucomisd instead of 0; no compiler reads OF after ucomisd.
  *
- * Integer-only C: the EL1 shim must not touch live SIMD&FP registers. XNU runs EL1 with FP access trapped
- * (CPACR_EL1.FPEN) outside its own FP sections, and EL0's registers are in the saved context anyway.
+ * Integer-only C: the EL1 shim must not touch live SIMD&FP registers, EL0's are in the saved context. (fcma_fp.S
+ * may, because it puts them back.) No FADD could give these results anyway: the A76 has only the Arm rules.
  */
 #ifndef MALUM_NEP_EMULATE_H
 #define MALUM_NEP_EMULATE_H

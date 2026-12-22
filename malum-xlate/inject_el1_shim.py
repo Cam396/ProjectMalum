@@ -171,7 +171,7 @@ SECTIONS {{
         [
             "aarch64-linux-gnu-gcc", *SHIM_CFLAGS, "-static", "-no-pie",
             "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-Wl,-T," + str(ld_script),
-            str(SRC / "malum_el1_shim.c"), "-o", str(elf),
+            str(SRC / "malum_el1_shim.c"), str(SRC / "fcma_fp.S"), "-o", str(elf),
         ],
         check=True,
     )

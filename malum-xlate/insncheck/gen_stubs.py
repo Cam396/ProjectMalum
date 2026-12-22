@@ -76,15 +76,30 @@ def build() -> list[tuple[str, tuple[int, ...]]]:
         add("setf8", 0x3A00080D | gpr() << 5)
         add("setf16", 0x3A00480D | gpr() << 5)
         add("rmif", 0xBA000400 | rng.randrange(64) << 15 | gpr() << 5 | rng.randrange(16))
-        # FEAT_SHA512, FEAT_FCMA, FEAT_FHM
+        # FEAT_SHA512
         add("sha512h", 0xCE608000 | vec() << 16 | vec() << 5 | vec())
         add("sha512h2", 0xCE608400 | vec() << 16 | vec() << 5 | vec())
         add("sha512su0", 0xCEC08000 | vec() << 5 | vec())
         add("sha512su1", 0xCE608800 | vec() << 16 | vec() << 5 | vec())
-        add("fcmla", 0x6E40C400 | vec() << 16 | rng.randrange(4) << 11 | vec() << 5 | vec())
-        add("fcadd", 0x6EC0E400 | vec() << 16 | rng.randrange(2) << 12 | vec() << 5 | vec())
-        add("fmlal", 0x4E20EC00 | vec() << 16 | vec() << 5 | vec())
-        add("fmlsl2", 0x6EA0CC00 | vec() << 16 | vec() << 5 | vec())
+        # FEAT_FCMA: every arrangement, random rotation and index
+        for shape, q, size in (("4h", 0, 1), ("8h", 1, 1), ("2s", 0, 2), ("4s", 1, 2), ("2d", 1, 3)):
+            kind = 0x2E00C400 | q << 30 | size << 22
+            add(f"fcmla {shape}", kind | vec() << 16 | rng.randrange(4) << 11 | vec() << 5 | vec())
+            add(f"fcadd {shape}", kind | 1 << 13 | vec() << 16 | rng.randrange(2) << 12 | vec() << 5 | vec())
+            if shape not in ("2s", "2d"):
+                index = rng.randrange(4) << 11 if q else rng.randrange(2) << 11  # H:L as if side by side
+                place = index >> 12 << 11 | (index >> 11 & 1) << 21 if size == 1 else (index >> 11 & 1) << 11
+                add(f"fcmla {shape} by element", 0x2F001000 | q << 30 | size << 22 | place | vec() << 16
+                    | rng.randrange(4) << 13 | vec() << 5 | vec())
+        # The usual pair, a whole complex multiply-add: the shim does both in one trap
+        pair = 0x6E80C400 | vec() << 16 | vec() << 5 | vec()
+        add("fcmla #0 then #90", pair, pair | 1 << 11)
+        # FEAT_FHM: every operation, random width and index
+        for name, vector, element in (("fmlal", 0x0E20EC00, 0x0F800000), ("fmlsl", 0x0EA0EC00, 0x0F804000),
+                                      ("fmlal2", 0x2E20CC00, 0x2F808000), ("fmlsl2", 0x2EA0CC00, 0x2F80C000)):
+            add(name, vector | rng.randrange(2) << 30 | vec() << 16 | vec() << 5 | vec())
+            add(f"{name} by element", element | rng.randrange(2) << 30 | rng.randrange(4) << 20 | rng.randrange(2) << 11
+                | rng.randrange(16) << 16 | vec() << 5 | vec())
         # Controls that an ARMv8.2 core with the crypto extensions runs natively
         add("udot", 0x6E809400 | vec() << 16 | vec() << 5 | vec())
         add("ldapr", 0xF8BFC000 | base() << 5 | gpr())

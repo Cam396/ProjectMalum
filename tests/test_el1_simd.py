@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: MIT
-"""Malum's EL1 shim emulation of FJCVTZS, SHA-3, SHA-512 and FRINT32/64 (el0_translate.h) against exact models of
-the Arm pseudocode. The Pi 5's Cortex-A76 and the Altra's Neoverse N1 lack all four.
+"""Malum's EL1 shim emulation of FJCVTZS, SHA-3, SHA-512 and FRINT32/64 (el0_translate.h), FCMLA, FCADD and FMLAL
+(fcma_emulate.h) against exact models of the Arm pseudocode. The Pi 5's Cortex-A76 and the Altra's Neoverse N1 lack
+them all.
 macOS check: run el0_simd_probe 0 to 14 there into FILE, then test_el1_simd.py --check-probe FILE."""
 import hashlib
 import math
 import platform
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -19,36 +21,61 @@ XLATE = Path(__file__).resolve().parents[1] / "malum-xlate"
 M64 = (1 << 64) - 1
 IOC, IXC, IDC = 1, 1 << 4, 1 << 7
 
-# Runs the shim's dispatch for these words on one fake thread context per record: word, fpcr, 32 Q registers in; rc, fpsr, cpsr, x0..x30
-# and the 32 Q registers out.
+# Runs the shim's dispatch for these words on one fake thread context per record: 8 words (only the first runs, unless it is one of
+# fcma_emulate.h's), fpcr, fpsr, 32 Q registers in; rc, fpsr, cpsr, pc, x0..x30 and the 32 Q registers out.
 DRIVER = r"""
 #include <stdio.h>
 #include <string.h>
 #include "el0_translate.h"
+#include "fcma_emulate.h"
 #define CTX_Q_OFF CTX_NEON_Q_OFF
 static volatile uint32_t *ctx_fpsr(arm_saved_state64_t *ss) { return (volatile uint32_t *)((uint8_t *)ss + CTX_FPSR_OFF); }
 /* shim_translate's dispatch for these words (malum_el1_shim.c); -1 when it is none of them */
-static int fp_emulate(arm_saved_state64_t *ss, uint32_t w) {
+static int fp_emulate(arm_saved_state64_t *ss, const uint32_t *code) {
+    uint32_t w = code[0];
     *(uint32_t *)((uint8_t *)ss + CTX_NEON_FLAVOR_OFF) = ARM_NEON_SAVED_STATE64;
     if (fp_fast_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED; /* FJCVTZS, FRINT32/64 */
     if ((w & 0xff000000u) == 0xce000000u && sha3_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
     if (sha512_run_emulate(ss, &w, 1) == SHIM_HANDLED) return SHIM_HANDLED;
     if (sha512_glue_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED; /* inside a SHA-512 run */
+    if ((w & 0x9e000000u) == 0x0e000000u && fcma_run_emulate(ss, code, 8) == SHIM_HANDLED) return SHIM_HANDLED;
     return -1;
 }
+/* malum_fp_lanes may change nothing but its result and the caller-saved x registers. */
+static int fp_lanes_restores(uint64_t fpcr, uint32_t op) {
+    uint64_t v[6] = {1, 2, 3, 4, 5, 6}, after[6] = {0}, d[2] = {7, 7}, n[2] = {~0ull / 3, 9}, m[2] = {9, ~0ull / 5};
+    uint64_t cr = 0, sr = 0;
+    register uint64_t x0 __asm__("x0") = (uint64_t)d;
+    register uint64_t x1 __asm__("x1") = (uint64_t)n;
+    register uint64_t x2 __asm__("x2") = (uint64_t)m;
+    register uint64_t x3 __asm__("x3") = fpcr;
+    register uint64_t x4 __asm__("x4") = op;
+    __asm__ volatile("mrs x19, fpcr\n msr fpcr, %[cr0]\n msr fpsr, %[sr0]\n ldp q0, q1, [%[v]]\n ldr q2, [%[v], #32]\n"
+                     "bl malum_fp_lanes\n"
+                     "stp q0, q1, [%[after]]\n str q2, [%[after], #32]\n mrs %[cr], fpcr\n mrs %[sr], fpsr\n msr fpcr, x19"
+                     : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), [cr] "=&r"(cr), [sr] "=&r"(sr)
+                     : [v] "r"(v), [after] "r"(after), [cr0] "r"(0x00800000ul), [sr0] "r"(0x08000002ul)
+                     : "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x30",
+                       "v0", "v1", "v2", "memory", "cc");
+    return !memcmp(v, after, sizeof v) && cr == 0x00800000u && sr == 0x08000002u;
+}
 int main(void) {
-    uint32_t hdr[2];
+    uint32_t hdr[10];
+    for (uint32_t op = 1; op < 8; op++)
+        if (op != 4 && !(fp_lanes_restores(0, op) && fp_lanes_restores(0x00800000, op) && fp_lanes_restores(0x03c80000, op))) return 2;
     static uint8_t ctx[0x350] __attribute__((aligned(16)));
-    while (fread(hdr, 4, 2, stdin) == 2) {
+    while (fread(hdr, 4, 10, stdin) == 10) {
         memset(ctx, 0, sizeof ctx);
         if (fread(ctx + CTX_Q_OFF, 16, 32, stdin) != 32) return 1;
-        memcpy(ctx + CTX_FPCR_OFF, &hdr[1], 4);
+        memcpy(ctx + CTX_FPCR_OFF, &hdr[8], 4);
+        memcpy(ctx + CTX_FPSR_OFF, &hdr[9], 4);
         arm_saved_state64_t *ss = (arm_saved_state64_t *)ctx;
-        int32_t rc = fp_emulate(ss, hdr[0]);
+        int32_t rc = fp_emulate(ss, hdr);
         uint32_t fpsr = *ctx_fpsr(ss);
         fwrite(&rc, 4, 1, stdout);
         fwrite(&fpsr, 4, 1, stdout);
         fwrite(&ss->cpsr, 4, 1, stdout);
+        fwrite(&ss->pc, 8, 1, stdout);
         fwrite(ss->x, 8, 29, stdout);
         fwrite(&ss->fp, 8, 1, stdout);
         fwrite(&ss->lr, 8, 1, stdout);
@@ -178,6 +205,145 @@ def sha512_block(msg):
     return struct.pack(">8Q", *((a + b) & M64 for s, e in zip(start, (ab, cd, ef, gh)) for a, b in zip(s, e)))
 
 
+# Fraction bits and exponent bits of half, single and double precision, by the size field of the instructions
+FORMATS = {1: (10, 5), 2: (23, 8), 3: (52, 11)}
+FZ16, FZ, DN = 1 << 19, 1 << 24, 1 << 25
+
+
+def split(bits, size, fpcr, flags, widen=False):
+    """FPUnpack: (kind, sign, value, fraction). widen: a half that FMLAL reads as a single."""
+    fb, eb = FORMATS[size]
+    sign, e, f = bits >> (fb + eb) & 1, bits >> fb & ((1 << eb) - 1), bits & ((1 << fb) - 1)
+    if e == (1 << eb) - 1:
+        kind = "inf" if f == 0 else "qnan" if f >> (fb - 1) else "snan"
+        return kind, sign, None, f << 13 if widen else f
+    if e == 0 and f and fpcr & (FZ16 if size == 1 else FZ):
+        flags.add("" if size == 1 else "idc")  # halves are flushed without a flag
+        f = 0
+    value = Fraction(f if e == 0 else f | 1 << fb) * Fraction(2) ** (max(e, 1) - (1 << (eb - 1)) + 1 - fb)
+    return "num", sign, -value if sign else value, f
+
+
+def round_to(value, size, fpcr, flags):
+    """FPRound of a value other than zero."""
+    fb, eb = FORMATS[size]
+    sign, mag, rmode, emin = value < 0, abs(value), fpcr >> 22 & 3, 2 - (1 << (eb - 1))
+    sbit = sign << (fb + eb)
+    e = mag.numerator.bit_length() - mag.denominator.bit_length()
+    if mag < Fraction(2) ** e:
+        e -= 1
+    if e < emin and fpcr & (FZ16 if size == 1 else FZ):
+        flags.add("ufc")
+        return sbit
+    exact = mag / Fraction(2) ** (max(e, emin) - fb)
+    n, inexact = round_int(-exact if sign else exact, rmode)
+    n = abs(n)
+    if inexact:
+        flags.update({"ixc", "ufc"} if e < emin else {"ixc"})
+    if n > (1 << fb + 1) - 1:
+        n, e = n >> 1, e + 1
+    if e > (1 << (eb - 1)) - 1:
+        flags.update({"ofc", "ixc"})
+        to_inf = rmode == 0 or rmode == (2 if sign else 1)
+        return sbit | (((1 << eb) - 1) << fb) - (0 if to_inf else 1)
+    return sbit | n + (max(e, emin) - emin << fb)  # the leading one of a normal number is one exponent step
+
+
+def ref_sum(terms, size, fpcr, flags, product):
+    """FPAdd (terms n, m) or FPMulAdd (terms a, n, m), on what split() returns."""
+    fb, eb = FORMATS[size]
+    inf, default = ((1 << eb) - 1) << fb, ((1 << eb + 1) - 1) << (fb - 1)
+    a, (n, m) = terms[0], terms[-2:]
+    bad = product and {n[0], m[0]} == {"num", "inf"} and 0 in (n[2], m[2])  # 0 * infinity
+    for kind in ("snan", "qnan"):
+        for t in terms:
+            if t[0] == kind:
+                if kind == "snan" or (bad and a[0] == "qnan"):
+                    flags.add("ioc")
+                if fpcr & DN or (kind == "qnan" and bad and a[0] == "qnan"):
+                    return default
+                return t[1] << (fb + eb) | inf | t[3] | 1 << (fb - 1)
+    if product:
+        sign = n[1] ^ m[1]
+        p = ("inf", sign, None) if "inf" in (n[0], m[0]) else ("num", sign, n[2] * m[2])
+    else:
+        a, p = n, m
+    if bad or (a[0] == p[0] == "inf" and a[1] != p[1]):
+        flags.add("ioc")
+        return default
+    for t in (a, p):
+        if t[0] == "inf":
+            return t[1] << (fb + eb) | inf
+    total = a[2] + p[2]
+    if total == 0:
+        both = a[2] == p[2] == 0 and a[1] == p[1]
+        return (a[1] if both else int(fpcr >> 22 & 3 == 2)) << (fb + eb)
+    return round_to(total, size, fpcr, flags)
+
+
+def ref_fcma(op, size, q, rot, index, fpcr, d, n, m):
+    """FCMLA ("mla"), FCADD ("add"), FMLAL ("fhm": rot = upper half + 2 * subtract). index: None for the vector form.
+    d, n, m and the result are whole registers. Returns (Vd, FPSR bits)."""
+    flags, esize = set(), 8 << size
+    part = 1 if op == "fhm" else size  # of n and m
+
+    def lane(v, i, s):
+        return v >> (i * (8 << s)) & ((1 << (8 << s)) - 1)
+
+    def neg(v, s):
+        return v ^ 1 << ((8 << s) - 1)
+    out, count = 0, (128 if q else 64) // esize
+    for i in range(count):
+        if op == "fhm":
+            at = i + (count if rot & 1 else 0)
+            x, y = lane(n, at, 1), lane(m, at if index is None else index, 1)
+            x = neg(x, 1) if rot & 2 else x
+        else:
+            im = i & 1
+            pair = i - im if index is None else 2 * index
+            y = lane(m, pair + (im ^ rot & 1), size)  # {re, im}, {-im, re}, {-re, -im}, {im, -re}
+            y = neg(y, size) if rot in ((2, 3) if im else (1, 2)) else y
+            x = lane(n, i if op == "add" else i - im + (rot & 1), size)
+        terms = [] if op == "add" else [split(lane(d, i, size), size, fpcr, flags)]
+        terms += [split(v, part, fpcr, flags, op == "fhm") for v in (x, y)]
+        out |= ref_sum(terms, size, fpcr, flags, op != "add") << i * esize
+    return out, sum({"ioc": 1, "ofc": 4, "ufc": 8, "ixc": 16, "idc": 128}.get(f, 0) for f in flags)
+
+
+def fcma_forms():
+    """(word with registers 0, op, size, q, rot, index) of every allocated form."""
+    for size, q in ((1, 0), (1, 1), (2, 0), (2, 1), (3, 1)):
+        base = q << 30 | size << 22
+        for rot in range(4):
+            yield 0x2E00C400 | base | rot << 11, "mla", size, q, rot, None
+        for rot in (1, 3):
+            yield 0x2E00E400 | base | (rot >> 1) << 12, "add", size, q, rot, None
+    for size, q, indexes in ((1, 0, 2), (1, 1, 4), (2, 1, 2)):
+        for index in range(indexes):
+            place = (index & 1) << 21 | (index >> 1) << 11 if size == 1 else index << 11
+            for rot in range(4):
+                yield 0x2F001000 | q << 30 | size << 22 | place | rot << 13, "mla", size, q, rot, index
+    for q in (0, 1):
+        for rot in range(4):
+            yield (0x2E20CC00 if rot & 1 else 0x0E20EC00) | q << 30 | (rot >> 1) << 23, "fhm", 2, q, rot, None
+            for index in range(8):
+                place = (index & 1) << 20 | (index >> 1 & 1) << 21 | (index >> 2) << 11
+                yield (0x2F808000 if rot & 1 else 0x0F800000) | q << 30 | (rot >> 1) << 14 | place, "fhm", 2, q, rot, index
+
+
+def fp_element(size, rng):
+    fb, eb = FORMATS[size]
+    top, f = (1 << eb) - 1, rng.getrandbits(fb)
+    e, f = rng.choice((
+        (top, 0), (top, f | 1 << (fb - 1)), (top, (f & ~(1 << (fb - 1))) | 1), (0, 0), (0, f), (0, 1), (top - 1, f), (top - 1, (1 << fb) - 1),
+        (rng.randrange(1, 4), f), (1, 0), *[(min(top // 2 - 8 + rng.randrange(16), top - 1), f)] * 6, *[(rng.randrange(1, top), f)] * 4))
+    return rng.getrandbits(1) << (fb + eb) | e << fb | f
+
+
+def fp_vector(size, rng):
+    return sum(fp_element(size, rng) << i * (8 << size) for i in range(16 >> size))
+
+
 def interesting(dbl, rng):
     """Bit patterns at the edges FRINT and FJCVTZS care about, then random ones."""
     vals = [0.0, -0.0, 0.5, -0.5, 1.5, 2.5, -2.5, 0.49999997, 1e-40, -1e-40, 3.0, -7.75,
@@ -213,7 +379,7 @@ class El1SimdTest(unittest.TestCase):
         src.write_text(DRIVER)
         exe = Path(cls.td.name) / "driver"
         cc = ["gcc"] if NATIVE else ["aarch64-linux-gnu-gcc", "-static"]
-        subprocess.run([*cc, "-O1", "-I", str(XLATE), str(src), "-o", str(exe)], check=True)
+        subprocess.run([*cc, "-O1", "-DMALUM_FP_AT_EL0", "-I", str(XLATE), str(src), str(XLATE / "fcma_fp.S"), "-o", str(exe)], check=True)
         cls.cmd = [str(exe)] if NATIVE else [QEMU, str(exe)]
 
     @classmethod
@@ -221,21 +387,24 @@ class El1SimdTest(unittest.TestCase):
         cls.td.cleanup()
 
     def run_words(self, cases):
-        """cases: (word, fpcr, {reg: (lo, hi)}) -> [(rc, fpsr, cpsr, x[31], q[32])]"""
-        data = b""
-        for word, fpcr, regs in cases:
+        return [(rc, fpsr, cpsr, x, q) for rc, fpsr, cpsr, _, x, q in self.run_code([((w,), f, 0, r) for w, f, r in cases])]
+
+    def run_code(self, cases):
+        """cases: (words, fpcr, fpsr, {reg: (lo, hi)}) -> [(rc, fpsr, cpsr, pc, x[31], q[32])]"""
+        data = []
+        for words, fpcr, fpsr, regs in cases:
             q = [regs.get(i, (0x1111111111111111 * (i % 15 + 1) & M64, ~i & M64)) for i in range(32)]
-            data += struct.pack("<II", word, fpcr) + b"".join(struct.pack("<QQ", *v) for v in q)
-        out = subprocess.run(self.cmd, input=data, capture_output=True, check=True).stdout
-        rec = 12 + 31 * 8 + 32 * 16
+            data.append(struct.pack("<10I", *words, *[0] * (8 - len(words)), fpcr, fpsr) + b"".join(struct.pack("<QQ", *v) for v in q))
+        out = subprocess.run(self.cmd, input=b"".join(data), capture_output=True, check=True).stdout
+        rec = 20 + 31 * 8 + 32 * 16
         self.assertEqual(len(out), rec * len(cases))
         res = []
         for k in range(len(cases)):
             r = out[k * rec:(k + 1) * rec]
-            rc, fpsr, cpsr = struct.unpack_from("<iII", r)
-            x = struct.unpack_from("<31Q", r, 12)
-            q = [struct.unpack_from("<QQ", r, 12 + 31 * 8 + 16 * i) for i in range(32)]
-            res.append((rc, fpsr, cpsr, x, q))
+            rc, fpsr, cpsr, pc = struct.unpack_from("<iIIQ", r)
+            x = struct.unpack_from("<31Q", r, 20)
+            q = [struct.unpack_from("<QQ", r, 20 + 31 * 8 + 16 * i) for i in range(32)]
+            res.append((rc, fpsr, cpsr, pc, x, q))
         return res
 
     def test_frint_scalar(self):
@@ -355,6 +524,59 @@ class El1SimdTest(unittest.TestCase):
         words = (0xCEC18000, 0xCE609000, 0x2E000000, 0x0EE08400, 0x4EA08400, 0xCE608C00 ^ 0x1000)
         for (rc, *_), word in zip(self.run_words([(w, 0, {}) for w in words]), words):
             self.assertEqual(rc, -1, hex(word))
+
+    def test_fcma(self):
+        rng = random.Random(6)
+        cases, want = [], []
+        for word, op, size, q, rot, index in fcma_forms():
+            for k in range(64):  # every rounding mode with each of FZ, FZ16 and DN on and off, twice
+                fpcr = (k & 3) << 22 | (k >> 2 & 1) << 24 | (k >> 3 & 1) << 19 | (k >> 4 & 1) << 25
+                d, n = rng.randrange(32), rng.randrange(32)
+                m = rng.randrange(16 if op == "fhm" and index is not None else 32)
+                regs = {r: fp_vector(rng.choice((1, 2)) if op == "fhm" else size, rng) for r in (d, n, m)}
+                old = rng.choice((0, 1 << 27, 0x9F))  # stays
+                extra = rng.choice((0, 0x9F00, 1 << 26))  # trap enable bits and AHP change nothing
+                res, flags = ref_fcma(op, size, q, rot, index, fpcr, regs[d], regs[n], regs[m])
+                cases.append(((word | m << 16 | n << 5 | d,), fpcr | extra, old, {r: (v & M64, v >> 64) for r, v in regs.items()}))
+                want.append((d, res, flags | old))
+        for (rc, fpsr, _, pc, _, q), (rd, r, flags), (words, fpcr, _, regs) in zip(self.run_code(cases), want, cases):
+            if (rc, pc, q[rd], fpsr) != (0, 4, (r & M64, r >> 64), flags) or any(q[i] != v for i, v in regs.items() if i != rd):
+                self.fail(f"{words[0]:#x} fpcr={fpcr:#x} {regs}: got {q[rd]} {fpsr:#x}, want {r & M64, r >> 64} {flags:#x}")
+
+    def test_fcma_fpcr_has_no_trap_enables(self):
+        """An FP exception that the user asked to trap must not be taken at EL1."""
+        mask = int(re.search(r"FCMA_FPCR_MASK (0x[0-9a-f]+)u", (XLATE / "fcma_emulate.h").read_text()).group(1), 16)
+        self.assertEqual(mask, 3 << 22 | FZ | FZ16 | DN)
+
+    def test_fcma_run(self):
+        """One trap goes on through the instructions that follow, up to the first other one."""
+        rng = random.Random(7)
+        forms = [f for f in fcma_forms() if f[2] == 2]
+        nop = 0xD503201F
+        cases, want = [], []
+        for k in range(200):
+            v = [fp_vector(2, rng) for _ in range(4)]
+            regs = {i: (x & M64, x >> 64) for i, x in enumerate(v)}
+            count, words, flags = k % 9, [], 0
+            for _ in range(count):
+                word, op, size, q, rot, index = rng.choice(forms)
+                d, n, m = (rng.randrange(4) for _ in range(3))
+                words.append(word | m << 16 | n << 5 | d)
+                v[d], f = ref_fcma(op, size, q, rot, index, 0, v[d], v[n], v[m])
+                flags |= f
+            words = (words + [nop] + [forms[0][0]] * 8)[:8]
+            cases.append((words, 0, 0, regs))
+            want.append((0 if count else -1, 4 * count, flags, [(x & M64, x >> 64) for x in v]))
+        for (rc, fpsr, _, pc, _, q), w in zip(self.run_code(cases), want):
+            self.assertEqual((rc, pc, fpsr, q[:4]), w)
+
+    def test_fcma_reserved_refused(self):
+        words = [0x2E00C400, 0x6E00E400, 0x2EC0C400, 0x2EC0E400,  # size 0; .1d
+                 0x2F001000, 0x6FC01000, 0x2F801000, 0x6FA01000, 0x2F401800,  # size 0, .2d; .2s; L set; .4h[2]
+                 0x0E60EC00, 0x4EE0EC00, 0x0E20E800 ^ 0x2000, 0x0E20CC00, 0x2E20EC00,  # FMLAL's neighbours
+                 0x0F400000, 0x0F802000, 0x0FC00000, 0x4E20CC00, 0x4E20D400]  # FMLA and FADD run natively
+        for (rc, fpsr, _, _, q), word in zip(self.run_words([(w, 0, {}) for w in words]), words):
+            self.assertEqual((rc, fpsr), (-1, 0), hex(word))
 
     def test_other_words_untouched(self):
         (rc, fpsr, _, _, q), = self.run_words([(0xD503201F, 0, {})])  # NOP

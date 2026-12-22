@@ -65,7 +65,8 @@ class TestTranslation(unittest.TestCase):
     @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc"), "aarch64 cross gcc not installed")
     def test_shim_leaves_live_simd_alone(self):
         """Issue #36: XNU reloads Q0-Q31 from the saved context on ERET, so the shim must not
-        read or write live V registers (or open CPACR_EL1 to do so)."""
+        read or write live V registers (or open CPACR_EL1 to do so). Only malum_fp_lanes (fcma_fp.S) may, on
+        operands from memory; test_el1_simd.py checks that it puts back what it uses."""
         with tempfile.TemporaryDirectory() as td:
             inject_el1_shim.compile_shim(Path(td))
             dis = subprocess.run(
@@ -75,8 +76,24 @@ class TestTranslation(unittest.TestCase):
         self.assertIn("<malum_arm64e_el1_shim>:", dis)
         insns = [line for line in dis.splitlines() if re.match(r"\s*[0-9a-f]+:\t[0-9a-f]{8} \t", line)]
         self.assertGreater(len(insns), 100)
-        bad = [line for line in insns if re.search(r"\b[qvd]\d{1,2}\b|cpacr_el1", line)]
-        self.assertEqual(bad, [])
+        self.assertEqual([line for line in insns if "cpacr_el1" in line], [])
+        simd = r"\b[qvdsh]\d{1,2}\b|\bfp[cs]r\b"
+        helper = re.search(r"<malum_fp_lanes>:\n((?:.+\n)+?.*\tret\n)", dis).group(1).splitlines()
+        outside = [line for line in insns if line not in helper]
+        self.assertEqual(len(insns) - len(outside), len(helper))
+        self.assertEqual([line for line in outside if re.search(simd, line)], [])
+        # Inside: only v0 to v2, saved before anything else and loaded back at the end, all with interrupts off.
+        ops = [line.split("\t", 2)[2].replace("\t", " ") for line in helper]
+        self.assertEqual({r for op in ops for r in re.findall(r"\b[qvdsh](\d{1,2})\b", op)}, {"0", "1", "2"})
+        self.assertEqual(ops[:7], ["mrs x9, daif", "msr daifset, #0x3", "sub sp, sp, #0x30", "stp q0, q1, [sp]",
+                                   "str q2, [sp, #32]", "mrs x10, fpcr", "mrs x11, fpsr"])
+        self.assertEqual(ops[-7:], ["ldr q2, [sp, #32]", "ldp q0, q1, [sp]", "add sp, sp, #0x30", "msr daif, x9",
+                                    *ops[-3:-1], "ret"])
+        for restore in ("msr fpsr, x11", "msr fpcr, x10"):
+            self.assertEqual(ops.count(restore), 1)
+        self.assertFalse([op for op in ops if re.match(r"bl|br|svc|hvc", op)])
+        self.assertFalse([op for op in ops[7:-7] if re.search(r"\bsp\b|, x(9|10|11)$", op)
+                          and not re.match(r"cmp x3, x10|msr fp[cs]r, x1[01]", op)])
         # XNU reserves x18 as the platform register (the kext gets -ffixed-x18 for the same reason).
         self.assertEqual([line for line in insns if re.search(r"\b[xw]18\b", line)], [])
 

@@ -11,6 +11,7 @@
  *   and advances PC += 4.
  */
 #include "el0_translate.h"
+#include "fcma_emulate.h"
 
 /* thread->translated bit 0 (vma2 26B131): set for Rosetta 2 (x86_64) threads; the EL0 vectors test it too. */
 #define VMA2_THREAD_TRANSLATED_OFF 0x120u
@@ -483,6 +484,13 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         const uint32_t words = (uint32_t)(0x1000ULL - (pc & 0xfffULL)) / 4u;
         if (sha512_run_emulate(ss, (const volatile uint32_t *)kva, words) == SHIM_HANDLED)
             return SHIM_HANDLED;
+    }
+
+    /* 4. FEAT_FCMA and FEAT_FHM (fcma_emulate.h), with the ones that follow in the same 4 KiB. All of them have
+     *    bits 28:25 = 0111. */
+    if ((w & 0x9e000000u) == 0x0e000000u) {
+        const uint32_t words = (uint32_t)(0x1000ULL - (pc & 0xfffULL)) / 4u;
+        if (fcma_run_emulate(ss, (const volatile uint32_t *)kva, words) == SHIM_HANDLED) return SHIM_HANDLED;
     }
 
     /* SMP race guard: another core may have just finished Tier-1 page rewriting

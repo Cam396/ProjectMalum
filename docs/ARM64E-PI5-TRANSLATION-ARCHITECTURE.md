@@ -74,14 +74,14 @@ Apple Big Sur `11.6` `arm64e` binaries are compiled with `-arch arm64e` (baselin
 | **FP16 & DotProd (`FEAT_FP16`, `FEAT_DotProd`, `FEAT_RDM`)** | Yes | **Yes (Native HW)** | **0% overhead!** Advertised honestly in `commpage`. |
 | **Crypto (`AES`, `PMULL`, `SHA1`, `SHA256`, `CRC32`)** | Yes | **Yes (Native HW)** | **0% overhead!** Note: Pi 5 BCM2712 implements ARMv8 Crypto Extensions (verify on silicon; fallback via `commpage` if disabled). |
 | **Pointer Authentication (`FEAT_PAuth`, `FEAT_FPAC`)** | Yes | **NO (`ISAR1.APA/API/GPA/GPI = 0`)** | **Primary translation target** (`ravyn-arm64e-xlate` Tiers 0–3). |
-| **Complex Numbers (`FEAT_FCMA`: `FCMLA`, `FCADD`)** | Yes | **NO (`ISAR1.FCMA = 0`)** | Advertise `0` in `commpage` + Tier 2/3 NEON stub for 411 static sites. |
+| **Complex Numbers (`FEAT_FCMA`: `FCMLA`, `FCADD`)** | Yes | **NO (`ISAR1.FCMA = 0`)** | Advertise `0` in `commpage`. The EL1 shim emulates them (`fcma_emulate.h`), because `libBLAS` uses them without asking. |
 | **JS Float-to-Int (`FEAT_JSCVT`: `FJCVTZS`)** | Yes | **NO (`ISAR1.JSCVT = 0`)** | Advertise `0` in `commpage` + Tier 2/3 15-cycle stub for 267 static sites. |
 | **Flag Manipulation (`FEAT_FlagM`: `CFINV`, `RMIF`, `SETF8/16`)** | Yes | **NO (`ISAR0.TS = 0`)** | Tier 3 EL1 fast-path (+ Tier 2 if ever hot); only 61 static sites in 404 MB. |
 | **Float Round-to-Int (`FEAT_FRINTTS`: `FRINT32/64`)** | Yes | **NO (`ISAR1.FRINTTS = 0`)** | Tier 3 EL1 fast-path; literally **1** static site in 404 MB. |
 | **Branch Target ID (`FEAT_BTI`)** | Hint-space | **Hardware NOP (0%)** | `bti` encodings are in HINT space (`0xD503241F..`), free NOP on A76. |
 | **Apple `APRR` / `SPRR` (`S3_6_C15_C1_5`, `S3_4_C15_*`)** | Custom MSR | **NO (Traps `ESR_EC=0x18`)** | Advertise `APRR=0` in `commpage` + `MAP_JIT` fallback + EL1 MSR handler for 274 static sites. |
 | **Apple Matrix Coprocessor (`AMX`, `0x00201xxx`)** | Custom Coprocessor | **NO** | Advertise `hw.optional.amx_version = 0` in `sysctl`/`commpage` → `Accelerate`/`BNNS` take native NEON path automatically. |
-| **`SHA3` / `SHA512` / `FHM`** | Yes | **NO** | Advertise `0` in `commpage` → `corecrypto` selects native `SHA256`/NEON paths. The EL1 shim emulates SHA3 and SHA512 for programs that use them without asking. |
+| **`SHA3` / `SHA512` / `FHM`** | Yes | **NO** | Advertise `0` in `commpage` → `corecrypto` selects native `SHA256`/NEON paths. The EL1 shim emulates all three for programs that use them without asking. |
 
 ### 2.2 Cortex-A76 Microarchitectural Parameters That Govern Our Design
 
