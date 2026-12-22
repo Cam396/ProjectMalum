@@ -161,7 +161,8 @@ SECTIONS {{
         subprocess.run([
             "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2",
             "-mcpu=cortex-a76", "-mgeneral-regs-only", "-ffixed-x18", "-fno-pic", "-fno-stack-protector",
-            "-Wl,-T," + str(ld_script), str(SHIM_SRC), str(SHIM_SRC.with_name("fcma_fp.S")), "-o", str(elf)
+            "-Wl,-T," + str(ld_script), str(SHIM_SRC), str(SHIM_SRC.with_name("fcma_fp.S")),
+            str(SHIM_SRC.with_name("lse2_ops.S")), "-o", str(elf)
         ], check=True)
         sec_out = subprocess.check_output(["aarch64-linux-gnu-objdump", "-h", str(elf)], text=True)
         for line in sec_out.splitlines():

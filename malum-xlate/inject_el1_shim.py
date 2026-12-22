@@ -171,7 +171,8 @@ SECTIONS {{
         [
             "aarch64-linux-gnu-gcc", *SHIM_CFLAGS, "-static", "-no-pie",
             "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-Wl,-T," + str(ld_script),
-            str(SRC / "malum_el1_shim.c"), str(SRC / "fcma_fp.S"), "-o", str(elf),
+            str(SRC / "malum_el1_shim.c"), str(SRC / "fcma_fp.S"), str(SRC / "lse2_ops.S"),
+            "-o", str(elf),
         ],
         check=True,
     )
@@ -684,6 +685,74 @@ def ensure_flagm_fast(
     return fresh
 
 
+# FEAT_LSE2 (lse2_emulate.h, lse2_ops.S). Three places in 26B131:
+#   - handle_user_abort's call for alignment faults goes to malum_lse2_align_fault, which passes on what it leaves.
+#   - The table of code that may fault on user memory ({start, end, recovery}, relative to the table) is full. Two
+#     neighbours, the 4 and 8 byte copyout, have the same recovery and only stack frame code in between: one entry
+#     covers both, and the other becomes lse2_ops.S.
+#   - handle_kernel_abort uses that table for fault codes above 0x30 as well (malum_lse2_kernel_fault).
+LSE2_CALL_VA = 0xFFFFFE000A0A5688
+LSE2_ALIGN_FAULT_VA = 0xFFFFFE000A0A70B8
+LSE2_KFAULT_VA = 0xFFFFFE000A0A6008
+LSE2_KFAULT_ORIG = 0x7100C07F  # cmp w3, #0x30
+LSE2_TABLE_VA = 0xFFFFFE0007040E20
+LSE2_RECOVERY_VA = 0xFFFFFE0009ED52FC
+LSE2_COPYOUT_VA = 0xFFFFFE0009ED5548
+LSE2_ENTRIES_VA = LSE2_TABLE_VA + 8 * 24
+LSE2_CONTEXT: tuple[tuple[int, tuple[int, ...]], ...] = (
+    # str wzr, [sp, #0x20]; str xzr, [x22, #0x140]; str xzr, [x22, #0x128]; add x1, sp, #0x20; mov x0, x20
+    (LSE2_CALL_VA - 20, (0xB90023FF, 0xF900A2DF, 0xF90096DF, 0x910083E1, 0xAA1403E0)),
+    (LSE2_CALL_VA + 4, (0x35000540, 0x97FFFB71)),  # cbnz w0, signal; bl thread_exception_return
+    (LSE2_ALIGN_FAULT_VA, (0xD503237F, 0xD10483FF, 0xA90C6FFC, 0xA90D67FA)),
+    (0xFFFFFE000A0A52B8, (0xD503237F, 0xD10343FF, 0xA9076FFC, 0xA90867FA)),  # handle_user_abort
+    (0xFFFFFE000A09909C, (0xD503237F, 0xD10183FF, 0xA9025FF8, 0xA90357F6)),  # copyin
+    # b.hi panic; mov w8, w3; cmp x8, #0x21; b.ne; cbz x27, panic; str x23, [x22, #0x140]; str x21, [x22, #0x128];
+    # mov w8, #14
+    (LSE2_KFAULT_VA + 4, (0x540026C8, 0x2A0303E8, 0xF100851F, 0x540024A1, 0xB400275B, 0xF900A2D7, 0xF90096D5,
+                          0x528001C8)),
+    (LSE2_RECOVERY_VA, (0x910003BF, 0xA8C17BFD, 0xD65F03C0)),  # mov sp, x29; ldp x29, x30, [sp], #16; ret
+    # str w0, [x1]; mov x0, #0; epilogue; pacibsp; prologue; str x0, [x1]
+    (LSE2_COPYOUT_VA, (0xB9000020, 0xD2800000, 0x910003BF, 0xA8C17BFD, 0xD65F03C0, 0xD503237F, 0xA9BF7BFD,
+                       0x910003FD, 0xF9000020)),
+)
+
+
+def lse2_entries(ranges: tuple[tuple[int, int], tuple[int, int]]) -> tuple[int, ...]:
+    return tuple(va - LSE2_TABLE_VA for start, end in ranges for va in (start, end, LSE2_RECOVERY_VA))
+
+
+def ensure_lse2(kc: bytearray, syms: dict[str, int], *, allow_already_patched: bool = False) -> bool:
+    """Send unaligned atomics inside 16 bytes to the shim; return True if this call patched a fresh kernel.
+
+    Everything is checked before anything is written. With allow_already_patched (--reinject) a kernel that has the
+    patch is accepted and re-pointed at the current shim.
+    """
+    for va, words in LSE2_CONTEXT:
+        got = struct.unpack_from(f"<{len(words)}I", kc, off(va))
+        if got != words:
+            raise RuntimeError(f"unexpected code for unaligned atomics at {va:#x}: {[hex(w) for w in got]}")
+    call, kfault = rd32(kc, LSE2_CALL_VA), rd32(kc, LSE2_KFAULT_VA)
+    entries = struct.unpack_from("<6q", kc, off(LSE2_ENTRIES_VA))
+    w4, w8 = LSE2_COPYOUT_VA, LSE2_COPYOUT_VA + 0x20
+    fresh = (call == enc_bl(LSE2_CALL_VA, LSE2_ALIGN_FAULT_VA) and kfault == LSE2_KFAULT_ORIG
+             and entries == lse2_entries(((w4, w4 + 4), (w8, w8 + 4))))
+    if not fresh:
+        def in_shim(va: int | None) -> bool:
+            return va is not None and SHIM_VA <= va < FLAGM_FAST_VA
+
+        start, end = (LSE2_TABLE_VA + v for v in entries[3:5])
+        if not (allow_already_patched and call >> 26 == 0x25 and in_shim(branch_target(LSE2_CALL_VA, call))
+                and kfault >> 26 == 0x05 and in_shim(branch_target(LSE2_KFAULT_VA, kfault))
+                and in_shim(start) and in_shim(end) and entries == lse2_entries(((w4, w8 + 4), (start, end)))):
+            raise RuntimeError(f"unexpected alignment-fault call {call:#010x}, kernel fault check {kfault:#010x} "
+                               f"or fault table entries {[hex(v) for v in entries]}")
+    wr32(kc, LSE2_CALL_VA, enc_bl(LSE2_CALL_VA, syms["malum_lse2_align_fault"]))
+    wr32(kc, LSE2_KFAULT_VA, enc_b(LSE2_KFAULT_VA, syms["malum_lse2_kernel_fault"]))
+    struct.pack_into("<6q", kc, off(LSE2_ENTRIES_VA),
+                     *lse2_entries(((w4, w8 + 4), (syms["malum_lse2_start"], syms["malum_lse2_end"]))))
+    return fresh
+
+
 def parse_csr_config(spec: str, *, allow_kernel_debugger: bool = False) -> int:
     """Parse a CSR value from a preset name, integer literal, or flag list."""
     raw = spec.strip()
@@ -906,6 +975,9 @@ def main(argv: list[str] | None = None) -> None:
     print(f"[EL1-SHIM] EL0 vector fast path (FlagM, FJCVTZS, FRINTTS): {len(flagm_code)} B @ {FLAGM_FAST_VA:#x}, "
           f"EL0 sync vector {'newly patched' if flagm_new else 'already patched'} "
           "(malum_flagm_patch=0 turns it off)")
+    lse2_new = ensure_lse2(kc, syms, allow_already_patched=args.reinject)
+    print(f"[EL1-SHIM] unaligned atomics inside 16 bytes: alignment faults @ {LSE2_CALL_VA:#x} "
+          f"{'newly patched' if lse2_new else 'already patched'}")
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
     tmp.write_bytes(kc)

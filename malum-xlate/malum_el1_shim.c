@@ -23,7 +23,9 @@ static inline int current_thread_translated(void) {
 
 /* XNU vma2 (26B131) phystokv @ 0xfffffe000a09e740 */
 typedef uint64_t (*phystokv_fn_t)(uint64_t pa);
+#ifndef VMA2_PHYSTOKV_VA /* tests/lse2_qemu.c has its own */
 #define VMA2_PHYSTOKV_VA 0xfffffe000a09e740ULL
+#endif
 
 /* Raw PAR_EL1 after an EL0 read lookup of va (bit 0 set: the lookup faulted, FST in bits 6:1). */
 static inline uint64_t el0_read_par(uint64_t va) {
@@ -83,6 +85,8 @@ static int raise_el0_dabt(arm_saved_state64_t *ss, uint64_t va, uint64_t par, ui
     ss->esr = (0x24u << 26) | (1u << 25) | ((wnr & 1u) << 6) | fsc; /* EC=DABT_EL0, IL=1 */
     return SHIM_DATA_ABORT;
 }
+
+#include "lse2_emulate.h"
 
 /* Resolve n bytes at EL0 va (may span two pages) to kernel direct-map aliases.
  * kva[0] covers the first chunk (len0 bytes), kva[1] the rest. Returns 0 on success,
@@ -452,6 +456,13 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         uint32_t nbytes = 1u << sz;
         /* Unallocated: LDAPURSW-style opc=3 at 32 bits, sign-extending opc>=2 at 64 bits. */
         if ((sz == 2u && opc == 3u) || (sz == 3u && opc >= 2u)) return SHIM_UNHANDLED;
+        /* Unaligned inside 16 bytes: atomic on an Apple chip. lse2_emulate.h needs interrupts on, so pass it on as
+         * the alignment fault that LDAR or STLR would raise. Across 16 bytes it goes byte by byte, not atomic. */
+        if (!current_thread_translated() && lse2_inside(addr & ~(0xffULL << 56), nbytes)) {
+            ss->far = addr;
+            ss->esr = (0x24u << 26) | (1u << 25) | ((opc == 0u ? 1u : 0u) << 6) | 0x21u;
+            return SHIM_DATA_ABORT;
+        }
         if (opc == 0u) {
             /* STLUR */
             __asm__ volatile("dmb ish" ::: "memory");

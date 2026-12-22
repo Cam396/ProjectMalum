@@ -11,7 +11,7 @@ TESTS = Path(__file__).resolve().parent
 XLATE = TESTS.parent / "malum-xlate"
 CC = "aarch64-linux-gnu-gcc"
 QEMU = "qemu-system-aarch64"
-CFLAGS = ["-ffreestanding", "-nostdlib", "-static", "-no-pie", "-Os", "-Wall", "-Wextra", "-Werror",
+CFLAGS = ["-ffreestanding", "-nostdlib", "-static", "-no-pie", "-O2", "-Wall", "-Wextra", "-Werror",
           "-mcpu=cortex-a76", "-mgeneral-regs-only", "-mstrict-align", "-fno-pic", "-fno-stack-protector",
           "-Wno-unused-function", "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-Wl,-Ttext=0x40080000"]
 
@@ -22,6 +22,7 @@ class TestEarlyIrq(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             elf = Path(td) / "early_irq.elf"
             subprocess.run([CC, *CFLAGS, "-I", str(XLATE), str(TESTS / "early_irq_qemu.c"), str(XLATE / "fcma_fp.S"),
+                            "-DMALUM_LSE2_TEST", str(XLATE / "lse2_ops.S"),
                             "-o", str(elf)], check=True)
             res = subprocess.run(
                 [QEMU, "-M", "virt,gic-version=2", "-cpu", "cortex-a76", "-m", "256", "-display", "none", "-serial",
