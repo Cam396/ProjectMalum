@@ -82,24 +82,24 @@ check_reports() {
     if [ "$all" -gt "$same" ]; then fail "$((all - same)) $1 report(s) this boot, not the known crash"; fi
     if [ "$all" -eq 0 ]; then pass "no $1 report this boot"; fi
 }
-# mobileactivationd crashes far more often than it leaves a report, so launchd's own counters decide.
+# A crash loop of mobileactivationd leaves far fewer reports than crashes, so launchd's own counters decide. The crash
+# at 369668 (26B131's binary) means it couldn't reach the kernel's BootPolicy service (docs/DAEMON-DIET.md).
 check_activation() {
-    local job runs crashes signal all same
+    local job runs crashes signal all hint=""
     job="$(launchctl print system/com.apple.mobileactivationd 2>/dev/null)"
     runs="$(sed -n 's/^[[:space:]]*runs = //p' <<< "$job")"
     crashes="$(sed -n 's/^[[:space:]]*successive crashes = //p' <<< "$job")"  # no such line without a crash
     signal="$(sed -n 's/^[[:space:]]*last terminating signal = //p' <<< "$job")"
     all="$(count_reports mobileactivationd)"
-    same="$(count_reports mobileactivationd 369668)"
-    if [ "$all" -gt "$same" ]; then fail "$((all - same)) mobileactivationd report(s) this boot, not the known crash"; fi
-    if [ "${crashes:-0}" -gt 0 ] && [ "$signal" != "Trace/BPT trap: 5" ]; then
-        fail "mobileactivationd crashed $crashes time(s) in a row, last with '${signal:-no signal}', not the known crash"
-    elif [ "${crashes:-0}" -gt 0 ] || [ "$same" -gt 0 ]; then
-        known "mobileactivationd crashed ${crashes:-0} time(s) in a row in ${runs:-?} launches, $same report(s) this boot:" \
-            "it needs a Secure Enclave, and launchd doesn't allow disabling it"
+    if [ "$(count_reports mobileactivationd 369668)" -gt 0 ]; then
+        hint="; it can't reach BootPolicy: is the kext's NVRAM controller missing or off (malum_nvram=0)?"
+    fi
+    if [ "${crashes:-0}" -gt 0 ] || [ "$all" -gt 0 ]; then
+        fail "mobileactivationd crashed ${crashes:-0} time(s) in a row in ${runs:-?} launches (${signal:-no signal})," \
+            "$all report(s) this boot$hint"
     elif [ -z "$job" ]; then
         info "launchd has no mobileactivationd job, so its crashes can't be counted"
-    elif [ "$all" -eq 0 ]; then
+    else
         pass "mobileactivationd hasn't crashed (${runs:-?} launches)"
     fi
 }

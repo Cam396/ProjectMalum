@@ -258,10 +258,10 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   `parsecd`, `axassetsd`, `intelligenceflowd`, `intelligenceplatformd`, `imagent`, `promotedcontentd` and
   `adprivacyd`. It also disables `peakpowermanagerd` and `iomfb_fdr_loader`, which exit with an error
   because the Pi has no battery and no built-in panel, and `lskdd` (FairPlay streaming keys), which exits and
-  restarts every 10 seconds ([details](../docs/DAEMON-DIET.md#lskdd-and-protected-video)). `mobileactivationd` still
-  aborts on every launch (no SEP, so no OS identity certificate) and leaves crash reports: launchd ignores a disable
-  for it. Re-enable one with `launchctl enable system/<label>` or `launchctl enable gui/501/<label>`; the labels are
-  `IDLE_DAEMONS` and `IDLE_AGENTS` in `build_nvme_image.py`.
+  restarts every 10 seconds ([details](../docs/DAEMON-DIET.md#lskdd-and-protected-video)). `mobileactivationd`
+  isn't on the list: launchd ignores a disable for it, and it runs as long as the kext's NVRAM controller is on
+  ([why](../docs/DAEMON-DIET.md#labels-launchd-wont-disable)). Re-enable one with
+  `launchctl enable system/<label>` or `launchctl enable gui/501/<label>`; the labels are `IDLE_DAEMONS` and `IDLE_AGENTS` in `build_nvme_image.py`.
 - disables `WallpaperAgent` (uid 501), leaving WindowServer's plain background: its wallpaper extensions
   time out without a user keybag, so any wallpaper choice falls back to the 8 MB Golden Gate still.
 - turns off automatic download and install of macOS updates and Rapid Security Responses, and their badge on

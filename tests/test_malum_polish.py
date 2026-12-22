@@ -180,18 +180,20 @@ class TestMalumPolish(unittest.TestCase):
             return proc.stdout.splitlines()
 
         lines = check(job)
-        self.assertEqual(lines[-1], "1 2", lines)
-        self.assertTrue(lines[0].startswith(
-            "KNOWN mobileactivationd crashed 8 time(s) in a row in 8 launches, 2 report(s)"), lines)
+        self.assertEqual(lines[-1], "2 1", lines)
+        self.assertTrue(lines[0].startswith("FAIL  mobileactivationd crashed 8 time(s) in a row in 8 launches "
+                                            "(Trace/BPT trap: 5), 2 report(s) this boot; it can't reach BootPolicy"), lines)
+        healthy = "\truns = 1\n\tlast exit code = (never exited)"
+        self.assertTrue(check(healthy)[0].startswith("FAIL  mobileactivationd crashed 0 time(s) in a row"))
         self.assertTrue(lines[1].startswith("KNOWN 1 ManagedClient"), lines)
         self.assertTrue(lines[2].startswith("FAIL  1 ManagedClient"), lines)
         self.assertIn("PASS  no Setup Assistant report this boot", lines)
 
         for path in logs.glob("**/mobileactivationd-*.ips"):  # it crashes without leaving a report, too
             path.unlink()
-        self.assertTrue(check(job)[0].startswith("KNOWN mobileactivationd crashed 8 time(s)"))
-        self.assertTrue(check(job.replace("Trace/BPT trap: 5", "Segmentation fault: 11"))[0].startswith("FAIL"))
-        self.assertEqual(check("\truns = 1\n\tlast exit code = (never exited)")[0],
+        self.assertEqual(check(job)[0], "FAIL  mobileactivationd crashed 8 time(s) in a row in 8 launches "
+                                        "(Trace/BPT trap: 5), 0 report(s) this boot")
+        self.assertEqual(check(healthy)[0],
                          "PASS  mobileactivationd hasn't crashed (1 launches)")
         self.assertTrue(check("")[0].startswith("INFO"))
 

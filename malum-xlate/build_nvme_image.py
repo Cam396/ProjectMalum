@@ -44,9 +44,9 @@ RECEIPT_NAME = "malum-install.json"
 NVRAM_STORE = ("PI5NVRAM.BIN", bytes(64 * 1024))
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
 # Background daemons that keep the Pi's load average high and slow the desktop; coreduetd and dasd also
-# flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd isn't listed
-# although it aborts on every launch (no SEP, so no OS identity certificate): launchd ignores an override for
-# the labels com.apple.jetsamproperties.Mac.plist marks DisableAllowed=false, and it's one of them.
+# flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can't
+# be listed: launchd ignores an override for the labels com.apple.jetsamproperties.Mac.plist marks
+# DisableAllowed=false. It aborts on every launch only if the kext's NVRAM controller is off (docs/DAEMON-DIET.md).
 # peakpowermanagerd (battery peak power) exits 1 without an ApplePPM service and launchd retries it every 30
 # minutes; iomfb_fdr_loader (factory calibration of built-in Apple panels) exits 1 when it can't open one.
 # lskdd (FairPlay streaming keys) exits 92 about 300 ms after every start and launchd starts it again 10 seconds

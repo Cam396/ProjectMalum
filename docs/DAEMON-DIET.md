@@ -55,8 +55,11 @@ launchd records an override for them (`launchctl print-disabled system` shows it
 `diagnosticextensionsd`, `symptomsd-diag`, `sysdiagnose`, `sysdiagnose_helper`, `pluginkit.pkd`,
 `mobile.obliteration` and `mobile.softwareupdated`. Don't add them to the lists.
 
-`mobileactivationd` therefore keeps crashing on a Pi. It needs the OS identity certificate a Secure Enclave provides,
-and Malum doesn't fake one.
+`mobileactivationd` doesn't need disabling. At startup it asks the kernel's BootPolicy service for an OS identity
+certificate. A Pi has none and Malum doesn't fake one, but the daemon only aborts if the service can't be reached. The
+service waits for `IONVRAM`, which macOS publishes once an NVRAM controller registers; the kext's `MalumNVRAM` does
+that. On a kernel without it, or with `malum_nvram=0`, the daemon aborts on every launch, and
+`malum-polish-check.sh` reports that as a failure.
 
 ## Usage
 
