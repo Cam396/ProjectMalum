@@ -832,11 +832,43 @@ void test_key_order(ControlLink &radio) {
     // The access point changes the group key only, then all of them.
     p = m4;
     p.action = Wpa2Supplicant::Action::InstallGtkAndSendG2;
+    p.gtk[0] = 3;
     CHECK(service_pending_eapol(p, key, radio, 910000).installed && count("wsec_key") == 3);
     p = m4;
+    p.gtk[0] = 3;
     p.tk[0] = 8;
     CHECK(!service_pending_eapol(p, key, radio, 920000).done);
-    CHECK(service_pending_eapol(p, key, radio, 920000 + kKeyDelayUs).installed && count("wsec_key") == 5);
+    // The group key is the one in use: only the pairwise key goes in.
+    CHECK(service_pending_eapol(p, key, radio, 920000 + kKeyDelayUs).installed && count("wsec_key") == 4);
+
+    // A repeated group message 1 is answered, and its key is not installed again. A new key is.
+    auto g1 = m4;
+    g1.action = Wpa2Supplicant::Action::InstallGtkAndSendG2;
+    g1.gtk[0] = 9;
+    p = g1;
+    CHECK(service_pending_eapol(p, key, radio, 2000000).installed && count("wsec_key") == 5);
+    const auto answers = count("EAPOL");
+    p = g1;
+    step = service_pending_eapol(p, key, radio, 3000000);
+    CHECK(step.done && step.sent && step.installed && count("wsec_key") == 5 && count("EAPOL") == answers + 1);
+    p = g1;
+    p.gtk_index = 1;
+    CHECK(service_pending_eapol(p, key, radio, 3100000).installed && count("wsec_key") == 6);
+
+    // A group message while the pairwise key waits does not take its place.
+    p = m4;
+    p.tk[0] = 9;
+    CHECK(!service_pending_eapol(p, key, radio, 4000000).done);
+    Wpa2Supplicant::Result group{};
+    group.action = Wpa2Supplicant::Action::InstallGtkAndSendG2;
+    group.reply_len = 113;
+    CHECK(!stage_pending_eapol(p, group));
+    CHECK(service_pending_eapol(p, key, radio, 4000000 + kKeyDelayUs).installed && key.tk[0] == 9);
+    // Anything else replaces the reply and starts over.
+    p = m4;
+    CHECK(!service_pending_eapol(p, key, radio, 5000000).done);
+    group.action = Wpa2Supplicant::Action::InstallPtkGtkAndSendM4;
+    CHECK(stage_pending_eapol(p, group) && !p.sent_us);
     CHECK(radio.disconnect());
 }
 

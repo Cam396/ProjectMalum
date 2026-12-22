@@ -252,11 +252,9 @@ void receive_frame(void *context, ByteView frame) noexcept {
         if (res.action == Wpa2Supplicant::Action::SendM2 ||
             res.action == Wpa2Supplicant::Action::InstallPtkGtkAndSendM4 ||
             res.action == Wpa2Supplicant::Action::InstallGtkAndSendG2) {
-            auto &p = station.pending_eapol;
-            erase_secret(&p, sizeof(p));
             // Sent by the worker after this pass. Doing it here would run firmware commands, which receive
             // frames themselves, while the caller is still reading this one's buffer.
-            (void)stage_pending_eapol(p, res);
+            (void)stage_pending_eapol(station.pending_eapol, res);
         } else if (res.action == Wpa2Supplicant::Action::MicMismatch) {
             klog("[MALUM-WIFI-NATIVE] native WPA2 EAPOL MIC mismatch (wrong password?)\n");
         } else {
@@ -334,11 +332,14 @@ void service_cipher_keys(NativeStation &station) noexcept {
                  item.cipher_type == 9u);
         } else if (item.cipher_type == 0u) {
             (void)station.radio.clear_keys();
+            erase_secret(station.pairwise_key.group, sizeof(station.pairwise_key.group));
             klog("[MALUM-WIFI-NATIVE] native cipher keys cleared\n");
         } else if (item.cipher_type == 5u || item.cipher_type == 8u) {
             const bool pairwise = !is_broadcast_or_zero(item.key_ea) && item.key_index == 0u;
             const bool ok = station.radio.set_ccmp_key(pairwise, item.key_index,
                                                        item.key_len ? item.key_data : nullptr, nullptr);
+            // What the radio holds in this slot is no longer what the handshake put there.
+            if (!pairwise && item.key_index < 6u) station.pairwise_key.group[item.key_index].valid = false;
             klog("[MALUM-WIFI-NATIVE] native key applied cipher=%u pairwise=%u idx=%u ok=%u\n",
                  item.cipher_type, pairwise, item.key_index, ok);
             if (ok && station.radio.authorize()) {
@@ -415,6 +416,8 @@ void service_roam(NativeStation &station, ControlLink::Station &prev_state) noex
     if (have_pmk &&
         station.radio.confirm_wpa2_roam(new_bss, rsn, rsn_len, capture_selected_beacon, &capture)) {
         erase_secret(&station.pending_eapol, sizeof(station.pending_eapol));
+        // The roam removed the radio's keys.
+        erase_secret(&station.pairwise_key, sizeof(station.pairwise_key));
         station.wpa2.reset();
         const bool armed = station.wpa2.arm(pmk, new_bss.bssid, active_mac, {rsn, rsn_len}, now_usec());
         erase_secret(pmk, sizeof(pmk));

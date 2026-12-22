@@ -431,9 +431,13 @@ class TestWifiSae(unittest.TestCase):
                 ap.check(fourth)
                 self.assertEqual(fourth[19:21], b"\3\x08")
                 self.assertEqual(self.ask("eapol", third)[0], "0")  # Replayed.
+                # Sent again with a new counter: answered, with the same pairwise key.
+                again = ap.key_frame(0x13C8, 3, ap.wrapped(rsn + rsnxe, igtk), ap.ptk_kck)
+                self.assertEqual(self.ask("eapol", again)[0:3:2], ["2", ap.tk.hex()])
+                self.assertEqual(self.ask("eapol", third)[0], "0")  # An older counter.
 
                 ap.gtk, igtk = os.urandom(16), os.urandom(16)
-                renewed = ap.key_frame(0x1380, 3, ap.wrapped(b"", igtk), ap.ptk_kck)
+                renewed = ap.key_frame(0x1380, 4, ap.wrapped(b"", igtk), ap.ptk_kck)
                 action, reply, _, *keys = self.ask("eapol", renewed)
                 self.assertEqual([action, keys[0], keys[2]], ["3", ap.gtk.hex(), igtk.hex()])
                 ap.check(bytes.fromhex(reply))
