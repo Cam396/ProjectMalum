@@ -26,8 +26,7 @@ STAGE_ADDR = 0x00080000         # kernel_address=0x80000 in config.txt
 INITRD_STAGE_PA = 0x08000000    # initramfs ramdisk.img 0x08000000 in config.txt
 RP1_UART0_PA = 0x1c00030000     # 40-pin RP1 PL011 UART0 (Pi 5 EEPROM BAR0=0x1c00000000)
 VC_MBOX_PA   = 0x107c013880     # BCM2712 VideoCore Property Mailbox
-MBOX_BUF_PA  = 0x00070000       # Wait: keep clear of atf@0 (<0x80000)! Use 0x04000000 (64 MiB)!
-MBOX_BUF_PA  = 0x04000000       # 64 MiB low RAM (safe from atf@0, kernel_2712, and initramfs)
+MBOX_BUF_PA  = 0x04000000       # 64 MiB: clear of atf@0 (below 0x80000), kernel_2712 and the initramfs
 
 def align16k(x):
     return (x + 0x3fff) & ~0x3fff
