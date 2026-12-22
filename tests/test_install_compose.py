@@ -237,11 +237,10 @@ class TestCompose(Base):
         with self.assertRaises(compose.ComposeError):
             compose.boot_partition_files(dict(fx.BOOT_FILES, **{"cmdline.txt": b"x"}), "0" * 32, None)
 
-    def test_boot_gets_an_empty_nvram_store(self) -> None:
-        receipt: dict = {}
-        files = compose.boot_partition_files(dict(fx.BOOT_FILES), "0" * 32, receipt)
-        self.assertEqual(files["PI5NVRAM.BIN"], bytes(65536))
-        self.assertNotIn("PI5NVRAM.BIN", receipt["boot_files"])
+    def test_boot_gets_no_nvram_store(self) -> None:
+        """With the file there, the kext writes to BOOT. Saving has not run on a Pi yet, so it is asked for."""
+        files = compose.boot_partition_files(dict(fx.BOOT_FILES), "0" * 32, {})
+        self.assertNotIn("PI5NVRAM.BIN", files)
 
 
 if __name__ == "__main__":

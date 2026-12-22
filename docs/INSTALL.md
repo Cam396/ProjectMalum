@@ -361,11 +361,12 @@ hashes of the files as they were written.
 
 ## NVRAM
 
-The Pi has no NVRAM chip for macOS, so the kext keeps the variables (`nvram`, startup sound and volume,
-and what macOS itself stores there) in `PI5NVRAM.BIN` on BOOT, a 64 KiB file that `malum-install`
-creates. An install from before this file existed gets it with
-`sudo scripts/malum-nvram-store.sh` on the Pi, or `scripts/malum-nvram-store.sh <BOOT folder>` with the
-drive in another computer. `--status` shows whether the running kernel uses it and `--reset` empties it.
+The Pi has no NVRAM chip for macOS, so variables (`nvram`, startup sound and volume, and what macOS itself
+stores there) last until the restart. The kext can keep them in `PI5NVRAM.BIN` on BOOT, a 64 KiB file.
+**Saving has only been tested on a computer so far, not on a Pi**, so `malum-install` does not create the file.
+To try it, back up BOOT, then run `sudo scripts/malum-nvram-store.sh` on the Pi, or
+`scripts/malum-nvram-store.sh <BOOT folder>` with the drive in another computer. `--status` shows whether
+the running kernel uses it and `--reset` empties it. Without the file the kext writes nothing to BOOT.
 
 - A change is on the drive about five seconds later, and at shutdown. While BOOT is mounted or open in
   another program the kext does not write to it: the change waits until it is unmounted, or for the shutdown.

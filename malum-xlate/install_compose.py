@@ -285,11 +285,11 @@ def target_layout(base: dict, size: int, keep_guids: bool = False) -> dict:
 
 
 def boot_partition_files(boot_files: dict, root_guid: str, receipt: dict | None) -> dict:
-    """The BOOT files with cmdline.txt, the receipt (which records the others' SHA-256) and the empty NVRAM
-    store, which the receipt leaves out because it changes."""
-    if {"cmdline.txt", builder.RECEIPT_NAME, builder.NVRAM_STORE[0]} & set(boot_files):
+    """The BOOT files with cmdline.txt and the receipt, which records the others' SHA-256. The NVRAM store is
+    left out: scripts/malum-nvram-store.sh makes it for those who want to try it."""
+    if {"cmdline.txt", builder.RECEIPT_NAME, builder.NVRAM_STORE} & set(boot_files):
         raise ComposeError(f"the staged BOOT files must not contain cmdline.txt, {builder.RECEIPT_NAME} "
-                           f"or {builder.NVRAM_STORE[0]}")
+                           f"or {builder.NVRAM_STORE}")
     if not {"kernel_2712.img", "config.txt"} <= set(boot_files):
         raise ComposeError("the staged BOOT files need kernel_2712.img and config.txt", events.PREFLIGHT)
     files = dict(boot_files)
@@ -298,7 +298,6 @@ def boot_partition_files(boot_files: dict, root_guid: str, receipt: dict | None)
     if receipt is not None:
         receipt["boot_files"] = hashes
         files[builder.RECEIPT_NAME] = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
-    files[builder.NVRAM_STORE[0]] = builder.NVRAM_STORE[1]
     return files
 
 
