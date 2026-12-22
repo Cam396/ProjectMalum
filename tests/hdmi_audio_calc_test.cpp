@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "hdmi_audio_calc.hpp"
 
@@ -265,7 +266,7 @@ void test_subframes() {
         std::snprintf(name, sizeof(name), "16.4 subframe sample=%d frame=%u ch=%u hz=%u", vectors[i].sample,
                       vectors[i].frame, vectors[i].channel, vectors[i].hz);
         report(name, vectors[i].expected,
-               calc::subframe_word(vectors[i].sample, vectors[i].frame, vectors[i].channel,
+               calc::subframe_word(vectors[i].sample * 256, vectors[i].frame, vectors[i].channel,
                                    ri ? ri->iec_fs_code : 0u));
     }
 
@@ -274,11 +275,11 @@ void test_subframes() {
     for (size_t s = 0; s < 8u; ++s) {
         for (uint32_t frame = 0; frame < 192u; ++frame) {
             for (uint32_t ch = 0; ch < 2u; ++ch) {
-                const uint32_t w = calc::subframe_word(samples[s], frame, ch, 0x2u);
+                const uint32_t w = calc::subframe_word(samples[s] * 256, frame, ch, 0x2u);
                 const uint32_t ones = __builtin_popcount(w >> 4);
                 std::snprintf(name, sizeof(name), "16.4 parity s=%d f=%u c=%u", samples[s], frame, ch);
                 report_bool(name, (ones & 1u) == 0u, true);
-                const uint32_t preamble = calc::subframe_word(samples[s], frame, ch, 0x2u) & 0xFu;
+                const uint32_t preamble = calc::subframe_word(samples[s] * 256, frame, ch, 0x2u) & 0xFu;
                 const uint32_t want_preamble = (ch != 0u) ? 0x4u : ((frame % 192u) == 0u ? 0x8u : 0x2u);
                 std::snprintf(name, sizeof(name), "16.4 preamble s=%d f=%u c=%u", samples[s], frame, ch);
                 report(name, want_preamble, preamble);
@@ -389,6 +390,10 @@ void fill_cta_block(uint8_t *b, uint8_t flags, uint8_t dtd_off, const uint8_t *d
     b[127] = cs;
 }
 
+uint32_t stereo16_rates(const uint8_t *edid, size_t length) {
+    return calc::format_rates(calc::parse_edid_lpcm(edid, length), calc::kPcmFormats[0]);
+}
+
 void make_edid(uint8_t *out, const uint8_t *cta_block) {
     fill_base_block(out, 1u, false, false); /* one extension block (spec 12.1 step 4) */
     if (cta_block) std::memcpy(out + 128u, cta_block, 128u);
@@ -402,38 +407,38 @@ void test_edid_parsing() {
     /* 1. Basic Audio only: flags 0x40, empty DTD data block collection. */
     fill_cta_block(cta, 0x40u, 4u, nullptr, 0u, false);
     make_edid(edid, cta);
-    report("16.6 basic audio only", 0x07u, calc::parse_edid_lpcm_rates(edid, 256u));
+    report("16.6 basic audio only", 0x07u, stereo16_rates(edid, 256u));
 
     /* 2. Audio Data Block LPCM 2-ch 16-bit: header 0x23, SAD (0x09, 0x55, 0x01). */
     const uint8_t dbc2[4] = {0x23u, 0x09u, 0x55u, 0x01u};
     fill_cta_block(cta, 0x00u, 8u, dbc2, sizeof(dbc2), false);
     make_edid(edid, cta);
-    report("16.6 LPCM 2-ch 16-bit SAD", 0x55u, calc::parse_edid_lpcm_rates(edid, 256u));
+    report("16.6 LPCM 2-ch 16-bit SAD", 0x55u, stereo16_rates(edid, 256u));
 
     /* 3. Filtering non-16-bit and non-LPCM: header 0x26, SADs (09 7F 06) and (11 7F 01). */
     const uint8_t dbc3[7] = {0x26u, 0x09u, 0x7Fu, 0x06u, 0x11u, 0x7Fu, 0x01u};
     fill_cta_block(cta, 0x00u, 11u, dbc3, sizeof(dbc3), false);
     make_edid(edid, cta);
-    report("16.6 filtered SADs", 0x00u, calc::parse_edid_lpcm_rates(edid, 256u));
+    report("16.6 filtered SADs", 0x00u, stereo16_rates(edid, 256u));
 
     /* 4. Mono LPCM ignored: SAD (08 7F 01). */
     const uint8_t dbc4[4] = {0x23u, 0x08u, 0x7Fu, 0x01u};
     fill_cta_block(cta, 0x00u, 8u, dbc4, sizeof(dbc4), false);
     make_edid(edid, cta);
-    report("16.6 mono ignored", 0x00u, calc::parse_edid_lpcm_rates(edid, 256u));
+    report("16.6 mono ignored", 0x00u, stereo16_rates(edid, 256u));
 
     /* 5. Rejection cases. */
-    report("16.6 nullptr edid", 0u, calc::parse_edid_lpcm_rates(nullptr, 256u));
+    report("16.6 nullptr edid", 0u, stereo16_rates(nullptr, 256u));
     fill_base_block(edid, 0u, false, false);
-    report("16.6 length 128", 0u, calc::parse_edid_lpcm_rates(edid, 128u));
+    report("16.6 length 128", 0u, stereo16_rates(edid, 128u));
     fill_base_block(edid, 0u, true, false);
-    report("16.6 corrupt base header", 0u, calc::parse_edid_lpcm_rates(edid, 128u));
+    report("16.6 corrupt base header", 0u, stereo16_rates(edid, 128u));
     fill_base_block(edid, 0u, false, true);
-    report("16.6 bad base checksum", 0u, calc::parse_edid_lpcm_rates(edid, 128u));
+    report("16.6 bad base checksum", 0u, stereo16_rates(edid, 128u));
     fill_cta_block(cta, 0x40u, 4u, nullptr, 0u, true);
     make_edid(edid, cta);
     std::snprintf(name, sizeof(name), "16.6 bad CTA extension checksum");
-    report(name, 0u, calc::parse_edid_lpcm_rates(edid, 256u));
+    report(name, 0u, stereo16_rates(edid, 256u));
 }
 
 /* ------------------------------------------------------------------ */
@@ -447,7 +452,7 @@ void test_float_conversion() {
         int16_t expected;
     };
     const vec vectors[16] = {
-        {"+0.0f", 0x00000000u, 0},      {"-0.0f", 0x80000000u, 0},      {"+2^-16", 0x37800000u, 0},
+        {"+0.0f", 0x00000000u, 0},      {"-0.0f", 0x80000000u, 0},      {"+2^-17", 0x37000000u, 0},
         {"+2^-15", 0x38000000u, 1},     {"-2^-15", 0xB8000000u, -1},    {"+0.5f", 0x3F000000u, 16384},
         {"-0.5f", 0xBF000000u, -16384}, {"+0.75f", 0x3F400000u, 24576}, {"-0.75f", 0xBF400000u, -24576},
         {"+1.0f", 0x3F800000u, 32767},  {"-1.0f", 0xBF800000u, -32768}, {"+1.5f", 0x3FC00000u, 32767},
@@ -458,7 +463,7 @@ void test_float_conversion() {
     for (size_t i = 0; i < 16u; ++i) {
         std::snprintf(name, sizeof(name), "16.7 %s", vectors[i].name);
         ++g_checks;
-        const int16_t actual = calc::float_bits_to_int16(vectors[i].bits);
+        const int32_t actual = calc::output_sample(calc::mix_fixed(vectors[i].bits), 65536u, 16u, 0);
         if (actual != vectors[i].expected) {
             ++g_failures;
             std::printf("FAIL %s: expected %d, actual %d\n", name, vectors[i].expected, actual);
@@ -466,7 +471,7 @@ void test_float_conversion() {
     }
     /* -Inf completes the set. */
     ++g_checks;
-    const int16_t neg_inf = calc::float_bits_to_int16(0xFF800000u);
+    const int32_t neg_inf = calc::output_sample(calc::mix_fixed(0xFF800000u), 65536u, 16u, 0);
     if (neg_inf != -32768) {
         ++g_failures;
         std::printf("FAIL 16.7 -Inf: expected %d, actual %d\n", -32768, neg_inf);
@@ -1130,7 +1135,8 @@ void test_volume_mute() {
         for (size_t i = 0; i < 6u; ++i) {
             std::snprintf(name, sizeof(name), "16.10 scale s=%d g=%u", static_cast<int>(r.s), gains[i]);
             report(name, static_cast<uint64_t>(static_cast<int32_t>(expected[i])),
-                   static_cast<uint64_t>(static_cast<int32_t>(calc::scale_sample(r.s, gains[i]))));
+                   static_cast<uint64_t>(
+                       calc::output_sample(static_cast<int64_t>(r.s) * 65536, gains[i], 16u, 0)));
         }
     }
 
@@ -1161,7 +1167,7 @@ void test_volume_mute() {
     /* The remaining 16.10 bullets (handler BadArgument rejection for volume -1/177
      * and mute -1/2, and the initial-value flush) are engine-level behaviours of
      * the value-change handlers in src/hdmi_audio_engine.cpp, exercised on
-     * hardware; their pure math (volume_gain, scale_sample) is covered above. */
+     * hardware; their pure math (volume_gain, output_sample) is covered above. */
 }
 
 /* ------------------------------------------------------------------ */
@@ -1893,9 +1899,180 @@ void test_sinks_and_clip() {
     report_bool("r9 hash sees one bit", true, calc::edid_hash(edid, 128u) != h);
 }
 
+/* ------------------------------------------------------------------ */
+/* Round 12: float mix to output samples.                               */
+/* ------------------------------------------------------------------ */
+
+uint32_t bits_of(float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
+/* Runs `n` frames of one value through the conversion; the left channel's outputs come back. */
+calc::mix_kind convert(const float *mix, uint32_t frames, uint32_t bits, uint32_t from, uint32_t to,
+                       uint64_t &rng, int32_t *left, int32_t *right) {
+    static uint32_t raw[2u * 65536u];
+    std::memcpy(raw, mix, 2u * frames * sizeof(float));
+    return calc::convert_mix(raw, frames, bits, from, to, frames < 256u ? frames : 256u, rng,
+                             [&](uint32_t i, int32_t l, int32_t r) {
+                                 left[i] = l;
+                                 right[i] = r;
+                             });
+}
+
+void test_bit_exact() {
+    /* Every 24-bit and every 16-bit sample at full volume: float in, the same integer in the subframe. */
+    uint32_t bad24 = 0u, bad16 = 0u, bad_slot = 0u;
+    for (int32_t s = -(1 << 23); s < (1 << 23); ++s) {
+        const int64_t v = calc::mix_fixed(bits_of(static_cast<float>(s) / 8388608.0f));
+        const int32_t y = calc::output_sample(v, 65536u, 24u, 0);
+        bad24 += y != s || calc::needs_rounding(v, 24u);
+        const uint32_t w = calc::subframe_word(y, 1u, 0u, 0x2u);
+        bad_slot += (static_cast<int32_t>(w << 4) >> 8) != s || (__builtin_popcount(w >> 4) & 1) != 0;
+    }
+    for (int32_t s = -32768; s < 32768; ++s) {
+        const int64_t v = calc::mix_fixed(bits_of(static_cast<float>(s) / 32768.0f));
+        bad16 += calc::output_sample(v, 65536u, 16u, 0) != s || calc::needs_rounding(v, 16u);
+    }
+    report("24-bit samples changed at full volume", 0u, bad24);
+    report("24-bit samples changed in the subframe", 0u, bad_slot);
+    report("16-bit samples changed at full volume", 0u, bad16);
+
+    /* The same through the whole conversion, which must see that there is nothing to round. */
+    static float mix[2u * 65536u];
+    static int32_t left[65536u], right[65536u];
+    for (int32_t s = -32768; s < 32768; ++s) {
+        mix[2 * (s + 32768)] = static_cast<float>(s) / 32768.0f;
+        mix[2 * (s + 32768) + 1] = static_cast<float>(-1 - s) / 32768.0f;
+    }
+    uint64_t rng = calc::kDitherSeed;
+    report_bool("16-bit material is recognised", true,
+                convert(mix, 65536u, 16u, 65536u, 65536u, rng, left, right) == calc::mix_kind::exact);
+    uint32_t bad = 0u;
+    for (int32_t s = -32768; s < 32768; ++s)
+        bad += left[s + 32768] != s || right[s + 32768] != -1 - s;
+    report("16-bit samples changed by the conversion", 0u, bad);
+    report("no dither was drawn", calc::kDitherSeed, rng);
+}
+
+void test_dither() {
+    static float mix[2u * 65536u];
+    static int32_t left[65536u], right[65536u];
+    uint64_t rng = calc::kDitherSeed;
+
+    /* Between two steps the average is the input, and the error has the power of rounding plus triangular
+     * dither, 1/12 + 1/6 of a step squared, wherever the input lies. Left and right are independent. */
+    for (const double at : {0.0625, 0.25, 0.5, 0.8125, -0.3125, -1000.75}) {
+        for (uint32_t i = 0; i < 2u * 65536u; ++i)
+            mix[i] = static_cast<float>(at / 32768.0);
+        report_bool("a value between steps is rounded", true,
+                    convert(mix, 65536u, 16u, 65536u, 65536u, rng, left, right) == calc::mix_kind::rounded);
+        double sum = 0, power = 0, cross = 0;
+        for (uint32_t i = 0; i < 65536u; ++i) {
+            const double l = left[i] - at, r = right[i] - at;
+            sum += l, power += l * l, cross += l * r;
+        }
+        report_bool("dithered average", true, sum / 65536 < 0.01 && sum / 65536 > -0.01);
+        report_bool("dithered error power", true, power / 65536 < 0.26 && power / 65536 > 0.24);
+        report_bool("left and right independent", true, cross / 65536 < 0.01 && cross / 65536 > -0.01);
+    }
+
+    /* A quarter-step signal at low volume survives in the average instead of vanishing: 8 steps at -30 dB. */
+    for (uint32_t i = 0; i < 2u * 65536u; ++i)
+        mix[i] = 8.0f / 32768.0f;
+    (void)convert(mix, 65536u, 16u, 2048u, 2048u, rng, left, right);
+    double sum = 0;
+    for (uint32_t i = 0; i < 65536u; ++i)
+        sum += left[i];
+    report_bool("8 steps at -30 dB average to a quarter", true, sum / 65536 < 0.26 && sum / 65536 > 0.24);
+
+    /* Silence and mute are digital zero at any volume. */
+    std::memset(mix, 0, sizeof(mix));
+    report_bool("silence", true,
+                convert(mix, 512u, 16u, 1448u, 1448u, rng, left, right) == calc::mix_kind::silent);
+    uint32_t nonzero = 0u;
+    for (uint32_t i = 0; i < 512u; ++i)
+        nonzero += left[i] != 0 || right[i] != 0;
+    mix[0] = 0.5f;
+    report_bool("mute", true, convert(mix, 512u, 16u, 0u, 0u, rng, left, right) == calc::mix_kind::silent);
+    for (uint32_t i = 0; i < 512u; ++i)
+        nonzero += left[i] != 0 || right[i] != 0;
+    report("noise in silence or mute", 0u, nonzero);
+
+    /* Muting ramps down and ends at zero. */
+    for (uint32_t i = 0; i < 1024u; ++i)
+        mix[i] = 0.5f;
+    (void)convert(mix, 512u, 16u, 65536u, 0u, rng, left, right);
+    report_bool("mute starts from the old gain", true, left[0] > 16380 && left[0] < 16388);
+    bool falling = true;
+    for (uint32_t i = 1; i < 256u; ++i)
+        falling = falling && left[i] < left[i - 1u];
+    report_bool("mute ramps down", true, falling);
+}
+
+void test_full_scale() {
+    /* Full volume reaches both ends of the range. Only a mix above full scale is limited, and only when the
+     * volume does not bring it back below. */
+    const auto out = [](float f, uint32_t gain) {
+        return calc::output_sample(calc::mix_fixed(bits_of(f)), gain, 16u, 0);
+    };
+    report("top step", 32767u, static_cast<uint64_t>(out(32767.0f / 32768.0f, 65536u)));
+    report_bool("bottom step", true, out(-1.0f, 65536u) == -32768);
+    report("above full scale", 32767u, static_cast<uint64_t>(out(1.7f, 65536u)));
+    report("1.5 at half volume is not clipped", 24576u, static_cast<uint64_t>(out(1.5f, 32768u)));
+    report("31.0 at -30 dB is not clipped", 31744u, static_cast<uint64_t>(out(31.0f, 2048u)));
+    report_bool("dither at the ends stays in range", true,
+                calc::output_sample(calc::mix_fixed(bits_of(1.0f)), 65536u, 16u, 0xFFFFFFFFLL) == 32767 &&
+                    calc::output_sample(calc::mix_fixed(bits_of(-1.0f)), 65536u, 16u, -0xFFFFFFFFLL) ==
+                        -32768);
+    report("infinity", static_cast<uint64_t>(calc::kMixLimit),
+           static_cast<uint64_t>(calc::mix_fixed(0x7F800000u)));
+    report("start volume, Q0.16", 23171u, calc::volume_gain(calc::kStartVolume));
+    report("offset at 44.1 kHz", 512u, calc::offset_for_rate(512u, 44100u));
+    report("offset at 96 kHz", 1024u, calc::offset_for_rate(512u, 96000u));
+    report("offset at 192 kHz", 2048u, calc::offset_for_rate(512u, 192000u));
+    report("silent frames do not count in the checksum", calc::kSentHashStart,
+           calc::sent_hash(calc::kSentHashStart, 0, 0));
+    /* the probe calculates the same number: malum-audio/probe/audio_probe.c */
+    report("checksum of (1, -2)", 0u,
+           calc::sent_hash(calc::kSentHashStart, 256, -512) ^
+               ((calc::kSentHashStart ^ 0xFFFE00000100ULL) * 0x100000001B3ULL));
+}
+
+/* The one EDID audio block seen on the test TV: 2 channels, 32 / 44.1 / 48 kHz, 16 bit. */
+void test_tv_edid() {
+    uint8_t edid[256], cta[128];
+    const uint8_t dbc[] = {0x48, 0x90, 0x05, 0x04, 0x03, 0x02, 0x07, 0x06, 0x01, 0x23,
+                           0x09, 0x07, 0x01, 0x83, 0x01, 0x00, 0x00, 0xE3, 0x05, 0x03,
+                           0x01, 0x67, 0x03, 0x0C, 0x00, 0x10, 0x00, 0xB8, 0x2D};
+    fill_cta_block(cta, 0x71u, 33u, dbc, sizeof(dbc), false);
+    make_edid(edid, cta);
+    report("test TV rates", 0x07u, stereo16_rates(edid, 256u));
+
+    /* The formats offered are exactly the listed ones: 2 channels at 16 bit get no rate from a descriptor
+     * without the 16-bit flag, but do from one with more channels. */
+    calc::lpcm_caps caps = calc::parse_edid_lpcm(edid, 256u);
+    report("test TV descriptors", 2u, caps.count); /* basic audio flag and the descriptor */
+    calc::add_test_descriptor(caps, 0x097F06u);
+    report("no 16-bit flag, no rates", 0x07u, calc::usable_rates(caps));
+    calc::add_test_descriptor(caps, 0x0F1401u);
+    report("8-channel descriptor counts for stereo", 0x17u, calc::usable_rates(caps));
+    calc::add_test_descriptor(caps, 0x157F01u);
+    calc::add_test_descriptor(caps, 0u);
+    report("other codings and 0 are ignored", 4u, caps.count);
+    for (int i = 0; i < 9; ++i)
+        calc::add_test_descriptor(caps, 0x097F01u);
+    report("descriptor list is bounded", calc::lpcm_caps::kMax, caps.count);
+}
+
 } // namespace
 
 int main() {
+    test_bit_exact();
+    test_dither();
+    test_full_scale();
+    test_tv_edid();
     test_acr_n_choice();
     test_start_budget();
     test_clip_stats();

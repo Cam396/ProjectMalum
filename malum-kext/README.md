@@ -91,7 +91,8 @@ These are the kext's defaults. Your packed image can already set some, like `rav
 | `malum_header` | `0` | `1` turns on the RP1 40-pin header drivers (GPIO, I²C1, SPI0, UART0..4) for the interfaces enabled in the firmware FDT. |
 | `malum_hdmi_audio` | `0` | `1` publishes the HDMI audio output (stereo LPCM, 32-192 kHz as the TV's EDID allows) as a CoreAudio device. Clean-room driver, see [docs/CLEANROOM-HDMI-AUDIO.md](../docs/CLEANROOM-HDMI-AUDIO.md). |
 | `malum_hdmi_audio_diag` | `0` | `1` logs the raw DMA and MAI registers at the first playback after boot and a playback line every 10 seconds. The counters in `ioreg -r -c MalumHdmiAudioEngine -l` are there either way. |
-| `malum_hdmi_audio_offset` | `512` | Frames CoreAudio keeps between its writes and the DMA (64 to 3072). Raise it if `MalumAudioUnderrunsSteady` counts up; every 48 frames add 1 ms of delay at 48 kHz. |
+| `malum_hdmi_audio_offset` | `512` | Frames CoreAudio keeps between its writes and the DMA (64 to 3072); by default twice that above 48 kHz and four times above 96 kHz. Raise it if `MalumAudioUnderrunsSteady` counts up; every 48 frames add 1 ms of delay at 48 kHz. |
+| `malum_hdmi_audio_test_sad` | `0` | For silent tests only: one short audio descriptor, `0x` and its three EDID bytes (`0x097f01` = stereo, 32 to 192 kHz, 16 bit), added to those of the monitor, so that formats it does not take can be set up. Sound in such a format may be noise. |
 | `malum_hdmi_audio_thr` | `0` | Non-zero: raw value written to the MAI FIFO threshold register instead of the driver default, for tuning on the Pi. |
 | `malum_hotplug` | `1` | Polls both HDMI connectors. `0` keeps whatever was connected at boot, `2` reports connected at startup no matter what. |
 | `malum_dual_hdmi` | `1` | Publishes independent displays when it can. This also turns on display-directed swaps with one active sink. `0` skips registering the second display. |

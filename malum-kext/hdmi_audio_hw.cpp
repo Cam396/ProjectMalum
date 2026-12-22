@@ -27,8 +27,9 @@ namespace {
 /* One per HDMI connector. Written under the sink writer lock while the state word is not ready (spec
  * 12.3); readers take the state word before and after using the rest. */
 struct sink_slot {
-    uint32_t state; /* atomic sink state word (spec 12.3) */
-    uint32_t rate_mask;
+    uint32_t state;     /* atomic sink state word (spec 12.3) */
+    uint32_t rate_mask; /* over all formats we can send */
+    calc::lpcm_caps caps;
     uint32_t edid_len;  /* identity of the monitor: EDID length and hash */
     uint64_t edid_hash; /* (the kext's writable data is nearly full, so no copy) */
     char monitor[kMonitorNameMax];
@@ -270,7 +271,14 @@ bool adopt_sink(uint32_t p, const uint8_t *edid, size_t length, uint32_t hvs_ver
     if (!same) {
         /* another monitor: take the port offline before its description changes */
         (void)__atomic_fetch_or(&sink.state, kSinkInvalidated, __ATOMIC_ACQ_REL);
-        sink.rate_mask = calc::parse_edid_lpcm_rates(edid, length);
+        sink.caps = calc::parse_edid_lpcm(edid, length);
+        uint32_t extra = 0u;
+        if (kpi_PE_parse_boot_argn("malum_hdmi_audio_test_sad", &extra, static_cast<int>(sizeof(extra))) &&
+            extra != 0u) {
+            calc::add_test_descriptor(sink.caps, extra);
+            klog("[MALUM-AUDIO] TEST: descriptor %06x added to what the monitor lists\n", extra);
+        }
+        sink.rate_mask = calc::usable_rates(sink.caps);
         sink.edid_len = static_cast<uint32_t>(length);
         sink.edid_hash = hash;
         if (monitor && monitor[0] != '\0') {
@@ -722,6 +730,8 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     calc::infoframe_packet_words(words);
     for (uint32_t w = 0; w < kPacketSlotWords; ++w)
         slot[w] = words[w];
+    for (uint32_t w = 0; w < kPacketSlotWords; ++w)
+        if (slot[w] != words[w]) ++g_hw->info.infoframe_bad;
     slot_transmit(true);
     const bool sending = wait_slot(true, g_hw->forward_by);
 
@@ -948,8 +958,8 @@ const char *hw_sink_name() noexcept {
     return first_sink().monitor[0] != '\0' ? first_sink().monitor : "HDMI";
 }
 
-uint32_t hw_sink_rate_mask() noexcept {
-    return first_sink().rate_mask;
+const calc::lpcm_caps &hw_sink_caps() noexcept {
+    return first_sink().caps;
 }
 
 uint32_t hw_thr_override() noexcept {
@@ -966,6 +976,25 @@ bool hw_read_transport_snapshot(hw_transport_snapshot &out) noexcept {
     out.len = dma_rd(kDmaLen) & 0x3FFFFFFFu;
     out.debug = dma_rd(kDmaDebug);
     out.mai_ctl = link_and_clock_unchanged() ? mai_rd(kMaiCtl) : 0u; /* a port register: spec 6.1 */
+    return true;
+}
+
+bool hw_read_wire_state(hw_wire_state &out) noexcept {
+    out = {};
+    if (!g_hw || !__atomic_load_n(&g_hw->owned, __ATOMIC_ACQUIRE) || !link_and_clock_unchanged())
+        return false;
+    const MmioRegion &hdmi = regs().hdmi;
+    out.mai_ctl = mai_rd(kMaiCtl);
+    out.mai_fmt = mai_rd(kMaiFmt);
+    out.mai_smp = mai_rd(kMaiSmp);
+    out.mai_thr = mai_rd(kMaiThr);
+    out.mai_config = hdmi.rd32(kHdmiMaiConfig);
+    out.channel_map = hdmi.rd32(kHdmiMaiChannelMap);
+    out.packet_config = hdmi.rd32(kHdmiAudioPacketConfig);
+    out.crp_cfg = hdmi.rd32(kHdmiCrpCfg);
+    out.cts = hdmi.rd32(kHdmiCts0);
+    out.ram_config = hdmi.rd32(kHdmiRamPacketConfig);
+    out.ram_status = hdmi.rd32(kHdmiRamPacketStatus);
     return true;
 }
 

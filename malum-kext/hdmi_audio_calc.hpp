@@ -264,13 +264,13 @@ inline constexpr uint32_t subframe_preamble(uint32_t frame, uint32_t channel) no
     return ((frame % 192u) == 0u) ? 0x8u : 0x2u; /* B: block start, else M: left */
 }
 
-/* Full 32-bit IEC 60958 subframe word (spec 10.2): preamble in [3:0], zero aux in [11:4],
- * 16-bit sample in [27:12], V=0, U=0, channel-status C in [30], even parity over bits [31:4]
- * in [31] (the preamble is excluded from parity). */
-inline constexpr uint32_t subframe_word(int16_t sample, uint32_t frame, uint32_t channel,
+/* Full 32-bit IEC 60958 subframe word (spec 10.2): preamble in [3:0], the 24-bit sample slot in [27:4], V=0,
+ * U=0, channel-status C in [30], even parity over bits [31:4] in [31] (the preamble is excluded from
+ * parity). `slot` is the sample aligned to the top of the slot, so a 16-bit sample leaves [11:4] zero. */
+inline constexpr uint32_t subframe_word(int32_t slot, uint32_t frame, uint32_t channel,
                                         uint8_t fs_code) noexcept {
     uint32_t word = subframe_preamble(frame, channel);
-    word |= (static_cast<uint32_t>(static_cast<uint16_t>(sample)) << 12);
+    word |= (static_cast<uint32_t>(slot) & 0xFFFFFFu) << 4;
     word |= subframe_c_bit(frame, fs_code) << 30;
     /* Even parity across bits [31:4]: set bit 31 so the popcount of bits [31:4] is even. */
     const uint32_t ones = __builtin_popcount(word >> 4);
@@ -321,22 +321,61 @@ inline constexpr void infoframe_packet_words(uint32_t out[9]) noexcept {
 /* Section 12.1: EDID CTA-861 short audio descriptor parsing.           */
 /* ------------------------------------------------------------------ */
 
-/* Parse the 16-bit stereo LPCM rate bitmask from a raw EDID. Returns 0 on any structural
- * failure (spec 12.1): null EDID, length < 256, corrupt base header, bad base or CTA-extension
- * checksum, no usable CTA block. */
-inline constexpr uint32_t parse_edid_lpcm_rates(const uint8_t *edid, size_t length) noexcept {
-    if (!edid || length < 256u) return 0u;
+/* One LPCM short audio descriptor as the sink sent it. */
+struct lpcm_descriptor {
+    uint8_t channels; /* at most this many */
+    uint8_t rates;    /* CTA-861 rate bits, kRates[].cta_bit */
+    uint8_t sizes;    /* sample size bits; bit 0 = 16 bit */
+};
+
+struct lpcm_caps {
+    static constexpr uint32_t kMax = 6u;
+    lpcm_descriptor list[kMax];
+    uint32_t count;
+};
+
+inline constexpr void add_lpcm(lpcm_caps &caps, uint8_t b0, uint8_t b1, uint8_t b2) noexcept {
+    if (((b0 >> 3) & 0x0Fu) != 1u || caps.count >= lpcm_caps::kMax) return; /* LPCM only */
+    caps.list[caps.count++] = {static_cast<uint8_t>((b0 & 0x07u) + 1u), static_cast<uint8_t>(b1 & 0x7Fu),
+                               static_cast<uint8_t>(b2 & 0x07u)};
+}
+
+/* The sample formats this driver can put on the wire. Adding one here is all it takes to offer it to macOS, at
+ * the rates the sink lists it for. 20 and 24 bit and more than two channels wait for the specification: the
+ * channel status, the descriptor's size bits, the speaker allocation and the ring layout of those. */
+struct pcm_format {
+    uint8_t channels;
+    uint8_t bits;      /* of the sample */
+    uint8_t container; /* bits of one sample in the PCM buffer */
+    uint8_t size_bit;  /* in lpcm_descriptor::sizes */
+};
+inline constexpr pcm_format kPcmFormats[] = {{2u, 16u, 16u, 0x01u}};
+inline constexpr uint32_t kPcmFormatCount = sizeof(kPcmFormats) / sizeof(kPcmFormats[0]);
+
+/* Rates at which the sink takes a format, as CTA-861 bits. */
+inline constexpr uint32_t format_rates(const lpcm_caps &caps, const pcm_format &f) noexcept {
+    uint32_t mask = 0u;
+    for (uint32_t i = 0u; i < caps.count; ++i)
+        if (caps.list[i].channels >= f.channels && (caps.list[i].sizes & f.size_bit) != 0u)
+            mask |= caps.list[i].rates;
+    return mask;
+}
+
+/* Collect the LPCM descriptors of a raw EDID. Nothing is found on any structural failure (spec 12.1): null
+ * EDID, length < 256, corrupt base header, bad base or CTA-extension checksum, no usable CTA block. */
+inline constexpr lpcm_caps parse_edid_lpcm(const uint8_t *edid, size_t length) noexcept {
+    lpcm_caps caps = {};
+    if (!edid || length < 256u) return caps;
     /* EDID v1.3/1.4 header: 00 FF FF FF FF FF FF 00 (spec 12.1 step 2). */
     constexpr uint8_t kHeader[8] = {0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
     for (size_t i = 0; i < 8u; ++i)
-        if (edid[i] != kHeader[i]) return 0u;
+        if (edid[i] != kHeader[i]) return caps;
     /* Base block checksum: bytes 0..127 sum mod 256 == 0 (spec 12.1 step 3). */
     uint32_t base_sum = 0u;
     for (size_t i = 0; i < 128u; ++i)
         base_sum += edid[i];
-    if ((base_sum & 0xFFu) != 0u) return 0u;
+    if ((base_sum & 0xFFu) != 0u) return caps;
 
-    uint32_t mask = 0u;
     const size_t blocks = length / 128u; /* whole 128-byte blocks (spec 12.1 step 1) */
     const size_t ext_count = edid[126];  /* extension count advertised in base byte 126 */
     size_t ext_max = ext_count < blocks - 1u ? ext_count : blocks - 1u;
@@ -353,7 +392,7 @@ inline constexpr uint32_t parse_edid_lpcm_rates(const uint8_t *edid, size_t leng
         if (dtd_off != 0u && (dtd_off < 4u || dtd_off > 127u))
             continue;       /* unusable DTD offset: skip this block */
         if (ext[3] & 0x40u) /* Basic Audio flag: 32/44.1/48 kHz LPCM */
-            mask |= 0x07u;
+            add_lpcm(caps, 0x09u, 0x07u, 0x01u);
         size_t p = 4u; /* walk the Data Block Collection */
         while (p < dtd_off) {
             const uint8_t hdr = ext[p];
@@ -362,46 +401,131 @@ inline constexpr uint32_t parse_edid_lpcm_rates(const uint8_t *edid, size_t leng
             const size_t len = hdr & 0x1Fu;
             if (len > dtd_off - p) break;         /* truncated block: stop walking */
             if (type == 1u && (len % 3u) == 0u) { /* Audio Data Block (spec 12.1 step 4) */
-                for (size_t k = 0; k < len; k += 3u) {
-                    const uint8_t b0 = ext[p + k], b1 = ext[p + k + 1u], b2 = ext[p + k + 2u];
-                    const uint8_t fmt = static_cast<uint8_t>((b0 >> 3) & 0x0Fu);
-                    const uint8_t channels = static_cast<uint8_t>(b0 & 0x07u);
-                    if (fmt != 1u) /* LPCM only */
-                        continue;
-                    if (channels < 1u) /* need at least 2 channels */
-                        continue;
-                    if (!(b2 & 0x01u)) /* need the 16-bit LPCM depth flag */
-                        continue;
-                    mask |= static_cast<uint32_t>(b1) & 0x7Fu;
-                }
+                for (size_t k = 0; k < len; k += 3u)
+                    add_lpcm(caps, ext[p + k], ext[p + k + 1u], ext[p + k + 2u]);
             }
             p += len;
         }
     }
+    return caps;
+}
+
+/* Any format at any rate at all? */
+inline constexpr uint32_t usable_rates(const lpcm_caps &caps) noexcept {
+    uint32_t mask = 0u;
+    for (const pcm_format &f : kPcmFormats)
+        mask |= format_rates(caps, f);
     return mask;
 }
 
+/* malum_hdmi_audio_test_sad=0xB0B1B2: one more descriptor, byte for byte as in an EDID, for silent tests of
+ * formats the connected sink does not take. */
+inline constexpr void add_test_descriptor(lpcm_caps &caps, uint32_t arg) noexcept {
+    if (arg != 0u && arg <= 0xFFFFFFu)
+        add_lpcm(caps, static_cast<uint8_t>(arg >> 16), static_cast<uint8_t>(arg >> 8),
+                 static_cast<uint8_t>(arg));
+}
+
 /* ------------------------------------------------------------------ */
-/* Section 13.5: integer-only IEEE-754 binary32 to int16 conversion.    */
+/* Section 13.5 / 13.9: from the float mix to the output samples.       */
 /* ------------------------------------------------------------------ */
 
-/* Convert a raw 32-bit float bit pattern to int16_t with pure integer bit manipulation
- * (spec 13.5): magnitudes below 2^-15, +/-0, subnormals and NaN give 0; magnitudes >= 1.0
- * clamp to +/-32767/-32768; otherwise the significand is scaled with an integer shift. */
-inline constexpr int16_t float_bits_to_int16(uint32_t u) noexcept {
-    const uint32_t sign = u >> 31;
-    const uint32_t biased_exp = (u >> 23) & 0xFFu;
-    const uint32_t frac = u & 0x7FFFFFu;
-    if (biased_exp < 112u) return 0;                /* |x| < 2^-15, includes +/-0 and subnormals */
-    if (biased_exp == 255u && frac != 0u) return 0; /* NaN (quiet or signaling) */
-    if (biased_exp >= 127u)
-        /* |x| >= 1.0, including +/-Inf: asymmetric clamp per spec 13.5 — the negative
-         * side reaches -32768, the positive side stops at +32767. */
-        return sign != 0u ? static_cast<int16_t>(-32768) : static_cast<int16_t>(32767);
-    /* 112 <= E <= 126: M = (0x800000 | F) >> (135 - E); the shift is in [9, 23]. The
-     * largest M reachable here is 0xFFFFFF >> 9 = 32767, so no clamp is needed. */
-    const int32_t magnitude = static_cast<int32_t>((0x800000u | frac) >> (135u - biased_exp));
-    return sign != 0u ? static_cast<int16_t>(-magnitude) : static_cast<int16_t>(magnitude);
+/* A mix sample as a signed fixed-point number with 31 fraction bits, computed on the bit pattern. Every
+ * sample of up to 24 bits is exact. The range reaches to +/-32.0, so a mix above full scale is clipped after
+ * the volume, and only when it still is above full scale then. NaN gives 0. */
+inline constexpr int64_t kMixLimit = 1LL << 36;
+
+inline constexpr int64_t mix_fixed(uint32_t u) noexcept {
+    const uint32_t exp = (u >> 23) & 0xFFu;
+    const int64_t sig = (u & 0x7FFFFFu) | 0x800000u;
+    int64_t v = 0;
+    if (exp == 255u && (u & 0x7FFFFFu) != 0u) return 0;
+    if (exp >= 132u)
+        v = kMixLimit;
+    else if (exp >= 119u)
+        v = sig << (exp - 119u);
+    else if (exp > 95u)
+        v = sig >> (119u - exp);
+    return (u >> 31) ? -v : v;
+}
+
+/* Does the value lie between two steps of a `bits`-bit output? */
+inline constexpr bool needs_rounding(int64_t v, uint32_t bits) noexcept {
+    return (v & ((1LL << (32u - bits)) - 1)) != 0;
+}
+
+/* Volume, dither, rounding to the nearest step and the limit at full scale, in one go: rounding first and
+ * scaling the result would lose the low bits twice. `gain` is Q0.16. `dither` is in units of 2^-32 steps. */
+inline constexpr int32_t output_sample(int64_t v, uint32_t gain, uint32_t bits, int64_t dither) noexcept {
+    const uint32_t shift = 48u - bits;
+    const int64_t d = shift >= 32u ? dither * (1LL << (shift - 32u)) : dither >> (32u - shift);
+    const int64_t p = v * static_cast<int64_t>(gain) + d, half = 1LL << (shift - 1u);
+    const int64_t y = p >= 0 ? (p + half) >> shift : -((half - p) >> shift);
+    const int64_t top = (1LL << (bits - 1u)) - 1;
+    return static_cast<int32_t>(y > top ? top : y < -top - 1 ? -top - 1 : y);
+}
+
+/* Triangular dither, two steps wide from end to end: the difference of two uniform numbers. With it the
+ * rounding error is noise of constant power that has nothing to do with the music; without it quiet passages
+ * and everything played at a low volume are distorted. */
+inline constexpr int64_t dither_next(uint64_t &state) noexcept {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return static_cast<int64_t>(state >> 32) - static_cast<int64_t>(state & 0xFFFFFFFFu);
+}
+inline constexpr uint64_t kDitherSeed = 0x9E3779B97F4A7C15ULL;
+
+/* Dither only what has to be rounded. Samples that already fit the output pass unchanged at full volume, and
+ * silence stays digital zero (some sinks mute their output on it). */
+enum class mix_kind : uint8_t { silent, exact, rounded };
+
+/* The mix buffer holds floats and is only ever read as their bit patterns. */
+typedef uint32_t __attribute__((may_alias)) mix_word;
+
+/* Gain for sample i of a ramp of `len` samples; volume steps and mute do not click. */
+inline constexpr uint32_t ramp_gain(uint32_t from, uint32_t to, uint32_t i, uint32_t len) noexcept {
+    if (from == to || i >= len) return to;
+    return from < to ? from + (to - from) * i / len : from - (from - to) * i / len;
+}
+
+/* Convert `frames` stereo frames at `bits` (16 to 24), moving the gain from `from` to `to` over `ramp`
+ * frames, and hand each to emit(i, left, right). */
+template <typename Emit>
+inline mix_kind convert_mix(const mix_word *mix, uint32_t frames, uint32_t bits, uint32_t from, uint32_t to,
+                            uint32_t ramp, uint64_t &rng, Emit emit) noexcept {
+    bool silent = true;
+    bool exact = from == 65536u && to == 65536u;
+    if (from != 0u || to != 0u)
+        for (uint32_t i = 0u; i < 2u * frames; ++i) {
+            const int64_t v = mix_fixed(mix[i]);
+            silent = silent && v == 0;
+            exact = exact && !needs_rounding(v, bits);
+        }
+    const mix_kind kind = silent ? mix_kind::silent : exact ? mix_kind::exact : mix_kind::rounded;
+    const bool dither = kind == mix_kind::rounded && bits < 24u; /* a 24-bit step is below any DAC's noise */
+    for (uint32_t i = 0u; i < frames; ++i) {
+        if (silent) {
+            emit(i, 0, 0);
+            continue;
+        }
+        const uint32_t g = ramp_gain(from, to, i, ramp);
+        const int64_t dl = dither ? dither_next(rng) : 0;
+        const int64_t dr = dither ? dither_next(rng) : 0;
+        emit(i, output_sample(mix_fixed(mix[2u * i]), g, bits, dl),
+             output_sample(mix_fixed(mix[2u * i + 1u]), g, bits, dr));
+    }
+    return kind;
+}
+
+/* Running checksum of the frames sent, without the silent ones: a test program that knows what it played can
+ * tell whether every sample arrived unchanged, once and in order. */
+inline constexpr uint64_t kSentHashStart = 0xCBF29CE484222325ULL;
+
+inline constexpr uint64_t sent_hash(uint64_t h, int32_t left_slot, int32_t right_slot) noexcept {
+    const uint64_t w = (static_cast<uint64_t>(right_slot) & 0xFFFFFFu) << 24 |
+                       (static_cast<uint64_t>(left_slot) & 0xFFFFFFu);
+    return w == 0u ? h : (h ^ w) * 0x100000001B3ULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -812,10 +936,9 @@ inline constexpr uint32_t pick_offset(uint32_t wanted, uint32_t fallback, uint32
     return wanted >= 64u && wanted <= ring / 4u ? wanted : fallback;
 }
 
-/* Gain for sample i of a ramp of `len` samples; volume steps and mute do not click. */
-inline constexpr uint32_t ramp_gain(uint32_t from, uint32_t to, uint32_t i, uint32_t len) noexcept {
-    if (from == to || i >= len) return to;
-    return from < to ? from + (to - from) * i / len : from - (from - to) * i / len;
+/* The default offset covers scheduling delays, which are a time and not a number of frames. */
+inline constexpr uint32_t offset_for_rate(uint32_t base, uint32_t hz) noexcept {
+    return hz > 96000u ? 4u * base : hz > 48000u ? 2u * base : base;
 }
 
 /* FNV-1a over the EDID: tells "the same monitor came back" from "another one". */
@@ -911,21 +1034,9 @@ inline constexpr uint32_t volume_gain(uint32_t v) noexcept {
     return (b + (1u << (q - 1))) >> q; /* round-half-up */
 }
 
-/* Apply Q0.16 gain g in [0, 65536] to an int16 sample s (spec 13.9 sample scaling):
- * g = 0 gives 0 (muted or silent bottom step); g = 65536 gives s bit-exactly
- * (including -32768 and +32767); otherwise the signed 64-bit product s * g (64-bit
- * so s = -32768 cannot overflow a 32-bit product) divided by 65536 with symmetric
- * round-half-away-from-zero, then clamped to [-32768, +32767]. */
-inline constexpr int16_t scale_sample(int16_t s, uint32_t g) noexcept {
-    if (g == 0u) return 0;
-    if (g >= 65536u) return s; /* bit-exact passthrough */
-    const int64_t p = static_cast<int64_t>(s) * static_cast<int64_t>(g);
-    const int64_t mag = (p >= 0) ? ((p + 32768) >> 16) : ((-p + 32768) >> 16);
-    const int64_t y = (p >= 0) ? mag : -mag;
-    if (y > 32767) return 32767;
-    if (y < -32768) return -32768;
-    return static_cast<int16_t>(y);
-}
+/* Volume step before the user has chosen one: -9.03 dB, three quarters of the slider. A TV has its own volume
+ * control, so this can be close to full scale without the first sound being a shock. */
+inline constexpr uint32_t kStartVolume = 152u;
 
 /* ------------------------------------------------------------------ */
 /* Section 7.1 / 7.2: MAI FIFO threshold tuple, validation and the       */

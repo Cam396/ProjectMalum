@@ -232,10 +232,9 @@ inline constexpr int32_t kOfflineReturn = static_cast<int32_t>(0xe00002d7U);
  * loop). vma2_kpi.hpp does not define this return code, so name it here. */
 inline constexpr int32_t kNoResourcesReturn = static_cast<int32_t>(0xe00002beU);
 
-/* IOAudioEngine sample offset (spec 13.1, implementer's choice; see NOTES.md): 512 frames
- * covers the MAI FIFO frame depth (<= 32 frames), DMA40 burst prefetch (2 frames) and
- * work-loop scheduling slack at 192 kHz (2.7 ms of lead), while staying ~4% of the
- * 12,288-frame ring. */
+/* IOAudioEngine sample offset at up to 48 kHz (spec 13.1, implementer's choice): 512 frames cover the MAI FIFO
+ * depth (<= 32 frames), the DMA40 burst prefetch (2 frames) and 10 ms of scheduling delay. Higher rates get
+ * the same time (calc::offset_for_rate). */
 inline constexpr uint32_t kSampleOffsetFrames = 512u;
 
 /* Periodic diagnostic cadence and per-stream individual log caps (spec 14 items 12-13,
@@ -297,8 +296,17 @@ struct hw_stream_info {
     uint32_t start_max_us;  /* the longest one */
     uint32_t mai_recovered; /* MAIs left running by a lost link and reset by the next start */
     uint32_t ctl_changed;   /* times clearing the FIFO flags disturbed the MAI setup */
+    uint32_t infoframe_bad; /* packet words that read back differently, over all starts */
 };
 hw_stream_info hw_get_stream_info() noexcept;
+
+/* What the port's registers hold while a stream runs: shows that a format is set up on the wire side without
+ * anything having to receive it. False, with zeros, when nothing of ours runs there. */
+struct hw_wire_state {
+    uint32_t mai_ctl, mai_fmt, mai_smp, mai_thr;
+    uint32_t mai_config, channel_map, packet_config, crp_cfg, cts, ram_config, ram_status;
+};
+bool hw_read_wire_state(hw_wire_state &out) noexcept;
 
 /* Read the live DMA40 playback frame index (spec 10.4). True and sets `frame` when the
  * channel is active and the source pointer is inside the ring; also sets `source_addr`
@@ -346,8 +354,8 @@ bool hw_link_ready() noexcept;
 /* Sink product name captured at boot ("HDMI" fallback); valid once a sink is ready. */
 const char *hw_sink_name() noexcept;
 
-/* CTA-861 16-bit stereo LPCM rate bitmask parsed from the boot EDID (spec 12.1). */
-uint32_t hw_sink_rate_mask() noexcept;
+/* The LPCM descriptors of the sink the device was published for (spec 12.1). */
+const calc::lpcm_caps &hw_sink_caps() noexcept;
 
 /* Raw malum_hdmi_audio_thr boot-arg override for HDMI_MAI_THR (spec 7.3); 0 = use default. */
 uint32_t hw_thr_override() noexcept;

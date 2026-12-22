@@ -48,27 +48,36 @@ inline constexpr uint32_t kLpcmFourCc = 0x6C70636Du;          /* 'lpcm' (spec 13
 inline constexpr uint32_t kSintFourCc = 0x73696E74u;          /* 'sint' (spec 13.1) */
 inline constexpr uint32_t kHdmiTransportFourCc = 0x68646D69u; /* 'hdmi' (spec 13.1) */
 
-/* The single supported stream format: 2 channels, 16-bit signed little-endian LPCM
- * (spec 13.1). */
-inline constexpr audio_stream_format kStereoFormat = {
-    /* channel_count */ 2u,
-    /* sample_format */ kLpcmFourCc,
-    /* numeric_representation */ kSintFourCc,
-    /* bit_depth */ 16u,
-    /* bit_width */ 16u,
-    /* alignment */ 1u,
-    /* byte_order */ 1u,
-    /* is_mixable */ 1u,
-    /* padding */ {0u, 0u, 0u},
-    /* driver_tag */ 0u,
-};
+/* How macOS describes one of calc::kPcmFormats (spec 13.1). */
+constexpr audio_stream_format stream_format(const calc::pcm_format &f) noexcept {
+    return {
+        /* channel_count */ f.channels,
+        /* sample_format */ kLpcmFourCc,
+        /* numeric_representation */ kSintFourCc,
+        /* bit_depth */ f.bits,
+        /* bit_width */ f.container,
+        /* alignment */ 1u,
+        /* byte_order */ 1u,
+        /* is_mixable */ 1u,
+        /* padding */ {0u, 0u, 0u},
+        /* driver_tag */ 0u,
+    };
+}
 
-bool formats_match(const audio_stream_format &a, const audio_stream_format &b) noexcept {
+constexpr bool formats_match(const audio_stream_format &a, const audio_stream_format &b) noexcept {
     return a.channel_count == b.channel_count && a.sample_format == b.sample_format &&
            a.numeric_representation == b.numeric_representation && a.bit_depth == b.bit_depth &&
            a.bit_width == b.bit_width && a.alignment == b.alignment && a.byte_order == b.byte_order &&
            a.is_mixable == b.is_mixable && a.driver_tag == b.driver_tag;
 }
+
+/* The stereo ring is the only one there is, and the PCM buffer has room for 32-bit samples. */
+static_assert([] {
+    for (const calc::pcm_format &f : calc::kPcmFormats)
+        if (f.channels != 2u || f.bits > 24u || (f.container != 16u && f.container != 32u)) return false;
+    return true;
+}());
+inline constexpr uint32_t kPcmBytes = kRingFrames * 2u * 4u;
 
 /* ------------------------------------------------------------------ */
 /* Engine control block. IOAudioEngine instances are fixed-size (0x118  */
@@ -97,7 +106,8 @@ struct engine_state {
     void *pcm_va = nullptr;                       /* PCM buffer virtual address */
     IOAudioStream *stream = nullptr;              /* the single output IOAudioStream */
     uint32_t sample_rate_hz = 48000u;             /* configured sample rate */
-    uint32_t rate_mask = 0;                       /* rates advertised to CoreAudio */
+    uint32_t format = 0u;                         /* index into calc::kPcmFormats */
+    uint32_t rates[calc::kPcmFormatCount] = {};   /* CTA-861 rate bits offered per format */
     bool diag = false;                            /* malum_hdmi_audio_diag=1 */
     IOTimerEventSource *timer = nullptr;          /* watchdog timer event source, kept across starts */
     bool running = false;                         /* between startEngine and stopEngine (work loop only) */
@@ -165,8 +175,8 @@ struct engine_state {
     /* Spec 13.9: single atomic gain-and-mute word — bits [16:0] the unmuted Q0.16
      * gain (0..65536), bit [31] the mute bit. Value-change handlers store with
      * RELEASE; the clip override loads once per call with ACQUIRE, so no clip call
-     * ever sees a torn gain/mute combination. Initial state: unity gain, unmuted. */
-    uint32_t gain_mute_word = 65536u;
+     * ever sees a torn gain/mute combination. Initial state: calc::kStartVolume, unmuted. */
+    uint32_t gain_mute_word = 0u;
     uint32_t volume_log_count = 0; /* per-control bounded change-log state (14 item 13) */
     uint32_t mute_log_count = 0;
 
@@ -191,7 +201,13 @@ struct engine_state {
     uint32_t fifo_error_flags = 0;  /* every flag seen */
     /* Written by the clip path only. */
     calc::clip_stats clips = {};
-    uint32_t applied_gain = 65536u; /* gain at the end of the last clip call */
+    uint32_t applied_gain = 0u; /* gain at the end of the last clip call */
+    uint64_t dither_state = 0u;
+    uint64_t sent_hash = 0u;     /* calc::sent_hash() over this run */
+    uint64_t sent_frames = 0u;   /* frames in it, all but the silent ones */
+    uint32_t exact_writes = 0u;  /* clip calls passed on bit for bit */
+    uint32_t dither_writes = 0u; /* clip calls that had to be rounded */
+    uint32_t ring_mismatch = 0u; /* frames that read back from the ring differently */
 
     uint64_t stall_mach = 0; /* stall threshold in Mach absolute time */
 };
@@ -232,19 +248,66 @@ bool hw_is_up(const engine_state *es) noexcept {
 }
 
 /* How far ahead of the DMA CoreAudio has to write. malum_hdmi_audio_offset=<frames> replaces the default. */
-uint32_t sample_offset() noexcept {
+uint32_t sample_offset(uint32_t rate_hz) noexcept {
     uint32_t wanted = 0u;
     kpi_PE_parse_boot_argn("malum_hdmi_audio_offset", &wanted, static_cast<int>(sizeof(wanted)));
-    return calc::pick_offset(wanted, kSampleOffsetFrames, kRingFrames);
+    return calc::pick_offset(wanted, calc::offset_for_rate(kSampleOffsetFrames, rate_hz), kRingFrames);
 }
 
-/* Counters for tests and bug reports: `ioreg -r -c MalumHdmiAudioEngine -l`. */
+/* Counters for tests and bug reports: `ioreg -r -c MalumHdmiAudioEngine -l`. Runs of 32-bit fields go out by
+ * table, which takes a third of the code of one call each; the order is that of the fields. */
+using counter_key = char[28];
+constexpr counter_key kInfoKeys[] = {"MalumAudioStartUs", "MalumAudioStartMaxUs", "MalumAudioMaiRecovered",
+                                     "MalumAudioCtlChanged", "MalumAudioInfoFrameBad"};
+constexpr counter_key kWireKeys[] = {
+    "MalumAudioRegMaiCtl",    "MalumAudioRegMaiFmt",     "MalumAudioRegMaiSmp",       "MalumAudioRegMaiThr",
+    "MalumAudioRegMaiConfig", "MalumAudioRegChannelMap", "MalumAudioRegPacketConfig", "MalumAudioRegCrpCfg",
+    "MalumAudioRegCts",       "MalumAudioRegRamConfig",  "MalumAudioRegRamStatus"};
+constexpr counter_key kRunKeys[] = {"MalumAudioStarts", "MalumAudioTransportStarts",
+                                    "MalumAudioTransportDrops", "MalumAudioFifoErrorSeconds",
+                                    "MalumAudioFifoErrorFlags"};
+constexpr counter_key kClipKeys[] = {
+    "MalumAudioClipCalls",     "MalumAudioUnderruns",     "MalumAudioUnderrunsSteady",
+    "MalumAudioMaxLateFrames", "MalumAudioMinLeadFrames", "MalumAudioFirstClipMs",
+    "MalumAudioFirstLateMs",   "MalumAudioLastLateMs",    "MalumAudioFirstLateCall"};
+constexpr counter_key kLeadKeys[calc::kLeadBins] = {
+    "MalumAudioLead0",   "MalumAudioLead64",  "MalumAudioLead128",  "MalumAudioLead256",
+    "MalumAudioLead512", "MalumAudioLead768", "MalumAudioLead1024", "MalumAudioLead2048"};
+constexpr counter_key kWriteKeys[] = {"MalumAudioExactWrites", "MalumAudioDitherWrites",
+                                      "MalumAudioRingMismatch"};
+
+/* in the order of `single` in publish_counters() */
+constexpr counter_key kSingleKeys[] = {"MalumAudioSinkState", "MalumAudioPort",     "MalumAudioTmdsHz",
+                                       "MalumAudioAcrN",      "MalumAudioAcrCts",   "MalumAudioRate",
+                                       "MalumAudioBits",      "MalumAudioChannels", "MalumAudioRunNs",
+                                       "MalumAudioFrames",    "MalumAudioLoops",    "MalumAudioRejectedSteps",
+                                       "MalumAudioLateTicks", "MalumAudioSentHash", "MalumAudioSentFrames",
+                                       "MalumAudioOffset",    "MalumAudioGainQ16",  "MalumAudioMuted"};
+
+template <size_t N> constexpr bool keys_match(const counter_key (&)[N], size_t bytes) noexcept {
+    return bytes == N * sizeof(uint32_t);
+}
+static_assert(keys_match(kInfoKeys,
+                         offsetof(hw_stream_info, infoframe_bad) + 4u - offsetof(hw_stream_info, start_us)));
+static_assert(keys_match(kWireKeys, sizeof(hw_wire_state)));
+static_assert(keys_match(kClipKeys, offsetof(calc::clip_stats, began_ms)));
+static_assert(keys_match(kRunKeys,
+                         offsetof(engine_state, fifo_error_flags) + 4u - offsetof(engine_state, starts)));
+static_assert(keys_match(kWriteKeys,
+                         offsetof(engine_state, ring_mismatch) + 4u - offsetof(engine_state, exact_writes)));
+
+void put(void *self, const char *key, uint64_t v) noexcept {
+    (void)kpi_IORegistryEntry_setPropU64(self, key, v, 64u);
+}
+
+template <size_t N> void put_run(void *self, const counter_key (&keys)[N], const uint32_t &first) noexcept {
+    for (size_t i = 0; i < N; ++i)
+        put(self, keys[i], __atomic_load_n(&first + i, __ATOMIC_RELAXED));
+}
+
 void publish_counters(engine_state *es) noexcept {
     void *self = es->engine_obj;
     if (!self) return;
-    const auto put = [self](const char *key, uint64_t v) noexcept {
-        (void)kpi_IORegistryEntry_setPropU64(self, key, v, 64u);
-    };
     const hw_stream_info info = hw_get_stream_info();
     const uint32_t gain = __atomic_load_n(&es->gain_mute_word, __ATOMIC_ACQUIRE);
     uint64_t elapsed_ns = 0;
@@ -256,47 +319,33 @@ void publish_counters(engine_state *es) noexcept {
                                                         : "clock");
     (void)kpi_IORegistryEntry_setPropStr(self, "MalumAudioLastFault",
                                          es->last_fault ? es->last_fault : "none");
-    put("MalumAudioSinkState", hw_sink_key());
-    put("MalumAudioPort", info.port);
-    put("MalumAudioTmdsHz", info.tmds_hz);
-    put("MalumAudioAcrN", info.acr_n);
-    put("MalumAudioAcrCts", info.acr_cts);
-    put("MalumAudioStartUs", info.start_us);
-    put("MalumAudioStartMaxUs", info.start_max_us);
-    put("MalumAudioMaiRecovered", info.mai_recovered);
-    put("MalumAudioCtlChanged", info.ctl_changed);
-    put("MalumAudioRate", es->sample_rate_hz);
-    put("MalumAudioStarts", es->starts);
-    put("MalumAudioTransportStarts", es->transport_starts);
-    put("MalumAudioTransportDrops", es->transport_drops);
-    put("MalumAudioRunNs", elapsed_ns);
-    put("MalumAudioFrames", es->consumed_frames);
-    put("MalumAudioLoops", es->counted_wraps);
-    put("MalumAudioRejectedSteps", es->rejected_steps);
-    put("MalumAudioLateTicks", es->late_ticks);
-    const auto clip = [put](const char *key, const uint32_t &field) noexcept {
-        put(key, __atomic_load_n(&field, __ATOMIC_RELAXED));
-    };
-    const calc::clip_stats &cs = es->clips;
-    clip("MalumAudioClipCalls", cs.calls);
-    clip("MalumAudioUnderruns", cs.late);
-    clip("MalumAudioUnderrunsSteady", cs.late_steady);
-    clip("MalumAudioMinLeadFrames", cs.min_lead);
-    clip("MalumAudioMaxLateFrames", cs.max_late_by);
-    clip("MalumAudioFirstClipMs", cs.first_clip_ms);
-    clip("MalumAudioFirstLateMs", cs.first_late_ms);
-    clip("MalumAudioFirstLateCall", cs.first_late_call);
-    clip("MalumAudioLastLateMs", cs.last_late_ms);
-    static constexpr const char *kLeadKeys[calc::kLeadBins] = {
-        "MalumAudioLead0",   "MalumAudioLead64",  "MalumAudioLead128",  "MalumAudioLead256",
-        "MalumAudioLead512", "MalumAudioLead768", "MalumAudioLead1024", "MalumAudioLead2048"};
-    for (uint32_t bin = 0; bin < calc::kLeadBins; ++bin)
-        clip(kLeadKeys[bin], cs.bins[bin]);
-    put("MalumAudioOffset", sample_offset());
-    put("MalumAudioFifoErrorSeconds", es->fifo_error_checks);
-    put("MalumAudioFifoErrorFlags", es->fifo_error_flags);
-    put("MalumAudioGainQ16", gain & 0x1FFFFu);
-    put("MalumAudioMuted", gain >> 31);
+    const uint64_t single[] = {hw_sink_key(),
+                               info.port,
+                               info.tmds_hz,
+                               info.acr_n,
+                               info.acr_cts,
+                               es->sample_rate_hz,
+                               calc::kPcmFormats[es->format].bits,
+                               calc::kPcmFormats[es->format].channels,
+                               elapsed_ns,
+                               es->consumed_frames,
+                               es->counted_wraps,
+                               es->rejected_steps,
+                               es->late_ticks,
+                               __atomic_load_n(&es->sent_hash, __ATOMIC_RELAXED),
+                               __atomic_load_n(&es->sent_frames, __ATOMIC_RELAXED),
+                               sample_offset(es->sample_rate_hz),
+                               gain & 0x1FFFFu,
+                               gain >> 31};
+    static_assert(sizeof(single) / sizeof(single[0]) == sizeof(kSingleKeys) / sizeof(kSingleKeys[0]));
+    for (size_t i = 0; i < sizeof(single) / sizeof(single[0]); ++i)
+        put(self, kSingleKeys[i], single[i]);
+    put_run(self, kInfoKeys, info.start_us);
+    put_run(self, kRunKeys, es->starts);
+    put_run(self, kClipKeys, es->clips.calls);
+    put_run(self, kLeadKeys, es->clips.bins[0]);
+    put_run(self, kWriteKeys, es->exact_writes);
+    if (hw_wire_state wire; hw_read_wire_state(wire)) put_run(self, kWireKeys, wire.mai_ctl);
 }
 
 /* Give up on the engine itself. Only for a watchdog that cannot run any more: everything that goes wrong
@@ -1041,18 +1090,17 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
     if (!es) return false;
     if (!kpi_IOAudioEngine_initHardware(self, provider)) return false;
     klog("[MALUM-AUDIO] engine initHardware: rate %u Hz, buffer %u frames, offset %u frames\n",
-         es->sample_rate_hz, kRingFrames, sample_offset());
+         es->sample_rate_hz, kRingFrames, sample_offset(es->sample_rate_hz));
 
     kpi_IOAudioEngine_setDescription(self, hw_sink_name());
     const audio_sample_rate rate = {es->sample_rate_hz, 0u};
     kpi_IOAudioEngine_setSampleRate(self, reinterpret_cast<const _IOAudioSampleRate *>(&rate));
     kpi_IOAudioEngine_setNumSampleFramesPerBuffer(self, kRingFrames);
-    kpi_IOAudioEngine_setSampleOffset(self, sample_offset());
+    kpi_IOAudioEngine_setSampleOffset(self, sample_offset(es->sample_rate_hz));
 
-    /* Page-aligned PCM buffer: 12,288 frames * 2 channels * 2 bytes = 49,152 bytes
-     * (3 x 16 KiB host pages, spec 13.1). */
+    /* Page-aligned PCM buffer (6 x 16 KiB host pages), large enough for every format */
     IOBufferMemoryDescriptor *buf =
-        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kRingFrames * 2u * 2u, kHostPageSize);
+        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kPcmBytes, kHostPageSize);
     if (!buf) {
         klog("[MALUM-AUDIO] engine initHardware: PCM buffer allocation failed\n");
         return false;
@@ -1063,7 +1111,7 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
         klog("[MALUM-AUDIO] engine initHardware: PCM buffer virtual address unavailable\n");
         return false;
     }
-    mem_zero(es->pcm_va, kRingFrames * 2u * 2u);
+    mem_zero(es->pcm_va, kPcmBytes);
 
     /* Output stream: direction 0, starting channel ID 1, name = sink name (spec 13.1). */
     IOAudioStream *stream = kpi_IOAudioStream_alloc(&kpi_gMetaClass_IOAudioStream);
@@ -1077,50 +1125,55 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
         klog("[MALUM-AUDIO] engine initHardware: IOAudioStream init failed\n");
         return false;
     }
-    kpi_IOAudioStream_setSampleBuffer(stream, es->pcm_va, kRingFrames * 2u * 2u);
+    kpi_IOAudioStream_setSampleBuffer(stream, es->pcm_va, kPcmBytes);
 
-    /* Advertise one available format entry per sink-supported sample rate (spec 13.1). */
-    const uint32_t mask = es->rate_mask;
+    /* One entry per format and rate the sink lists (spec 13.1): what Audio MIDI Setup shows. */
     uint32_t advertised = 0u;
-    for (size_t i = 0; i < calc::kRateCount; ++i) {
-        if ((mask >> calc::kRates[i].cta_bit) & 1u) {
-            const audio_sample_rate lo = {calc::kRates[i].hz, 0u};
-            const audio_sample_rate hi = {calc::kRates[i].hz, 0u};
-            kpi_IOAudioStream_addAvailableFormat(
-                stream, reinterpret_cast<const _IOAudioStreamFormat *>(&kStereoFormat),
-                reinterpret_cast<const _IOAudioSampleRate *>(&lo),
-                reinterpret_cast<const _IOAudioSampleRate *>(&hi), nullptr, 0u);
+    for (uint32_t n = 0; n < calc::kPcmFormatCount; ++n) {
+        const audio_stream_format f = stream_format(calc::kPcmFormats[n]);
+        for (const calc::rate_info &r : calc::kRates) {
+            if (!((es->rates[n] >> r.cta_bit) & 1u)) continue;
+            const audio_sample_rate hz = {r.hz, 0u};
+            kpi_IOAudioStream_addAvailableFormat(stream, reinterpret_cast<const _IOAudioStreamFormat *>(&f),
+                                                 reinterpret_cast<const _IOAudioSampleRate *>(&hz),
+                                                 reinterpret_cast<const _IOAudioSampleRate *>(&hz), nullptr,
+                                                 0u);
             ++advertised;
         }
     }
     /* Set the initial format without calling format-change callbacks (spec 13.1). */
-    kpi_IOAudioStream_setFormat(stream, reinterpret_cast<const _IOAudioStreamFormat *>(&kStereoFormat),
-                                false);
+    const audio_stream_format initial = stream_format(calc::kPcmFormats[es->format]);
+    kpi_IOAudioStream_setFormat(stream, reinterpret_cast<const _IOAudioStreamFormat *>(&initial), false);
 
     if (kpi_IOAudioEngine_addAudioStream(self, stream) != kIOReturnSuccess) {
         klog("[MALUM-AUDIO] engine initHardware: addAudioStream failed\n");
         return false;
     }
-    klog("[MALUM-AUDIO] IOAudioStream attached: %u rate entries, format 'lpcm'/'sint' 16-bit stereo\n",
-         advertised);
+    klog("[MALUM-AUDIO] IOAudioStream attached: %u formats offered, starting with %u channels, %u bit, %u "
+         "Hz\n",
+         advertised, initial.channel_count, initial.bit_depth, es->sample_rate_hz);
 
     /* Spec 13.9: master software output volume and mute controls. Initialize the
-     * driver's gain/mute state word to unity gain / unmuted BEFORE creating the
-     * controls. Neither creation nor attachment is fatal: log and continue with the
+     * driver's gain/mute state word to the start volume / unmuted BEFORE creating the
+     * controls. The start volume only counts until macOS puts back the one it has saved for this device
+     * UID, which it does at every boot once the user has set one. Neither creation nor attachment is fatal: log and continue with the
      * remaining defaults. Per control, in order: create (nullptr = log + skip),
      * register the value-change handler with the engine instance as target, attach
      * via addDefaultAudioControl (log non-success return code), then unconditionally
      * drop the caller's creation reference (on success the engine retains the
      * control; on failure the release disposes of the orphan). */
-    __atomic_store_n(&es->gain_mute_word, 65536u, __ATOMIC_RELEASE);
+    const uint32_t start_gain = calc::volume_gain(calc::kStartVolume);
+    __atomic_store_n(&es->gain_mute_word, start_gain, __ATOMIC_RELEASE);
+    es->applied_gain = start_gain;
 
     IOAudioControl *vol = kpi_IOAudioLevelControl_createVolumeControl(
-        176 /* initialValue: unity */, 0 /* minValue: silent */, 176 /* maxValue: unity */,
-        -4340226 /* minDB: -66.2266 dB in IOFixed 16.16 */, 0 /* maxDB: 0.0 dB */, 0u /* channelID: all */,
-        "All", 0u /* cntrlID: volume */, 0x6F757470u /* 'outp' */);
+        static_cast<int32_t>(calc::kStartVolume) /* initialValue */, 0 /* minValue: silent */,
+        176 /* maxValue: unity */, -4340226 /* minDB: -66.2266 dB in IOFixed 16.16 */, 0 /* maxDB: 0.0 dB */,
+        0u /* channelID: all */, "All", 0u /* cntrlID: volume */, 0x6F757470u /* 'outp' */);
     if (!vol) {
         klog("[MALUM-AUDIO] engine initHardware: volume control creation failed "
-             "(continuing with unity gain)\n");
+             "(continuing at full scale)\n");
+        __atomic_store_n(&es->gain_mute_word, 65536u, __ATOMIC_RELEASE);
     } else {
         kpi_IOAudioControl_setValueChangeHandler(vol, volume_change_handler,
                                                  reinterpret_cast<OSObject *>(self));
@@ -1227,9 +1280,14 @@ int32_t eng_start_engine(void *self) noexcept {
     es->fifo_error_checks = 0u;
     es->fifo_error_flags = 0u;
     es->clips = calc::clip_stats{};
+    es->sent_hash = calc::kSentHashStart;
+    es->sent_frames = 0u;
+    es->exact_writes = 0u;
+    es->dither_writes = 0u;
+    es->ring_mismatch = 0u;
     es->retry_count = 0u;
     es->last_fault = nullptr;
-    if (es->pcm_va) mem_zero(es->pcm_va, kRingFrames * 2u * 2u);
+    if (es->pcm_va) mem_zero(es->pcm_va, kPcmBytes);
 
     /* Spec 10.3: silence with valid preambles, channel status and parity for this rate. From here on clip
      * and erase keep the ring valid, also while the transport is down. */
@@ -1304,26 +1362,34 @@ int32_t format_change(void *self, const _IOAudioStreamFormat *format,
                       const _IOAudioSampleRate *rate) noexcept {
     engine_state *es = state_for(self);
     if (!es) return kIOReturnError;
+    /* Either may be missing, which leaves it as it is; the pair has to be one we offered. */
+    uint32_t wanted = es->format, hz = es->sample_rate_hz;
     if (format) {
-        const audio_stream_format *f = reinterpret_cast<const audio_stream_format *>(format);
-        if (!formats_match(*f, kStereoFormat)) {
-            klog("[MALUM-AUDIO] format rejected: not the 2-channel 16-bit LE LPCM format\n");
+        const auto *f = reinterpret_cast<const audio_stream_format *>(format);
+        for (wanted = 0u; wanted < calc::kPcmFormatCount; ++wanted)
+            if (formats_match(*f, stream_format(calc::kPcmFormats[wanted]))) break;
+        if (wanted == calc::kPcmFormatCount) {
+            klog("[MALUM-AUDIO] format rejected: %u channels, %u bit in %u\n", f->channel_count, f->bit_depth,
+                 f->bit_width);
             return kIOReturnUnsupported;
         }
     }
     if (rate) {
-        const audio_sample_rate *r = reinterpret_cast<const audio_sample_rate *>(rate);
-        if (r->fraction != 0u || r->whole_hz == 0u || !calc::rate_in_mask(es->rate_mask, r->whole_hz)) {
-            klog("[MALUM-AUDIO] rate rejected: %u Hz + fraction %u (sink mask 0x%02x)\n", r->whole_hz,
-                 r->fraction, es->rate_mask);
-            return kIOReturnUnsupported;
-        }
-        if (r->whole_hz != es->sample_rate_hz) {
-            if (es->running) return kIOReturnBusy; /* rate change while running (spec 13.7) */
-            es->sample_rate_hz = r->whole_hz;
-            klog("[MALUM-AUDIO] configured sample rate changed to %u Hz\n", r->whole_hz);
-        }
+        const auto *r = reinterpret_cast<const audio_sample_rate *>(rate);
+        hz = r->fraction == 0u ? r->whole_hz : 0u;
     }
+    if (!calc::rate_in_mask(es->rates[wanted], hz)) {
+        klog("[MALUM-AUDIO] rate rejected: %u Hz (offered 0x%02x)\n", hz, es->rates[wanted]);
+        return kIOReturnUnsupported;
+    }
+    if (hz == es->sample_rate_hz && wanted == es->format) return kIOReturnSuccess;
+    if (es->running) return kIOReturnBusy; /* IOAudioFamily pauses the engine first (spec 13.7) */
+    es->sample_rate_hz = hz;
+    es->format = wanted;
+    kpi_IOAudioEngine_setSampleOffset(self, sample_offset(hz));
+    klog("[MALUM-AUDIO] format now %u channels, %u bit, %u Hz\n", calc::kPcmFormats[wanted].channels,
+         calc::kPcmFormats[wanted].bits, hz);
+    publish_counters(es);
     return kIOReturnSuccess;
 }
 
@@ -1353,7 +1419,8 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
         first_sample_frame >= kRingFrames || num_sample_frames > kRingFrames - first_sample_frame)
         return kIOReturnBadArgument;
     const audio_stream_format *f = reinterpret_cast<const audio_stream_format *>(format);
-    if (!formats_match(*f, kStereoFormat)) return kIOReturnBadArgument;
+    const calc::pcm_format &pf = calc::kPcmFormats[es->format];
+    if (!formats_match(*f, stream_format(pf))) return kIOReturnBadArgument;
     volatile uint64_t *ring = hw_ring_base();
     if (!ring) return kIOReturnError;
     const uint8_t fs_code = current_fs_code(es);
@@ -1376,30 +1443,43 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
                         kRingFrames);
     }
 
-    auto *pcm = static_cast<int16_t *>(sample_buf);
-    for (uint32_t fidx = first_sample_frame; fidx < first_sample_frame + num_sample_frames; ++fidx) {
-        /* Copy the two raw float bit patterns with mem_copy: no FP loads, no strict-aliasing
-         * UB (spec 13.5). */
-        uint32_t left_bits = 0u, right_bits = 0u;
-        mem_copy(&left_bits, static_cast<const uint8_t *>(mix_buf) + 8u * fidx, 4u);
-        mem_copy(&right_bits, static_cast<const uint8_t *>(mix_buf) + 8u * fidx + 4u, 4u);
-        const int16_t left = calc::float_bits_to_int16(left_bits);
-        const int16_t right = calc::float_bits_to_int16(right_bits);
-        /* Software volume and mute scaling (spec 13.9), applied after the float32->int16
-         * conversion and before IEC 60958 packing: the SAME scaled samples feed both the
-         * PCM buffer and the DMA ring subframes. */
-        const uint32_t g = calc::ramp_gain(g_from, g_target, fidx - first_sample_frame, ramp);
-        const int16_t left_scaled = calc::scale_sample(left, g);
-        const int16_t right_scaled = calc::scale_sample(right, g);
-        pcm[2u * fidx] = left_scaled;
-        pcm[2u * fidx + 1u] = right_scaled;
-        /* IEC 60958 subframes into the uncached DMA ring (spec 13.5): valid B/M/W
-         * preambles, channel-status bits and even parity even when scaled to 0. */
-        ring[fidx] = static_cast<uint64_t>(calc::subframe_word(left_scaled, fidx, 0u, fs_code)) |
-                     (static_cast<uint64_t>(calc::subframe_word(right_scaled, fidx, 1u, fs_code)) << 32);
-    }
+    /* Volume, dither and rounding (calc::convert_mix). The PCM buffer and the DMA ring get the same samples;
+     * the ring gets them as subframes, valid also for silence (spec 10.2). */
+    auto *pcm16 = static_cast<int16_t *>(sample_buf);
+    auto *pcm32 = static_cast<int32_t *>(sample_buf); /* sample at the top of the container */
+    const bool wide = pf.container == 32u;
+    const int32_t to_slot = 1 << (24u - pf.bits);
+    uint64_t hash = es->sent_hash, sent = es->sent_frames, last_word = 0u;
+    const calc::mix_kind kind = calc::convert_mix(
+        static_cast<const calc::mix_word *>(mix_buf) + 2u * first_sample_frame, num_sample_frames, pf.bits,
+        g_from, g_target, ramp, es->dither_state, [&](uint32_t i, int32_t left, int32_t right) noexcept {
+            const uint32_t fidx = first_sample_frame + i;
+            const int32_t left_slot = left * to_slot, right_slot = right * to_slot;
+            if (wide) {
+                pcm32[2u * fidx] = left_slot * 256;
+                pcm32[2u * fidx + 1u] = right_slot * 256;
+            } else {
+                pcm16[2u * fidx] = static_cast<int16_t>(left);
+                pcm16[2u * fidx + 1u] = static_cast<int16_t>(right);
+            }
+            last_word = static_cast<uint64_t>(calc::subframe_word(left_slot, fidx, 0u, fs_code)) |
+                        (static_cast<uint64_t>(calc::subframe_word(right_slot, fidx, 1u, fs_code)) << 32);
+            ring[fidx] = last_word;
+            hash = calc::sent_hash(hash, left_slot, right_slot);
+            if ((left | right) != 0) ++sent;
+        });
+    __atomic_store_n(&es->sent_hash, hash, __ATOMIC_RELAXED);
+    __atomic_store_n(&es->sent_frames, sent, __ATOMIC_RELAXED);
+    const auto count = [](uint32_t &field) noexcept {
+        __atomic_store_n(&field, field + 1u, __ATOMIC_RELAXED);
+    };
+    if (kind == calc::mix_kind::exact) count(es->exact_writes);
+    if (kind == calc::mix_kind::rounded) count(es->dither_writes);
     if (num_sample_frames != 0u) es->applied_gain = g_target;
     platform::dsb_sy(); /* one barrier after the loop (spec 13.5) */
+    /* one frame per call is read back from the memory the DMA reads */
+    if (num_sample_frames != 0u && ring[first_sample_frame + num_sample_frames - 1u] != last_word)
+        count(es->ring_mismatch);
     return kIOReturnSuccess;
 }
 
@@ -1493,14 +1573,18 @@ bool engine_register_device(const char *compatible) noexcept {
         return false;
     }
     mem_zero(es, sizeof(engine_state));
-    es->applied_gain = 65536u;
+    es->dither_state = calc::kDitherSeed;
     /* Spec 14 item 14 capture (28 log lines at the first start): only when asked for. */
     int diag = 0;
     kpi_PE_parse_boot_argn("malum_hdmi_audio_diag", &diag, static_cast<int>(sizeof(diag)));
     es->diag = diag != 0;
     es->diag_done = !es->diag;
-    es->rate_mask = hw_sink_rate_mask();
-    es->sample_rate_hz = calc::preferred_rate(es->rate_mask);
+    for (uint32_t n = 0; n < calc::kPcmFormatCount; ++n) {
+        es->rates[n] = calc::format_rates(hw_sink_caps(), calc::kPcmFormats[n]);
+        if (es->sample_rate_hz != 0u || es->rates[n] == 0u) continue;
+        es->format = n;
+        es->sample_rate_hz = calc::preferred_rate(es->rates[n]);
+    }
     if (es->sample_rate_hz == 0u) {
         klog("[MALUM-AUDIO] engine control block: sink advertises no LPCM rate\n");
         return false;
