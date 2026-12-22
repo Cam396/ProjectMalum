@@ -99,6 +99,8 @@ struct Swap {
     uint64_t frame; /* shown from this frame on (0: not flipped to yet) */
     uint32_t id;
     uint32_t surface; /* the desktop picture it shows (0: it only moves the pointer) */
+    /* who swapped; only compared, it may be gone */
+    const void *client = nullptr;
 };
 
 /* Accepted swaps the client has not been told about yet, oldest first. A swap is flipped to at once, or (direct

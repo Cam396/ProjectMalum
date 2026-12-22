@@ -306,6 +306,16 @@ inline constexpr int32_t kRetNoResources = static_cast<int32_t>(0xe00002beu);
 inline constexpr int32_t kRetNotReady = static_cast<int32_t>(0xe00002d8u);
 inline constexpr int32_t kRetNotOpen = static_cast<int32_t>(0xe00002cdu);
 
+/* What a client wants to hear about its swaps (display_frame_info.hpp). WindowServer has a client for each
+ * display and asks on all of them. */
+struct InfoClient {
+    bool armed;
+    uint32_t display; /* 0 or 1 */
+    uint32_t tags;    /* the values it wants */
+    uint64_t last;    /* time in the last message */
+    uint64_t ref[8];
+};
+
 template <typename Port> struct NotifyClient {
     const void *uc;
     Port *ports[kNotifyTypes];
@@ -313,19 +323,12 @@ template <typename Port> struct NotifyClient {
     uint64_t hotplug_refcon;
     uint64_t hotplug_ref[8];
     bool hotplug_armed;
-};
-
-/* The client that asked for frame info (display_frame_info.hpp): WindowServer. */
-struct InfoClient {
-    const void *uc; /* nullptr: nobody asked */
-    uint64_t ref[8];
-    uint64_t last; /* time in the last message */
-    uint32_t tags; /* the values it wants */
+    InfoClient info;
 };
 
 template <typename Port> struct NotifyTable {
     NotifyClient<Port> c[kMaxNotifyClients]{};
-    InfoClient info{};
+    uint32_t info_armed[2]{}; /* clients for each display; swaps read it without the lock */
 
     NotifyClient<Port> *find(const void *uc) noexcept {
         for (auto &e : c) {
@@ -362,28 +365,29 @@ template <typename Port> struct NotifyTable {
         if (e->ports[type] != port) {
             if (e->ports[type]) release(e->ports[type]);
             if (type == kNotifyHotPlug) e->hotplug_armed = false;
-            if (type == kNotifyFrameInfo) disarm_info(uc);
+            if (type == kNotifyFrameInfo) disarm_info(*e);
         }
         e->ports[type] = port;
         return kRetSuccess;
     }
 
     template <typename MakeRef>
-    int32_t set_notify(const void *uc, uint64_t callback, uint64_t refcon, uint32_t type,
-                       MakeRef make_ref) noexcept {
+    int32_t set_notify(const void *uc, uint64_t callback, uint64_t refcon, uint32_t type, MakeRef make_ref,
+                       uint32_t display = 0u) noexcept {
         if (type >= kNotifyTypes) return kRetBadArgument;
         if (type != kNotifyHotPlug && type != kNotifyFrameInfo) return kRetSuccess;
         NotifyClient<Port> *e = find(uc);
         if (type == kNotifyFrameInfo) {
             if (callback == 0u) {
-                disarm_info(uc);
+                if (e) disarm_info(*e);
                 return kRetSuccess;
             }
             if (!e || !e->ports[type]) return kRetNotReady;
-            if (info.uc && info.uc != uc) return kRetNoResources;
-            info = InfoClient{};
-            make_ref(e->ports[type], callback, refcon, info.ref);
-            info.uc = uc;
+            if (display >= 2u) return kRetBadArgument;
+            disarm_info(*e);
+            e->info = InfoClient{true, display, e->info.tags, 0u, {}};
+            make_ref(e->ports[type], callback, refcon, e->info.ref);
+            __atomic_fetch_add(&info_armed[display], 1u, __ATOMIC_RELEASE);
             return kRetSuccess;
         }
         if (callback == 0u) {
@@ -400,14 +404,35 @@ template <typename Port> struct NotifyTable {
         return kRetSuccess;
     }
 
-    void disarm_info(const void *uc) noexcept {
-        if (info.uc == uc) info.uc = nullptr;
+    void disarm_info(NotifyClient<Port> &e) noexcept {
+        if (!e.info.armed) return;
+        e.info.armed = false;
+        __atomic_fetch_sub(&info_armed[e.info.display], 1u, __ATOMIC_RELEASE);
+    }
+
+    bool info_wanted(uint32_t display) const noexcept {
+        return __atomic_load_n(&info_armed[display], __ATOMIC_ACQUIRE) != 0u;
+    }
+
+    /* A swap of `swapper` reached the glass of `display`: that client is told if it asked. If the swap came over
+     * another connection, everybody who asked on this display is. */
+    template <typename Send> void for_frame_info(uint32_t display, const void *swapper, Send send) noexcept {
+        const auto asked = [&](const NotifyClient<Port> &e) {
+            return e.info.armed && e.info.display == display;
+        };
+        if (NotifyClient<Port> *e = find(swapper); e && asked(*e)) {
+            send(*e);
+            return;
+        }
+        for (auto &e : c)
+            if (e.uc && asked(e)) send(e);
     }
 
     /* Which frame info values the client wants from now on. */
     bool set_tags(const void *uc, uint32_t tags) noexcept {
-        if (!uc || info.uc != uc) return false;
-        info.tags = tags;
+        NotifyClient<Port> *e = find(uc);
+        if (!e) return false;
+        e->info.tags = tags;
         return true;
     }
 
@@ -417,8 +442,8 @@ template <typename Port> struct NotifyTable {
         for (uint32_t t = 0u; t < kNotifyTypes; ++t) {
             if (e->ports[t]) release(e->ports[t]);
         }
+        disarm_info(*e);
         *e = NotifyClient<Port>{};
-        disarm_info(uc);
     }
 
     template <typename Send> uint32_t for_each_hotplug(Send send) noexcept {

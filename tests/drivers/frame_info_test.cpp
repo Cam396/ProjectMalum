@@ -296,6 +296,16 @@ void messages() {
     assert(!strcmp(kTagNames[kTagRequested], "Requested_presentation"));
 }
 
+struct Told {
+    const void *uc;
+    uint64_t callback;
+};
+template <typename Table> int tell(Table &t, uint32_t display, const void *swapper, Told (&out)[4]) {
+    int n = 0;
+    t.for_frame_info(display, swapper, [&](auto &c) { out[n++] = {c.uc, c.info.ref[0]}; });
+    return n;
+}
+
 void registrations() {
     hotplug::NotifyTable<int> t{};
     int uc = 0, port = 0, made = 0, released = 0;
@@ -306,31 +316,67 @@ void registrations() {
         out[1] = rf;
     };
     const uint32_t type = hotplug::kNotifyFrameInfo;
-    assert(t.set_notify(&uc, 1u, 2u, type, ref) == hotplug::kRetNotReady);
+    assert(t.set_notify(&uc, 1u, 2u, type, ref) == hotplug::kRetNotReady && !t.info_wanted(0u));
     assert(!t.set_tags(&uc, 7u));
     assert(t.register_port(&uc, type, &port, rel) == hotplug::kRetSuccess);
+    // The tags count whether they come before or after the callout.
+    assert(t.set_tags(&uc, 5u));
     assert(t.set_notify(&uc, 1u, 2u, type, ref) == hotplug::kRetSuccess && made == 1);
-    const auto &i = t.info;
-    assert(i.uc == &uc && !i.tags && i.ref[0] == 1u && i.ref[1] == 2u);
+    const auto &i = t.find(&uc)->info;
+    assert(i.armed && i.tags == 5u && i.ref[0] == 1u && i.ref[1] == 2u && t.info_wanted(0u));
     assert(!t.find(&uc)->hotplug_armed);
     assert(t.set_tags(&uc, 7u) && i.tags == 7u);
-    // One client only: nobody can take its place or its tags away.
-    int second = 0;
-    assert(t.register_port(&second, type, &port, rel) == hotplug::kRetSuccess);
-    assert(t.set_notify(&second, 1u, 2u, type, ref) == hotplug::kRetNoResources);
-    assert(!t.set_tags(&second, 1u) && t.set_notify(&second, 0u, 0u, type, ref) == hotplug::kRetSuccess);
-    assert(i.uc == &uc && i.tags == 7u && made == 1);
-    t.remove(&second, rel);
-    assert(released == 1 && i.uc == &uc);
-    assert(t.set_notify(&uc, 0u, 0u, type, ref) == hotplug::kRetSuccess && !i.uc && made == 1);
+    // Asking again changes the callout and counts once.
+    assert(t.set_notify(&uc, 3u, 2u, type, ref) == hotplug::kRetSuccess && i.ref[0] == 3u);
+    assert(t.set_notify(&uc, 0u, 0u, type, ref) == hotplug::kRetSuccess && !i.armed && made == 2);
+    assert(t.set_notify(&uc, 0u, 0u, type, ref) == hotplug::kRetSuccess && !t.info_wanted(0u));
     // A new port needs a new callout.
-    assert(t.set_notify(&uc, 1u, 2u, type, ref) == hotplug::kRetSuccess && i.uc == &uc);
+    assert(t.set_notify(&uc, 1u, 2u, type, ref) == hotplug::kRetSuccess && i.armed);
     int other = 0;
-    assert(t.register_port(&uc, type, &other, rel) == hotplug::kRetSuccess && released == 2);
-    assert(!i.uc);
-    assert(t.set_notify(&uc, 1u, 2u, type, ref) == hotplug::kRetSuccess && i.uc == &uc);
+    assert(t.register_port(&uc, type, &other, rel) == hotplug::kRetSuccess && released == 1);
+    assert(!i.armed && !t.info_wanted(0u));
+    assert(t.set_notify(&uc, 1u, 2u, type, ref) == hotplug::kRetSuccess && t.info_wanted(0u));
     t.remove(&uc, rel);
-    assert(!t.find(&uc) && !i.uc && released == 3);
+    assert(!t.find(&uc) && !t.info_wanted(0u) && released == 2);
+}
+
+// WindowServer opens a client for each display and asks on both.
+void two_displays() {
+    hotplug::NotifyTable<int> t{};
+    int a = 0, b = 0, vsync = 0, port = 0;
+    Told told[4];
+    const auto rel = [](int *) {};
+    const auto ref = [](int *, uint64_t cb, uint64_t, uint64_t out[8]) { out[0] = cb; };
+    const uint32_t type = hotplug::kNotifyFrameInfo;
+    const void *const both[] = {&a, &b};
+    for (const void *uc : both)
+        assert(t.register_port(uc, type, &port, rel) == hotplug::kRetSuccess);
+    assert(t.set_notify(&a, 10u, 0u, type, ref, 0u) == hotplug::kRetSuccess);
+    assert(t.set_notify(&b, 20u, 0u, type, ref, 1u) == hotplug::kRetSuccess);
+    assert(t.set_tags(&a, 3u) && t.set_tags(&b, 7u));
+    // Only the second one swaps.
+    assert(t.info_wanted(1u) && tell(t, 1u, &b, told) == 1 && told[0].uc == &b && told[0].callback == 20u);
+    // Both swap: each hears of its own display, and of nothing else.
+    assert(t.info_wanted(0u) && tell(t, 0u, &a, told) == 1 && told[0].uc == &a && told[0].callback == 10u);
+    t.find(&b)->info.last = 77u;
+    assert(!t.find(&a)->info.last && t.find(&a)->info.tags == 3u && t.find(&b)->info.tags == 7u);
+    // Another connection swaps on that display: the one that asked is told.
+    assert(tell(t, 1u, &vsync, told) == 1 && told[0].uc == &b);
+    // The first one closes. It keeps nothing, and the second one goes on.
+    t.remove(&a, rel);
+    assert(!t.info_wanted(0u) && !tell(t, 0u, &a, told));
+    assert(t.info_wanted(1u) && tell(t, 1u, &b, told) == 1 && told[0].uc == &b);
+    // It opens again and asks again.
+    assert(t.register_port(&a, type, &port, rel) == hotplug::kRetSuccess && !tell(t, 0u, &a, told));
+    assert(t.set_notify(&a, 11u, 0u, type, ref, 0u) == hotplug::kRetSuccess);
+    assert(tell(t, 0u, &a, told) == 1 && told[0].callback == 11u && !t.find(&a)->info.last);
+    // Two on one display: the one that swaps is told, not the other.
+    assert(t.set_notify(&a, 12u, 0u, type, ref, 1u) == hotplug::kRetSuccess && !t.info_wanted(0u));
+    assert(tell(t, 1u, &a, told) == 1 && told[0].uc == &a && tell(t, 1u, &b, told) == 1 && told[0].uc == &b);
+    t.remove(&a, rel);
+    assert(t.info_wanted(1u));
+    t.remove(&b, rel);
+    assert(!t.info_wanted(1u) && !tell(t, 1u, &b, told));
 }
 
 } // namespace
@@ -348,6 +394,7 @@ int main() {
     pointer_moves_do_not_push_a_picture_out();
     messages();
     registrations();
+    two_displays();
     puts("frame info: ok");
     return 0;
 }
