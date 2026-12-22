@@ -330,16 +330,41 @@ static inline uint64_t nep_soft_div(uint64_t a, uint64_t b, uint32_t rm, int dbl
     uint64_t ma, mb;
     nep_unpack(a, dbl, &ea, &ma);
     nep_unpack(b, dbl, &eb, &mb);
-    uint64_t r = ma, q = 0u; /* q = floor(ma / mb * 2^63), one bit per step */
-    for (int i = 0; i < 64; i++) {
-        q <<= 1;
-        if (r >= mb) {
-            r -= mb;
-            q |= 1u;
+    uint64_t q;
+    int e = ea - eb, sticky;
+    if (!dbl) {
+        /* Binary32: ma and mb have 39 trailing zero bits, d in [2^23, 2^24). */
+        const uint64_t d = mb >> 39;
+        const uint64_t q40 = ma / d;
+        const uint64_t r0 = ma - q40 * d;
+        const uint64_t q24 = (r0 << 24) / d;
+        const uint64_t rem = (r0 << 24) - q24 * d;
+        q = (q40 << 24) | q24;
+        sticky = rem != 0u;
+    } else {
+        /* Binary64: exact floor((ma << 63) / mb) using 64-bit div only (no __udivti3). Both
+         * estimates divide by a rounded-up divisor, so they are never too large; the first
+         * correction loop runs at most twice and the second at most four times. */
+        const uint64_t dh = (mb >> 31) + 1ULL;
+        const uint64_t d32 = (mb >> 32) + 1ULL;
+        const nep_u128 num = (nep_u128)ma << 63;
+        const nep_u128 mb_hi = (nep_u128)mb << 32;
+        uint64_t q1 = ma / dh;
+        q = q1 << 32;
+        nep_u128 r = num - (nep_u128)q * mb;
+        while (r >= mb_hi) {
+            r -= mb_hi;
+            q += 1ULL << 32;
         }
-        r <<= 1;
+        const uint64_t q2 = (uint64_t)(r >> 32) / d32;
+        q += q2;
+        r -= (nep_u128)q2 * mb;
+        while (r >= mb) {
+            r -= mb;
+            q++;
+        }
+        sticky = r != 0u;
     }
-    int e = ea - eb, sticky = r != 0u;
     if (q >> 63) {
         sticky |= (int)(q & 1u);
         q >>= 1;
@@ -361,6 +386,22 @@ static inline uint64_t nep_soft_sqrt(uint64_t a, uint32_t rm, int dbl, uint32_t 
     uint64_t ma;
     nep_unpack(a, dbl, &ea, &ma);
     const int odd = ea & 1;
+    if (!dbl) {
+        /* Binary32: sig = ma >> 39 in [2^23, 2^24); rem = sig << (27 + odd) in [2^50, 2^52). The
+         * radicand of the 128-bit form below is this one times 2^74, so its root is this 26-bit
+         * one times 2^37 plus bits far below the last place, which only matter as "inexact". */
+        uint64_t rem = (ma >> 39) << (27 + odd), res = 0u, bit = 1ULL << 50;
+        while (bit) {
+            if (rem >= res + bit) {
+                rem -= res + bit;
+                res = (res >> 1) + bit;
+            } else {
+                res >>= 1;
+            }
+            bit >>= 2;
+        }
+        return nep_round_pack(0, (ea - odd) / 2, res << 37, rem != 0u, rm, dbl, flags);
+    }
     nep_u128 rem = nep_shl((nep_u128)ma, 62 + odd), res = 0u, bit = (nep_u128)1 << 126;
     while (bit > rem)
         bit >>= 2;
