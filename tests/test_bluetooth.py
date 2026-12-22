@@ -40,7 +40,7 @@ class TestBluetoothHost(unittest.TestCase):
         subprocess.run([self.dir / exe, name], check=True)
 
     def test_uart_and_hci(self):
-        for case in ("uart_transmit", "uart_receive", "uart_errors", "uart_fifo_probe", "hci_journal",
+        for case in ("uart_transmit", "uart_receive", "uart_errors", "uart_wake_per_packet", "uart_fifo_probe", "hci_journal",
                      "hci_voice_route", "hci_truthful", "loopback", "address"):
             with self.subTest(case):
                 self.run_case(case, "bluetooth_uart_driver")

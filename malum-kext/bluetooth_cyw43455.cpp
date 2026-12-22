@@ -683,6 +683,7 @@ void publish_health(BtUartService *s, const HealthReport &h) noexcept {
     number("MalumUartRxBytes", h.uart.rx_bytes);
     number("MalumUartTxBytes", h.uart.tx_bytes);
     number("MalumUartInterrupts", h.uart.interrupts);
+    number("MalumUartWakes", h.uart.wakes);
     number("MalumUartOverruns", h.uart.overruns);
     number("MalumUartLineErrors", h.uart.line_errors);
     number("MalumUartRxPaused", h.uart.rx_paused);
@@ -741,8 +742,10 @@ void bt_uart_interrupt(OSObject *, void *context, IOService *, int) noexcept {
     } else {
         auto &port = *s->port;
         (void)port.interrupt(s->uarta);
-        if (port.rx.count() || !port.interrupts || (s->tx_backlog && port.tx.count() <= 512u))
+        if (port.wants_worker() || !port.interrupts || (s->tx_backlog && port.tx.count() <= 512u)) {
+            ++port.counters.wakes;
             wake_worker_hw(s);
+        }
     }
     kpi_IOSimpleLockUnlock(s->hw_lock);
 }
@@ -839,6 +842,7 @@ bool move_rx_locked(BtUartService *s) noexcept {
             UartGuard hold(s);
             while (n < sizeof(chunk) && s->port->rx.count())
                 chunk[n++] = s->port->rx.pop();
+            if (!s->port->rx.count()) s->port->packet_ready = false;
         }
         if (!n) break;
         for (uint32_t i = 0; i < n; ++i) {
@@ -910,6 +914,9 @@ bool wait_for_work_unlock(BtUartService *s, uint64_t ns) noexcept {
 void bt_io_worker(void *arg) {
     auto *s = static_cast<BtUartService *>(arg);
     auto &port = *s->port;
+    /* As the network workers: with every core busy, a mouse or a headset must not wait for a time slice. */
+    const int rt = make_current_thread_realtime(2000u, 500u);
+    klog("[RAVYN-BT] worker real-time policy %s (kr=%d)\n", rt == 0 ? "on" : "FAILED", rt);
     uint64_t last_io_us = now_usec();
     bool timed_out = false;
     auto *health = static_cast<HealthReport *>(kpi_IOMallocData(sizeof(HealthReport)));
@@ -947,6 +954,8 @@ void bt_io_worker(void *arg) {
             UartGuard hold(s);
             s->tx_backlog = s->tx_count != 0u;
             (void)port.service(s->uarta); /* the RX ring may have room again */
+            /* A packet that ended just now raises no further interrupt. */
+            if (port.wants_worker() && kRxRingSize - s->rx_count >= 1024u) s->wake_pending = true;
         }
 
         const uint64_t now = now_usec();
@@ -1056,12 +1065,12 @@ void run_loopback_test(BtUartService *s, bool interrupts, const char *key) noexc
     clear_rings_locked(s);
     kpi_IOLockUnlock(s->lock);
     klog("[RAVYN-BT] loopback test, %s: %s, %u of %u packets of %u bytes back, %u wrong, %llu kB/s each way, "
-         "overruns=%u line errors=%u interrupts=%u\n",
+         "overruns=%u line errors=%u interrupts=%u wakes=%u\n",
          interrupts ? "interrupts" : "polling", !started ? "the controller did not start it" : "ran",
          test->returned, kPackets, test->acl_size, test->wrong,
          static_cast<unsigned long long>(took_us ? test->payload * 1000u / took_us : 0u),
          after.overruns - before.overruns, after.line_errors - before.line_errors,
-         after.interrupts - before.interrupts);
+         after.interrupts - before.interrupts, after.wakes - before.wakes);
     const bool pass = started && test->returned == kPackets && !test->wrong;
     kpi_IORegistryEntry_setPropU64(s, key, pass && took_us ? test->payload * 1000u / took_us : 0u, 32u);
     kpi_IOFreeData(buffer, LoopbackTest::kMaxPacket);
@@ -1267,7 +1276,7 @@ IOReturn bt_execute_event(void *self, uint32_t event, uint32_t data) {
         s->port_state &= ~(kPdSRxqFull | kPdSRxqHighWater);
         if (!s->is_bluetool) {
             UartGuard hold(s);
-            s->port->rx.clear();
+            s->port->clear_rx();
             for (uint32_t i = 0; i < 64u; ++i) {
                 if ((s->uarta.rd32(uart::kLsr) & uart::kLsrData) == 0u) break;
                 (void)s->uarta.rd32(uart::kData);

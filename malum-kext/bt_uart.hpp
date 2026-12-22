@@ -53,6 +53,34 @@ template <uint32_t N> struct ByteRing {
     void clear() noexcept { head = tail = 0u; }
 };
 
+/* Finds the end of each H4 packet (Bluetooth Core, Vol 4, Parts A and E) as bytes arrive, so that the worker is
+ * woken once for a packet and not once for every FIFO load of it. */
+struct PacketEnd {
+    uint32_t left;
+    uint8_t type, at, low;
+
+    /* True if this byte ends a packet, or cannot start one: then the worker has to look, too. */
+    bool ends(uint8_t b) noexcept {
+        if (left) return --left == 0u;
+        if (!type) {
+            if (b < 2u || b > 5u) return true;
+            type = b;
+            at = 0u;
+            return false;
+        }
+        ++at;
+        const bool two_byte_length = type == 2u || type == 5u;
+        const uint32_t header = type == 4u ? 2u : two_byte_length ? 4u : 3u;
+        if (at < header) {
+            low = b;
+            return false;
+        }
+        left = two_byte_length ? low | (static_cast<uint32_t>(type == 5u ? b & 0x3Fu : b) << 8) : b;
+        type = 0u;
+        return left == 0u;
+    }
+};
+
 struct UartCounters {
     uint64_t rx_bytes, tx_bytes;
     uint32_t interrupts;
@@ -60,10 +88,12 @@ struct UartCounters {
     uint32_t line_errors; /* framing, parity or break */
     uint32_t rx_paused;   /* times the receive ring filled and RTS held the chip off */
     uint32_t late;        /* work that a timeout found while interrupts were in use */
+    uint32_t wakes;       /* times the interrupt handler woke the worker */
 };
 
 struct UartPort {
     static constexpr uint32_t kIdleInterruptLimit = 4096u;
+    static constexpr uint32_t kLongPacket = 512u; /* start on a longer packet before it has ended */
 
     ByteRing<16384> rx; /* 54 ms at 3 Mbaud */
     ByteRing<1024> tx;  /* 3.4 ms; the driver's larger ring feeds it */
@@ -74,9 +104,20 @@ struct UartPort {
     bool interrupts; /* false: the owner polls service() */
     bool receiving, transmitting;
     bool paused;
+    bool packet_ready; /* a packet has ended since the worker last emptied the ring */
+    PacketEnd edge;
+
+    bool wants_worker() const noexcept { return rx.count() && (packet_ready || rx.count() >= kLongPacket); }
+
+    /* Drops what was received; the next byte starts a packet. */
+    void clear_rx() noexcept {
+        rx.clear();
+        edge = {};
+        packet_ready = false;
+    }
 
     void reset() noexcept {
-        rx.clear();
+        clear_rx();
         tx.clear();
         ier = 0u;
         idle_interrupts = 0u;
@@ -96,7 +137,9 @@ struct UartPort {
             bool moved = false;
             if (receiving) {
                 for (uint32_t n = 0; n < 2u * uart::kFifoMax && (lsr & uart::kLsrData) && rx.space(); ++n) {
-                    rx.push(static_cast<uint8_t>(io.rd32(uart::kData)));
+                    const auto b = static_cast<uint8_t>(io.rd32(uart::kData));
+                    rx.push(b);
+                    if (edge.ends(b)) packet_ready = true;
                     ++counters.rx_bytes;
                     lsr = read_lsr(io);
                     moved = true;

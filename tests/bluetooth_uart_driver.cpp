@@ -185,6 +185,56 @@ static void test_uart_receive() {
     }
 }
 
+/* Packets of every kind, then a comparison with waking the worker at every interrupt that brought bytes. */
+static void test_uart_wake_per_packet() {
+    for (uint32_t depth : {16u, 32u, 64u}) {
+        Model m;
+        m.depth = depth;
+        Io io{&m};
+        auto p = make_port(depth);
+        std::vector<uint8_t> want;
+        auto packet = [&](std::vector<uint8_t> head, uint32_t size) {
+            want.insert(want.end(), head.begin(), head.end());
+            for (uint32_t i = 0; i < size; ++i)
+                want.push_back(uint8_t(i)); /* holds every packet type, too */
+        };
+        uint32_t packets = 0;
+        for (uint32_t i = 0; i < 40; ++i, packets += 6) {
+            const uint32_t acl = 1 + i * 26;
+            packet({2, 0x40, 0x20, uint8_t(acl), uint8_t(acl >> 8)}, acl);
+            packet({3, 0x41, 0x00, 60}, 60);
+            packet({4, 0x3e, uint8_t(i)}, i);
+            packet({4, 0x01, 0}, 0);
+            packet({5, 0x42, 0x00, uint8_t(acl), uint8_t(0x40 | acl >> 8)}, acl);
+            packet({2, 0x40, 0x20, 0, 0}, 0);
+        }
+        m.from_chip.assign(want.begin(), want.end());
+        std::vector<uint8_t> got;
+        uint32_t wakes = 0, plain = 0;
+        p->update_ier(io);
+        while (m.now < 1e9 && (got.size() < want.size() || !m.from_chip.empty())) {
+            if (!m.interrupt()) {
+                m.spend(500);
+                continue;
+            }
+            m.spend(3000);
+            (void)p->interrupt(io);
+            plain += p->rx.count() != 0;
+            if (!p->wants_worker()) continue;
+            ++wakes;
+            while (p->rx.count())
+                got.push_back(p->rx.pop());
+            p->packet_ready = false;
+        }
+        CHECK(got == want); /* the last packet arrived without anything after it to push it through */
+        CHECK(wakes <= packets + want.size() / UartPort::kLongPacket + 1 && wakes < plain / 3);
+        p->rx.push(0x77);
+        CHECK(!p->wants_worker() && p->edge.ends(0x77)); /* lost framing is noticed at once */
+        p->clear_rx();
+        CHECK(!p->rx.count() && !p->packet_ready && !p->edge.left && !p->edge.type);
+    }
+}
+
 static void test_uart_errors() {
     Model m;
     m.depth = 16;
@@ -443,10 +493,15 @@ int main(int argc, char **argv) {
         const char *name;
         void (*run)();
     } cases[] = {
-        {"uart_transmit", test_uart_transmit}, {"uart_receive", test_uart_receive},
-        {"uart_errors", test_uart_errors},     {"uart_fifo_probe", test_uart_fifo_probe},
-        {"hci_journal", test_hci_journal},     {"hci_voice_route", test_hci_voice_route},
-        {"hci_truthful", test_hci_truthful},   {"loopback", test_loopback},
+        {"uart_transmit", test_uart_transmit},
+        {"uart_receive", test_uart_receive},
+        {"uart_errors", test_uart_errors},
+        {"uart_fifo_probe", test_uart_fifo_probe},
+        {"uart_wake_per_packet", test_uart_wake_per_packet},
+        {"hci_journal", test_hci_journal},
+        {"hci_voice_route", test_hci_voice_route},
+        {"hci_truthful", test_hci_truthful},
+        {"loopback", test_loopback},
         {"address", test_address},
     };
     for (const auto &c : cases) {
