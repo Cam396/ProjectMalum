@@ -214,6 +214,7 @@ RetiredScans retire_small_scans_locked(DisplayState &d, size_t frame_bytes) noex
 
 /* The displays that surfaces were swapped to. Never held while something waits. */
 IOLock *g_swaps_lock = nullptr;
+bool g_two_direct = false; /* malum_dual_direct: draw directly with two displays too */
 SurfaceDisplays g_surface_displays{};
 IOLock *g_dual_lock = nullptr;
 uintptr_t g_dual_owner = 0;
@@ -2472,6 +2473,9 @@ bool register_display() noexcept {
     // The 26B131 desktop also uses display-directed swaps with a single active sink.
     uint32_t dual_en = 1u;
     (void)kpi_PE_parse_boot_argn("malum_dual_hdmi", &dual_en, sizeof(dual_en));
+    uint32_t two_direct = 0u;
+    (void)kpi_PE_parse_boot_argn("malum_dual_direct", &two_direct, sizeof(two_direct));
+    g_two_direct = two_direct != 0u;
     if (g_boot_fb) return true;
 
     IOService *resources = kpi_IOService_getResourceService();
@@ -3853,7 +3857,7 @@ uint32_t direct_display(task_t task, uintptr_t owner, uint32_t sid) noexcept {
     if (!sid || !owns_dual_presentation(task, owner)) return none;
     const bool first = connected(g_primary), second = connected(g_secondary);
     if (!first || !second) return first ? 0u : second ? 1u : none;
-    if (!g_swaps_lock) return none;
+    if (!g_two_direct || !g_swaps_lock) return none;
     kpi_IOLockLock(g_swaps_lock);
     const uint32_t usual = g_surface_displays.find(sid);
     kpi_IOLockUnlock(g_swaps_lock);
