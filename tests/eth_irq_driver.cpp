@@ -354,6 +354,22 @@ void now_and_then() {
     }
     CHECK(g_drv->irq_on && g_drv->irq_late > 30u);
 }
+/* The first test gets no answer in time. The line is routed by then, and a second try must still work. */
+void second_try() {
+    for (const bool lost : {false, true}) {
+        reset(lost ? "first message lost" : "first message late");
+        (lost ? g.lose : g.deaf) = true;
+        run(3500000u);
+        CHECK(!g_drv->irq_on && g.mdio_reads == 1u && !g.registered && !(g.isr & ~g.masked));
+        g.lose = g.deaf = false;
+        run(3500000u);
+        CHECK(g_drv->irq_on && g.registered && g.enabled);
+        traffic(20000u);
+        g.latest = 0u;
+        run(1000000u);
+        CHECK(g.latest < 200u);
+    }
+}
 
 } // namespace
 
@@ -361,6 +377,7 @@ int main() {
     normal();
     interrupts_stop();
     now_and_then();
+    second_try();
     stop();
     if (g_failures) return 1;
     std::puts("eth interrupt: OK");

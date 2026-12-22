@@ -300,6 +300,7 @@ struct DriverState {
     platform::DeviceDmaRegion gso_headers; /* one slot of kMaxHeader for each descriptor */
 
     bool irq_on;
+    bool irq_routed; /* RP1's line is set up, which works only once */
     bool isr_read_clears;
     uint32_t irq_hits; /* the worker sleeps on its address */
     uint32_t irq_status;
@@ -1295,7 +1296,9 @@ void eth_interrupt(OSObject *, void *, IOService *, int) noexcept {
     (void)kpi_thread_wakeup_prim(&g_drv->irq_hits, true, kThreadAwakened);
 }
 
-/* Registers the interrupt and proves it with the one that ends an MDIO transfer. */
+/* Registers the interrupt and proves it with the one that ends an MDIO transfer. After a failed try the line
+ * stays routed, but the GEM is masked. RP1 may still wait for the answer to a message that nobody got, and
+ * sends no other until then. */
 bool start_interrupt() noexcept {
     IORegistryEntry *entry = kpi_IOBSDRegistryEntryForDeviceTree(const_cast<char *>("/arm-io/rp1-msi"));
     if (!entry) return false;
@@ -1305,8 +1308,12 @@ bool start_interrupt() noexcept {
     if (nub && rp1::msi::prepare(g_drv->rp1_bar1_pa) &&
         kpi_IOService_registerInterrupt(nub, kIndex, reinterpret_cast<OSObject *>(nub), eth_interrupt,
                                         nullptr) == kIOReturnSuccess) {
-        if (kpi_IOService_enableInterrupt(nub, kIndex) == kIOReturnSuccess &&
-            rp1::msi::route(kMsiLine, kMsiLine, rp1::msi::Trigger::level)) {
+        const bool enabled = kpi_IOService_enableInterrupt(nub, kIndex) == kIOReturnSuccess;
+        if (enabled && g_drv->irq_routed)
+            rp1::msi::acknowledge(kMsiLine);
+        else if (enabled)
+            g_drv->irq_routed = rp1::msi::route(kMsiLine, kMsiLine, rp1::msi::Trigger::level);
+        if (enabled && g_drv->irq_routed) {
             (void)g_drv->mmio.rd32(kRegIsr);
             if (!g_drv->isr_read_clears) g_drv->mmio.wr32(kRegIsr, 0xFFFFFFFFu);
             g_drv->mmio.wr32(kRegIer, kIntMdioDone);
