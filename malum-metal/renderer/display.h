@@ -12,6 +12,7 @@ typedef struct {
     uint8_t *cpu[MALUM_DISPLAY_BUFFERS]; // by scanout buffer index
     uint32_t handle, gpuVa;
     int flipState; // 0 before negotiation, 1 while flipping, -1 for a single buffer
+    bool held;     // another client of the kernel driver shows its own pictures
     double nextCheck;
 } MalumDisplay;
 
@@ -66,6 +67,18 @@ static inline void malum_display_plane(MalumDisplay *display, mach_port_t connec
 
 static inline void malum_display_back(MalumDisplay *display, mach_port_t connection) {
     malum_display_plane(display, connection, 1);
+}
+
+typedef enum { MalumScanoutFlip, MalumScanoutSingle, MalumScanoutHeld } MalumScanout;
+
+// Where this frame goes, from the result of MALUM_ACQUIRE_SCANOUT. Held: nowhere, as buffer 0 is on screen or
+// being drawn by the client that owns the display. That lasts for this frame only. Single: straight into
+// buffer 0, until the next mode change.
+static inline MalumScanout malum_scanout_result(MalumDisplay *display, kern_return_t status, bool usable) {
+    display->held = status == (kern_return_t)0xe00002d5; // kIOReturnBusy
+    if (display->held) return MalumScanoutHeld;
+    display->flipState = status == KERN_SUCCESS && usable ? 1 : -1;
+    return display->flipState == 1 ? MalumScanoutFlip : MalumScanoutSingle;
 }
 
 typedef enum { MalumDisplayRetry, MalumDisplayCurrent, MalumDisplayReplaced } MalumDisplayChange;
