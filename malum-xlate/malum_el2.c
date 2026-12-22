@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include "spi_relay.h"
+#include "tlb_pages.h"
 
 #ifdef TARGET_PI5
 #ifndef MALUM_UART_BASE
@@ -33,8 +34,9 @@
 #define UART_BASE 0x09000000ULL
 #endif
 
+#define KERNEL_PA 0x43004000ULL /* malum_pack.py KC_PA */
 #ifndef KERNEL_ENTRY_PA
-#define KERNEL_ENTRY_PA (0x43004000ULL + (0x09ed0480ULL - 0x07004000ULL))
+#define KERNEL_ENTRY_PA (KERNEL_PA + (0x09ed0480ULL - 0x07004000ULL))
 #endif
 #define BOOT_ARGS_PA    0x48280000ULL
 #define BOOT_CMDLINE_PA (BOOT_ARGS_PA + 0x6cULL) /* char[1024] */
@@ -682,6 +684,29 @@ void el2_secondary_main(uint64_t cpu_id) {
     enter_el1_kernel(entry, ctx);
 }
 
+/* Page-sized TLB flushes (tlb_pages.h). No other core runs the kernel yet; the caches are cleaned before
+ * the writes, so no old line can land on them, and after, so none stays behind. */
+static void el2_tlb_pages(void) {
+    for (int pass = 0;; ++pass) {
+        for (uint32_t i = 0; i < TLB_PAGES_SITES; ++i)
+            __asm__ volatile("dc civac, %0" ::"r"(KERNEL_PA + (tlb_pages_sites[i].va - TLB_PAGES_KC_VA)));
+        __asm__ volatile("dsb sy\nic iallu\ndsb sy\nisb" ::: "memory");
+        if (pass == 1) return;
+        switch (
+            tlb_pages_apply((volatile uint8_t *)KERNEL_PA, (const volatile char *)BOOT_CMDLINE_PA, 1024u)) {
+        case TLB_PAGES_ON:
+            uart_puts("[PI5-M27-EL2] TLB: flushing page by page\n");
+            break;
+        case TLB_PAGES_OFF:
+            uart_puts("[PI5-M27-EL2] TLB: malum_tlb_pages=0, range flushes empty it\n");
+            break;
+        default:
+            uart_puts("[PI5-M27-EL2] TLB: unknown kernel, left as it is\n");
+            break;
+        }
+    }
+}
+
 void el2_main(void) {
     for (int i = 0; i < MAX_CPUS; ++i) {
         g_cpu_entry[i]    = 0ULL;
@@ -716,6 +741,7 @@ void el2_main(void) {
     el2_check_ramdisk();
 #endif
 
+    el2_tlb_pages();
     uart_puts("[PI5-M27-EL2] Entering macOS 27.2.1 (26B131) EL1 @ ");
     uart_hex(KERNEL_ENTRY_PA);
     uart_puts(" boot_args="); uart_hex(BOOT_ARGS_PA); uart_puts("\n");

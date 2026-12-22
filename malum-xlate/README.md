@@ -12,6 +12,7 @@ bare-metal at EL1 on the Pi 5's Cortex-A76 cores (ARMv8.2-A, `BCM2712`). Stage-2
 | `malum_el1_shim.c` | EL1/EL2 boot trampoline. Builds Apple's `boot_args`, hands over the BCM2712 GIC-400, PL011 UART and generic timer, and stages TrustCache v2. |
 | `inject_el1_shim.py` | Injects the EL1 shim and platform patches into the translated kernelcache. |
 | `malum_el2.S` / `malum_el2.c` | Small EL2 stub that drops to EL1 with `HCR_EL2.VM = 0`. |
+| `tlb_pages.h` | Four words the EL2 stub changes in the kernel, so range TLB flushes go page by page on the Cortex-A76 (`malum_tlb_pages=0` turns it off). |
 | `malum_pack.py` | Packs the Apple DeviceTree, TrustCache and translated `vma2` Mach-O into the Pi 5 kernel image. Needs the matching 24 MHz armstub at boot. |
 | `build_armstub.py` | Builds the Pi 5 EL3 firmware and its notices from pinned TF-A sources. |
 | `insncheck/` | Guest-side check that instructions the EL1 shim emulates or rewrites give the same results as real Apple hardware (below). |
