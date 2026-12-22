@@ -346,6 +346,7 @@ struct mfrp_attachment {
     * format, the pass's pixel size) and whether the pass stores the resolve
     * (MultisampleResolve / StoreAndMultisampleResolve) */
     uint32_t resolve_handle, resolve_va, resolve_offset, resolve_pitch;
+    uint32_t resolve_alias;
     uint8_t resolve;
     uint8_t resolve_gpu_clean, resolve_no_post_sync;
     double clear[4];      /* colour; depth in [0], stencil in [1] for the depth/stencil attachment */

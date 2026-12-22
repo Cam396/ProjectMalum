@@ -638,12 +638,14 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
         for (unsigned i = 0; i < MFCS_MAX_BUFFERS; ++i) {
             const struct mfcs_buffer *b = &bind->buffers[i];
             rp_wait_access_locked(b->handle, b->va,
-                                  b->owned_bo && (p->buf_used_mask & ~p->buf_write_mask & (1u << i)));
+                                  b->owned_bo && (p->buf_used_mask & ~p->buf_write_mask & (1u << i)),
+                                  b->alias);
         }
         for (unsigned i = 0; i < MFCS_MAX_TEXTURES; ++i) {
             const struct mfcs_texture *t = &bind->textures[i];
             rp_wait_access_locked(t->handle, t->va,
-                                  t->owned_bo && (p->tex_read_mask & ~p->tex_write_mask & (1u << i)));
+                                  t->owned_bo && (p->tex_read_mask & ~p->tex_write_mask & (1u << i)),
+                                  t->alias);
         }
     }
     struct variant *v = get_variant(p, &key, err, err_size);

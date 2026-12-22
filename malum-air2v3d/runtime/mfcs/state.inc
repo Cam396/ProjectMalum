@@ -26,7 +26,8 @@ static void rp_drain_queued_locked(void);
 static void cs_shared_grows_locked(uint32_t bytes);
 static bool g_cs_async_failed; /* a queued dispatch failed: they are waited for from then on */
 static void rp_wait_handle_locked(uint32_t handle);
-static void rp_wait_access_locked(uint32_t handle, uint32_t va, bool shared_read);
+static void rp_wait_access_locked(uint32_t handle, uint32_t va, bool shared_read, uint32_t alias);
+static bool rp_same_memory(const struct mf_bo *a, const struct mf_bo *b);
 static inline uint32_t rp_last_kr(void) {
     return g_kio_used ? (uint32_t)g_kio_used->last_kr : 0u;
 }

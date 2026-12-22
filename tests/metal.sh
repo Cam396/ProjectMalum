@@ -38,8 +38,8 @@ web_jobs() { # the words only switch anything off in a diagnostics build
     local w
     # the sibling textures alone, also where a surface's seed does not move and so gives nothing away
     WEB_JOBS_OFF=seedbump ./web_jobs_test "$B" 0 0 2>/dev/null > web_jobs_seedbump.txt || { tail -5 web_jobs_seedbump.txt; return 1; }
-    for w in passmerge mergestore none; do WEB_JOBS_OFF=$w ./web_jobs_test "$B" 60 150 2>/dev/null > "web_jobs_$w.txt" || { tail -3 "web_jobs_$w.txt"; return 1; }; tail -1 "web_jobs_$w.txt"; done
-    for w in mergestore none; do cmp <(grep ^pixels web_jobs_passmerge.txt) <(grep ^pixels "web_jobs_$w.txt") || return 1; done
+    for w in passmerge mergestore asyncpass none; do WEB_JOBS_OFF=$w ./web_jobs_test "$B" 60 150 2>/dev/null > "web_jobs_$w.txt" || { tail -3 "web_jobs_$w.txt"; return 1; }; tail -1 "web_jobs_$w.txt"; done
+    for w in mergestore asyncpass none; do cmp <(grep ^pixels web_jobs_passmerge.txt) <(grep ^pixels "web_jobs_$w.txt") || return 1; done
     [ "$(grep -o '^total: [0-9]* jobs' web_jobs_passmerge.txt)" != "$(grep -o '^total: [0-9]* jobs' web_jobs_none.txt)" ] ||
         echo "merging cannot be switched off in this build: only the model's checks counted, no pixels were compared"
     echo PASSED

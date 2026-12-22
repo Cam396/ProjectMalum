@@ -116,7 +116,7 @@ static uint64_t pm_raster_hash(uint32_t va, uint32_t stride, uint32_t w, uint32_
     return hash;
 }
 
-static void pm_tfu(uint32_t icfg, uint32_t iia, uint32_t iis, uint32_t ios, uint32_t ioa) {
+static void pm_tfu(uint32_t icfg, uint32_t iia, uint32_t iis, uint32_t ios, uint32_t ioa, uint32_t ioc) {
     uint32_t cpp = 4;
     switch ((icfg >> V3D71_TFU_ICFG_OTYPE_SHIFT) & 0x7f) {
     case TEXTURE_DATA_FORMAT_R8:
@@ -142,6 +142,19 @@ static void pm_tfu(uint32_t icfg, uint32_t iia, uint32_t iis, uint32_t ios, uint
     PM_LOG("T %ux%u 0x%x -> 0x%x is %016llx\n", w, h, iia, ioa,
            (unsigned long long)pm_raster_hash(iia, iis * cpp, w, h, cpp));
     pm.copy_bytes += (uint64_t)w * h * cpp;
+    if (!((ioc >> 12) & 7)) { /* from raster to raster: the blit encoder's copies */
+        const uint32_t row = (ioc >> 16) * cpp;
+        uint32_t left, base, room;
+        const uint8_t *from = pm_at(iia, &left, &base);
+        uint8_t *to = pm_at(ioa, &room, &base);
+        if (!from || !to || !h || (uint64_t)(h - 1) * iis * cpp + w * cpp > left ||
+            (uint64_t)(h - 1) * row + w * cpp > room)
+            PM_BAD("copy 0x%x to 0x%x", iia, ioa);
+        else
+            for (uint32_t y = 0; y < h; y++)
+                memmove(to + (size_t)y * row, from + (size_t)y * iis * cpp, w * cpp);
+        return;
+    }
     pm_set_image(ioa, w, h, cpp, pm_raster_hash(iia, iis * cpp, w, h, cpp));
 }
 
