@@ -192,5 +192,6 @@ static struct mf_bo *rp_wrap_ex(struct mfrp_pass *ps, uint32_t handle, uint32_t 
 static struct mf_bo *rp_wrap_buffer(struct mfrp_pass *ps, const struct mfcs_buffer *b, bool read_only) {
     struct mf_bo *bo = rp_wrap_ex(ps, b->handle, b->va, ~0u, false, false, b->owned_bo && read_only);
     if (bo && b->surface_id) bo->surface_id = b->surface_id;
+    if (bo && b->alias) bo->alias = b->alias;
     return bo;
 }

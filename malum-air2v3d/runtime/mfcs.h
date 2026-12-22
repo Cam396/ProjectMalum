@@ -60,6 +60,7 @@ struct mfcs_buffer {
     * (MTLAttributeStrideStatic): Apple's GPU then reads every vertex at the same place */
     uint32_t attr_stride;
     uint32_t surface_id; /* nonzero for IOSurface-backed storage */
+    uint32_t alias;      /* its IOSurface in any process, 0: none. Textures of one can have several handles */
     uint8_t owned_bo;    /* direct allocation with one handle, no heap, mirror or import */
 };
 
@@ -92,6 +93,7 @@ struct mfcs_texture {
     uint8_t no_post_sync; /* 1 = caller won't read on CPU next (skip post-sync on write) */
     uint8_t owned_bo;     /* texture or view backed by one owned allocation */
     uint32_t surface_id;  /* includes views of imported storage */
+    uint32_t alias;       /* as in struct mfcs_buffer */
 };
 
 #define MFCS_SWIZZLE_IDENTITY 0x05040302u
@@ -343,6 +345,7 @@ struct mfrp_attachment {
     double clear[4];      /* colour; depth in [0], stencil in [1] for the depth/stencil attachment */
     uint8_t gpu_clean;    /* 1 = no CPU writes since last V3D write/sync (skip pre-sync) */
     uint8_t no_post_sync; /* 1 = caller won't read on CPU next (skip post-sync) */
+    uint32_t alias;       /* as in struct mfcs_buffer */
     /* colour attachments of a layered pass (mfrp_pass_desc.layers > 1): bytes from one slice to
     * the next (layer k of the pass at offset + k * layer_stride) */
     uint32_t layer_stride;
@@ -590,6 +593,8 @@ uint32_t mfrp_debug_last_vb_stride(void);
 /* Evict any cached UIF shadow copies referencing 'handle' (call before freeing a BO
  * or when external writes modify a BO whose generation isn't updated). */
 void mfcs_invalidate_bo(uint32_t handle);
+/* The CPU wrote to this IOSurface: every texture of it makes a new copy before it is sampled again. */
+void mfcs_surface_written(uint32_t surface);
 
 /* Per-frame phase timing snapshot (accumulated since the previous mfcs_perf_take). */
 struct mfcs_perf_frame {

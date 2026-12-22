@@ -74,11 +74,23 @@ static void shadow_cache_clear_locked(void) {
 static void shadow_cache_invalidate_locked(uint32_t handle, uint32_t sid) {
     if (!handle && !sid) return;
     for (uint32_t i = 0; i < g_shadow_cache_n;) {
-        if (g_shadow_cache[i]->handle == handle || (sid && g_shadow_cache[i]->surface_id == sid))
+        if ((handle && g_shadow_cache[i]->handle == handle) || (sid && g_shadow_cache[i]->surface_id == sid))
             shadow_cache_remove_at_locked(i);
         else
             i++;
     }
+}
+
+static uint32_t rp_surface(const struct mfcs_texture *t) {
+    return t->surface_id ? t->surface_id : t->alias;
+}
+static uint32_t rp_bo_surface(const struct mf_bo *bo) {
+    return bo->surface_id ? bo->surface_id : bo->alias;
+}
+/* The IOSurface a pass draws into. Another texture of it can have its own handle, and a copy of its own:
+ * the pixels there are old from now on, not only when the surface's seed moves after the pass. */
+static uint32_t rp_target_sid(const struct mfrp_pass *ps, const struct mf_bo *bo) {
+    return ps->output.sid ? ps->output.sid : bo->alias;
 }
 
 static bool shadow_cache_matches(const struct shadow_cache_ent *ent, const struct mfcs_texture *bt,
@@ -383,7 +395,7 @@ static int shadow_acquire_and_copy_locked(const struct mfcs_texture *bt, enum mf
         struct shadow_cache_ent *ent = calloc(1, sizeof(*ent));
         if (ent) {
             ent->handle = bt->handle;
-            ent->surface_id = bt->surface_id;
+            ent->surface_id = rp_surface(bt);
             ent->offset = bt->offset;
             ent->width = bt->width;
             ent->height = bt->height;
@@ -420,6 +432,13 @@ static void shadow_ref_release_locked(struct cs_shadow_ref *ref) {
         rp_bo_give_locked(ref->uncached_bo);
         ref->uncached_bo = NULL;
     }
+}
+
+void mfcs_surface_written(uint32_t surface) {
+    if (!surface) return;
+    pthread_mutex_lock(&g_lock);
+    shadow_cache_invalidate_locked(0, surface);
+    pthread_mutex_unlock(&g_lock);
 }
 
 void mfcs_invalidate_bo(uint32_t handle) {

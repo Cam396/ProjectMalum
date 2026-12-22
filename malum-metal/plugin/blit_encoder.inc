@@ -223,6 +223,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
             rv_tex_tfu_image(dst, &tdst) && malum_tfu_copy_plan(tsrc, tdst, w, h, &plan)) {
             uint64_t sh1 = src->_boHandle, sh2 = dst->_boHandle;
             /* a render pass still in flight may write the source or the destination */
+            if (src->_iosurface || dst->_iosurface) mfrp_desktop_barrier(); /* or under another handle */
             mfrp_wait_resource(src->_boHandle);
             mfrp_wait_resource(dst->_boHandle);
             IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh1, 1, NULL, NULL);

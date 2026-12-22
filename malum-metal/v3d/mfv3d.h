@@ -47,6 +47,7 @@ struct mf_bo {
     bool gpu_writes; /* wrapper of a queued compute job only: the job stores to it */
     char name[32];
     uint32_t surface_id; /* IOSurface aliases can have distinct GPU handles. */
+    uint32_t alias;      /* the IOSurface behind it, in any process; 0: none */
 };
 
 /* Mirrors struct drm_v3d_submit_cl (Linux include/uapi/drm/v3d_drm.h) so the

@@ -52,6 +52,7 @@ static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, co
        * Any CPU-dirty alias still overrides no_sync in rp_wrap_ex. */
         ubos[tex_base + t] = rp_wrap_ex(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true,
                                         bt->owned_bo && st->read_only);
+        if (ubos[tex_base + t] && bt->alias) ubos[tex_base + t]->alias = bt->alias;
         if (ubos[tex_base + t] && tex_base == RP_UBO_VS_TEX) ubos[tex_base + t]->binning = true;
         if (ubos[tex_base + t] && bt->surface_id) ubos[tex_base + t]->surface_id = bt->surface_id;
         offs[tex_base + t] = bt->offset;
@@ -91,6 +92,7 @@ static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfc
                     src = rp_wrap_ex(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true,
                                      bt->owned_bo);
                     if (src && bt->surface_id) src->surface_id = bt->surface_id;
+                    if (src && bt->alias) src->alias = bt->alias;
                     if (!src) {
                         snprintf(err, err_size, "could not bind raster mip chain");
                         return NULL;
@@ -136,6 +138,7 @@ static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfc
     struct mf_bo *src =
         rp_wrap_ex(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true, bt->owned_bo);
     if (src && bt->surface_id) src->surface_id = bt->surface_id;
+    if (src && bt->alias) src->alias = bt->alias;
     const uint32_t need = mipped ? mt.size : mf_surface_uif_size_fmt(bt->width, bt->height, mf);
     const bool cacheable = bt->gen != 0 && need <= RP_SHADOW_CACHE_MAX_BYTES / 2u;
     if (cacheable) shadow_cache_evict_for_locked(need, bt->handle, bt->offset);
@@ -172,7 +175,7 @@ static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfc
         struct shadow_cache_ent *ent = calloc(1, sizeof(*ent));
         if (ent) {
             ent->handle = bt->handle;
-            ent->surface_id = bt->surface_id;
+            ent->surface_id = rp_surface(bt);
             ent->offset = bt->offset;
             ent->width = bt->width;
             ent->height = bt->height;
@@ -1013,7 +1016,7 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
             if (root)
                 shadow_cache_store_mip_locked(&rt->surf, root, next_gen);
             else
-                shadow_cache_invalidate_locked(rt->surf.bo->handle, ps->output.sid);
+                shadow_cache_invalidate_locked(rt->surf.bo->handle, rp_target_sid(ps, rt->surf.bo));
         } else if (!mf_job_end(&ps->job, &sub)) {
             snprintf(err, err_size, "render job encoding failed (%u BOs)", ps->job.bo_count);
             ok = 0;
@@ -1035,7 +1038,7 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
                     ps->layers == 1 && !ps->zs_on && !rt->resolve.bo)
                     shadow_cache_store_mip_locked(&rt->surf, root, next_gen);
                 else
-                    shadow_cache_invalidate_locked(rt->surf.bo->handle, ps->output.sid);
+                    shadow_cache_invalidate_locked(rt->surf.bo->handle, rp_target_sid(ps, rt->surf.bo));
             }
         }
         const uint64_t ns = mf_perf_now_ns() - t0;

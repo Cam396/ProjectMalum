@@ -85,11 +85,12 @@ static void rp_retire_locked(void) {
             for (const struct rp_chunk *c = ps->wraps; c; c = c->next)
                 for (uint32_t b = 0; b < c->used; ++b)
                     if (c->bo[b].gpu_writes)
-                        shadow_cache_invalidate_locked(c->bo[b].handle, c->bo[b].surface_id);
+                        shadow_cache_invalidate_locked(c->bo[b].handle, rp_bo_surface(&c->bo[b]));
         }
         for (uint32_t i = 0; i < ps->nrt; i++)
             if (ps->rts[i].surf.bo)
-                shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle, ps->output.sid);
+                shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle,
+                                               rp_target_sid(ps, ps->rts[i].surf.bo));
         __atomic_store_n(&ps->ticket->failed, 1, __ATOMIC_RELEASE);
     }
     --in_flight_count;
@@ -121,7 +122,7 @@ static void rp_finish_held_locked(unsigned n) {
         struct mfrp_pass *ps = held[0];
         if (!g_fold.finish(ps->fold)) {
             rp_mark_store(ps, false);
-            shadow_cache_invalidate_locked(ps->rts[0].surf.bo->handle, ps->output.sid);
+            shadow_cache_invalidate_locked(ps->rts[0].surf.bo->handle, rp_target_sid(ps, ps->rts[0].surf.bo));
             __atomic_store_n(&ps->ticket->failed, 1, __ATOMIC_RELEASE);
         }
         --held_count;
@@ -846,7 +847,8 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
     * target, whatever the pass's own store action (before, only targets the pass stores at
     * its end, so a texture copy of a DontCare target made before a barrier stayed in use) */
     for (uint32_t i = 0; i < ps->nrt; i++)
-        if (ps->rts[i].surf.bo) shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle, ps->output.sid);
+        if (ps->rts[i].surf.bo)
+            shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle, rp_target_sid(ps, ps->rts[i].surf.bo));
     rp_zs_invalidate(ps);
     /* the job has finished (submissions are synchronous): release shadow pins / uncached BOs */
     rp_release_shadows_locked(ps);
@@ -934,6 +936,7 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
             snprintf(err, err_size, "out of memory");
             goto fail;
         }
+        bo->alias = a->alias;
         mf_surface_init_raster(&rts[i].surf, bo, a->offset, a->width, a->height, a->pitch, f);
         rts[i].layer_stride = layers > 1 ? a->layer_stride : 0;
         if (a->resolve_handle) {

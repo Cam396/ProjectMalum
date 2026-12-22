@@ -273,6 +273,13 @@ static inline uint32_t rv_ws_surface_id(MalumV3DTexture *t) {
     void *surface = root->_parentBuf ? root->_parentBuf->_iosurface : root->_iosurface;
     return surface ? IOSurfaceGetID(surface) : 0;
 }
+/* The surface behind a texture's memory whatever the process: two textures of one IOSurface can have
+ * different handles. */
+static inline uint32_t rv_surface_alias(MalumV3DTexture *t) {
+    MalumV3DTexture *root = rv_tex_root(t);
+    void *surface = root->_parentBuf ? root->_parentBuf->_iosurface : root->_iosurface;
+    return surface ? IOSurfaceGetID(surface) : 0;
+}
 static int rv_off(const char *word);
 static inline void rv_tex_refresh_iosurf(MalumV3DTexture *t) {
     MalumV3DTexture *r = rv_tex_root(t);
@@ -295,6 +302,8 @@ static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
     if (r->_iosurface) r->_lastIosurfSeed = IOSurfaceGetSeed(r->_iosurface);
     r->_contentGen = ++gMalumTexGen;
     rv_tex_damage_all(r);
+    /* the surface's other textures have generations of their own (WindowServer tracks damage instead) */
+    if (!gIsWindowServer) mfcs_surface_written(rv_surface_alias(r));
 }
 /* Another process that reads this surface on the GPU (the iOS Simulator's display blitter,
  * any client caching per IOSurface) only sees a new frame when the seed moves; Apple's
@@ -337,6 +346,7 @@ static inline void rv_tex_mark_gpu_drew(MalumV3DTexture *t, int skippedPostSync)
 static inline void rv_tex_mark_gpu_wrote(MalumV3DTexture *t, int skippedPostSync) {
     rv_tex_mark_gpu_drew(t, skippedPostSync);
     rv_tex_damage_all(t);
+    if (!gIsWindowServer) mfcs_surface_written(rv_surface_alias(t));
 }
 /* "asyncpass" in malum_off: an application's passes wait as before - for their mirrors'
  * writeback, and on IOSurface targets - and texture copies and dependent passes run after a

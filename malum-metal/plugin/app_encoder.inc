@@ -79,6 +79,7 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
     mt->pitch = (uint32_t)t->_pitch;
     mt->pixel_format = (uint32_t)t->_pixelFormat;
     mt->surface_id = rv_ws_surface_id(t);
+    mt->alias = rv_surface_alias(t);
     mt->swizzle = t->_rvSwizzle; /* reads and samples only (mfcs); attachments ignore it */
     mt->kind = t->_rvKind;       /* RV_TEX_* = MFCS_TEX_* */
     mt->layers = (uint32_t)rv_tex_imgs(t, 0);
@@ -269,6 +270,7 @@ static const char *rv_app_attachment(struct mfrp_attachment *ma, id att, BOOL co
     ma->pitch = mt.pitch;
     ma->gpu_clean = mt.gpu_clean;
     ma->no_post_sync = mt.no_post_sync;
+    ma->alias = mt.alias;
     ma->load = (uint8_t)rv_msg_u(att, @selector(loadAction), 0);
     if (color) {
         /* storing is a valid "don't care"; only memoryless targets have nowhere to go. 4x: the
@@ -726,6 +728,7 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
     _bufObj[s ? 1 : 0][idx] = b;
     mb->handle = bh;
     mb->owned_bo = rv_owned_buffer(b);
+    mb->alias = b->_iosurface ? IOSurfaceGetID(b->_iosurface) : 0;
     mb->va = bva;
     mb->offset = (uint32_t)off;
     mb->size = off < b->_length ? (uint32_t)(b->_length - off) : 0;

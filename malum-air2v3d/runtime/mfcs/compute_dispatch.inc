@@ -349,6 +349,7 @@ static int shadow_acquire_and_copy_locked(const struct mfcs_texture *bt, enum mf
                                           size_t err_size);
 static void shadow_ref_release_locked(struct cs_shadow_ref *ref);
 static void shadow_cache_invalidate_locked(uint32_t handle, uint32_t sid);
+static uint32_t rp_surface(const struct mfcs_texture *t);
 static void rp_sampler_state(struct mf_texture_binding *tb, const struct sampler_key *k);
 
 static struct mf_bo *wrap_bo_ex(struct mf_bo *bo, uint32_t handle, uint32_t va, uint32_t size, bool no_sync,
@@ -859,7 +860,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
     if (ok && p->tex_write_mask) {
         for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++)
             if ((p->tex_write_mask & (1u << t)) && bind->textures[t].handle)
-                shadow_cache_invalidate_locked(bind->textures[t].handle, bind->textures[t].surface_id);
+                shadow_cache_invalidate_locked(bind->textures[t].handle, rp_surface(&bind->textures[t]));
     }
     if (ok && g_log) {
         logf_("mfcs: %s dispatched %ux%ux%u x local %ux%ux%u (%llu us)%s", p->name, d.all_x, d.all_y, d.all_z,

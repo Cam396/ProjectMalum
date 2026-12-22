@@ -429,6 +429,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
         mt->pitch = (uint32_t)t->_pitch;
         mt->pixel_format = (uint32_t)t->_pixelFormat;
         mt->surface_id = rv_ws_surface_id(t); /* compute and render share the tiled texture cache */
+        mt->alias = rv_surface_alias(t);
         mt->swizzle = t->_rvSwizzle;          /* what the kernel's reads and samples return */
         mt->kind = t->_rvKind;                /* RV_TEX_* = MFCS_TEX_* */
         mt->layers = (uint32_t)rv_tex_imgs(t, 0);
