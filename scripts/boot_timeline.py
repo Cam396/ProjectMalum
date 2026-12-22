@@ -34,193 +34,146 @@ RE_IOMFB_WINDOW = re.compile(r"\[MALUM-IOMFB\]\s+(\d+)\s+swaps in\s+(\d+)\s+ms")
 RE_MOUNT_COMPLETE = re.compile(r"mount-complete volume\s+(.+?),\s+requested by:")
 RE_UPTIME_STAMP = re.compile(r"^(\d{2}):(\d{2}):(\d{2})\s+(start|end);")
 
+KEXT_DONE = "BCM2712 hardware bring-up complete"
+FIRMWARE_MAX_LINES = 249
+
 
 def _hms_to_sec(h: int, m: int, s: int) -> int:
     return h * 3600 + m * 60 + s
 
 
+def _first_line(lines: list[str], text: str) -> int | None:
+    """Number (from 1) of the first line that contains text."""
+    return next((n for n, line in enumerate(lines, 1) if text in line), None)
+
+
+def _count(lines: list[str], text: str) -> int:
+    return sum(text in line for line in lines)
+
+
+def _parse_firmware(lines: list[str]) -> dict[str, Any]:
+    """Times the Pi firmware prints in front of its lines, in seconds since power-on."""
+    fw: dict[str, Any] = dict.fromkeys(
+        (
+            "first_s",
+            "tftp_kernel_start_s",
+            "tftp_kernel_end_s",
+            "tftp_kernel_s",
+            "tftp_kernel_bytes",
+            "tftp_mbps",
+            "stop_net_s",
+            "last_s",
+        )
+    )
+    in_kernel_tftp = False
+    # Later lines can start with a decimal number too, so stop where the firmware must be done.
+    for line in lines[:FIRMWARE_MAX_LINES]:
+        m_fw = RE_FW_LINE.match(line)
+        if m_fw and "[PI5-SILICON-M27]" not in line:
+            t_s = float(m_fw.group(1))
+            msg = m_fw.group(2)
+            if fw["first_s"] is None:
+                fw["first_s"] = t_s
+            fw["last_s"] = t_s
+            if "TFTP_GET:" in msg and "kernel_" in msg:
+                fw["tftp_kernel_start_s"] = t_s
+                in_kernel_tftp = True
+            elif in_kernel_tftp:
+                # Every file ends with the same "complete" line; only the one after the kernel's request counts.
+                m_tc = RE_TFTP_COMPLETE.search(msg)
+                if m_tc:
+                    fw["tftp_kernel_end_s"] = t_s
+                    fw["tftp_kernel_bytes"] = int(m_tc.group(1))
+                    in_kernel_tftp = False
+            if "Stopping network" in msg:
+                fw["stop_net_s"] = t_s
+        if KEXT_DONE in line:
+            break
+
+    if fw["tftp_kernel_start_s"] is not None and fw["tftp_kernel_end_s"] is not None:
+        fw["tftp_kernel_s"] = round(fw["tftp_kernel_end_s"] - fw["tftp_kernel_start_s"], 2)
+        if fw["tftp_kernel_s"] > 0 and fw["tftp_kernel_bytes"]:
+            fw["tftp_mbps"] = round((fw["tftp_kernel_bytes"] / (1024 * 1024)) / fw["tftp_kernel_s"], 2)
+    return fw
+
+
+def _parse_kext(lines: list[str]) -> dict[str, Any]:
+    """Stages, timings and hardware results that malum-kext logs."""
+    stages: list[str] = []
+    timings_ms: dict[str, int] = {}
+    kext: dict[str, Any] = {
+        "stages_seen": stages,
+        "timings_ms": timings_ms,
+        "sd_mode": None,
+        "sd_clk_mhz": None,
+        "sd_bench_mbps": None,
+        "pcie1_no_link": _first_line(lines, "[PI5-PCIE] Link did not train") is not None,
+        "v3d_tfu_us": None,
+        "v3d_csd_us": None,
+        "eth_autoneg_timeout": _first_line(lines, "[RAVYN-ETH] PHY no link after auto-negotiation wait") is not None,
+        "eth_link_up_line": _first_line(lines, "[RAVYN-ETH] Link UP:"),
+        "kext_done_line": _first_line(lines, KEXT_DONE),
+    }
+    for line in lines:
+        if m := RE_STAGE_HEADER.search(line):
+            stages.append(m.group(1))
+        if m := RE_BOOT_TIMINGS.search(line):
+            timings_ms.update((k, int(v)) for k, v in RE_KV_INT.findall(m.group(1)))
+        if m := RE_SD_ONLINE.search(line):
+            kext["sd_mode"] = m.group(1)
+            kext["sd_clk_mhz"] = int(m.group(2))
+            kext["sd_bench_mbps"] = int(m.group(3))
+        if m := RE_V3D_TFU.search(line):
+            kext["v3d_tfu_us"] = int(m.group(1)) + int(m.group(2))
+        if m := RE_V3D_CSD.search(line):
+            kext["v3d_csd_us"] = int(m.group(1)) + int(m.group(2))
+    return kext
+
+
+def _parse_userspace(lines: list[str]) -> dict[str, Any]:
+    """Milestones after launchd starts. Most have no time of their own, so they are given as line numbers."""
+    windows_ms: list[int] = []
+    vpks_uptime_s: list[float] = []
+    for line in lines:
+        if m := RE_IOMFB_WINDOW.search(line):
+            windows_ms.append(int(m.group(2)))
+        if m := RE_VPKS_NOW.search(line):
+            now = int(m.group(1))
+            # AppleVPKeyStore prints "now" as microseconds of uptime (7e7 = 70 s), but also as Unix seconds
+            # (about 1.79e9) and as small numbers right after boot. Only the first kind is a time since boot.
+            if 1_000_000 <= now < 1_000_000_000:
+                vpks_uptime_s.append(round(now / 1_000_000.0, 2))
+    return {
+        "launchd_line": _first_line(lines, "load_init_program: attempting to load /sbin/launchd"),
+        "loginwindow_line": _first_line(lines, "loginwindow ("),
+        "first_swap_line": _first_line(lines, "[MALUM-IOMFB] swap #0"),
+        "vpks_first_uptime_s": vpks_uptime_s[0] if vpks_uptime_s else None,
+        "vpks_last_uptime_s": vpks_uptime_s[-1] if vpks_uptime_s else None,
+        "iomfb_window_count": len(windows_ms),
+        "iomfb_active_s": round(sum(windows_ms) / 1000.0, 1),
+        "amfi_lcv_count": _count(lines, "Launch Constraint Violation"),
+        "vpks_fail_count": sum('"AppleVPKeyStore":' in line and "operation failed" in line for line in lines),
+        "purge_lines": _count(lines, "purge_files_with_ino:"),
+    }
+
+
 def parse_uart_text(text: str, name: str = "<memory>") -> dict[str, Any]:
     """Parse raw UART log text into a structured per-stage timeline dictionary."""
     lines = text.splitlines()
-
-    fw_first_s: float | None = None
-    fw_last_s: float | None = None
-    tftp_kernel_start_s: float | None = None
-    tftp_kernel_end_s: float | None = None
-    tftp_kernel_bytes: int | None = None
-    fw_stop_net_s: float | None = None
-    in_kernel_tftp = False
-
-    pmap_us: int | None = None
-    stages_seen: list[str] = []
-    kext_timings_ms: dict[str, int] = {}
-
-    sd_mode: str | None = None
-    sd_clk_mhz: int | None = None
-    sd_bench_mbps: int | None = None
-    pcie1_no_link = False
-    v3d_tfu_us: int | None = None
-    v3d_csd_us: int | None = None
-    eth_autoneg_timeout = False
-    eth_link_up_line: int | None = None
-    kext_done_line: int | None = None
-
-    apfs_unclean_reloads = 0
-    apfs_volumes_mounted: list[str] = []
-    launchd_line: int | None = None
-    loginwindow_line: int | None = None
-    first_swap_line: int | None = None
-    iomfb_windows_ms: list[int] = []
-    vpks_uptime_s: list[float] = []
-    amfi_lcv_count = 0
-    vpks_fail_count = 0
-    purge_lines = 0
-
-    for lineno, line in enumerate(lines, 1):
-        # Firmware / TFTP phase (only before Stage-1 Relocator)
-        if kext_done_line is None and "[PI5-SILICON-M27]" not in line:
-            m_fw = RE_FW_LINE.match(line)
-            if m_fw and lineno < 250:
-                t_s = float(m_fw.group(1))
-                msg = m_fw.group(2)
-                if fw_first_s is None:
-                    fw_first_s = t_s
-                fw_last_s = t_s
-                if "TFTP_GET:" in msg and "kernel_" in msg:
-                    tftp_kernel_start_s = t_s
-                    in_kernel_tftp = True
-                elif in_kernel_tftp:
-                    m_tc = RE_TFTP_COMPLETE.search(msg)
-                    if m_tc:
-                        tftp_kernel_end_s = t_s
-                        tftp_kernel_bytes = int(m_tc.group(1))
-                        in_kernel_tftp = False
-                if "Stopping network" in msg:
-                    fw_stop_net_s = t_s
-
-        if pmap_us is None:
-            m_pmap = RE_PMAP_US.search(line)
-            if m_pmap:
-                pmap_us = int(m_pmap.group(1))
-
-        m_st = RE_STAGE_HEADER.search(line)
-        if m_st:
-            stages_seen.append(m_st.group(1))
-
-        m_bt = RE_BOOT_TIMINGS.search(line)
-        if m_bt:
-            for k, v in RE_KV_INT.findall(m_bt.group(1)):
-                kext_timings_ms[k] = int(v)
-
-        m_sd = RE_SD_ONLINE.search(line)
-        if m_sd:
-            sd_mode = m_sd.group(1)
-            sd_clk_mhz = int(m_sd.group(2))
-            sd_bench_mbps = int(m_sd.group(3))
-
-        if "[PI5-PCIE] Link did not train" in line:
-            pcie1_no_link = True
-
-        m_tfu = RE_V3D_TFU.search(line)
-        if m_tfu:
-            v3d_tfu_us = int(m_tfu.group(1)) + int(m_tfu.group(2))
-
-        m_csd = RE_V3D_CSD.search(line)
-        if m_csd:
-            v3d_csd_us = int(m_csd.group(1)) + int(m_csd.group(2))
-
-        if "[RAVYN-ETH] PHY no link after auto-negotiation wait" in line:
-            eth_autoneg_timeout = True
-        if eth_link_up_line is None and "[RAVYN-ETH] Link UP:" in line:
-            eth_link_up_line = lineno
-        if kext_done_line is None and "BCM2712 hardware bring-up complete" in line:
-            kext_done_line = lineno
-
-        if "reloading after unclean unmount" in line:
-            apfs_unclean_reloads += 1
-
-        m_mc = RE_MOUNT_COMPLETE.search(line)
-        if m_mc:
-            apfs_volumes_mounted.append(m_mc.group(1))
-
-        if launchd_line is None and "load_init_program: attempting to load /sbin/launchd" in line:
-            launchd_line = lineno
-        if loginwindow_line is None and "loginwindow (" in line:
-            loginwindow_line = lineno
-        if first_swap_line is None and "[MALUM-IOMFB] swap #0" in line:
-            first_swap_line = lineno
-
-        m_win = RE_IOMFB_WINDOW.search(line)
-        if m_win:
-            iomfb_windows_ms.append(int(m_win.group(2)))
-
-        m_now = RE_VPKS_NOW.search(line)
-        if m_now:
-            val = int(m_now.group(1))
-            # Monotonic AppleVPKeyStore timestamps are in microseconds (~7e7 = 70s),
-            # distinct from Unix epoch (~1.79e9) or boot-start 1..10 values.
-            if 1_000_000 <= val < 1_000_000_000:
-                vpks_uptime_s.append(round(val / 1_000_000.0, 2))
-
-        if "Launch Constraint Violation" in line:
-            amfi_lcv_count += 1
-        if '"AppleVPKeyStore":' in line and "operation failed" in line:
-            vpks_fail_count += 1
-        if "purge_files_with_ino:" in line:
-            purge_lines += 1
-
-    tftp_kernel_s: float | None = None
-    tftp_mbps: float | None = None
-    if tftp_kernel_start_s is not None and tftp_kernel_end_s is not None:
-        tftp_kernel_s = round(tftp_kernel_end_s - tftp_kernel_start_s, 2)
-        if tftp_kernel_s > 0 and tftp_kernel_bytes:
-            tftp_mbps = round((tftp_kernel_bytes / (1024 * 1024)) / tftp_kernel_s, 2)
-
+    pmap_us = next((int(m.group(1)) for line in lines if (m := RE_PMAP_US.search(line))), None)
     return {
         "log": name,
         "lines": len(lines),
-        "firmware": {
-            "first_s": fw_first_s,
-            "tftp_kernel_start_s": tftp_kernel_start_s,
-            "tftp_kernel_end_s": tftp_kernel_end_s,
-            "tftp_kernel_s": tftp_kernel_s,
-            "tftp_kernel_bytes": tftp_kernel_bytes,
-            "tftp_mbps": tftp_mbps,
-            "stop_net_s": fw_stop_net_s,
-            "last_s": fw_last_s,
-        },
+        "firmware": _parse_firmware(lines),
         "kernel": {
             "pmap_startup_us": pmap_us,
         },
-        "kext": {
-            "stages_seen": stages_seen,
-            "timings_ms": kext_timings_ms,
-            "sd_mode": sd_mode,
-            "sd_clk_mhz": sd_clk_mhz,
-            "sd_bench_mbps": sd_bench_mbps,
-            "pcie1_no_link": pcie1_no_link,
-            "v3d_tfu_us": v3d_tfu_us,
-            "v3d_csd_us": v3d_csd_us,
-            "eth_autoneg_timeout": eth_autoneg_timeout,
-            "eth_link_up_line": eth_link_up_line,
-            "kext_done_line": kext_done_line,
-        },
+        "kext": _parse_kext(lines),
         "apfs": {
-            "unclean_reloads": apfs_unclean_reloads,
-            "volumes_mounted": apfs_volumes_mounted,
+            "unclean_reloads": _count(lines, "reloading after unclean unmount"),
+            "volumes_mounted": [m.group(1) for line in lines if (m := RE_MOUNT_COMPLETE.search(line))],
         },
-        "userspace": {
-            "launchd_line": launchd_line,
-            "loginwindow_line": loginwindow_line,
-            "first_swap_line": first_swap_line,
-            "vpks_first_uptime_s": vpks_uptime_s[0] if vpks_uptime_s else None,
-            "vpks_last_uptime_s": vpks_uptime_s[-1] if vpks_uptime_s else None,
-            "iomfb_window_count": len(iomfb_windows_ms),
-            "iomfb_active_s": round(sum(iomfb_windows_ms) / 1000.0, 1),
-            "amfi_lcv_count": amfi_lcv_count,
-            "vpks_fail_count": vpks_fail_count,
-            "purge_lines": purge_lines,
-        },
+        "userspace": _parse_userspace(lines),
         "bench": {},
     }
 
