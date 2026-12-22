@@ -1631,14 +1631,13 @@ bool import_iosurface(uint32_t surface_id, task_t task, uintptr_t owner, BoCreat
 }
 
 bool get_or_map_scanout_gpu_va(uint32_t index, uint64_t base, size_t bytes, BoCreateResult &out) noexcept {
-    if (!g.online || !base || !bytes) return false;
+    if (!g.online || !base || !bytes || index >= MALUM_DISPLAY_BUFFERS) return false;
     // Never nest the framebuffer lock inside the GPU lock. The descriptor holds
     // this allocation alive even if hot-plug retires the plane in between.
     bool dram = false;
     auto *md = display::retain_scanout_memory(index, dram, base, bytes);
     if (!md) return false;
     kpi_IOLockLock(g.lock);
-    if (index >= MALUM_DISPLAY_BUFFERS) return false;
     auto &slot = g.scanouts[index];
     auto *old = slot.buffer.handle ? find_bo_locked(slot.buffer.handle) : nullptr;
     const bool in_use = old && (old->pins || g.direct_owner || g.recovery.blocked());
