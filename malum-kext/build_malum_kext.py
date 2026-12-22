@@ -573,6 +573,8 @@ def main() -> None:
         f"-I{here}",
         f"-I{build}",
     ]
+    if os.environ.get("MALUM_BT_TEST") == "1":  # Bluetooth UART self-test at start-up, for test images
+        cflags.append("-DMALUM_BT_TEST")
     for src_name in SOURCES:
         obj = build / (Path(src_name).stem + ".o")
         opt = opt_flag_for_source(src_name)

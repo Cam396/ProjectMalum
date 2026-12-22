@@ -64,8 +64,23 @@ file and is logged.
 ## Bluetooth
 
 The UART runs at 3 Mbaud, which is more than Bluetooth EDR's 2.1 Mbit/s. The chip accepts up to 4 Mbaud, but the
-96 MHz UART clock divided by 16 gives 6, 3 or 2 Mbaud, not 4. The LE features, including the 2M PHY, are logged
-after the firmware loads.
+96 MHz UART clock divided by 16 gives 6, 3 or 2 Mbaud, not 4.
+
+The driver fills the UART's whole transmit FIFO at a time and works from its interrupt (GIC SPI 276, the
+`/arm-io/bt-uart` node that `malum_pack.py` adds). If the interrupt fails its test at start, or the image has no such
+node, it polls. `malum_bt_irq=0` forces polling.
+
+`ioreg -r -n BLTH -l` shows what the controller reports about itself (`MalumHci*`, `MalumLe*`: the status byte, then the
+return parameters as the Bluetooth specification lists them), the UART's error counters, and the commands from macOS that
+the controller refused (`MalumHciRefused`: 16-bit opcode, 16-bit status, 32-bit count, little-endian). macOS gets the
+controller's own answers; only the chip number is replaced.
+
+With the pinned firmware the controller reports LE features `0x0800003f`: data length extension, but no 2M or Coded PHY,
+no extended advertising and no address resolution in the controller.
+
+A kext built with `MALUM_BT_TEST=1` measures the UART at start: the controller loops 512 packets back, once with
+interrupts and once polling. The result, in kB/s each way, is in `MalumUartTestInterrupts` and `MalumUartTestPolling`;
+0 means packets were lost or changed.
 
 ## The older driver
 

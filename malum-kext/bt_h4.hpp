@@ -38,8 +38,9 @@ struct H4Commands {
     uint8_t header, remaining;
     uint16_t opcode;
 
-    bool chipQuery(uint8_t b) {
-        if (remaining) return --remaining == 0 && opcode == 0xfc79;
+    // True when this byte completes a command; `opcode` names it.
+    bool completes(uint8_t b) {
+        if (remaining) return --remaining == 0;
         if (!header) {
             if (!data.consume(b) && b == 1) header = 3;
         } else if (--header == 2) {
@@ -48,18 +49,26 @@ struct H4Commands {
             opcode |= uint16_t(b) << 8;
         } else {
             remaining = b;
-            return !remaining && opcode == 0xfc79;
+            return !remaining;
         }
         return false;
     }
+
+    bool chipQuery(uint8_t b) { return completes(b) && opcode == 0xfc79; }
+
+    // Between two packets, so the driver may put one of its own on the wire.
+    bool between() const { return !remaining && !header && !data.header && !data.remaining; }
 };
 
 struct ChipReports {
     uint32_t queries, replies, substituted;
+    uint32_t bad_type; // bytes that cannot start a packet: the stream has lost its framing
     uint8_t status, chip, length;
 };
 
-// Only Command Complete events must wait for the full return parameters.
+// Command Complete events wait for their full return parameters, and so do the
+// short events the driver keeps a record of. `inspect` sees each of those whole
+// and returns whether to pass it on. Everything else is forwarded as it arrives.
 // The serial worker reserves room for one complete event before reading.
 struct H4Receive {
     H4Data data;
@@ -67,24 +76,38 @@ struct H4Receive {
     uint16_t used;
     uint8_t passthrough;
 
+    static bool whole(uint8_t event, unsigned length) {
+        return event == 0x0e ||
+               (length <= 4 && (event == 0x05 || event == 0x0f || event == 0x10 || event == 0x1a));
+    }
+
     template <class Write> void receive(uint8_t b, ChipReports &report, Write write) {
+        receive(b, report, write, [](const uint8_t *, unsigned) { return true; });
+    }
+
+    template <class Write, class Inspect>
+    void receive(uint8_t b, ChipReports &report, Write write, Inspect inspect) {
         if (passthrough) {
             --passthrough;
             write(&b, 1);
             return;
         }
-        if (!used && (data.consume(b) || b != 4)) {
-            write(&b, 1);
-            return;
+        if (!used) {
+            const bool payload = data.consume(b);
+            if (payload || b != 4) {
+                if (!payload) ++report.bad_type;
+                write(&b, 1);
+                return;
+            }
         }
         packet[used++] = b;
         if (used < 3) return;
         const unsigned length = packet[2];
-        if (packet[1] != 0x0e) {
+        if (!whole(packet[1], length)) {
             passthrough = length;
         } else if (used < 3 + length) {
             return;
-        } else if (length >= 4 && packet[4] == 0x79 && packet[5] == 0xfc) {
+        } else if (packet[1] == 0x0e && length >= 4 && packet[4] == 0x79 && packet[5] == 0xfc) {
             ++report.replies;
             report.status = packet[6];
             report.length = length;
@@ -100,7 +123,7 @@ struct H4Receive {
             }
             packet[7] = 0x5c;
         }
-        write(packet, used);
+        if (passthrough || inspect(packet, used)) write(packet, used);
         used = 0;
     }
 };

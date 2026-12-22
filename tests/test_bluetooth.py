@@ -17,26 +17,33 @@ class TestBluetoothHost(unittest.TestCase):
             raise unittest.SkipTest("no host C++ compiler")
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
-        cls.exe = Path(tmp.name) / "bluetooth_driver"
-        subprocess.run(
-            [
-                cxx,
-                "-std=c++20",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-I",
-                TESTS.parent / "malum-kext",
-                TESTS / "bluetooth_driver.cpp",
-                "-o",
-                cls.exe,
-            ],
-            check=True,
-        )
+        cls.dir = Path(tmp.name)
+        for name in ("bluetooth_driver", "bluetooth_uart_driver"):
+            subprocess.run(
+                [
+                    cxx,
+                    "-std=c++20",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-I",
+                    TESTS.parent / "malum-kext",
+                    TESTS / f"{name}.cpp",
+                    "-o",
+                    cls.dir / name,
+                ],
+                check=True,
+            )
 
-    def run_case(self, name: str) -> None:
-        subprocess.run([self.exe, name], check=True)
+    def run_case(self, name: str, exe: str = "bluetooth_driver") -> None:
+        subprocess.run([self.dir / exe, name], check=True)
+
+    def test_uart_and_hci(self):
+        for case in ("uart_transmit", "uart_receive", "uart_errors", "uart_fifo_probe", "hci_journal",
+                     "hci_voice_route", "hci_truthful", "loopback", "address"):
+            with self.subTest(case):
+                self.run_case(case, "bluetooth_uart_driver")
 
     def test_h4_fragmented(self):
         self.run_case("h4_fragmented")

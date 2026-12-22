@@ -78,6 +78,22 @@ class TestDeviceTree(unittest.TestCase):
         with self.assertRaises(ValueError):
             add_v3d_node(tree)
 
+    def test_bluetooth_uart_device_tree(self):
+        from malum_pack import add_bt_uart_node
+
+        gic = node([prop("name", b"gic\0"), prop("AAPL,phandle", struct.pack("<I", 17))])
+        bus = node([prop("name", b"arm-io\0")], [gic])
+        dt = appledt.DeviceTree(node([prop("name", b"device-tree\0")], [bus]))
+        add_bt_uart_node(dt)
+        tree = appledt.DeviceTree(dt.serialize())
+        uart = "/device-tree/arm-io/bt-uart"
+        # 0x10_7d50_c000 behind the 0x10_0000_0000 bus window; GIC SPI 276 is INTID 308, level-triggered.
+        self.assertEqual(tree.get(uart, "reg"), struct.pack("<QQ", 0x7d50c000, 0x20))
+        self.assertEqual(tree.get(uart, "interrupts"), struct.pack("<II", 308, 1))
+        self.assertEqual(tree.get(uart, "interrupt-parent"), struct.pack("<I", 17))
+        with self.assertRaises(ValueError):
+            add_bt_uart_node(tree)
+
     def test_drop_product_util(self):
         from malum_pack import drop_product_util
 

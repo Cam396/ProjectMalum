@@ -72,6 +72,24 @@ def add_v3d_node(dt: DeviceTree) -> None:
     dt.children[v3d_path] = []
 
 
+def add_bt_uart_node(dt: DeviceTree) -> None:
+    """The UART behind Bluetooth, for its interrupt: serial@7d50c000 in bcm2712-rpi-5-b.dtb, GIC SPI 276, level-high."""
+    path = "/device-tree/arm-io/bt-uart"
+    gic_phandle = dt.get("/device-tree/arm-io/gic", "AAPL,phandle")
+    if path in dt.nodes or len(gic_phandle) != 4 or not any(gic_phandle):
+        raise ValueError("unexpected Bluetooth UART node or invalid GIC phandle")
+    # /arm-io maps 0x10_0000_0000 upwards.
+    dt.nodes[path] = {
+        "name": Property("name", b"bt-uart\x00"),
+        "compatible": Property("compatible", b"malum,pi5-bt-uart\x00"),
+        "reg": Property("reg", struct.pack("<QQ", 0x7d50c000, 0x20)),
+        "interrupt-parent": Property("interrupt-parent", gic_phandle),
+        "interrupts": Property("interrupts", struct.pack("<II", 276 + 32, 1)),
+    }
+    dt.children.setdefault("/device-tree/arm-io", []).append(path)
+    dt.children[path] = []
+
+
 def set_pi5_timebase(dt: DeviceTree) -> None:
     # The paired EL3 armstub measures the rate. EL2 checks CNTFRQ on each core.
     cpus = [f"/device-tree/cpus/cpu{i}" for i in range(4)]
@@ -502,6 +520,7 @@ def main():
     }
     dt.children.setdefault("/device-tree/arm-io", []).append(wifi_path)
     dt.children[wifi_path] = []
+    add_bt_uart_node(dt)
     dt.put("/device-tree/chosen", "pi5-wifi-firmware", bytes(radio_firmware.WIFI_DESC_BYTES))
     dt.put("/device-tree/chosen", "pi5-bluetooth-hcd", bytes(radio_firmware.HCD_DESC_BYTES))
 
