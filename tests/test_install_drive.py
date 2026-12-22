@@ -229,7 +229,7 @@ class TestPlan(unittest.TestCase):
             self.assertEqual(data[s:e], src[s:e])
         with target.open("r+b") as f:  # a corrupted copy fails read-back
             f.seek(3 << 20)
-            f.write(b"\0")
+            f.write(bytes([src[3 << 20] ^ 0xFF]))
         fd = os.open(target, os.O_RDWR)
         try:
             with self.image.open("rb") as src_f, self.assertRaisesRegex(drv.DriveError, "read-back mismatch"):
