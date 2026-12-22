@@ -74,13 +74,18 @@ void Dat1Interrupt::handle(OSObject *, void *context, IOService *, int) noexcept
     kpi_IOSimpleLockUnlock(irq.lock_);
 }
 
-bool Dat1Interrupt::rearm_after_drain() noexcept {
+bool Dat1Interrupt::rearm_after_drain(unsigned retries) noexcept {
     uint8_t card_pending = 0;
     if (!host_.read(0, kCccrIntPending, card_pending)) return false;
     const bool card_has_work = card_pending & kFunctionInterrupts;
     // The mailbox ACK can take effect after the last F2 read. Keep DAT1
     // masked and let the owner check again without generating a level storm.
-    if (card_has_work) kpi_IOSleep(1);
+    if (!card_has_work)
+        early_ = 0;
+    else if (early_ < retries)
+        ++early_;
+    else
+        kpi_IOSleep(1);
     const bool interrupts = kpi_ml_set_interrupts_enabled(false);
     kpi_IOSimpleLockLock(lock_);
     if (card_has_work) {

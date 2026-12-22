@@ -30,4 +30,8 @@ bool run_firmware_probe(sdio::Bcm2712Host &host, Backplane &bus, const WlanCores
                         const MmioRegion &firmware, const FirmwareDescriptor &descriptor, bool scan,
                         bool irq) noexcept;
 
+// The board's calibrated maximum transmit power for 2.4 and 5 GHz, in quarter dBm. 0 if the file has none.
+void read_board_power(const MmioRegion &firmware, const FirmwareDescriptor &descriptor,
+                      uint8_t (&quarter_dbm)[2]) noexcept;
+
 } // namespace ravyn::wifi_native

@@ -43,16 +43,54 @@ DDR50 until the next boot.
 | 1 | DDR50 | 50 MHz High-Speed |
 | 2 | ADMA2 for transfers of 512 bytes and more | the CPU copies every word from the FIFO |
 | 4 | The worker sleeps until the chip raises DAT1 or macOS queues a packet | it polls every 1 ms |
-| 8 | No sleep while frames are moving, and FIFO copies without a barrier per word | 1 ms sleep after at most 16 frames |
+| 8 | No sleep while frames are moving, FIFO copies without a barrier per word, one bus command per sent frame, and received frames handed to macOS in groups of up to 32 | 1 ms sleep after at most 32 frames, two commands per full-size frame, one hand-over per frame |
 | 16 | Block Ack receive window of 64 frames | the firmware's default, which is logged |
-| 32 | 802.11 power save off | the firmware's default, which is logged |
+| 32 | 802.11 power save off | the firmware's default, which is logged. On the Pi 5 it is already off, so this changes nothing there |
+| 64 | 2048 packet buffers shared with macOS | 512. Worth trying only if `MalumWifiRxNoBuffer` counts up |
 
-63 turns on everything. When sending, 16 frames of 1500 bytes per pass and a sleep of at least 1 ms limit the default
-to 192 Mbit/s before any transfer time, so option 8 matters even with a faster link.
+127 turns on everything. When sending, 32 frames of 1500 bytes per pass and a sleep of at least 1 ms cost the default
+a good part of the bus time, so option 8 matters even with a faster link.
 
 Already in the driver: receive aggregation on the SDIO bus (glomming, up to 32 KiB), and no lock held while
 waiting for transmit credits. Not there: transmit glomming. The frame format is not in any public document we
 have, so it is not implemented.
+
+## Delay
+
+One thread owns the SDIO bus. Anything that keeps it waiting delays every packet.
+
+* **Scans.** macOS scans in the background while connected. A full passive scan visits 36 channels for about 110 ms
+  each. Traffic used to stop until it was over; now it goes on whenever the radio is back on its own channel. The
+  time on the other channels remains, and so do pings of up to about 110 ms during a scan. A scan ends early when
+  macOS asks to join, leave or switch Wi-Fi off.
+* **Questions to the firmware** (signal, noise, rate) are asked one at a time, 200 ms apart, and the first
+  millisecond of each is spent checking for the answer instead of sleeping.
+* **Requests from macOS** wake the thread when option 4 is on, instead of waiting for its next look.
+
+## Counters
+
+The Wi-Fi interface in the IORegistry has `MalumWifi...` counters, refreshed once a second:
+
+    ioreg -r -c RavynCYW43455Infrastructure -d 1 -w0 | grep MalumWifi
+
+`Restarts` and `LinksLost` should stay 0. `RxNoBuffer` and `RxRefused` are received frames that were lost between the
+driver and macOS. `TxBlocked` is how often the chip had no room for a frame. `FastInUse` shows which options are
+really in effect after the link checks.
+
+## Transmit power and rate in macOS
+
+macOS shows the firmware's transmit power setting, but never more than the board's calibrated maximum from the NVRAM
+file (`maxp2ga0`, `maxp5ga0`). The real output can be lower: it also depends on the rate, the country and the
+temperature. The driver only reads these values. MCS index, streams and guard interval are those of the last frame.
+
+## Joining
+
+A join first looks only on the channels where macOS last saw the network, then on all channels by listening, then on
+all channels where the country rules allow sending, asking for the network by name. The last step is what finds a
+hidden network. Channels with radar detection are only ever listened to.
+
+Not there yet: WPA3-only networks (refused at once; mixed WPA2/WPA3 networks are joined with WPA2), WPA-TKIP,
+802.1X, and moving to a stronger access point of the same network without a new join.
 
 ## Radio settings that are left alone
 

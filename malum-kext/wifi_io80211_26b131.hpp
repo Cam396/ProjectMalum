@@ -129,6 +129,61 @@ constexpr bool write_rate_data(uint8_t *destination, size_t capacity, uint32_t m
     return true;
 }
 
+// What the firmware's rate word says about the last data frame. Only 802.11n and 802.11ac rates have an index.
+struct RateDetails {
+    uint8_t mcs, streams;
+    uint16_t mhz, guard_ns;
+    bool vht;
+};
+
+constexpr bool decode_rate_word(uint32_t word, RateDetails &out) noexcept {
+    const unsigned encoding = (word >> 24) & 7u, width = (word >> 16) & 7u;
+    if ((encoding != 1 && encoding != 2) || width < 1 || width > 3) return false;
+    out.vht = encoding == 2;
+    out.mhz = static_cast<uint16_t>(10u << width);
+    out.guard_ns = (word & (1u << 23)) ? 400 : 800;
+    if (out.vht) {
+        out.mcs = word & 15u;
+        out.streams = (word >> 4) & 15u;
+        return out.mcs <= 9 && out.streams >= 1 && out.streams <= 8;
+    }
+    out.mcs = word & 0x7fu;
+    out.streams = static_cast<uint8_t>(out.mcs / 8u + 1u);
+    return out.mcs <= 31;
+}
+
+// 10^(quarter_dbm / 40), rounded to the nearest milliwatt.
+constexpr uint32_t quarter_dbm_to_mw(unsigned quarter_dbm) noexcept {
+    constexpr uint64_t steps[]{10000, 12589, 15849, 19953, 25119, 31623, 39811, 50119, 63096, 79433};
+    constexpr uint64_t quarters[]{10000, 10593, 11220, 11885};
+    const unsigned dbm = quarter_dbm / 4u;
+    uint64_t value = steps[dbm % 10u] * quarters[quarter_dbm % 4u];
+    for (unsigned tens = dbm / 10u; tens; --tens)
+        value *= 10u;
+    return static_cast<uint32_t>((value + 50000000u) / 100000000u);
+}
+
+// The transmit power macOS is told: the firmware's setting, but never more than the board's calibration file
+// allows for the band. Rate, country and temperature can lower the real output further. 0 means unknown.
+constexpr uint32_t reported_tx_power_mw(unsigned setting, unsigned board_limit) noexcept {
+    if (!setting || !board_limit || board_limit > 127u) return 0;
+    return quarter_dbm_to_mw(setting < board_limit ? setting : board_limit);
+}
+
+constexpr void write_tx_power(uint8_t *destination, uint32_t mw) noexcept {
+    store_le32(destination, 1);
+    store_le32(destination + 4, 1); // milliwatts
+    store_le32(destination + 8, mw);
+}
+
+constexpr void write_vht_rate(uint8_t *destination, const RateDetails &rate) noexcept {
+    store_le32(destination, 1);
+    store_le32(destination + 4, rate.mcs);
+    store_le32(destination + 8, rate.streams);
+    store_le32(destination + 12, rate.mhz);
+    store_le32(destination + 16, rate.guard_ns);
+}
+
 constexpr void write_driver_availability(uint8_t (&destination)[kDriverAvailabilityBytes], bool available,
                                          uint32_t reason) noexcept {
     for (auto &byte : destination)

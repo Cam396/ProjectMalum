@@ -1,6 +1,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_skywalk.hpp"
 #include "cyw43455_station.hpp"
+#include "wifi_sdio_perf.hpp"
 
 struct IOSkywalkNetworkPacket;
 struct IOSkywalkPacketQueue;
@@ -41,11 +42,6 @@ uint8_t *buffer_address(const IOSkywalkPacketBuffer *buffer) noexcept {
     return base ? base + kpi_SkywalkBuffer_getMemorySegmentOffset(buffer) : nullptr;
 }
 
-void copy_bytes(uint8_t *target, const uint8_t *source, size_t count) noexcept {
-    for (size_t index = 0; index < count; ++index)
-        target[index] = source[index];
-}
-
 ByteView copy_tx_frame(const ::IOSkywalkPacket &packet, uint8_t (&frame)[kStationFrameMax]) noexcept {
     const unsigned count = kpi_SkywalkPacket_getPacketBufferCount(&packet);
     IOSkywalkPacketBuffer *buffers[kTxFragments];
@@ -64,7 +60,7 @@ ByteView copy_tx_frame(const ::IOSkywalkPacket &packet, uint8_t (&frame)[kStatio
         if (!length) continue;
         const auto *bytes = buffer_address(buffer);
         if (!bytes) return {};
-        copy_bytes(frame + copied, bytes + offset, length);
+        wifi_perf::fast_copy(frame + copied, bytes + offset, length);
         copied += length;
     }
     return copied >= kEthernetHeaderBytes ? ByteView{frame, copied} : ByteView{};
@@ -72,11 +68,10 @@ ByteView copy_tx_frame(const ::IOSkywalkPacket &packet, uint8_t (&frame)[kStatio
 
 } // namespace
 
-bool receive_skywalk_frame(::IOSkywalkPacketBufferPool &pool, ::IOSkywalkRxCompletionQueue &queue,
-                           ByteView frame) noexcept {
-    if (!frame.bytes || frame.count < kEthernetHeaderBytes || frame.count > kStationFrameMax) return false;
+::IOSkywalkPacket *fill_skywalk_packet(::IOSkywalkPacketBufferPool &pool, ByteView frame) noexcept {
+    if (!frame.bytes || frame.count < kEthernetHeaderBytes || frame.count > kStationFrameMax) return nullptr;
     ::IOSkywalkPacket *packet = nullptr;
-    if (kpi_SkywalkPool_allocatePacket(&pool, &packet, 0) || !packet) return false;
+    if (kpi_SkywalkPool_allocatePacket(&pool, &packet, 0) || !packet) return nullptr;
 
     IOSkywalkPacketBuffer *buffer = nullptr;
     if (!kpi_SkywalkPacket_prepare(packet, nullptr, 0, 0) &&
@@ -85,11 +80,19 @@ bool receive_skywalk_frame(::IOSkywalkPacketBufferPool &pool, ::IOSkywalkRxCompl
         auto *bytes = buffer_address(buffer);
         if (bytes &&
             !kpi_SkywalkPacket_setDataOffsetAndLength(packet, 0, static_cast<unsigned>(frame.count))) {
-            copy_bytes(bytes, frame.bytes, frame.count);
-            if (!kpi_SkywalkRxQueue_enqueuePackets(&queue, &packet, 1, 0)) return true;
+            wifi_perf::fast_copy(bytes, frame.bytes, frame.count);
+            return packet;
         }
     }
     kpi_SkywalkPool_deallocatePacket(&pool, packet);
+    return nullptr;
+}
+
+bool deliver_skywalk_packets(::IOSkywalkPacketBufferPool &pool, ::IOSkywalkRxCompletionQueue &queue,
+                             ::IOSkywalkPacket *const *packets, unsigned count) noexcept {
+    if (!kpi_SkywalkRxQueue_enqueuePackets(&queue, packets, count, 0)) return true;
+    for (unsigned index = 0; index < count; ++index)
+        kpi_SkywalkPool_deallocatePacket(&pool, packets[index]);
     return false;
 }
 

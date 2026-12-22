@@ -109,6 +109,10 @@ IOReturn unsupported_controller_request(void *, void *, void *) noexcept {
 IOReturn unsupported_card_command(void *, void *, unsigned long, void *, bool) noexcept {
     return kIOReturnUnsupported;
 }
+// Call with the lock held after queueing a request, so it is not left until the next poll.
+void wake_worker(StationEndpoint &station) noexcept {
+    if (station.dat1) station.dat1->kick();
+}
 ::IOSkywalkPacketBufferPool *packet_pool(const void *) noexcept {
     return registry.endpoint->pool;
 }
@@ -138,7 +142,7 @@ unsigned submit_tx_packets(OSObject *, ravyn::IOSkywalkPacketQueue *, ravyn::IOS
             station.tx_ring[station.tx_tail] = reinterpret_cast<::IOSkywalkPacket *>(packets[accepted++]);
             station.tx_tail = next;
         }
-        if (accepted && station.dat1) station.dat1->kick();
+        if (accepted) wake_worker(station);
     }
     kpi_IOLockUnlock(station.lock);
     return accepted;
@@ -292,6 +296,7 @@ IOReturn set_regulatory_country(void *, void *, const uint8_t *data) noexcept {
             station.pending_country[1] = c1;
             station.pending_country[2] = '\0';
             station.country_pending = true;
+            wake_worker(station);
         }
         rc = kIOReturnSuccess;
     }
@@ -327,6 +332,7 @@ IOReturn power_requested(void *, void *, const uint8_t *power) noexcept {
         station.join_pending = false;
         station.scan_pending = false;
     }
+    wake_worker(station);
     kpi_IOLockUnlock(station.lock);
     klog("[RAVYN-WIFI-NATIVE] native setPOWER requested=%u was_up=%u\n", enable, was_up);
     return kIOReturnSuccess;
@@ -346,6 +352,7 @@ IOReturn station_set_mac_address(void *self, const uint8_t *mlo_addrs) noexcept 
     kpi_IOLockLock(station.lock);
     mem_copy(station.pending_address, mlo_addrs, sizeof(station.pending_address));
     station.mac_pending = true;
+    wake_worker(station);
     kpi_IOLockUnlock(station.lock);
     if (registry.queues_enabled) set_link_layer_address(self, mlo_addrs);
     klog("[RAVYN-WIFI-NATIVE] native setMacAddress mac=%04x\n", mac_tag(mlo_addrs));
@@ -440,6 +447,64 @@ IOReturn station_get_powersave(void *, uint8_t *data) noexcept {
     return kIOReturnSuccess;
 }
 
+IOReturn station_tx_power(void *, uint8_t *data) noexcept {
+    if (!data) return kIOReturnBadArgument;
+    auto &station = *registry.endpoint;
+    kpi_IOLockLock(station.lock);
+    const bool active = station.associated || station.connected;
+    const bool is_5g = (station.active_bss.chanspec & 0xc000u) == 0xc000u;
+    const uint32_t mw =
+        reported_tx_power_mw(station.tx_quarter_dbm, station.board_quarter_dbm[is_5g ? 1 : 0]);
+    kpi_IOLockUnlock(station.lock);
+    if (!active || !mw) return kIOReturnNotReady;
+    write_tx_power(data, mw);
+    return kIOReturnSuccess;
+}
+
+bool current_rate(RateDetails &rate) noexcept {
+    auto &station = *registry.endpoint;
+    kpi_IOLockLock(station.lock);
+    const bool active = station.connected;
+    const uint32_t word = station.rate_word;
+    kpi_IOLockUnlock(station.lock);
+    return active && decode_rate_word(word, rate);
+}
+
+IOReturn station_mcs(void *, uint8_t *data) noexcept {
+    RateDetails rate{};
+    if (!data) return kIOReturnBadArgument;
+    if (!current_rate(rate)) return kIOReturnNotReady;
+    store_le32(data, 1);
+    store_le32(data + 4, rate.mcs);
+    return kIOReturnSuccess;
+}
+
+IOReturn station_vht_mcs(void *, uint8_t *data) noexcept {
+    RateDetails rate{};
+    if (!data) return kIOReturnBadArgument;
+    if (!current_rate(rate) || !rate.vht) return kIOReturnNotReady;
+    write_vht_rate(data, rate);
+    return kIOReturnSuccess;
+}
+
+IOReturn station_guard_interval(void *, uint8_t *data) noexcept {
+    RateDetails rate{};
+    if (!data) return kIOReturnBadArgument;
+    if (!current_rate(rate)) return kIOReturnNotReady;
+    store_le32(data, 1);
+    store_le32(data + 4, rate.guard_ns);
+    return kIOReturnSuccess;
+}
+
+IOReturn station_streams(void *, uint8_t *data) noexcept {
+    RateDetails rate{};
+    if (!data) return kIOReturnBadArgument;
+    if (!current_rate(rate)) return kIOReturnNotReady;
+    store_le32(data, 1);
+    store_le32(data + 4, rate.streams);
+    return kIOReturnSuccess;
+}
+
 IOReturn noop_success(void *, const void *) noexcept {
     return kIOReturnSuccess;
 }
@@ -502,6 +567,7 @@ IOReturn queue_scan(void *, void *data) noexcept {
         if (!station.scan_pending && !station.scan_running) {
             mem_copy(station.scan_request, data, kWclScanRequestBytes);
             station.scan_pending = true;
+            wake_worker(station);
             result = kIOReturnSuccess;
         }
     }
@@ -513,6 +579,8 @@ IOReturn queue_scan_abort(void *, void *) noexcept {
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
     station.scan_pending = false;
+    station.scan_abort_pending = station.scan_running;
+    wake_worker(station);
     kpi_IOLockUnlock(station.lock);
     return kIOReturnSuccess;
 }
@@ -541,6 +609,7 @@ IOReturn set_cipher_key(void *, const uint8_t *data) noexcept {
             if (key_len) mem_copy(slot.key_data, data + 16, key_len);
             mem_copy(slot.key_ea, data + 92, 6);
             station.key_tail = next;
+            wake_worker(station);
             result = kIOReturnSuccess;
         } else {
             result = kIOReturnBusy;
@@ -564,6 +633,12 @@ IOReturn queue_associate(void *, const void *data) noexcept {
          load_le16(bytes + 0xd4), emb_len, emb_cipher);
     if (parsed == JoinRequestResult::Invalid) return kIOReturnBadArgument;
     if (parsed == JoinRequestResult::UnsupportedAuthentication) return kIOReturnUnsupported;
+    // WPA3-only networks need the SAE exchange on the host, which is not written yet. Say so at once instead of
+    // letting the join time out. Networks that also accept WPA2 are joined with WPA2.
+    if (request.authentication == PersonalAuthentication::Wpa3Sae) {
+        klog("[RAVYN-WIFI-NATIVE] WPA3-only network: not supported yet\n");
+        return kIOReturnUnsupported;
+    }
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
     IOReturn result = kIOReturnNotReady;
@@ -576,6 +651,7 @@ IOReturn queue_associate(void *, const void *data) noexcept {
             station.cached_pmk_passphrase = (emb_cipher == 9u);
         }
         station.join_pending = true;
+        wake_worker(station);
         station.leave_pending = false;
         station.join_abort_pending = false;
         result = kIOReturnSuccess;
@@ -590,6 +666,7 @@ IOReturn queue_leave_network(void *, const void *) noexcept {
     kpi_IOLockLock(station.lock);
     station.leave_pending = true;
     station.join_pending = false;
+    wake_worker(station);
     kpi_IOLockUnlock(station.lock);
     return kIOReturnSuccess;
 }
@@ -600,6 +677,7 @@ IOReturn queue_join_abort(void *, const void *) noexcept {
     kpi_IOLockLock(station.lock);
     station.join_abort_pending = true;
     station.join_pending = false;
+    wake_worker(station);
     kpi_IOLockUnlock(station.lock);
     return kIOReturnSuccess;
 }
@@ -676,6 +754,11 @@ IOReturn read_station_rssi(void *, uint8_t *data) noexcept {
     set_vslot(station_table, kpi::kSlotWifiStaSetMacAddress, station_set_mac_address);
     set_vslot(station_table, kpi::kSlotWifiStaChannel, station_channel);
     set_vslot(station_table, 485u, station_get_powersave);
+    set_vslot(station_table, 486u, station_tx_power);
+    set_vslot(station_table, 491u, station_guard_interval);
+    set_vslot(station_table, 492u, station_mcs);
+    set_vslot(station_table, 495u, station_vht_mcs);
+    set_vslot(station_table, 523u, station_streams);
     set_vslot(station_table, kpi::kSlotWifiStaRate, station_rate);
     set_vslot(station_table, kpi::kSlotWifiStaOpMode, station_op_mode);
     set_vslot(station_table, kpi::kSlotWifiStaRSSI, read_station_rssi);
@@ -765,7 +848,8 @@ IOReturn publish_availability_gated(OSObject *, void *argument, void *, void *, 
 
 [[gnu::cold, clang::minsize]] bool register_skywalk(StationEndpoint &station) noexcept {
     auto *owner = reinterpret_cast<OSObject *>(registry.station);
-    const PoolOptions options{512, 512, 2048, 1, 16384, 0, nullptr};
+    const uint32_t packets = station.large_pool ? 2048 : 512;
+    const PoolOptions options{packets, packets, 2048, 1, 16384, 0, nullptr};
     station.pool = reinterpret_cast<::IOSkywalkPacketBufferPool *>(
         kpi_IOSkywalkPacketBufferPool_withName("CYW43455", owner, 1, &options));
     klog("[RAVYN-WIFI-NATIVE] native Skywalk packet pool created=%u\n", station.pool != nullptr);
@@ -955,6 +1039,28 @@ bool publish_mac80211_availability(bool available) noexcept {
     klog("[RAVYN-WIFI-NATIVE] native driver availability requested=%u rc=0x%x\n", available,
          static_cast<uint32_t>(result));
     return result == kIOReturnSuccess;
+}
+
+void publish_link_counters(const LinkCounters &counters, uint32_t in_use) noexcept {
+    if (!registry.station) return;
+    const auto show = [](const char *key, uint64_t value) noexcept {
+        (void)kpi_IORegistryEntry_setPropU64(registry.station, key, value, 64u);
+    };
+    show("MalumWifiFastInUse", in_use);
+    show("MalumWifiFrames", counters.frames);
+    show("MalumWifiGloms", counters.gloms);
+    show("MalumWifiGlomFrames", counters.glom_frames);
+    show("MalumWifiTxBlocked", counters.tx_blocked);
+    show("MalumWifiTxDropped", counters.tx_dropped);
+    show("MalumWifiRxNoBuffer", counters.rx_no_buffer);
+    show("MalumWifiRxRefused", counters.rx_refused);
+    show("MalumWifiScans", counters.scans);
+    show("MalumWifiScansStopped", counters.scans_stopped);
+    show("MalumWifiLongestScanMs", counters.longest_scan_ms);
+    show("MalumWifiStaleReplies", counters.stale_replies);
+    show("MalumWifiLongestQueryUs", counters.longest_query_us);
+    show("MalumWifiRestarts", counters.restarts);
+    show("MalumWifiLinksLost", counters.links_lost);
 }
 
 bool start_mac80211_service(StationEndpoint &station) noexcept {

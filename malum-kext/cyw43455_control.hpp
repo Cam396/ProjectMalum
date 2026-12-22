@@ -20,6 +20,12 @@ constexpr unsigned sdpcm_round_block(unsigned bytes) noexcept {
     return (bytes + kSdioF2Block - 1) & ~(kSdioF2Block - 1);
 }
 
+// Bytes to put on the bus for one frame. Above one block, padding to whole blocks makes it one command
+// instead of a block transfer followed by a byte transfer. The frame header holds the real length.
+constexpr unsigned sdpcm_tx_padded(unsigned bytes, bool whole_blocks) noexcept {
+    return whole_blocks && bytes > kSdioF2Block ? sdpcm_round_block(bytes) : (bytes + 3u) & ~3u;
+}
+
 inline constexpr unsigned kControlFrameMax =
     sdpcm_round_block(kSdpcmHeader + kBcdcHeader + kControlPayloadMax);
 inline constexpr unsigned kControlRxMaximum =
@@ -129,6 +135,11 @@ constexpr void pack_bcdc(uint8_t *header, uint32_t command, uint32_t bytes, uint
     store_le32(header + 4, bytes);
     store_le32(header + 8, (static_cast<uint32_t>(id) << 16) | (set ? 2u : 0u));
     store_le32(header + 12, 0);
+}
+
+// An answer to an earlier request that had already timed out. It says nothing about the current one.
+constexpr bool stale_bcdc(const uint8_t *message, size_t length, uint16_t id) noexcept {
+    return message && length >= kBcdcHeader && (load_le32(message + 8) >> 16) != id;
 }
 
 constexpr bool match_bcdc(const uint8_t *message, size_t length, uint32_t command, uint16_t id,

@@ -23,8 +23,8 @@ bool begin_wcl_personal_join(ControlLink &radio, ByteView wire, StationBss &sele
 }
 
 bool begin_wcl_native_join(ControlLink &radio, ByteView wire, const uint8_t *pmk, unsigned pmk_len,
-                           bool pmk_passphrase, StationBss &selected, uint8_t *beacon_out,
-                           size_t *beacon_len) noexcept {
+                           bool pmk_passphrase, StationBss &selected, uint8_t *beacon_out, size_t *beacon_len,
+                           const FirmwareScanChannels *allowed) noexcept {
     WclJoinRequest request{};
     if (read_wcl_join_request(wire, request) != JoinRequestResult::Valid || !request.candidate_count)
         return false;
@@ -37,8 +37,18 @@ bool begin_wcl_native_join(ControlLink &radio, ByteView wire, const uint8_t *pmk
     if (beacon_len) *beacon_len = 0;
     BeaconCapture cap{beacon_out, beacon_len};
     StationBss station{};
+    JoinChannels channels{};
+    if (allowed) plan_join_channels(request, *allowed, channels);
+    JoinScan scans[4];
+    unsigned scan_count = 0;
+    if (channels.asked_count) scans[scan_count++] = {channels.asked, channels.asked_count, true};
+    if (channels.listened_count) scans[scan_count++] = {channels.listened, channels.listened_count, false};
+    scans[scan_count++] = {nullptr, 0, false};
+    if (channels.everywhere_count)
+        scans[scan_count++] = {channels.everywhere, channels.everywhere_count, true};
     if (!radio.join_native(request.ssid, rsn, kAnyBssid, station, sae, open, pmk, pmk_len, pmk_passphrase,
-                           rank, &request, beacon_out ? capture_selected_beacon : nullptr, &cap))
+                           rank, &request, beacon_out ? capture_selected_beacon : nullptr, &cap, scans,
+                           scan_count))
         return false;
     mem_copy(&selected, &station, sizeof(selected));
     return true;

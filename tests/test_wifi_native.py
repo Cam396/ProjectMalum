@@ -82,6 +82,7 @@ class TestWifiNative(unittest.TestCase):
     _wcl_exe: Path
     _skywalk_exe: Path
     _sdio_exe: Path
+    _link_exe: Path
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -90,7 +91,12 @@ class TestWifiNative(unittest.TestCase):
             raise unittest.SkipTest("no C++ compiler (clang++ or g++)")
         cls._tmp = tempfile.TemporaryDirectory()
         out = Path(cls._tmp.name)
-        base = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(KEXT)]
+        base = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(KEXT), "-I", str(out)]
+        subprocess.run(
+            [sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--synthetic", "--out-dir", str(out)],
+            capture_output=True,
+            check=True,
+        )
 
         builds = [
             (
@@ -116,6 +122,16 @@ class TestWifiNative(unittest.TestCase):
                     str(KEXT / "wifi_native_wpa2.cpp"),
                 ],
             ),
+            (
+                "link",
+                [
+                    str(TESTS / "wifi_link_driver.cpp"),
+                    str(KEXT / "cyw43455_link.cpp"),
+                    str(KEXT / "wifi_native_join_worker.cpp"),
+                    str(KEXT / "wifi_native_wcl_join.cpp"),
+                    str(KEXT / "wifi_native_wcl_scan.cpp"),
+                ],
+            ),
         ]
         for name, srcs in builds:
             exe = out / name
@@ -131,6 +147,11 @@ class TestWifiNative(unittest.TestCase):
 
     def test_wcl_scan_join_and_events(self) -> None:
         proc = subprocess.run([str(self._wcl_exe)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("PASS:", proc.stdout)
+
+    def test_link_against_simulated_firmware(self) -> None:
+        proc = subprocess.run([str(self._link_exe)], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("PASS:", proc.stdout)
 

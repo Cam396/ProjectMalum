@@ -17,6 +17,12 @@ namespace {
 
 using Identify = bool (*)(sdio::Bcm2712Host &, Backplane &, WlanCores &, bool) noexcept;
 
+// Queries that fill the values macOS shows. One at a time, so they never hold up traffic together.
+enum class Telemetry : uint8_t { Rssi, Noise, Rate, RateWord, TxPower, Count };
+constexpr uint64_t kTelemetryUs = 200000; // Each value is refreshed once a second.
+constexpr unsigned kRxGroup = 32;         // Must stay below the receive queue's capacity.
+constexpr unsigned kTxPerPass = 32;
+
 struct NativeStation {
     // Kept for restarts: the staged firmware stays mapped for the whole boot.
     MmioRegion firmware;
@@ -35,6 +41,14 @@ struct NativeStation {
     bool roam_pending{};
     uint64_t tx_ok{};
     uint64_t rx_ok{};
+    LinkCounters counters{};
+    ::IOSkywalkPacket *rx_group[kRxGroup]{};
+    unsigned rx_grouped{};
+    unsigned scan_frames{};
+    uint8_t telemetry_step{};
+    uint8_t telemetry_refused{}; // One bit per query the firmware does not know.
+    uint64_t telemetry_us{};
+    uint64_t published_us{};
     StationEndpoint endpoint;
 };
 
@@ -127,17 +141,19 @@ void post_deauth(StationEndpoint &endpoint, uint16_t reason, const uint8_t *bssi
          dfs, channels.country);
 }
 
-bool build_scan_target(const WclScanRequest &request, const FirmwareScanChannels &allowed,
+enum class ScanPart { Everything, Ask, Listen };
+
+// Asking by name finds hidden networks but is not allowed on every channel, so such a scan has two parts: ask
+// where the country rules allow it, then listen on the other channels.
+bool build_scan_target(const WclScanRequest &request, const FirmwareScanChannels &allowed, ScanPart part,
                        EscanTarget &target, uint16_t (&channels)[kFirmwareScanChannelMax],
                        ByteView (&ssids)[kEscanMaxSsids]) noexcept {
     if (request.channel_count > kEscanMaxChannels || request.ssid_count > kEscanMaxSsids) return false;
-    // Use passive scan for broadcast UI scans (and private-address scans) so all 36 channels
-    // including 5 GHz DFS channels are scanned without dropping DFS or leaking the real MAC.
-    target = {request.scan_type == 1 && !request.private_address && request.ssid_count > 0, channels, 0,
-              ssids, request.ssid_count};
+    target = {part == ScanPart::Ask, channels, 0, ssids, request.ssid_count};
     for (unsigned index = 0; index < allowed.count; ++index) {
         const auto channel = allowed.entries[index];
-        if (target.active && !(channel.flags & kChannelActive)) continue;
+        const bool may_ask = (channel.flags & kChannelActive) != 0;
+        if ((part == ScanPart::Ask && !may_ask) || (part == ScanPart::Listen && may_ask)) continue;
         bool selected = !request.channel_count;
         for (unsigned item = 0; item < request.channel_count && !selected; ++item) {
             WclChannel requested{};
@@ -202,6 +218,19 @@ void flush_pending_eapol(NativeStation &station) noexcept {
     erase_secret(&p, sizeof(p));
 }
 
+void deliver_received(NativeStation &station) noexcept {
+    const unsigned count = station.rx_grouped;
+    if (!count) return;
+    auto &endpoint = station.endpoint;
+    station.rx_grouped = 0;
+    if (deliver_skywalk_packets(*endpoint.pool, *endpoint.rx, station.rx_group, count)) {
+        station.rx_ok += count;
+        endpoint.rx_packets = station.rx_ok;
+    } else {
+        station.counters.rx_refused += count;
+    }
+}
+
 void receive_frame(void *context, ByteView frame) noexcept {
     auto &station = *static_cast<NativeStation *>(context);
     auto &endpoint = station.endpoint;
@@ -215,9 +244,9 @@ void receive_frame(void *context, ByteView frame) noexcept {
             res.action == Wpa2Supplicant::Action::InstallGtkAndSendG2) {
             auto &p = station.pending_eapol;
             erase_secret(&p, sizeof(p));
-            if (stage_pending_eapol(p, res)) {
-                flush_pending_eapol(station);
-            }
+            // Sent by the worker after this pass. Doing it here would run firmware commands, which receive
+            // frames themselves, while the caller is still reading this one's buffer.
+            (void)stage_pending_eapol(p, res);
         } else if (res.action == Wpa2Supplicant::Action::MicMismatch) {
             klog("[RAVYN-WIFI-NATIVE] native WPA2 EAPOL MIC mismatch (wrong password?)\n");
         }
@@ -226,12 +255,15 @@ void receive_frame(void *context, ByteView frame) noexcept {
     }
     if ((st == ControlLink::Station::Connected || (st == ControlLink::Station::Associated && is_eapol)) &&
         endpoint.pool && endpoint.rx) {
-        const bool ok = receive_skywalk_frame(*endpoint.pool, *endpoint.rx, frame);
-        if (ok) {
-            ++station.rx_ok;
-            endpoint.rx_packets = station.rx_ok;
-        }
-        if (is_eapol) klog("[RAVYN-WIFI-NATIVE] native EAPOL RX bytes=%zu enqueued=%u\n", frame.count, ok);
+        auto *packet = fill_skywalk_packet(*endpoint.pool, frame);
+        if (packet)
+            station.rx_group[station.rx_grouped++] = packet;
+        else
+            ++station.counters.rx_no_buffer;
+        if (is_eapol || !(station.fast & kFastBusy) || station.rx_grouped == kRxGroup)
+            deliver_received(station);
+        if (is_eapol)
+            klog("[RAVYN-WIFI-NATIVE] native EAPOL RX bytes=%zu queued=%u\n", frame.count, packet != nullptr);
     }
 }
 
@@ -492,7 +524,7 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
     size_t beacon_len = 0;
     const bool submitted =
         begin_wcl_native_join(station.radio, {request, sizeof(request)}, pmk_len ? pmk : nullptr, pmk_len,
-                              pmk_pass, selected, beacon, &beacon_len);
+                              pmk_pass, selected, beacon, &beacon_len, &endpoint.channels);
     if (submitted && station.radio.fw_supplicant() && pmk_len == 32u) {
         uint8_t active_mac[6];
         kpi_IOLockLock(endpoint.lock);
@@ -509,8 +541,12 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
              parsed.candidate_at(0, cand))
                 ? cand.bssid
                 : kAnyBssid;
-        klog("[RAVYN-WIFI-NATIVE] native WCL join submit failed\n");
-        post_assoc_failure(endpoint, 1, 1, fail_bssid);
+        kpi_IOLockLock(endpoint.lock);
+        const bool replaced = endpoint.join_pending;
+        kpi_IOLockUnlock(endpoint.lock);
+        klog("[RAVYN-WIFI-NATIVE] native WCL join submit failed (replaced=%u)\n", replaced);
+        // macOS has moved on to another network and would take the failure for that one's.
+        if (!replaced) post_assoc_failure(endpoint, 1, 1, fail_bssid);
         prev_state = ControlLink::Station::Idle;
         return;
     }
@@ -545,6 +581,8 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
     endpoint.connect_complete_sent = false;
     endpoint.cached_rssi = selected.rssi;
     endpoint.cached_rate_mbps = (selected.chanspec & 0xc000u) == 0xc000u ? 433u : 72u;
+    endpoint.rate_word = 0;
+    station.telemetry_refused = 0;
     kpi_IOLockUnlock(endpoint.lock);
     prev_state = ControlLink::Station::Joining;
 }
@@ -620,6 +658,7 @@ void service_station_state(NativeStation &station, ControlLink::Station &prev_st
         } else {
             klog("[RAVYN-WIFI-NATIVE] native WCL link lost reason=%u deauth=%u bssid=%04x\n", reason,
                  is_deauth, mac_tag(bssid));
+            ++station.counters.links_lost;
             post_deauth(endpoint, reason, bssid, is_deauth);
         }
         station.wpa2.reset();
@@ -634,7 +673,7 @@ bool service_tx_ring(NativeStation &station) noexcept {
     auto &endpoint = station.endpoint;
     if (!endpoint.tx) return false;
     bool more = false;
-    for (unsigned n = 0; n < 16; ++n) {
+    for (unsigned n = 0; n < kTxPerPass; ++n) {
         ::IOSkywalkPacket *packet = nullptr;
         kpi_IOLockLock(endpoint.lock);
         if (endpoint.tx_head != endpoint.tx_tail) packet = endpoint.tx_ring[endpoint.tx_head];
@@ -648,6 +687,8 @@ bool service_tx_ring(NativeStation &station) noexcept {
         if (tx == PacketTransmission::Sent) {
             ++station.tx_ok;
             endpoint.tx_packets = station.tx_ok;
+        } else {
+            ++station.counters.tx_dropped;
         }
         kpi_IOLockLock(endpoint.lock);
         if (endpoint.tx_head != endpoint.tx_tail && endpoint.tx_ring[endpoint.tx_head] == packet) {
@@ -691,13 +732,93 @@ bool rest(NativeStation &station, bool active, bool moved) noexcept {
         kpi_IOSleep(idle_ms);
         return true;
     }
-    if (!dat1->rearm_after_drain()) return false;
+    if (!dat1->rearm_after_drain((station.fast & kFastBusy) ? 8u : 0u)) return false;
     uint64_t now = 0, delta = 0;
     kpi_clock_get_uptime(&now);
-    // Requests from macOS (join, scan, power) do not wake the worker, so this is also their latency.
     kpi_nanoseconds_to_absolutetime((active ? 5u : idle_ms) * 1000000ull, &delta);
     (void)dat1->wait(now + delta);
     return true;
+}
+
+// A scan takes seconds and runs on this thread, so everything that cannot wait that long happens here.
+bool during_scan(void *context) noexcept {
+    auto &station = *static_cast<NativeStation *>(context);
+    auto &endpoint = station.endpoint;
+    station.host.begin_firmware_probe();
+    deliver_received(station);
+    flush_pending_eapol(station);
+    const uint64_t sent = station.tx_ok;
+    (void)service_tx_ring(station);
+    kpi_IOLockLock(endpoint.lock);
+    const bool stop = endpoint.leave_pending || endpoint.join_pending || endpoint.join_abort_pending ||
+                      endpoint.power_pending || endpoint.scan_abort_pending;
+    kpi_IOLockUnlock(endpoint.lock);
+    if (stop) return false;
+    const unsigned frames = station.radio.frames_received();
+    const bool moved = frames != station.scan_frames || station.tx_ok != sent;
+    station.scan_frames = frames;
+    // A failed rearm is an SDIO error, which the scan meets again on its next read.
+    if (!rest(station, true, moved)) kpi_IOSleep(1);
+    return true;
+}
+
+void service_telemetry(NativeStation &station) noexcept {
+    const uint64_t now = now_usec();
+    if (now - station.telemetry_us < kTelemetryUs) return;
+    station.telemetry_us = now;
+    const auto step = static_cast<Telemetry>(station.telemetry_step);
+    const auto bit = static_cast<uint8_t>(1u << station.telemetry_step);
+    station.telemetry_step =
+        static_cast<uint8_t>((station.telemetry_step + 1u) % static_cast<unsigned>(Telemetry::Count));
+    if (station.telemetry_refused & bit) return;
+    auto &endpoint = station.endpoint;
+    int16_t dbm = 0;
+    uint32_t value = 0;
+    uint8_t power = 0;
+    bool ok = false;
+    switch (step) {
+    case Telemetry::Rssi:
+        ok = station.radio.read_rssi(dbm);
+        break;
+    case Telemetry::Noise:
+        ok = station.radio.read_noise(dbm);
+        break;
+    case Telemetry::Rate:
+        ok = station.radio.read_rate(value);
+        break;
+    case Telemetry::RateWord:
+        ok = station.radio.read_rate_word(value);
+        if (!ok) station.telemetry_refused |= bit;
+        break;
+    default:
+        ok = station.radio.read_tx_power(power);
+        if (!ok) station.telemetry_refused |= bit;
+        break;
+    }
+    if (!ok) return;
+    kpi_IOLockLock(endpoint.lock);
+    if (step == Telemetry::Rssi)
+        endpoint.cached_rssi = dbm;
+    else if (step == Telemetry::Noise)
+        endpoint.cached_noise = dbm;
+    else if (step == Telemetry::Rate)
+        endpoint.cached_rate_mbps = value;
+    else if (step == Telemetry::RateWord)
+        endpoint.rate_word = value;
+    else
+        endpoint.tx_quarter_dbm = power;
+    kpi_IOLockUnlock(endpoint.lock);
+}
+
+void publish_counters(NativeStation &station) noexcept {
+    const uint64_t now = now_usec();
+    if (now - station.published_us < 1000000u) return;
+    station.published_us = now;
+    auto &link = station.host.fast();
+    const uint32_t in_use = (station.fast & ~(kFastDdr50 | kFastDma | kFastIrq)) |
+                            (station.host.ddr50() ? kFastDdr50 : 0u) | (link.on(kFastDma) ? kFastDma : 0u) |
+                            (station.endpoint.dat1 ? kFastIrq : 0u);
+    publish_link_counters(station.counters, in_use);
 }
 
 // Power the chip up, load its firmware and make it ready to join. Every wait inside is bounded.
@@ -707,6 +828,9 @@ bool rest(NativeStation &station, bool active, bool moved) noexcept {
         return false;
     station.host.fast().allow(station.fast);
     station.radio.set_fast(station.fast);
+    station.radio.set_counters(station.counters);
+    station.radio.set_during_scan(during_scan, &station);
+    station.scan_frames = 0;
     station.host.begin_firmware_probe();
     if (!start_radio(station.host, station.bus, cores, station.firmware, station.descriptor, station.radio,
                      station.endpoint.address) ||
@@ -742,6 +866,9 @@ bool rest(NativeStation &station, bool active, bool moved) noexcept {
     endpoint.active_beacon_len = 0;
     endpoint.active_rsn_len = 0;
     kpi_IOLockUnlock(endpoint.lock);
+    ++station.counters.restarts;
+    if (was_up) ++station.counters.links_lost;
+    deliver_received(station);
     stop_mac80211_requests(endpoint);
     stop_dat1(station);
     station.wpa2.reset();
@@ -796,7 +923,6 @@ void worker(void *context) noexcept {
     station->host.begin_firmware_probe();
     start_dat1(*station);
     auto prev_state = ControlLink::Station::Idle;
-    uint64_t last_telemetry_us = 0;
     for (;;) {
         station->host.begin_firmware_probe();
         service_leave_and_abort(*station, prev_state);
@@ -813,6 +939,7 @@ void worker(void *context) noexcept {
             klog("[RAVYN-WIFI-NATIVE] native firmware transport stopped; Wi-Fi is off until the next boot\n");
             break;
         }
+        deliver_received(*station);
         flush_pending_eapol(*station);
         service_roam(*station, prev_state);
         service_station_state(*station, prev_state);
@@ -825,24 +952,9 @@ void worker(void *context) noexcept {
         }
 
         const auto st = station->radio.station();
-        if (st == ControlLink::Station::Connected) {
-            const uint64_t now = now_usec();
-            if (now - last_telemetry_us >= 1000000u) {
-                last_telemetry_us = now;
-                int16_t rssi = 0, noise = 0;
-                uint32_t rate = 0;
-                const bool got_rssi = station->radio.read_rssi(rssi);
-                const bool got_noise = station->radio.read_noise(noise);
-                const bool got_rate = station->radio.read_rate(rate);
-                if (got_rssi || got_noise || got_rate) {
-                    kpi_IOLockLock(station->endpoint.lock);
-                    if (got_rssi) station->endpoint.cached_rssi = rssi;
-                    if (got_noise) station->endpoint.cached_noise = noise;
-                    if (got_rate) station->endpoint.cached_rate_mbps = rate;
-                    kpi_IOLockUnlock(station->endpoint.lock);
-                }
-            }
-        }
+        if (st == ControlLink::Station::Connected) service_telemetry(*station);
+        publish_counters(*station);
+        deliver_received(*station); // Frames that arrived while the firmware was answering a query.
         const bool active = tx_busy || st == ControlLink::Station::Joining ||
                             st == ControlLink::Station::Associated || st == ControlLink::Station::Connected;
         const bool moved = station->radio.frames_received() != received || station->tx_ok != sent;
@@ -854,11 +966,57 @@ void worker(void *context) noexcept {
 
 } // namespace
 
+namespace {
+
+// Asking by name sends the network's name and the radio's address. When macOS wants the scan private, a made-up
+// address is used for as long as it lasts. That needs an idle radio: a connection is tied to its address.
+class ScanAddress {
+  public:
+    explicit ScanAddress(StationEndpoint &station) noexcept : station_(station) {}
+    bool hide() noexcept {
+        if (station_.radio->station() != ControlLink::Station::Idle) return false;
+        uint64_t mix = now_usec() ^ (static_cast<uint64_t>(load_le32(station_.address + 2)) << 21);
+        mix = (mix ^ (mix >> 30)) * 0xbf58476d1ce4e5b9ull;
+        mix = (mix ^ (mix >> 27)) * 0x94d049bb133111ebull;
+        mix ^= mix >> 31;
+        for (unsigned i = 0; i < 6; ++i)
+            address_[i] = static_cast<uint8_t>(mix >> (8u * i));
+        address_[0] = static_cast<uint8_t>((address_[0] & 0xfcu) | 2u); // Unicast, locally administered.
+        hidden_ = station_.radio->set_cur_etheraddr(address_);
+        return hidden_;
+    }
+    ~ScanAddress() {
+        if (!hidden_ || station_.radio->set_cur_etheraddr(station_.radio_address)) return;
+        // The worker tries again before it does anything else with the radio.
+        kpi_IOLockLock(station_.lock);
+        if (!station_.mac_pending)
+            mem_copy(station_.pending_address, station_.radio_address, sizeof(station_.pending_address));
+        mem_copy(station_.radio_address, address_, sizeof(address_));
+        station_.mac_pending = true;
+        kpi_IOLockUnlock(station_.lock);
+    }
+
+  private:
+    StationEndpoint &station_;
+    uint8_t address_[6]{};
+    bool hidden_ = false;
+};
+
+bool names_a_network(const WclScanRequest &request) noexcept {
+    ByteView ssid{};
+    for (unsigned index = 0; index < request.ssid_count; ++index)
+        if (request.ssid_at(index, ssid) && ssid.count) return true;
+    return false;
+}
+
+} // namespace
+
 void service_mac80211_scan(StationEndpoint &station) noexcept {
     kpi_IOLockLock(station.lock);
     const bool pending = station.scan_pending;
     if (pending) {
         station.scan_running = true;
+        station.scan_abort_pending = false;
         station.scan_pending = false;
     }
     kpi_IOLockUnlock(station.lock);
@@ -869,59 +1027,65 @@ void service_mac80211_scan(StationEndpoint &station) noexcept {
     uint16_t channels[kFirmwareScanChannelMax];
     ByteView ssids[kEscanMaxSsids];
     EscanTarget target{};
-    if (read_wcl_scan_request({station.scan_request, sizeof(station.scan_request)}, request) &&
-        build_scan_target(request, station.channels, target, channels, ssids)) {
+    const bool readable =
+        read_wcl_scan_request({station.scan_request, sizeof(station.scan_request)}, request);
+    int16_t live_noise = 0;
+    if (readable && station.radio->read_noise(live_noise)) {
+        kpi_IOLockLock(station.lock);
+        station.cached_noise = live_noise;
+        kpi_IOLockUnlock(station.lock);
+    }
+    kpi_IOLockLock(station.lock);
+    const int16_t fallback_noise = station.cached_noise;
+    kpi_IOLockUnlock(station.lock);
+    const auto report = [](void *context, const ScanBss &bss) {
+        auto &state = *static_cast<ScanDelivery *>(context);
+        ++state.seen;
+        if (matches_scan(state, bss)) {
+            ++state.reported;
+            if (bss.phy_noise == 0 && state.fallback_noise < 0 && state.fallback_noise >= -127) {
+                ScanBss copy = bss;
+                copy.phy_noise = state.fallback_noise;
+                copy.snr = static_cast<int16_t>(copy.rssi > copy.phy_noise ? copy.rssi - copy.phy_noise : 0);
+                state.events.report(copy);
+            } else {
+                state.events.report(bss);
+            }
+        }
+    };
+    ScanAddress address(station);
+    const bool ask = readable && request.scan_type == 1 && names_a_network(request) &&
+                     (!request.private_address || address.hide());
+    constexpr ScanPart asking[]{ScanPart::Ask, ScanPart::Listen}, listening[]{ScanPart::Everything};
+    const auto *parts = ask ? asking : listening;
+    const unsigned part_count = ask ? 2 : 1;
+    bool any = false;
+    uint32_t status = 0;
+    for (unsigned part = 0; readable && part < part_count && !status; ++part) {
+        if (!build_scan_target(request, station.channels, parts[part], target, channels, ssids)) continue;
+        any = true;
         klog("[RAVYN-WIFI-NATIVE] native WCL scan requested type=%u private=%u active=%u channels=%u "
              "ssids=%u\n",
              request.scan_type, request.private_address, target.active, target.channel_count,
              target.ssid_count);
-        int16_t live_noise = 0;
-        if (station.radio->read_noise(live_noise)) {
-            kpi_IOLockLock(station.lock);
-            station.cached_noise = live_noise;
-            kpi_IOLockUnlock(station.lock);
-        }
-        kpi_IOLockLock(station.lock);
-        const int16_t fallback_noise = station.cached_noise;
-        kpi_IOLockUnlock(station.lock);
         ScanDelivery delivery{events, request, target, fallback_noise, 0, 0};
-        const auto report = [](void *context, const ScanBss &bss) {
-            auto &state = *static_cast<ScanDelivery *>(context);
-            ++state.seen;
-            if (matches_scan(state, bss)) {
-                ++state.reported;
-                if (bss.phy_noise == 0 && state.fallback_noise < 0 && state.fallback_noise >= -127) {
-                    ScanBss copy = bss;
-                    copy.phy_noise = state.fallback_noise;
-                    copy.snr =
-                        static_cast<int16_t>(copy.rssi > copy.phy_noise ? copy.rssi - copy.phy_noise : 0);
-                    state.events.report(copy);
-                } else {
-                    state.events.report(bss);
-                }
-            }
-        };
         ControlLink::ScanCompletion completion{};
-        const bool ok = station.radio->scan(nullptr, report, &delivery, &completion, &target);
-        if (station.radio->read_noise(live_noise)) {
-            kpi_IOLockLock(station.lock);
-            station.cached_noise = live_noise;
-            kpi_IOLockUnlock(station.lock);
-        }
-        const auto status = ok ? 0u
-                               : (completion.received && completion.firmware_status
-                                      ? wcl_scan_status(completion.firmware_status)
-                                      : static_cast<uint32_t>(kIOReturnError));
-        events.complete(status);
+        if (!station.radio->scan(nullptr, report, &delivery, &completion, &target))
+            status = completion.received && completion.firmware_status
+                         ? wcl_scan_status(completion.firmware_status)
+                         : static_cast<uint32_t>(kIOReturnError);
         klog("[RAVYN-WIFI-NATIVE] native WCL scan complete status=0x%x seen=%u reported=%u\n", status,
              delivery.seen, delivery.reported);
-    } else {
+    }
+    if (!any) {
         klog("[RAVYN-WIFI-NATIVE] native WCL scan has no eligible channels (requested=%u active=%u)\n",
              request.channel_count, request.scan_type == 1);
-        events.complete(static_cast<uint32_t>(kIOReturnBadArgument));
+        status = static_cast<uint32_t>(kIOReturnBadArgument);
     }
+    events.complete(status);
     kpi_IOLockLock(station.lock);
     station.scan_running = false;
+    station.scan_abort_pending = false;
     kpi_IOLockUnlock(station.lock);
 }
 
@@ -954,6 +1118,8 @@ bool start_native_station(bool is_d0, const MmioRegion &firmware, const Firmware
     uint32_t fast = 0;
     const bool given = kpi_PE_parse_boot_argn("malum_wifi_fast", &fast, sizeof(fast)) != 0;
     station->fast = fast_options(given, fast);
+    station->endpoint.large_pool = (station->fast & kFastPool) != 0;
+    read_board_power(firmware, descriptor, station->endpoint.board_quarter_dbm);
     if (station->endpoint.lock && bring_up(*station)) {
         mem_copy(station->endpoint.radio_address, station->endpoint.address,
                  sizeof(station->endpoint.radio_address));

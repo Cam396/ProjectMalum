@@ -17,10 +17,13 @@ namespace ravyn::wifi_native::native {
 enum class PacketTransmission : uint8_t { Sent, Retry, Dropped };
 using SendFrame = PacketTransmission (*)(void *, ByteView) noexcept;
 
-// Use the registered IOSkywalkNetworkPacket pool on its owning worker. On error the
-// packet is returned to its pool. A successful enqueue transfers ownership.
-bool receive_skywalk_frame(::IOSkywalkPacketBufferPool &pool, ::IOSkywalkRxCompletionQueue &queue,
-                           ByteView frame) noexcept;
+// Use the registered IOSkywalkNetworkPacket pool on its owning worker. Returns a packet with a copy of the
+// frame, or null if the pool is empty or the frame does not fit.
+::IOSkywalkPacket *fill_skywalk_packet(::IOSkywalkPacketBufferPool &pool, ByteView frame) noexcept;
+// Hands filled packets to macOS in order. On error all of them go back to the pool. A successful enqueue
+// transfers ownership. The count must be smaller than the queue's capacity.
+bool deliver_skywalk_packets(::IOSkywalkPacketBufferPool &pool, ::IOSkywalkRxCompletionQueue &queue,
+                             ::IOSkywalkPacket *const *packets, unsigned count) noexcept;
 
 // A submitted TX packet belongs to the caller until completion. Retry keeps
 // it pending and leaves the queue untouched. Sent and Dropped both complete it.

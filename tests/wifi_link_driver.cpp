@@ -1,0 +1,360 @@
+/* Runs the real cyw43455_link.cpp against a small simulated firmware: scans, joins, queries and sending. */
+#include "cyw43455_link.hpp"
+#include "wifi_native_wcl_join.hpp"
+#include "wifi_native_wcl_scan.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <string>
+#include <vector>
+
+using namespace ravyn::wifi_native;
+using namespace ravyn::wifi_native::native;
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
+        std::abort(); \
+    } \
+} while (false)
+
+namespace {
+
+using Bytes = std::vector<uint8_t>;
+constexpr uint8_t kAp[6]{2, 0x7a, 0xa4, 0x93, 0xcd, 0xe0};
+constexpr uint8_t kRsn[]{48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0};
+
+uint64_t clock_ns = 1000000000;
+
+struct Escan {
+    uint16_t action, token;
+    bool active;
+    std::vector<uint16_t> channels;
+    std::string ssid;
+};
+
+struct Firmware {
+    struct Due {
+        uint64_t at;
+        Bytes frame;
+    };
+    std::deque<Due> queue;
+    Bytes current;
+    size_t taken = 0;
+    uint8_t host_sequence = 0;
+    uint64_t reply_delay_ns = 50000;
+    std::vector<Escan> escans;
+    std::vector<std::string> set;
+    unsigned data_frames = 0, writes = 0, last_write = 0;
+    // The one access point in range.
+    uint16_t channel = 0xd024;
+    bool hidden = false;
+
+    bool ready() const { return taken < current.size() || (!queue.empty() && queue.front().at <= clock_ns); }
+
+    void send(unsigned channel_id, const Bytes &body, uint64_t delay) {
+        Bytes f(12 + body.size());
+        store_le16(f.data(), static_cast<uint16_t>(f.size()));
+        store_le16(f.data() + 2, static_cast<uint16_t>(~f.size()));
+        f[5] = static_cast<uint8_t>(channel_id);
+        f[7] = 12;
+        f[9] = static_cast<uint8_t>(host_sequence + 20);
+        std::memcpy(f.data() + 12, body.data(), body.size());
+        const Due due{clock_ns + delay, f};
+        auto at = queue.end();
+        while (at != queue.begin() && (at - 1)->at > due.at) --at;
+        queue.insert(at, due);
+    }
+
+    void event(uint32_t type, uint32_t status, const Bytes &payload, uint64_t delay) {
+        Bytes b(4 + 14 + 10 + 48 + payload.size());
+        b[0] = 0x20;
+        uint8_t *p = b.data() + 4;
+        const auto be32 = [](uint8_t *q, uint32_t v) {
+            for (int i = 0; i < 4; ++i) q[i] = static_cast<uint8_t>(v >> (24 - 8 * i));
+        };
+        p[12] = 0x88, p[13] = 0x6c, p[14] = 0x80, p[15] = 0x01, p[20] = 0x10, p[21] = 0x18, p[23] = 1;
+        uint8_t *m = p + 24;
+        be32(m + 4, type);
+        be32(m + 8, status);
+        be32(m + 20, static_cast<uint32_t>(payload.size()));
+        std::memcpy(m + 24, kAp, 6);
+        if (!payload.empty()) std::memcpy(m + 48, payload.data(), payload.size());
+        send(kSdpcmEventChannel, b, delay);
+    }
+
+    void beacon(uint16_t token, bool named, uint64_t delay) {
+        const unsigned bss_size = 128 + sizeof(kRsn);
+        Bytes e(12 + bss_size);
+        store_le32(e.data(), static_cast<uint32_t>(e.size()));
+        store_le16(e.data() + 8, token);
+        store_le16(e.data() + 10, 1);
+        uint8_t *b = e.data() + 12;
+        store_le32(b, 109);
+        store_le32(b + 4, bss_size);
+        std::memcpy(b + 8, kAp, 6);
+        if (named) {
+            b[18] = 3;
+            std::memcpy(b + 19, "Pi5", 3);
+        }
+        store_le16(b + 72, channel);
+        store_le16(b + 78, static_cast<uint16_t>(-50));
+        b[88] = static_cast<uint8_t>(channel);
+        store_le16(b + 116, 128);
+        store_le32(b + 120, sizeof(kRsn));
+        std::memcpy(b + 128, kRsn, sizeof(kRsn));
+        event(kEscanEvent, kEventPartial, e, delay);
+    }
+
+    void escan(const uint8_t *r) {
+        Escan s{load_le16(r + 4), load_le16(r + 6), r[51] == 0, {}, {}};
+        const unsigned count = load_le16(r + 68), names = load_le16(r + 70);
+        for (unsigned i = 0; i < count; ++i) s.channels.push_back(load_le16(r + 72 + 2 * i));
+        if (names) {
+            const uint8_t *n = r + 72 + ((2 * count + 3) & ~3u);
+            s.ssid.assign(reinterpret_cast<const char *>(n + 4), load_le32(n));
+        }
+        escans.push_back(s);
+        if (s.action != 1) return;
+        const unsigned visits = count ? count : 36;
+        uint64_t at = 0;
+        for (unsigned i = 0; i < visits; ++i) {
+            at += (s.active ? 40 : 110) * 1000000ull;
+            const bool here = count ? s.channels[i] == channel : i == 9;
+            if (here) beacon(s.token, !hidden || (s.active && s.ssid == "Pi5"), at - 1000000);
+        }
+        event(kEscanEvent, kEventSuccess, {}, at);
+    }
+
+    void receive(const uint8_t *f, unsigned size) {
+        ++writes;
+        last_write = size;
+        host_sequence = f[4] + 1;
+        if ((f[5] & 15) == kSdpcmDataChannel) {
+            // Transmit credit comes back in the header of whatever the chip sends next.
+            if (++data_frames % 8 == 0) {
+                Bytes incoming(4 + 60);
+                incoming[0] = 0x20;
+                send(kSdpcmDataChannel, incoming, 500000);
+            }
+            return;
+        }
+        const uint8_t *c = f + 12;
+        const uint32_t command = load_le32(c), flags = load_le32(c + 8);
+        Bytes reply(16 + 64);
+        std::memcpy(reply.data(), c, 4);
+        store_le32(reply.data() + 8, flags & 0xffff0000u);
+        const char *name = reinterpret_cast<const char *>(c + 16);
+        if (command == kSetIovar) {
+            set.emplace_back(name);
+            if (set.back() == "escan") escan(c + 16 + 6);
+        } else if (command == kGetIovar && !std::strcmp(name, "scan_ver")) {
+            store_le32(reply.data() + 8, (flags & 0xffff0000u) | 1u);
+            store_le32(reply.data() + 12, static_cast<uint32_t>(-23));
+        } else if (command == kGetIovar && !std::strcmp(name, "nrate")) {
+            store_le32(reply.data() + 16, 0x02030018u);
+        }
+        send(kSdpcmControlChannel, reply, reply_delay_ns);
+    }
+} chip;
+
+struct Traffic {
+    ControlLink *radio;
+    unsigned passes = 0, sent = 0, stop_after = 0;
+};
+
+bool traffic(void *context) {
+    auto &t = *static_cast<Traffic *>(context);
+    uint8_t frame[1514]{};
+    if (t.radio->send_data({frame, sizeof(frame)}) == ControlLink::Tx::Sent) ++t.sent;
+    clock_ns += 1000000;
+    return !t.stop_after || ++t.passes < t.stop_after;
+}
+
+} // namespace
+
+extern "C" {
+void kpi_clock_get_uptime(uint64_t *out) { *out = clock_ns += 1000; }
+void kpi_absolutetime_to_nanoseconds(uint64_t in, uint64_t *out) { *out = in; }
+void kpi_nanoseconds_to_absolutetime(uint64_t in, uint64_t *out) { *out = in; }
+void kpi_IOSleep(unsigned ms) { clock_ns += ms * 1000000ull; }
+void *kpi_IOMallocData(size_t n) { return std::calloc(1, n); }
+void kpi_IOFreeData(void *p, size_t) { std::free(p); }
+void ravyn_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
+}
+
+namespace ravyn::wifi_native {
+bool Backplane::read32(uint32_t address, uint32_t &value) noexcept {
+    clock_ns += 20000;
+    static bool started = false;
+    value = 0;
+    if ((address & 0xff) == 0x20) value = !started ? 1u << 7 : chip.ready() ? 1u << 6 : 0;
+    if ((address & 0xff) == 0x4c) value = 0x00040008, started = true;
+    return true;
+}
+bool Backplane::write32(uint32_t, uint32_t) noexcept { return true; }
+bool Backplane::fifo(sdio::Direction direction, uint8_t *data, uint32_t size) noexcept {
+    clock_ns += 40000;
+    if (direction == sdio::Direction::Write) {
+        chip.receive(data, size);
+        return true;
+    }
+    if (chip.taken >= chip.current.size()) {
+        chip.current.clear();
+        chip.taken = 0;
+        if (chip.queue.empty() || chip.queue.front().at > clock_ns) {
+            std::memset(data, 0, size);
+            return true;
+        }
+        chip.current = chip.queue.front().frame;
+        chip.queue.pop_front();
+    }
+    for (uint32_t i = 0; i < size; ++i, ++chip.taken)
+        data[i] = chip.taken < chip.current.size() ? chip.current[chip.taken] : 0;
+    return true;
+}
+namespace sdio {
+bool Dat1Interrupt::start() noexcept { return true; }
+bool Dat1Interrupt::wait(uint64_t) noexcept { return true; }
+bool Dat1Interrupt::rearm_after_drain(unsigned) noexcept { return true; }
+void Bcm2712Host::shutdown() noexcept {}
+} // namespace sdio
+} // namespace ravyn::wifi_native
+
+namespace {
+
+FirmwareScanChannels us_channels() {
+    FirmwareScanChannels c{};
+    for (unsigned n = 1; n <= 11; ++n)
+        c.entries[c.count++] = {static_cast<uint16_t>(0x1000 | n), uint16_t(kChannel2Ghz | kChannelActive)};
+    for (unsigned n : {36, 40, 44, 48, 149, 153, 157, 161, 165})
+        c.entries[c.count++] = {static_cast<uint16_t>(0xd000 | n), uint16_t(kChannel5Ghz | kChannelActive)};
+    for (unsigned n = 52; n <= 64; n += 4)
+        c.entries[c.count++] = {static_cast<uint16_t>(0xd000 | n), uint16_t(kChannel5Ghz | kChannelDfs)};
+    return c;
+}
+
+// macOS's join request for "Pi5" with one candidate.
+void join_wire(uint8_t (&wire)[kWclAssociateBytes], uint16_t chanspec) {
+    std::memset(wire, 0, sizeof(wire));
+    store_le32(wire + 0x14, 8);
+    store_le32(wire + 0x1c, 3);
+    std::memcpy(wire + 0x20, "Pi5", 3);
+    store_le16(wire + 0xd4, sizeof(kRsn));
+    std::memcpy(wire + 0xd6, kRsn, sizeof(kRsn));
+    store_le32(wire + 0x214, 1);
+    std::memcpy(wire + 0x21c, kAp, 6);
+    store_le16(wire + 0x228, chanspec);
+}
+
+bool join(ControlLink &radio, uint16_t candidate) {
+    uint8_t wire[kWclAssociateBytes];
+    join_wire(wire, candidate);
+    static const auto allowed = us_channels();
+    StationBss selected{};
+    chip.escans.clear();
+    chip.set.clear();
+    const bool ok = begin_wcl_native_join(radio, {wire, sizeof(wire)}, nullptr, 0, false, selected, nullptr,
+                                          nullptr, &allowed);
+    CHECK(!ok || selected.chanspec == chip.channel);
+    return ok;
+}
+
+void test_joins(ControlLink &radio) {
+    // Known channel: one short scan of that channel, by name.
+    uint64_t start = clock_ns;
+    CHECK(join(radio, 0xe02a) && chip.escans.size() == 1); // 80 MHz around channel 36
+    CHECK(chip.escans[0].active && chip.escans[0].channels == std::vector<uint16_t>{0xd024});
+    CHECK(chip.escans[0].ssid == "Pi5" && chip.set.back() == "join" && clock_ns - start < 200000000);
+
+    // A hidden network answers only when asked by name.
+    chip.hidden = true;
+    CHECK(join(radio, 0xe02a) && chip.escans.size() == 1);
+    // The network moved: listen everywhere, which misses a hidden one, then ask everywhere allowed.
+    CHECK(join(radio, 0x1006) && chip.escans.size() == 3);
+    CHECK(!chip.escans[1].active && chip.escans[1].channels.empty() && chip.escans[2].active);
+    CHECK(chip.escans[2].channels.size() == 20);
+    chip.hidden = false;
+    CHECK(join(radio, 0x1006) && chip.escans.size() == 2);
+
+    // Radar channels are never probed.
+    chip.channel = 0xd034;
+    CHECK(join(radio, 0xd034) && chip.escans.size() == 1 && !chip.escans[0].active);
+    CHECK(chip.escans[0].channels == std::vector<uint16_t>{0xd034} && chip.escans[0].ssid.empty());
+    chip.channel = 0xd024;
+
+    // Nobody there.
+    chip.channel = 0;
+    CHECK(!join(radio, 0xe02a) && chip.set.back() == "escan");
+    chip.channel = 0xd024;
+}
+
+void connect_open(ControlLink &radio) {
+    StationBss bss{};
+    constexpr uint8_t ssid[]{'P', 'i', '5'};
+    CHECK(radio.join_native({ssid, 3}, {}, kAnyBssid, bss, false, true, nullptr, 0, false));
+    chip.event(kSetSsidEvent, kEventSuccess, {}, 0);
+    CHECK(radio.service() && radio.station() == ControlLink::Station::Connected);
+}
+
+void test_scan_keeps_sending(ControlLink &radio, LinkCounters &counters) {
+    Traffic state{&radio};
+    radio.set_during_scan(traffic, &state);
+    ControlLink::ScanCompletion done{};
+    unsigned reports = 0;
+    const auto report = [](void *context, const ScanBss &) { ++*static_cast<unsigned *>(context); };
+    CHECK(radio.scan(nullptr, report, &reports, &done, nullptr) && done.received && !done.firmware_status);
+    CHECK(reports == 1 && state.sent > 1000 && counters.longest_scan_ms > 3000);
+
+    // macOS wants something else: the scan ends within a few passes, and the firmware is told.
+    state = {&radio, 0, 0, 5};
+    chip.escans.clear();
+    const uint64_t start = clock_ns;
+    CHECK(!radio.scan(nullptr, report, &reports, &done, nullptr));
+    CHECK(done.received && done.firmware_status == kEventAborted && clock_ns - start < 50000000);
+    CHECK(chip.escans.size() == 2 && chip.escans[1].action == 3 && counters.scans_stopped == 1);
+
+    // Results of the stopped scan that arrive during the next one are not mistaken for its own.
+    state = {&radio};
+    reports = 0;
+    CHECK(radio.scan(nullptr, report, &reports, &done, nullptr) && reports == 1);
+    radio.set_during_scan(nullptr, nullptr);
+}
+
+void test_late_reply(ControlLink &radio, LinkCounters &counters) {
+    uint32_t word = 0;
+    CHECK(radio.read_rate_word(word) && word == 0x02030018u);
+    chip.reply_delay_ns = 400000000;
+    CHECK(!radio.read_rate_word(word));
+    chip.reply_delay_ns = 150000000; // The old answer arrives while the next question waits for its own.
+    CHECK(radio.read_rate_word(word) && counters.stale_replies == 1);
+}
+
+void test_send_size(ControlLink &radio) {
+    uint8_t frame[1514]{};
+    CHECK(radio.send_data({frame, 1514}) == ControlLink::Tx::Sent && chip.last_write == 1532);
+    radio.set_fast(kFastBusy);
+    CHECK(radio.send_data({frame, 1514}) == ControlLink::Tx::Sent && chip.last_write == 1536);
+    CHECK(radio.send_data({frame, 60}) == ControlLink::Tx::Sent && chip.last_write == 76);
+    radio.set_fast(0);
+}
+
+} // namespace
+
+int main() {
+    alignas(sdio::Bcm2712Host) static uint8_t memory[sizeof(sdio::Bcm2712Host)];
+    Backplane bus(*reinterpret_cast<sdio::Bcm2712Host *>(memory));
+    ControlLink radio(bus);
+    LinkCounters counters{};
+    radio.set_counters(counters);
+    CHECK(radio.ready(0x18002000));
+    CHECK(radio.prepare_station([](void *, ByteView) {}, nullptr, nullptr, nullptr));
+    test_joins(radio);
+    connect_open(radio);
+    test_scan_keeps_sending(radio, counters);
+    test_late_reply(radio, counters);
+    test_send_size(radio);
+    std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late replies");
+}

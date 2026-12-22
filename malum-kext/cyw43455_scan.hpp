@@ -11,6 +11,7 @@ inline constexpr uint8_t kSdpcmEventChannel = 1;
 inline constexpr uint32_t kEscanEvent = 69;
 inline constexpr uint32_t kEventSuccess = 0;
 inline constexpr uint32_t kEventPartial = 8;
+inline constexpr uint32_t kEventAborted = 4;
 inline constexpr unsigned kEscanV1Bytes = 72;
 inline constexpr unsigned kEscanV2Bytes = 80;
 
@@ -95,6 +96,13 @@ constexpr unsigned passive_escan(uint8_t (&request)[kEscanV2Bytes], bool version
     for (unsigned i = 0; i < 16; ++i)
         scan[times + i] = 0xff; // Firmware dwell and probe defaults.
     return version2 ? kEscanV2Bytes : kEscanV1Bytes;
+}
+
+// Ends the scan in progress. Only the action and the token matter, the rest is a valid empty request.
+constexpr unsigned abort_escan(uint8_t (&request)[kEscanV2Bytes], bool version2, uint16_t sync_id) noexcept {
+    const unsigned bytes = passive_escan(request, version2, sync_id);
+    store_le16(request + 4, 3); // WL_ESCAN_ACTION_ABORT
+    return bytes;
 }
 
 inline constexpr unsigned kEscanMaxChannels = 400;

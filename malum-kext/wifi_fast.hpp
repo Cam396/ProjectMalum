@@ -12,10 +12,12 @@ enum FastBit : uint32_t {
     kFastDdr50 = 1u << 0, /* SDIO data on both clock edges: 400 instead of 200 Mbit/s on the wire */
     kFastDma = 1u << 1,   /* ADMA2 for transfers of 512 bytes and more, instead of CPU copies from the FIFO */
     kFastIrq = 1u << 2,   /* sleep until the chip raises DAT1 or a packet is queued, instead of 1 ms polls */
-    kFastBusy = 1u << 3,  /* no sleep while frames are moving, and FIFO copies without per-word barriers */
+    kFastBusy = 1u << 3,  /* no sleep while frames are moving, FIFO copies without per-word barriers, one
+                             command per sent frame, received frames handed over in groups */
     kFastBlockAck = 1u << 4, /* ask for the largest 802.11n/ac receive window, 64 frames */
     kFastNoSleep = 1u << 5,  /* 802.11 power save off: the Pi is on mains power */
-    kFastAll = (1u << 6) - 1u,
+    kFastPool = 1u << 6,     /* 2048 instead of 512 packet buffers shared with macOS */
+    kFastAll = (1u << 7) - 1u,
 };
 
 /* Off until each one has been measured on a Pi. */

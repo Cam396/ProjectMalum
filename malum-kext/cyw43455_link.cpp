@@ -12,6 +12,7 @@ constexpr uint32_t kFrameIndication = 1u << 6;
 constexpr uint32_t kMailboxIndication = 1u << 7;
 constexpr uint32_t kHostInterrupts = 0xf0u | (1u << 29);
 constexpr uint32_t kSdpcmVersion = 4;
+constexpr unsigned kFramesPerPass = 32;
 
 uint64_t probe_usec() noexcept {
     return now_usec();
@@ -95,6 +96,8 @@ bool ControlLink::receive_glom(ByteView descriptor) noexcept {
         return false;
     }
     update_credits(outer);
+    ++counters_->gloms;
+    counters_->glom_frames += glom.count;
     unsigned offset = outer.offset;
     for (unsigned index = 0; index < glom.count; ++index) {
         const unsigned segment = glom.segments[index] - (index ? 0u : outer.offset);
@@ -155,6 +158,12 @@ bool ControlLink::exchange(uint32_t command, bool set, const char *name, uint8_t
             if (drain_ && rx.channel == kSdpcmControlChannel && sent) {
                 const uint32_t available = rx.size - rx.offset;
                 const uint8_t *bcdc = rx_ + rx.offset;
+                if (stale_bcdc(bcdc, available, request)) {
+                    ++counters_->stale_replies;
+                    continue;
+                }
+                const uint64_t took = probe_usec() - start;
+                if (took > counters_->longest_query_us) counters_->longest_query_us = took;
                 if (!match_bcdc(bcdc, available, command, request, firmware_status_) || firmware_status_) {
                     klog("[RAVYN-WIFI-NATIVE] BCDC response rejected (%s cmd=%u id=%u status=%08x)\n", label,
                          command, request, firmware_status_);
@@ -191,7 +200,13 @@ bool ControlLink::exchange(uint32_t command, bool set, const char *name, uint8_t
             ++sequence_;
             sent = true;
         }
-        if (!drain_) kpi_IOSleep(1);
+        // Most answers arrive well inside a millisecond, and nothing else moves while this waits.
+        if (!drain_) {
+            if (probe_usec() - start < 1000)
+                udelay(20);
+            else
+                kpi_IOSleep(1);
+        }
     } while (probe_usec() - start < 300000);
     klog("[RAVYN-WIFI-NATIVE] BCDC timeout (%s cmd=%u id=%u sent=%u)\n", label, command, request, sent);
     return false;
@@ -238,6 +253,16 @@ void ControlLink::receive_event(ByteView body) noexcept {
     if (scan_report_) scan_report_(scan_context_, bss);
 }
 
+// The firmware keeps scanning after this side stops waiting, and would refuse the next scan. Results that are
+// still on their way carry the old token and are ignored.
+[[gnu::cold, clang::minsize]] void ControlLink::stop_scan(bool version2) noexcept {
+    uint8_t request[kEscanV2Bytes];
+    scan_pending_ = false;
+    const unsigned bytes = abort_escan(request, version2, ++scan_id_);
+    const bool ok = iovar(kSetIovar, "escan", request, bytes);
+    klog("[RAVYN-WIFI-NATIVE] escan stopped early (ok=%u)\n", ok);
+}
+
 bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *context,
                        ScanCompletion *completion, const EscanTarget *target) noexcept {
     constexpr uint32_t up = 2, unsupported = static_cast<uint32_t>(-23);
@@ -279,12 +304,27 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
     if (!iovar(kSetIovar, "escan", request, bytes)) return false;
     klog("[RAVYN-WIFI-NATIVE] %s escan started (ABI=%u token=%04x)\n",
          target && target->active ? "active" : "passive", version2 ? 2 : 1, scan_id_);
-    constexpr uint64_t timeout_us = 6000000;
+    ++counters_->scans;
+    scan_stopped_ = false;
+    // A passive visit to 36 channels takes 4 s, and up to 6 s while connected, when it returns to the home
+    // channel in between.
+    const uint64_t timeout_us = during_scan_ ? 10000000 : 6000000;
     uint64_t uptime = 0, timeout_abs = 0;
     kpi_clock_get_uptime(&uptime);
     kpi_nanoseconds_to_absolutetime(timeout_us * 1000, &timeout_abs);
     const auto start = probe_usec();
     while (scan_pending_ && probe_usec() - start < timeout_us) {
+        if (during_scan_) {
+            if (!service()) return false;
+            if (scan_pending_ && !during_scan_(during_scan_context_)) {
+                scan_stopped_ = true;
+                ++counters_->scans_stopped;
+                stop_scan(version2);
+                if (completion) *completion = {true, kEventAborted};
+                return false;
+            }
+            continue;
+        }
         if (dat1 && !drain_ && !dat1->wait(uptime + timeout_abs)) break;
         uint32_t signals = 0, mailbox = 0;
         if (!poll(signals, mailbox)) return false;
@@ -303,8 +343,11 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
     }
     if (scan_pending_) {
         klog("[RAVYN-WIFI-NATIVE] escan timed out (reports=%u invalid=%u)\n", scan_reports_, scan_invalid_);
+        stop_scan(version2);
         return false;
     }
+    const uint64_t took_ms = (probe_usec() - start) / 1000;
+    if (took_ms > counters_->longest_scan_ms) counters_->longest_scan_ms = took_ms;
     if (completion) *completion = {true, scan_status_};
     klog("[RAVYN-WIFI-NATIVE] %s escan complete (status=%u reports=%u invalid=%u strongest_dbm=%d "
          "chanspec=%04x)\n",
@@ -525,7 +568,8 @@ bool ControlLink::join_personal(ByteView ssid, ByteView rsn, const uint8_t *want
 bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted_bssid, StationBss &bss,
                               bool sae, bool open, const uint8_t *pmk, unsigned pmk_len,
                               bool /*pmk_passphrase*/, CandidateRank rank, void *rank_context,
-                              ScanReport on_selected, void *selected_context) noexcept {
+                              ScanReport on_selected, void *selected_context, const JoinScan *scans,
+                              unsigned scan_count) noexcept {
     last_join_fail_step_ = 0;
     if (!ssid.count || ssid.count > 32 || !ssid.bytes) {
         last_join_fail_step_ = 1;
@@ -548,7 +592,19 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
     last_disconnect_deauth_ = true;
     PersonalScan scan{ssid,        wanted_bssid,    bss, sae_, open_, rank, rank_context,
                       on_selected, selected_context};
-    if (!passive_scan(nullptr, select_personal_bss, &scan) || !scan.found || !station_join_chanspec(bss)) {
+    constexpr JoinScan everywhere{nullptr, 0, false};
+    if (!scans || !scan_count) {
+        scans = &everywhere;
+        scan_count = 1;
+    }
+    // A step that fails is not the end: the network may still be found by the next one.
+    scan_stopped_ = false;
+    for (unsigned step = 0; step < scan_count && !scan.found && !scan_stopped_; ++step) {
+        const EscanTarget target{scans[step].active, scans[step].channels, scans[step].count, &ssid,
+                                 scans[step].active ? 1u : 0u};
+        (void)this->scan(nullptr, select_personal_bss, &scan, nullptr, &target);
+    }
+    if (scan_stopped_ || !scan.found || !station_join_chanspec(bss)) {
         last_join_fail_step_ = scan.found ? 4 : 3;
         klog("[RAVYN-WIFI-NATIVE] no matching BSS for %s (requested=%04x)\n",
              open_ ? "Open" : (sae_ ? "WPA3-SAE" : "WPA2-PSK"), mac_tag(wanted_bssid));
@@ -683,6 +739,20 @@ bool ControlLink::read_rate(uint32_t &mbps) noexcept {
     const uint32_t half_mbps = load_le32(raw);
     if (!half_mbps) return false;
     mbps = (half_mbps + 1u) / 2u;
+    return true;
+}
+
+bool ControlLink::read_rate_word(uint32_t &word) noexcept {
+    uint8_t raw[4]{};
+    if (station_ != Station::Connected || !iovar(kGetIovar, "nrate", raw, sizeof(raw))) return false;
+    word = load_le32(raw);
+    return true;
+}
+
+bool ControlLink::read_tx_power(uint8_t &quarter_dbm) noexcept {
+    uint8_t raw[4]{};
+    if (!iovar(kGetIovar, "qtxpower", raw, sizeof(raw))) return false;
+    quarter_dbm = raw[0];
     return true;
 }
 
@@ -883,11 +953,12 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
 bool ControlLink::service() noexcept {
     uint32_t signals = 0, mailbox = 0;
     if (!poll(signals, mailbox)) return false;
-    for (unsigned n = 0; n < 16 && drain_; ++n) {
+    for (unsigned n = 0; n < kFramesPerPass && drain_; ++n) {
         SdpcmHeader header{};
         if (!receive(header)) return false;
         drain_ = header.size != 0;
         frames_received_ += drain_;
+        counters_->frames += drain_;
     }
     return true;
 }
@@ -898,11 +969,13 @@ ControlLink::Tx ControlLink::send_data(ByteView packet) noexcept {
     if ((station_ != Station::Connected && !eapol_ok) || packet.count < 14 || packet.count > kStationFrameMax)
         return Tx::Failed;
     const auto credit = static_cast<uint8_t>(credit_ - sequence_);
-    if (!credit || credit >= 0x80u || global_flow_ || (priority_flow_ & (1u << 2)))
+    if (!credit || credit >= 0x80u || global_flow_ || (priority_flow_ & (1u << 2))) {
+        ++counters_->tx_blocked;
         return Tx::Blocked; // Priority zero maps to best-effort precedence two.
-    uint8_t frame[(kStationFrameHead + kStationFrameMax + 3u) & ~3u];
+    }
+    alignas(8) uint8_t frame[sdpcm_round_block(kStationFrameHead + kStationFrameMax)];
     const unsigned size = static_cast<unsigned>(kStationFrameHead + packet.count);
-    const unsigned padded = (size + 3u) & ~3u;
+    const unsigned padded = sdpcm_tx_padded(size, (fast_ & kFastBusy) != 0);
     pack_station_data(frame, static_cast<uint16_t>(size), sequence_);
     mem_copy(frame + kStationFrameHead, packet.bytes, packet.count);
     mem_zero(frame + size, padded - size);

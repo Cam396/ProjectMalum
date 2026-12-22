@@ -41,6 +41,7 @@ struct StationEndpoint {
     char pending_country[3];
     bool scan_pending;
     bool scan_running;
+    bool scan_abort_pending;
     bool join_pending;
     bool leave_pending;
     bool join_abort_pending;
@@ -57,6 +58,10 @@ struct StationEndpoint {
     int16_t cached_rssi;
     int16_t cached_noise;
     uint32_t cached_rate_mbps;
+    uint32_t rate_word;           // 0 until the firmware has reported one for this connection.
+    uint8_t tx_quarter_dbm;       // The firmware's setting, 0 until read.
+    uint8_t board_quarter_dbm[2]; // Calibrated maximum for 2.4 and 5 GHz.
+    bool large_pool;
     uint64_t tx_packets;
     uint64_t rx_packets;
     uint8_t scan_request[kWclScanRequestBytes];
@@ -82,6 +87,8 @@ bool start_mac80211_service(StationEndpoint &station) noexcept;
 bool publish_mac80211_availability(bool available) noexcept;
 void service_mac80211_scan(StationEndpoint &station) noexcept;
 void stop_mac80211_requests(StationEndpoint &station) noexcept;
+// Shows the counters on the Wi-Fi interface in the IORegistry. `in_use`: the malum_wifi_fast bits in effect.
+void publish_link_counters(const LinkCounters &counters, uint32_t in_use) noexcept;
 bool start_native_station(bool is_d0, const MmioRegion &firmware, const FirmwareDescriptor &descriptor,
                           bool (*identify)(sdio::Bcm2712Host &, Backplane &, WlanCores &,
                                            bool) noexcept) noexcept;

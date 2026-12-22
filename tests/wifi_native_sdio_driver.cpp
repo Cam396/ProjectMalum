@@ -538,6 +538,7 @@ void firmware_scan_frames() {
           load_le16(request + 6) == 0x1234 && request[50] == 2 && request[51] == 1);
     CHECK(load_le32(request + 52) == 0xffffffff && load_le32(request + 68) == 0);
     for (unsigned i = 44; i < 50; ++i) CHECK(request[i] == 0xff);
+    CHECK(abort_escan(request, false, 0x1235) == 72 && load_le16(request + 4) == 3 && load_le16(request + 6) == 0x1235);
     CHECK(passive_escan(request, true, 0x4321) == 80);
     CHECK(load_le32(request) == 2 && load_le16(request + 6) == 0x4321);
     CHECK(load_le16(request + 8) == 2 && load_le16(request + 10) == 72 &&
@@ -779,9 +780,33 @@ void wpa2_supplicant() {
     CHECK(std::memcmp(res.reply + 6, spa, 6) == 0);
 }
 
+void rate_and_power() {
+    using namespace ravyn::wifi_native::native;
+    RateDetails rate{};
+    CHECK(decode_rate_word(0x02030018u, rate) && rate.vht && rate.mcs == 8 && rate.streams == 1 &&
+          rate.mhz == 80 && rate.guard_ns == 800);
+    CHECK(decode_rate_word(0x02830019u, rate) && rate.mcs == 9 && rate.guard_ns == 400);
+    CHECK(decode_rate_word(0x01010007u, rate) && !rate.vht && rate.mcs == 7 && rate.streams == 1 && rate.mhz == 20);
+    CHECK(!decode_rate_word(0, rate) && !decode_rate_word(0x0001000cu, rate)); // nothing sent yet, legacy rate
+    CHECK(!decode_rate_word(0x0203001au, rate) && !decode_rate_word(0x02000018u, rate));
+
+    CHECK(quarter_dbm_to_mw(80) == 100 && quarter_dbm_to_mw(82) == 112 && quarter_dbm_to_mw(0) == 1);
+    CHECK(quarter_dbm_to_mw(127) == 1496); // what a Mac reports for "no user limit"
+    // Never above the board's calibrated limit, and nothing at all if that is unknown.
+    CHECK(reported_tx_power_mw(127, 82) == 112 && reported_tx_power_mw(60, 82) == 32);
+    CHECK(!reported_tx_power_mw(127, 0) && !reported_tx_power_mw(0, 82));
+
+    constexpr char text[] = "xmaxp5ga0=1\nmaxp5ga0=82,80,84\r\nmaxp2ga0=80\nempty=\nlast=7";
+    const auto *t = reinterpret_cast<const uint8_t *>(text);
+    CHECK(nvram_smallest(t, sizeof(text) - 1, "maxp5ga0") == 80);
+    CHECK(nvram_smallest(t, sizeof(text) - 1, "maxp2ga0") == 80 && nvram_smallest(t, sizeof(text) - 1, "last") == 7);
+    CHECK(!nvram_smallest(t, sizeof(text) - 1, "empty") && !nvram_smallest(t, sizeof(text) - 1, "maxp5g"));
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
+    rate_and_power();
     cmd5_ocr();
     command_fields();
     cis_tuples();

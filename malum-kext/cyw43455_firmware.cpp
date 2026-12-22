@@ -338,6 +338,22 @@ constexpr uint32_t kChunk = 4096;
     return !size || host_.transfer(direction, 2, tail_address, mode, TransferMode::Bytes, 0, data, size);
 }
 
+[[gnu::cold, clang::minsize]] void read_board_power(const MmioRegion &firmware,
+                                                    const FirmwareDescriptor &descriptor,
+                                                    uint8_t (&quarter_dbm)[2]) noexcept {
+    quarter_dbm[0] = quarter_dbm[1] = 0;
+    if (descriptor.nvram_bytes > kNvramCapacity) return;
+    auto *text = static_cast<uint8_t *>(kpi_IOMallocData(kNvramCapacity));
+    if (!text) return;
+    boot_bytes(firmware, descriptor.binary_bytes, text, descriptor.nvram_bytes);
+    constexpr const char *keys[]{"maxp2ga0", "maxp5ga0"};
+    for (unsigned band = 0; band < 2; ++band) {
+        const unsigned limit = nvram_smallest(text, descriptor.nvram_bytes, keys[band]);
+        if (limit <= 127u) quarter_dbm[band] = static_cast<uint8_t>(limit);
+    }
+    kpi_IOFreeData(text, kNvramCapacity);
+}
+
 [[gnu::cold, clang::minsize]] bool start_radio(sdio::Bcm2712Host &host, Backplane &bus,
                                                const WlanCores &cores, const MmioRegion &firmware,
                                                const FirmwareDescriptor &descriptor, ControlLink &control,

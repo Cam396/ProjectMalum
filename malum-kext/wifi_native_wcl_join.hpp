@@ -2,9 +2,11 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
 #include "cyw43455_scan.hpp"
+#include "wifi_native_channels.hpp"
 
 namespace ravyn::wifi_native {
 class ControlLink;
+struct JoinScan;
 struct StationBss;
 } // namespace ravyn::wifi_native
 
@@ -34,11 +36,22 @@ struct WclJoinRequest {
 };
 
 JoinRequestResult read_wcl_join_request(ByteView wire, WclJoinRequest &out) noexcept;
+
+// Where to look for the network, cheapest first: the channels macOS last saw it on, asked by name where the
+// country rules allow it, then every channel by listening, then every allowed channel by name.
+struct JoinChannels {
+    uint16_t asked[10], listened[10], everywhere[kFirmwareScanChannelMax];
+    unsigned asked_count, listened_count, everywhere_count;
+};
+void plan_join_channels(const WclJoinRequest &request, const FirmwareScanChannels &allowed,
+                        JoinChannels &out) noexcept;
+
 // Runs on the radio worker. Success means the firmware accepted the join
 // command. Association and authorization arrive separately.
 bool begin_wcl_personal_join(ControlLink &radio, ByteView wire, StationBss &selected) noexcept;
 bool begin_wcl_native_join(ControlLink &radio, ByteView wire, const uint8_t *pmk, unsigned pmk_len,
                            bool pmk_passphrase, StationBss &selected, uint8_t *beacon_out = nullptr,
-                           size_t *beacon_len = nullptr) noexcept;
+                           size_t *beacon_len = nullptr,
+                           const FirmwareScanChannels *allowed = nullptr) noexcept;
 
 } // namespace ravyn::wifi_native::native

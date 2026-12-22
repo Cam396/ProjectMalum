@@ -70,4 +70,34 @@ inline constexpr uint32_t kNvramCapacity = 4096u;
     return aligned + 4u;
 }
 
+// The smallest number in a comma separated NVRAM entry, or 0. Used for the board's calibrated power limits
+// (maxp2ga0, maxp5ga0), which are in quarter dBm.
+constexpr unsigned nvram_smallest(const uint8_t *text, uint32_t length, const char *key) noexcept {
+    for (uint32_t line = 0; text && line < length;) {
+        uint32_t at = line, k = 0;
+        while (key[k] && at < length && text[at] == static_cast<uint8_t>(key[k]))
+            ++at, ++k;
+        if (!key[k] && at < length && text[at] == '=') {
+            unsigned smallest = 0, value = 0;
+            bool digits = false;
+            for (++at;; ++at) {
+                const uint8_t c = at < length ? text[at] : 0;
+                if (c >= '0' && c <= '9' && value < 1000u) {
+                    value = value * 10u + (c - '0');
+                    digits = true;
+                    continue;
+                }
+                if (digits && (!smallest || value < smallest)) smallest = value;
+                if (c != ',') return smallest;
+                value = 0;
+                digits = false;
+            }
+        }
+        while (line < length && text[line] != '\n')
+            ++line;
+        ++line;
+    }
+    return 0;
+}
+
 } // namespace ravyn::wifi_native

@@ -30,6 +30,7 @@ struct IOSkywalkPacketBufferPool {
 struct IOSkywalkRxCompletionQueue {
     IOSkywalkPacket *received = nullptr;
     int32_t error = 0;
+    unsigned count = 0;
 };
 struct IOSkywalkTxCompletionQueue {
     IOSkywalkPacket *completed = nullptr;
@@ -104,8 +105,11 @@ extern "C" uint8_t *kpi_SkywalkMemorySegment_getVirtualAddress(const IOSkywalkMe
 extern "C" int32_t kpi_SkywalkRxQueue_enqueuePackets(IOSkywalkRxCompletionQueue *queue,
                                                    IOSkywalkPacket *const *packets, unsigned count,
                                                    unsigned flags) {
-    assert(count == 1 && !flags);
-    if (!queue->error) queue->received = packets[0];
+    assert(count && !flags);
+    if (!queue->error) {
+        queue->received = packets[count - 1];
+        queue->count += count;
+    }
     return queue->error;
 }
 
@@ -139,23 +143,27 @@ void test_receive() {
     std::array<uint8_t, 1514> frame{};
     frame.front() = 0x02;
     frame.back() = 0xff;
-    assert(receive_skywalk_frame(pool, queue, {frame.data(), frame.size()}));
-    assert(queue.received == &packet && pool.allocated == 1 && pool.recycled == 0);
+    auto *filled = fill_skywalk_packet(pool, {frame.data(), frame.size()});
+    assert(filled == &packet && !queue.count && pool.allocated == 1 && pool.recycled == 0);
     assert(buffer.length == frame.size() && !buffer.data_offset);
     assert(segment.storage[32] == 0x02 && segment.storage[32 + frame.size() - 1] == 0xff);
 
-    queue.received = nullptr;
+    // A group is handed over in one call and goes back to the pool as a whole if macOS refuses it.
+    IOSkywalkPacket *const group[]{filled, filled, filled};
+    assert(deliver_skywalk_packets(pool, queue, group, 3));
+    assert(queue.received == &packet && queue.count == 3 && pool.recycled == 0);
     queue.error = 5;
-    assert(!receive_skywalk_frame(pool, queue, {frame.data(), frame.size()}));
-    assert(!queue.received && pool.allocated == 2 && pool.recycled == 1);
+    assert(!deliver_skywalk_packets(pool, queue, group, 3));
+    assert(queue.count == 3 && pool.recycled == 3);
+
     buffer.capacity = 20;
-    assert(!receive_skywalk_frame(pool, queue, {frame.data(), frame.size()}));
-    assert(pool.allocated == 3 && pool.recycled == 2);
-    assert(!receive_skywalk_frame(pool, queue, {frame.data(), 13}));
-    assert(pool.allocated == 3);
+    assert(!fill_skywalk_packet(pool, {frame.data(), frame.size()}));
+    assert(pool.allocated == 2 && pool.recycled == 4);
+    assert(!fill_skywalk_packet(pool, {frame.data(), 13}));
+    assert(pool.allocated == 2);
     pool.packet = nullptr;
-    assert(!receive_skywalk_frame(pool, queue, {frame.data(), frame.size()}));
-    assert(pool.recycled == 2);
+    assert(!fill_skywalk_packet(pool, {frame.data(), frame.size()}));
+    assert(pool.recycled == 4);
 }
 
 struct SendState {

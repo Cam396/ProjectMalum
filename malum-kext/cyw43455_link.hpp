@@ -8,6 +8,23 @@
 
 namespace ravyn::wifi_native {
 
+// Counted since boot, across radio restarts. Published on the Wi-Fi interface about once a second.
+struct LinkCounters {
+    uint64_t frames, gloms, glom_frames;
+    uint64_t tx_blocked, tx_dropped, rx_no_buffer, rx_refused;
+    uint64_t scans, scans_stopped, longest_scan_ms;
+    uint64_t stale_replies, longest_query_us;
+    uint64_t restarts, links_lost;
+};
+
+// One step of the search for a network to join. No channels means all of them. Passive listens for beacons,
+// active asks for the network by name, which a hidden network needs.
+struct JoinScan {
+    const uint16_t *channels;
+    unsigned count;
+    bool active;
+};
+
 class ControlLink {
   public:
     explicit ControlLink(Backplane &bus) noexcept : bus_(bus) {}
@@ -21,6 +38,9 @@ class ControlLink {
     using ReceiveData = void (*)(void *, ByteView);
     using ExternalAuth = void (*)(void *, unsigned, ByteView);
     using RoamStarted = void (*)(void *);
+    // Called over and over while a scan waits for results, so that traffic keeps moving. It rests between
+    // passes itself. False ends the scan early.
+    using DuringScan = bool (*)(void *);
     // Called on the radio worker. ScanBss views borrow the receive buffer until callback return.
     using ScanReport = void (*)(void *, const ScanBss &);
     // Lower ranks win. UINT32_MAX excludes the BSS.
@@ -37,7 +57,8 @@ class ControlLink {
     bool join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted_bssid, StationBss &bss, bool sae,
                      bool open, const uint8_t *pmk, unsigned pmk_len, bool pmk_passphrase,
                      CandidateRank rank = nullptr, void *rank_context = nullptr,
-                     ScanReport on_selected = nullptr, void *selected_context = nullptr) noexcept;
+                     ScanReport on_selected = nullptr, void *selected_context = nullptr,
+                     const JoinScan *scans = nullptr, unsigned scan_count = 0) noexcept;
     bool set_cur_etheraddr(const uint8_t mac[6]) noexcept;
     bool set_pmk(const uint8_t *pmk, unsigned len, bool passphrase) noexcept;
     bool send_sae(ByteView frame, const StationBss &bss) noexcept;
@@ -58,6 +79,9 @@ class ControlLink {
     bool read_rssi(int16_t &dbm) noexcept;
     bool read_noise(int16_t &dbm) noexcept;
     bool read_rate(uint32_t &mbps) noexcept;
+    // The rate word of the last data frame and the transmit power setting. Both only read.
+    bool read_rate_word(uint32_t &word) noexcept;
+    bool read_tx_power(uint8_t &quarter_dbm) noexcept;
     bool set_country(const char country[3]) noexcept;
     bool set_radio_power(bool on) noexcept;
     void log_current_peer() noexcept;
@@ -67,6 +91,11 @@ class ControlLink {
     unsigned frames_received() const noexcept { return frames_received_; }
     // Before prepare_station(): the malum_wifi_fast bits that are firmware settings.
     void set_fast(uint32_t options) noexcept { fast_ = options; }
+    void set_counters(LinkCounters &counters) noexcept { counters_ = &counters; }
+    void set_during_scan(DuringScan during, void *context) noexcept {
+        during_scan_ = during;
+        during_scan_context_ = context;
+    }
     Tx send_data(ByteView packet) noexcept;
     Station station() const noexcept { return station_; }
     bool iovar(uint32_t command, const char *name, uint8_t *data, uint32_t bytes,
@@ -96,7 +125,13 @@ class ControlLink {
     bool read_bssid(uint8_t *current) noexcept;
     void station_event(const FirmwareEvent &event) noexcept;
     void tune_radio() noexcept;
+    void stop_scan(bool version2) noexcept;
     uint32_t fast_ = 0;
+    LinkCounters own_counters_{};
+    LinkCounters *counters_ = &own_counters_;
+    DuringScan during_scan_ = nullptr;
+    void *during_scan_context_ = nullptr;
+    bool scan_stopped_ = false;
     unsigned frames_received_ = 0;
     uint32_t core_ = 0;
     ReceiveData input_ = nullptr;
