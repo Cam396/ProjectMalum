@@ -89,6 +89,7 @@ inline constexpr uint32_t kThreadAbortsafe = 2u;
 inline constexpr int32_t kThreadWaiting = -1;
 inline constexpr int32_t kThreadAwakened = 0;
 inline constexpr int32_t kThreadTimedOut = 1;
+inline constexpr int32_t kThreadInterrupted = 2;
 using ifnet_t = ifnet *;
 using mbuf_t = mbuf *;
 using errno_t = int;

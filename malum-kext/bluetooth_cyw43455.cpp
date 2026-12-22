@@ -42,13 +42,6 @@ inline constexpr uint32_t kUartClkHz = 96000000u; /* clk_sw_baud = 0x5b8d800 */
 inline constexpr uint32_t kBaudInit = 115200u;
 inline constexpr uint32_t kBaudHigh = 3000000u;
 
-/* Mach thread sleep constants */
-inline constexpr uint32_t kThreadUnint = 0u;
-inline constexpr uint32_t kThreadAbortsafe = 2u;
-inline constexpr int kThreadWaiting = -1;
-inline constexpr int kThreadTimedOut = 1;
-inline constexpr int kThreadInterrupted = 1;
-
 using namespace ravyn::serial;
 
 /* Dynamic ring buffer capacities (allocated via IOMallocData to keep static RW tiny) */
