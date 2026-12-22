@@ -454,6 +454,7 @@ void test_late_reply(ControlLink &radio, LinkCounters &counters) {
 
 void test_send_size(ControlLink &radio) {
     uint8_t frame[1514]{};
+    radio.set_fast(0);
     CHECK(radio.send_data({frame, 1514}) == ControlLink::Tx::Sent && chip.last_write == 1532);
     radio.set_fast(kFastBusy);
     CHECK(radio.send_data({frame, 1514}) == ControlLink::Tx::Sent && chip.last_write == 1536);
@@ -463,7 +464,7 @@ void test_send_size(ControlLink &radio) {
     CHECK(radio.send_data({frame, 60}) == ControlLink::Tx::Sent && !chip.last_priority);
     radio.set_fast(kFastPriority);
     CHECK(radio.send_data({frame, 60}) == ControlLink::Tx::Sent && chip.last_priority == 6);
-    radio.set_fast(0);
+    radio.set_fast(kFastDefault);
     const auto priority = [&](unsigned dscp, bool v6) {
         frame[12] = v6 ? 0x86 : 8, frame[13] = v6 ? 0xdd : 0;
         frame[14] = static_cast<uint8_t>(v6 ? 0x60 | dscp >> 2 : 0x45);
@@ -851,7 +852,9 @@ int main() {
     radio.set_diagnostics(kDiagFewTries);
     CHECK(radio.prepare_station([](void *, ByteView) {}, nullptr, nullptr, nullptr));
     CHECK(chip.tries[0] == 7 && chip.tries[1] == 6 && counters.short_tries == 7 && counters.long_tries == 6);
+    // Everything from here on runs with the options that are on by default.
     radio.set_diagnostics(0);
+    radio.set_fast(kFastDefault);
     CHECK(radio.prepare_station([](void *, ByteView) {},
                                 [](void *context, unsigned what, ByteView frame) {
                                     static_cast<SaeJoin *>(context)->event(what, frame);

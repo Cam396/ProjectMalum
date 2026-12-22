@@ -1,7 +1,7 @@
 # Wi-Fi speed
 
 This covers the default Wi-Fi driver: `wifi_sdio_bcm2712.cpp`, `wifi_sdio_dat1.cpp`, `cyw43455_link.cpp` and
-`wifi_native_boot.cpp`. None of the options below has been measured on a Pi yet, so they are all off by default.
+`wifi_native_boot.cpp`. Three of the options below are on by default.
 
 **Target:** faster than Linux on the same Pi 5, which published tests put at about
 [217 Mbit/s](https://www.tomshardware.com/news/raspberry-pi-5-wi-fi-faster) at 5 GHz.
@@ -21,8 +21,8 @@ it for this wiring.
 
 | Mode | On the wire | Pi 5 onboard radio |
 | :--- | :--- | :--- |
-| High-Speed / SDR25, 50 MHz | 200 Mbit/s | default |
-| DDR50, 50 MHz, both edges | 400 Mbit/s | `malum_wifi_fast` bit 1 |
+| High-Speed / SDR25, 50 MHz | 200 Mbit/s | fallback, or `malum_wifi_fast` without bit 1 |
+| DDR50, 50 MHz, both edges | 400 Mbit/s | default |
 | SDR50, 100 MHz | 400 Mbit/s | not declared for this board, and no faster than DDR50 |
 | SDR104, up to 208 MHz | 832 Mbit/s | the chip has it, the board does not declare it. Not attempted |
 
@@ -36,7 +36,8 @@ DDR50 until the next boot.
 
 ## Options
 
-`malum_wifi_fast=<sum>` in the boot arguments. Without it, all are off.
+`malum_wifi_fast=<sum>` in the boot arguments. Without it the sum is 13: DDR50, the DAT1 interrupt and no sleep under
+load. `malum_wifi_fast=0` turns everything off, which is how the driver worked before.
 
 | Value | Option | Without it |
 | ---: | :--- | :--- |
@@ -49,8 +50,25 @@ DDR50 until the next boot.
 | 64 | 2048 packet buffers shared with macOS | 512. Worth trying only if `MalumWifiRxNoBuffer` counts up |
 | 128 | Packets marked as voice, video or background go into the radio's own queues for them (RFC 8325) | everything is best effort |
 
-255 turns on everything. When sending, 32 frames of 1500 bytes per pass and a sleep of at least 1 ms cost the default
-a good part of the bus time, so option 8 matters even with a faster link.
+255 turns on everything. When sending, 32 frames of 1500 bytes per pass and a sleep of at least 1 ms cost a good
+part of the bus time, so option 8 matters even with a faster link.
+
+Measured on one Pi 5 with iperf3 over TCP, 5 GHz, 80 MHz channel, signal -58 dBm, one boot per row, median of up to
+five runs of 10 s. The other end was a PC on the same Wi-Fi, so every packet crossed the air twice:
+
+| `malum_wifi_fast` | Down, Mbit/s | Up, Mbit/s |
+| ---: | ---: | ---: |
+| 0 | 84 | 66 |
+| 8 | 102 | 98 |
+| 14 | 118 | 99 |
+| 15 | 134 | 116 |
+| 13 | 140 | 111 |
+| 31 | 82 | 108 |
+
+15 adds DMA to 13. The two differ by less than the runs of one boot do, so DMA stays off. 31 adds the
+larger receive window, which made receiving slower here. DDR50 passed its link check and stayed on during the run. The
+delay under load was not measured, and neither was 13 together with the 15 tries below: these boots had the firmware's
+own retry limits.
 
 Already in the driver: receive aggregation on the SDIO bus (glomming, up to 32 KiB), and no lock held while
 waiting for transmit credits. Not there: transmit glomming. The frame format is not in any public document we

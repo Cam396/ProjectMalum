@@ -17,7 +17,7 @@ static uint64_t covered(const std::vector<AdmaDescriptor> &d, unsigned n) {
 }
 
 int main() {
-    assert(fast_options(false, 63) == kFastDefault);
+    assert(fast_options(false, 63) == 13); // the measured sum; 0 has to be asked for
     assert(fast_options(true, 0) == 0 && fast_options(true, 0xffffffffu) == kFastAll);
 
     // Data errors step down one option at a time, and an option does not come back on a restart.

@@ -21,8 +21,8 @@ enum FastBit : uint32_t {
     kFastAll = (1u << 8) - 1u,
 };
 
-/* Off until each one has been measured on a Pi. */
-inline constexpr uint32_t kFastDefault = 0u;
+/* What runs without the boot-arg: the fastest of the sums measured on a Pi 5, see docs/WIFI_PERF.md. */
+inline constexpr uint32_t kFastDefault = kFastDdr50 | kFastIrq | kFastBusy;
 
 // Boot-arg malum_wifi_diag=<sum of bits>: tells the causes of lost frames apart. Transmit power is not touched.
 enum : uint32_t {
