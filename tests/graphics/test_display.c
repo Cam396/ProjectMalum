@@ -6,12 +6,15 @@
 
 static uint64_t info[] = {0, 100, 8, 448, 3584};
 static uint64_t gpu[] = {42, 0x10000, 4096};
-static unsigned reads, maps, dropped, change_at, words = 5;
+static unsigned reads, calls, change_at, words = 5;
 static int map_status, gpu_status;
 static size_t length = 4096;
-static uint8_t buffers[16][4096];
-static unsigned types[16];
-static bool released[16];
+
+// Like the kernel: a buffer has one mapping per process, and mapping it again returns that one.
+enum { planes = MALUM_FB_LAST - MALUM_FB_PRIMARY + 1, buffer_count = 2 * planes };
+static uint8_t buffers[buffer_count][4096];
+static bool mapped[buffer_count];
+static unsigned current[planes]; // the buffer behind each memory type
 
 static int query(unsigned method, uint64_t *output, unsigned *count) {
     if (method == MALUM_FRAMEBUFFER_INFO) {
@@ -27,31 +30,52 @@ static int query(unsigned method, uint64_t *output, unsigned *count) {
 }
 
 static int acquire(mach_port_t port, unsigned type, mach_vm_address_t *address, mach_vm_size_t *size) {
-    assert(port == 72 && maps < 16);
-    types[maps] = type;
-    *address = (uintptr_t)buffers[maps++];
+    assert(port == 72 && type >= MALUM_FB_PRIMARY && type <= MALUM_FB_LAST);
+    ++calls;
+    if (map_status) return map_status;
+    const unsigned buffer = current[type - MALUM_FB_PRIMARY];
+    mapped[buffer] = true;
+    *address = (uintptr_t)buffers[buffer];
     *size = length;
-    return map_status;
+    return 0;
 }
 
-static void release(mach_port_t port, unsigned type, mach_vm_address_t address) {
-    assert(port == 72);
-    for (unsigned i = 0; i < maps; ++i) {
-        if (address != (uintptr_t)buffers[i]) continue;
-        assert(!released[i] && types[i] == type);
-        released[i] = true;
-        ++dropped;
-        return;
-    }
-    assert(0);
+// Like the kernel: the type names the buffer whose mapping ends. The address is ignored.
+static int release(unsigned type) {
+    mapped[current[type - MALUM_FB_PRIMARY]] = false;
+    return 0;
 }
 
 #define IOConnectCallScalarMethod(c, s, p, n, o, count) query(s, o, count)
 #define IOConnectMapMemory64(c, h, task, a, sz, f) acquire(c, h, a, sz)
-#define IOConnectUnmapMemory64(c, h, task, a) release(c, h, a)
+#define IOConnectUnmapMemory64(c, h, task, a) release(h)
 #include "renderer/display.h"
 
+static void check_mapped(const MalumDisplay *screen) {
+    for (unsigned plane = 0; plane < planes; ++plane)
+        for (unsigned i = 0; i < buffer_count; ++i)
+            if (screen->cpu[plane] == buffers[i]) assert(mapped[i]);
+}
+
+static void change_mode(MalumDisplay *screen) {
+    ++info[0];
+    assert(malum_refresh_display(screen, 72) == MalumDisplayReplaced);
+    assert(screen->cpu[0] == buffers[current[0]]);
+    for (unsigned i = 1; i < planes; ++i)
+        assert(!screen->cpu[i]);
+    check_mapped(screen);
+    for (unsigned i = 1; i < planes; ++i) {
+        malum_display_plane(screen, 72, i);
+        assert(screen->cpu[i] == buffers[current[i]]);
+    }
+    check_mapped(screen);
+}
+
 int main(void) {
+    (void)release;
+    assert(planes == MALUM_DISPLAY_BUFFERS);
+    for (unsigned i = 0; i < planes; ++i)
+        current[i] = i;
     MalumDisplay screen = {0};
     words = 4;
     assert(malum_refresh_display(&screen, 72) == MalumDisplayRetry);
@@ -68,57 +92,67 @@ int main(void) {
     assert(malum_refresh_display(&screen, 72) == MalumDisplayRetry);
     info[3] = 448;
     info[4] = 3583;
-    assert(malum_refresh_display(&screen, 72) == MalumDisplayRetry && !maps);
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayRetry && !calls);
     info[4] = 3584;
     length = 3583;
-    assert(malum_refresh_display(&screen, 72) == MalumDisplayRetry && released[0]);
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayRetry && !screen.cpu[0]);
     length = 3584;
     map_status = -1;
-    assert(malum_refresh_display(&screen, 72) == MalumDisplayRetry && released[1]);
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayRetry && !screen.cpu[0]);
     map_status = 0;
     assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced);
-    assert(screen.cpu[0] == buffers[2] && screen.handle == 42 && screen.gpuVa == 0x10000);
-    assert(malum_refresh_display(&screen, 72) == MalumDisplayCurrent && maps == 3);
+    assert(screen.cpu[0] == buffers[0] && screen.handle == 42 && screen.gpuVa == 0x10000);
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayCurrent && calls == 3);
     length = 3583;
     malum_display_back(&screen, 72);
-    assert(!screen.cpu[1] && released[3] && types[3] == MALUM_FB_BACK);
+    assert(!screen.cpu[1]);
     length = 4096;
     malum_display_back(&screen, 72);
     malum_display_back(&screen, 72);
-    assert(screen.cpu[1] == buffers[4] && maps == 5);
+    assert(screen.cpu[1] == buffers[1] && calls == 5);
+    check_mapped(&screen);
 
+    // The mode changes again while a buffer is being mapped. The buffers in use stay as they are.
     screen.flipState = 1;
     ++info[0];
     change_at = reads + 2;
-    assert(malum_refresh_display(&screen, 72) == MalumDisplayRetry && released[5]);
-    assert(screen.cpu[0] == buffers[2] && screen.cpu[1] == buffers[4] && screen.flipState == 1);
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayRetry);
+    assert(screen.cpu[0] == buffers[0] && screen.cpu[1] == buffers[1] && screen.flipState == 1);
+    check_mapped(&screen);
     gpu_status = -1;
     assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced);
-    assert(screen.cpu[0] == buffers[6] && !screen.cpu[1] && !screen.handle && !screen.gpuVa);
-    assert(!screen.flipState && !released[2] && !released[4]);
+    assert(screen.cpu[0] == buffers[0] && !screen.cpu[1] && !screen.handle && !screen.gpuVa);
+    assert(!screen.flipState);
     change_at = reads + 1;
     malum_display_back(&screen, 72);
-    assert(!screen.cpu[1] && released[7]);
+    assert(!screen.cpu[1]);
+    check_mapped(&screen);
     gpu_status = 0;
     gpu[2] = 3583;
-    assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced);
-    assert(released[2] && released[4] && !screen.gpuVa && !released[6]);
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced && !screen.gpuVa);
     info[1] = 101;
     gpu[2] = 4096;
     assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced);
-    assert(released[6] && screen.gpuVa && screen.mode.width == 101 && dropped == maps - 2);
+    assert(screen.gpuVa && screen.mode.width == 101);
 
     // Buffers 2 and 3 of a three- or four-buffer scanout map as MALUM_FB_PRIMARY + index.
-    const unsigned third = maps;
+    const unsigned before = calls;
     malum_display_plane(&screen, 72, 3);
-    assert(screen.cpu[3] == buffers[third] && types[third] == MALUM_FB_LAST && !screen.cpu[2]);
+    assert(screen.cpu[3] == buffers[3] && !screen.cpu[2]);
     malum_display_plane(&screen, 72, MALUM_DISPLAY_BUFFERS);
     malum_display_plane(&screen, 72, 0);
-    assert(maps == third + 1);
-    info[1] = 102;
-    assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced);
-    assert(!screen.cpu[3] && screen.retired[3] == buffers[third] && !released[third]);
-    info[1] = 103;
-    assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced && released[third]);
-    puts("PASS display geometry, mode changes, partial mappings and delayed release");
+    assert(calls == before + 1);
+
+    // Kept buffers, replaced ones, and back again. What is in use must never lose its mapping.
+    for (unsigned i = 0; i < 4; ++i)
+        change_mode(&screen);
+    for (unsigned i = 1; i < planes; ++i)
+        current[i] = planes + i;
+    for (unsigned i = 0; i < 3; ++i)
+        change_mode(&screen);
+    for (unsigned i = 0; i < planes; ++i)
+        current[i] = i;
+    for (unsigned i = 0; i < 3; ++i)
+        change_mode(&screen);
+    puts("PASS display geometry, mode changes, and buffers in use that stay mapped");
 }
