@@ -867,8 +867,10 @@ static bool rp_fold_locked(struct mfrp_pass *ps) {
 }
 
 /* The pass can submit intermediate jobs while recording a draw. Every store
- * needs to participate, even if the encoder is discarded before pass_end. */
-static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
+ * needs to participate, even if the encoder is discarded before pass_end.
+ * 'last': the pass ends with this job. Only that one can be queued: a queued pass is freed when its job is
+ * done, and after a job between two draws the encoder goes on with it. */
+static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, bool last) {
     // All client allocations are in wraps. Recheck here because another
     // encoder can submit between two draws. Job-private allocations remain
     // in the pool and are never handed out until the receipt is complete.
@@ -895,8 +897,8 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
         !ps->output.mark || (target && ps->output.sid && ps->output.sid == target->surface_id &&
                              ps->output.handle == target->handle);
     rp_mark_store(ps, true);
-    if (ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->nrt == 1 && !ps->zs_on &&
-        ps->samples == 1 && ps->layers == 1 && ps->njobs == 1 && !ps->ncounters) {
+    if (last && ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->nrt == 1 &&
+        !ps->zs_on && ps->samples == 1 && ps->layers == 1 && ps->njobs == 1 && !ps->ncounters) {
         rp_room_locked();
         ps->receipt = mf_iokit_submit_cl_async(g_kio_used, sub, &ps->post_sync);
         if (!ps->receipt) {
@@ -977,7 +979,7 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
         snprintf(err, err_size, "render job encoding failed (%u BOs)", bos);
         return 0;
     }
-    if (!rp_submit_render(ps, &sub)) {
+    if (!rp_submit_render(ps, &sub, false)) {
         char why[300];
         snprintf(err, err_size, "render job submit failed (kr 0x%x%s)", rp_last_kr(),
                  rp_wait_why(why, sizeof(why)));
@@ -1191,7 +1193,7 @@ void mfrp_pass_abort(struct mfrp_pass *ps) {
         if (ps->prepare_split) ps->prepare_split(ps->prepare_ctx);
         shadow_cache_invalidate_locked(ps->rts[0].surf.bo->handle, rp_target_sid(ps, ps->rts[0].surf.bo));
         if (!rp_copy_shadows(ps, err, sizeof(err)) || ps->job.failed || !mf_job_end(&ps->job, &sub) ||
-            !rp_submit_render(ps, &sub)) {
+            !rp_submit_render(ps, &sub, true)) {
             if (ps->ticket) __atomic_store_n(&ps->ticket->failed, 1, __ATOMIC_RELEASE);
         } else if (ps->receipt) {
             ps = NULL; /* queued */
