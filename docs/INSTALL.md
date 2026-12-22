@@ -359,6 +359,23 @@ BOOT is a FAT32 partition. Mount it on a Mac or Linux machine to replace the ker
 `config.txt`. Keep `root=PARTUUID=...` in `cmdline.txt` unchanged. `malum-install.json` records the
 hashes of the files as they were written.
 
+## NVRAM
+
+The Pi has no NVRAM chip for macOS, so the kext keeps the variables (`nvram`, startup sound and volume,
+and what macOS itself stores there) in `PI5NVRAM.BIN` on BOOT, a 64 KiB file that `malum-install`
+creates. An install from before this file existed gets it with
+`sudo scripts/malum-nvram-store.sh` on the Pi, or `scripts/malum-nvram-store.sh <BOOT folder>` with the
+drive in another computer. `--status` shows whether the running kernel uses it and `--reset` empties it.
+
+- A change is on the drive about five seconds later, and at shutdown.
+- `boot-args`, `csr-active-config` and other variables that change security or how macOS starts are never
+  restored. They come from the kernel image and `cmdline.txt`.
+- The kext only overwrites the blocks of this file. If the file is deleted, moved or replaced while macOS
+  runs, it stops saving until the next restart.
+- The file must be on the drive macOS runs from. With the kernel loaded over the network that still works;
+  with root on the network, variables last until the restart.
+- `malum_nvram_store=0` in `cmdline.txt` turns this off.
+
 ## When something fails
 
 - `no kernel at ...`: build and copy the kernel (step 1), or pass `--kernel`.

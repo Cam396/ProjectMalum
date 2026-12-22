@@ -40,6 +40,8 @@ APFS_TYPE = "7C3457EF-0000-11AA-AA11-00306543ECAC"
 EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
 RECEIPT_NAME = "malum-install.json"
+# Where the kext keeps NVRAM variables (malum-kext/nvram_store.hpp); zeros are an empty store.
+NVRAM_STORE = ("PI5NVRAM.BIN", bytes(64 * 1024))
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
 # Background daemons that keep the Pi's load average high and slow the desktop; coreduetd and dasd also
 # flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd isn't listed
@@ -208,8 +210,9 @@ def fill_boot(boot_dev: str, boot_dir: Path, root_guid: str, receipt: dict | Non
     names = sorted(p.name for p in boot_dir.iterdir())
     if not {"kernel_2712.img", "config.txt"} <= set(names) or any(not (boot_dir / n).is_file() for n in names):
         sys.exit(f"{boot_dir} must hold regular files including kernel_2712.img and config.txt")
-    if "cmdline.txt" in names or RECEIPT_NAME in names:
-        sys.exit(f"{boot_dir} must not contain cmdline.txt or {RECEIPT_NAME}; they are written here")
+    if {"cmdline.txt", RECEIPT_NAME, NVRAM_STORE[0]} & set(names):
+        sys.exit(f"{boot_dir} must not contain cmdline.txt, {RECEIPT_NAME} or {NVRAM_STORE[0]}; "
+                 "they are written here")
     run("newfs_msdos", "-F", "32", "-v", "BOOT", raw(boot_dev))
     mnt = Path(tempfile.mkdtemp(prefix="malum-boot."))
     try:
@@ -223,6 +226,7 @@ def fill_boot(boot_dev: str, boot_dir: Path, root_guid: str, receipt: dict | Non
             if receipt is not None:
                 receipt["boot_files"] = files
                 (mnt / RECEIPT_NAME).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+            (mnt / NVRAM_STORE[0]).write_bytes(NVRAM_STORE[1])  # not in the receipt: it changes
             for name in names:
                 if files[name] != sha256(boot_dir / name):
                     sys.exit(f"BOOT/{name} differs from {boot_dir / name} after copying")

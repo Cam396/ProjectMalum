@@ -67,6 +67,14 @@ through efaf062, copyright 2026 pectin
 contributors under the [MIT license](licenses/pectin.txt), used with permission. The pinned
 26B131 release digests and device tree hashes come from the same tools.
 
+## Raw block access for the NVRAM store
+
+`malum-kext/apple_block_raw.cpp` and `.hpp` come from
+[Pectin pull request 22](https://github.com/Cosmo/pectin/pull/22) by Jeff Geerling, under the
+[MIT license](licenses/pectin.txt). The NVRAM controller they serve is a port of Pectin 342ff47 by Cosmo,
+who also suggested keeping NVRAM on the FAT partition. The store itself (`nvram_store.*`, `nvram_vars.hpp`,
+`nvram_persist.*`) is Malum's own.
+
 ## Pi 5 system counter
 
 The EL3 armstub uses [Trusted Firmware-A v2.16.0](https://github.com/ARM-software/arm-trusted-firmware/tree/87cc230066271910096e025cf07376dba6c361d8)

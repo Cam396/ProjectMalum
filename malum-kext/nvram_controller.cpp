@@ -1,8 +1,9 @@
-/* IONVRAMController with its bank in memory, like AppleVirtIONVRAM without the host device: what macOS
- * writes lasts until the next restart. See nvram_controller.hpp.
+/* IONVRAMController with its bank in memory, like AppleVirtIONVRAM without the host device. nvram_persist.cpp
+ * keeps a copy on the startup disk. See nvram_controller.hpp.
  * Ported from Pectin (github.com/Cosmo/pectin, 342ff47) by Cosmo. */
 #include "nvram_controller.hpp"
 #include "malum_platform.hpp"
+#include "nvram_persist.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::nvram {
@@ -19,7 +20,7 @@ struct Controller {
     IOLock *lock;
     uint8_t *bank;
     uint32_t bank_size;
-    bool registered;
+    IOService *service;
 };
 Controller g_nv{};
 
@@ -37,7 +38,11 @@ IOReturn nv_read(void *, uint64_t offset, uint8_t *buffer, uint64_t length) noex
 IOReturn nv_write(void *, uint64_t offset, uint8_t *buffer, uint64_t length) noexcept {
     return copy_range(offset, buffer, length, true);
 }
+/* Success even when nothing could be saved: the variables are still good in memory, and an error would make
+ * IODTNVRAM serialize them again at every sync. The reason is logged and in MalumNVRAMStore. */
 IOReturn nv_sync(void *) noexcept {
+    platform::ScopedIoLock guard(g_nv.lock);
+    save(g_nv.bank, g_nv.bank_size);
     return kIOReturnSuccess;
 }
 void nv_no_destroy(void *) noexcept {}
@@ -95,7 +100,7 @@ IOService *attach_controller(IOService *provider) noexcept {
 
 /* IONVRAMController::registerService hands the controller to IODTNVRAM and then publishes IONVRAM. */
 bool register_controller() noexcept {
-    if (g_nv.registered) return true;
+    if (g_nv.service) return true;
     int on = 1;
     kpi_PE_parse_boot_argn("malum_nvram", &on, sizeof(on));
     if (on == 0) return false;
@@ -110,10 +115,14 @@ bool register_controller() noexcept {
     kpi_IORegistryEntry_setName(svc, kName, nullptr);
     kpi_IORegistryEntry_setPropStr(svc, "IOClass", kName);
     kpi_IOService_start(svc, resources);
-    g_nv.registered = true;
+    g_nv.service = svc;
     kpi_IONVRAMController_registerService(svc, 0u);
     klog("[MALUM-NVRAM] controller registered, %u byte bank in memory\n", g_nv.bank_size);
     return true;
+}
+
+void root_device_resolved(const char *root_name) noexcept {
+    if (g_nv.service) attach_store(root_name, g_nv.service);
 }
 
 } // namespace ravyn::nvram

@@ -270,6 +270,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         ravyn::sdhci::root_device_resolved();
         ravyn::nvme::root_device_resolved();
         ravyn::netdisk::root_device_resolved();
+        if (status == 0 && rootName && rootNameSize) ravyn::nvram::root_device_resolved(rootName);
     }
     return status;
 }

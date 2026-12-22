@@ -16,4 +16,7 @@ constexpr bool in_bank(uint64_t offset, uint64_t length, uint64_t size) noexcept
 /* Registers the controller once; malum_nvram=0 leaves it out. */
 bool register_controller() noexcept;
 
+/* After IOFindBSDRoot, before the root file system is mounted: brings saved variables back. */
+void root_device_resolved(const char *root_name) noexcept;
+
 } // namespace ravyn::nvram

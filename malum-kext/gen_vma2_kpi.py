@@ -135,6 +135,12 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     # IOBlockStorageDevice
     ("kpi_IOBlockStorageDevice_ctor", "__ZN20IOBlockStorageDeviceC2EPK11OSMetaClass"),
     ("kpi_IOBlockStorageDevice_init", "__ZN20IOBlockStorageDevice4initEP12OSDictionary"),
+    # IOBlockStorageDriver of the startup disk (apple_block_raw.cpp)
+    ("kpi_IOStorage_read", "__ZN9IOStorage4readEP9IOServiceyP18IOMemoryDescriptorP19IOStorageAttributesPy"),
+    ("kpi_IOStorage_write", "__ZN9IOStorage5writeEP9IOServiceyP18IOMemoryDescriptorP19IOStorageAttributesPy"),
+    ("kpi_IOBlockStorageDriver_synchronize", "__ZN20IOBlockStorageDriver11synchronizeEP9IOServiceyyj"),
+    ("kpi_IOService_isInactive", "__ZNK9IOService10isInactiveEv"),
+    ("kpi_OSNumber_unsigned64BitValue", "__ZNK8OSNumber18unsigned64BitValueEv"),
     # IOUserClient, IOAccelerator, IOGPU, IOMobileFramebuffer, IOEthernetInterface
     ("kpi_IOUserClient_ctor", "__ZN12IOUserClientC2EPK11OSMetaClass"),
     ("kpi_IOUserClient_initWithTask4", "__ZN12IOUserClient12initWithTaskEP4taskPvjP12OSDictionary"),
@@ -838,6 +844,32 @@ def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
     return candidates.pop()
 
 
+def find_nvram_dirty_flag(raw: bytes, syms: dict[str, int]) -> tuple[int, int]:
+    """Offsets of IODTNVRAM's format handler pointer and of that handler's "changed since the last sync" byte.
+
+    registerNVRAMController, IODTNVRAM's first own virtual method, starts by loading the handler: the first
+    LDR Xt, [X0, #imm]. The CHRP handler, the one malum_pack.py's bank selects, begins a sync with:
+    LDR X, [this, #controller]; CBZ X; LDRB W, [this, #dirty]; TBZ W, #0. The V3 handler does not.
+    """
+    ios = vtable_slots(raw, syms["__ZTV9IOService"])
+    register = vtable_slots(raw, syms["__ZTV9IODTNVRAM"])[len(ios)] - VIRT_BASE
+    words = struct.unpack_from("<8I", raw, register)
+    handler = [((w >> 10) & 0xFFF) * 8 for w in words if w & 0xFFC003E0 == 0xF9400000]
+    if not handler:
+        raise RuntimeError("IODTNVRAM::registerNVRAMController does not load its format handler")
+    found = []
+    code = struct.unpack_from("<16384I", raw, register)
+    for i in range(len(code) - 3):
+        a, b, c, d = code[i:i + 4]
+        if (a & 0xFFC00000 == 0xF9400000 and b & 0xFF00001F == 0xB4000000 | a & 0x1F and
+                c & 0xFFC00000 == 0x39400000 and c & 0x3E0 == a & 0x3E0 and c & 0x3E0 != 0x3E0 and
+                d & 0xFFF8001F == 0x36000000 | c & 0x1F):
+            found.append(c >> 10 & 0xFFF)
+    if len(found) != 1:
+        raise RuntimeError(f"expected one NVRAM sync preamble, found dirty flag offsets {found}")
+    return handler[0], found[0]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kc", type=Path, default=Path(os.environ.get("MALUM_KC_REF", "build/work/vma2_arm64.img")))
@@ -907,6 +939,7 @@ def main() -> None:
             ("kVtableSlotsIORTC", 288),
             ("kVtableSlotsIONVRAMController", 277), ("kSlotNvramSync", 272),
             ("kSlotNvramRead", 275), ("kSlotNvramWrite", 276),
+            ("kNvramFormatOffset", 152), ("kNvramDirtyOffset", 20),
             ("kSlotRtcGetGMTTimeOfDay", 272), ("kSlotRtcSetGMTTimeOfDay", 273),
             ("kSlotRtcGetUTCTimeOfDay", 274), ("kSlotRtcSetUTCTimeOfDay", 275),
             ("kSlotRtcSetAlarmEnable", 276),
@@ -1042,6 +1075,7 @@ def main() -> None:
             raise RuntimeError(f"IOHIDEventService vtable slot {idx} is not {name}")
     vt_rtc = vtable_slots(raw, syms["__ZTV5IORTC"])
     vt_vrtc = vtable_slots(raw, syms["__ZTV23AppleVirtualPlatformRTC"])
+    nv_format, nv_dirty = find_nvram_dirty_flag(raw, syms)
     vt_nvc = vtable_slots(raw, syms["__ZTV17IONVRAMController"])
     vt_vnvc = vtable_slots(raw, syms["__ZTV16AppleVirtIONVRAM"])  # read and write are pure virtual in the base
     vt_ser = vtable_slots(raw, syms["__ZTV23IORS232SerialStreamSync"])
@@ -1182,6 +1216,8 @@ def main() -> None:
         ("kSlotNvramSync", find_slot(vt_nvc, addr2sym, "17IONVRAMController4syncEv")),
         ("kSlotNvramRead", find_slot(vt_vnvc, addr2sym, "16AppleVirtIONVRAM4readEyPhy")),
         ("kSlotNvramWrite", find_slot(vt_vnvc, addr2sym, "16AppleVirtIONVRAM5writeEyPhy")),
+        ("kNvramFormatOffset", nv_format),
+        ("kNvramDirtyOffset", nv_dirty),
         ("kSlotRtcGetGMTTimeOfDay", find_slot(vt_vrtc, addr2sym, "15getGMTTimeOfDayEv")),
         ("kSlotRtcSetGMTTimeOfDay", find_slot(vt_vrtc, addr2sym, "15setGMTTimeOfDayEl")),
         ("kSlotRtcGetUTCTimeOfDay", find_slot(vt_rtc, addr2sym, "15getUTCTimeOfDayEPmPj")),

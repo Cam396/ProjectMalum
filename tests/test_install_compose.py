@@ -237,6 +237,12 @@ class TestCompose(Base):
         with self.assertRaises(compose.ComposeError):
             compose.boot_partition_files(dict(fx.BOOT_FILES, **{"cmdline.txt": b"x"}), "0" * 32, None)
 
+    def test_boot_gets_an_empty_nvram_store(self) -> None:
+        receipt: dict = {}
+        files = compose.boot_partition_files(dict(fx.BOOT_FILES), "0" * 32, receipt)
+        self.assertEqual(files["PI5NVRAM.BIN"], bytes(65536))
+        self.assertNotIn("PI5NVRAM.BIN", receipt["boot_files"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -362,6 +362,18 @@ int kpi_uuid_parse(const char *in, uint8_t *uu);
 void kpi_IOBlockStorageDevice_ctor(void *self, const ravyn::OSMetaClass *mc);
 bool kpi_IOBlockStorageDevice_init(void *self, ravyn::OSDictionary *props);
 
+/* IOBlockStorageDriver of the startup disk (apple_block_raw.cpp) */
+ravyn::IOReturn kpi_IOStorage_read(void *self, void *client, uint64_t byteStart,
+                                   ravyn::IOMemoryDescriptor *buffer, ravyn::IOStorageAttributes *attributes,
+                                   uint64_t *actualByteCount);
+ravyn::IOReturn kpi_IOStorage_write(void *self, void *client, uint64_t byteStart,
+                                    ravyn::IOMemoryDescriptor *buffer, ravyn::IOStorageAttributes *attributes,
+                                    uint64_t *actualByteCount);
+ravyn::IOReturn kpi_IOBlockStorageDriver_synchronize(void *self, void *client, uint64_t byteStart,
+                                                     uint64_t byteCount, uint32_t options);
+bool kpi_IOService_isInactive(const void *self);
+uint64_t kpi_OSNumber_unsigned64BitValue(const ravyn::OSObject *self);
+
 /* IOUserClient, IOAccelerator, IOGPU, IOMobileFramebuffer, IOEthernetInterface */
 void kpi_IOUserClient_ctor(void *self, const ravyn::OSMetaClass *mc);
 ravyn::IOReturn kpi_IOUserClient_clientHasPrivilege(void *securityToken, const char *privilegeName);
