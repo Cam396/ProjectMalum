@@ -10,6 +10,7 @@ trees and base images also download on Linux, with urllib.
 from __future__ import annotations
 
 import base64
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -362,10 +363,16 @@ def decrypt(src, total: int, key: bytes, out, label: str) -> str:
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     plain = hashlib.sha256()
 
+    failed = []
+
     def drain() -> None:
-        for chunk in iter(lambda: proc.stdout.read(CHUNK), b""):
-            plain.update(chunk)
-            out.write(chunk)
+        try:
+            for chunk in iter(lambda: proc.stdout.read(CHUNK), b""):
+                plain.update(chunk)
+                out.write(chunk)
+        except OSError as error:
+            failed.append(error)
+            proc.kill()  # or aea, and with it the writer below, waits for a reader that is gone
 
     reader = threading.Thread(target=drain)
     reader.start()
@@ -374,9 +381,12 @@ def decrypt(src, total: int, key: bytes, out, label: str) -> str:
     except BrokenPipeError:
         pass
     finally:
-        proc.stdin.close()
+        with contextlib.suppress(BrokenPipeError):
+            proc.stdin.close()
         code = proc.wait()
         reader.join()
+    if failed:
+        raise MediaError(f"writing the decrypted {label} failed: {failed[0]}")
     if code:
         raise MediaError(f"aea decrypt failed for {label} (exit {code}). Run again; the IPSW is kept")
     return "sha256:" + plain.hexdigest()
