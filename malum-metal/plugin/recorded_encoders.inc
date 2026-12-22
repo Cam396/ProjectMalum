@@ -647,6 +647,8 @@ static BOOL rv_cb_step(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
             MalumV3DEvent *ev = (MalumV3DEvent *)op->obj;
             if (rv_event_value(ev) < op->value) {
                 if (!op->timeoutMs) {
+                    /* every commit behind this wait comes here again: keep one wake-up, not one each */
+                    if (rv_event_forget(ev, op->value, rv_q_wake, q)) [q release];
                     rv_event_when(ev, op->value, rv_q_wake, [q retain]);
                     return NO;
                 }
