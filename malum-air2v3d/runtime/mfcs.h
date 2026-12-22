@@ -573,6 +573,14 @@ int mfrp_pass_end(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t er
  * next_gen on the root texture only if the pass succeeds. */
 int mfrp_pass_end_mip(struct mfrp_pass *pass, const struct mfcs_texture *root, uint64_t next_gen,
                       uint64_t *gpu_us, char *err, size_t err_size);
+/* Occlusion counting: the samples of the pass's next draws that pass depth and stencil count for
+ * 'entry' (0, 1, ...; MFRP_NOT_COUNTED: for none, as when the pass begins). An entry can be taken up
+ * again. 0 when out of memory. */
+#define MFRP_NOT_COUNTED UINT32_MAX
+int mfrp_pass_count(struct mfrp_pass *pass, uint32_t entry);
+/* Where mfrp_pass_end puts the counts of entries 0 to n - 1, if it succeeds. A pass that counts is
+ * never queued: the counts are there when mfrp_pass_end returns. */
+void mfrp_pass_counts(struct mfrp_pass *pass, uint64_t *counts, uint32_t n);
 /* Drop a pass without running it. */
 void mfrp_pass_abort(struct mfrp_pass *pass);
 /* For tests: the vertex stride the last mfrp_draw put in its first vertex buffer's

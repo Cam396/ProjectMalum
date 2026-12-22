@@ -71,6 +71,18 @@ struct mfrp_pass {
         bool strip;
     } qc[16];
     uint64_t gpu_us;
+    /* mfrp_pass_count. The GPU adds to 32-bit counters. Every job has its own, so that a pass can
+     * run as several jobs; they are added up here, per entry, when a job is done. */
+    uint32_t count_entry, count_emitted; /* wanted, and in the job's list: entry + 1, 0 for none */
+    struct rp_count {
+        uint32_t entry, offset;
+        struct mf_bo *bo;
+    } *counters; /* the current job's */
+    uint32_t ncounters, cap_counters;
+    struct mf_bo *count_bo; /* upload memory the next counters come from */
+    uint32_t count_offset, count_used;
+    uint64_t *counts, *counts_out;
+    uint32_t cap_counts, ncounts_out;
 };
 
 /* job pools (control lists, tile state) reused across passes */

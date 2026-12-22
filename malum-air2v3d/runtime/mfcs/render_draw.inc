@@ -696,8 +696,8 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     * texture copies are counted before they are made: a split frees the
     * finished job's copies. */
     {
-        const uint32_t budget =
-            MF_MAX_JOB_BOS - (ps->has_depth && !ps->zs[0].surf.bo) - (ps->has_stencil && !ps->zs[1].surf.bo);
+        const uint32_t budget = MF_MAX_JOB_BOS - (ps->has_depth && !ps->zs[0].surf.bo) -
+                                (ps->has_stencil && !ps->zs[1].surf.bo) - (ps->count_entry != 0);
         if (ps->job.draw_count) {
             const bool resources =
                 ps->job.bo_count + mf_job_draw_new_bos(&ps->job, &d) + rp_new_shadow_bos(ps, st, v) >
@@ -753,6 +753,10 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     if (ps->job.bo_count + mf_job_draw_new_bos(&ps->job, &d) > MF_MAX_JOB_BOS) {
         snprintf(err, err_size, "%s: one draw references %u buffers; a V3D job takes at most %u", p->name,
                  ps->job.bo_count + mf_job_draw_new_bos(&ps->job, &d), MF_MAX_JOB_BOS);
+        goto out_free;
+    }
+    if (!rp_emit_count(ps)) {
+        snprintf(err, err_size, "%s: out of memory for occlusion counters", p->name);
         goto out_free;
     }
     if (!mf_job_draw(&ps->job, &d)) {
@@ -1017,6 +1021,8 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
             rp_zs_invalidate(ps);
             if (!ps->receipt) ps->gpu_us += rp_last_job_us();
             if (gpu_us) *gpu_us = ps->gpu_us;
+            for (uint32_t i = 0; i < ps->ncounts_out; i++)
+                ps->counts_out[i] = i < ps->cap_counts ? ps->counts[i] : 0;
             for (uint32_t i = 0; i < ps->nrt; i++) {
                 const struct mf_rt_target *rt = &ps->rts[i];
                 if (!rt->surf.bo || !rt->store) continue;

@@ -840,6 +840,12 @@ struct mf_draw_rt {
 };
 
 bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw);
+/* The samples that pass depth and stencil in the job's next draws are added to the 32-bit counter at
+ * bo + offset (bo NULL: not counted, as when a job begins). Counters lie in groups of up to 16, one
+ * after another, each group on a 1024-byte boundary. */
+#define MF_COUNTER_GROUP 1024u
+#define MF_COUNTERS_PER_GROUP 16u
+void mf_job_count_samples(struct mf_job *job, struct mf_bo *bo, uint32_t offset);
 /* Number of BOs mf_job_draw(job, draw) would add to the job's list (at most
  * MF_MAX_JOB_BOS per job): the shader code, the constant buffers and textures
  * the shaders' uniform streams reference, spill memory, vertex and index

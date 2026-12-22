@@ -48,6 +48,8 @@ static void rp_pass_free_locked(struct mfrp_pass *ps) {
         n = c->next;
         free(c);
     }
+    free(ps->counters);
+    free(ps->counts);
     free(ps);
 }
 
@@ -415,6 +417,7 @@ static bool rp_job_begin(struct mfrp_pass *ps) {
                          __atomic_load_n(&g_rp_bin_window, __ATOMIC_RELAXED);
     if (ps->zs_on)
         mf_job_set_zs_targets(&ps->job, ps->zs, ps->zs_fmt, ps->zs_clear_depth, ps->zs_clear_stencil);
+    ps->count_emitted = ps->ncounters = 0;
     ps->njobs++;
     return !ps->job.failed;
 }
@@ -463,6 +466,76 @@ static uint32_t rp_new_shadow_bos(const struct mfrp_pass *ps, const struct mfrp_
     return n;
 }
 
+int mfrp_pass_count(struct mfrp_pass *ps, uint32_t entry) {
+    if (!ps) return 0;
+    if (entry == MFRP_NOT_COUNTED) {
+        ps->count_entry = 0;
+        return 1;
+    }
+    if (entry >= ps->cap_counts) {
+        const uint32_t cap = entry < 32 ? 64 : entry < (1u << 24) ? 2 * entry : 0;
+        uint64_t *n = cap ? realloc(ps->counts, cap * sizeof(*n)) : NULL;
+        if (!n) return 0;
+        memset(n + ps->cap_counts, 0, (cap - ps->cap_counts) * sizeof(*n));
+        ps->counts = n;
+        ps->cap_counts = cap;
+    }
+    ps->count_entry = entry + 1;
+    return 1;
+}
+
+void mfrp_pass_counts(struct mfrp_pass *ps, uint64_t *counts, uint32_t n) {
+    if (!ps) return;
+    ps->counts_out = counts;
+    ps->ncounts_out = n;
+}
+
+/* Point the job's counting at the entry the next draw counts for. */
+static bool rp_emit_count(struct mfrp_pass *ps) {
+    if (ps->count_entry == ps->count_emitted) return true;
+    const struct rp_count *c = NULL;
+    for (uint32_t i = ps->ncounters; ps->count_entry && i && !c; --i)
+        if (ps->counters[i - 1].entry == ps->count_entry - 1) c = &ps->counters[i - 1];
+    if (ps->count_entry && !c) {
+        const uint32_t groups = 4;
+        if (ps->ncounters == ps->cap_counters) {
+            const uint32_t cap = ps->cap_counters ? 2 * ps->cap_counters : 16;
+            struct rp_count *n = realloc(ps->counters, cap * sizeof(*n));
+            if (!n) return false;
+            ps->counters = n;
+            ps->cap_counters = cap;
+        }
+        if (!ps->count_bo || ps->count_used == groups * MF_COUNTERS_PER_GROUP) {
+            uint32_t off;
+            if (!rp_alloc(ps, (groups + 1) * MF_COUNTER_GROUP, &ps->count_bo, &off)) {
+                ps->count_bo = NULL;
+                return false;
+            }
+            ps->count_offset = (off + MF_COUNTER_GROUP - 1) & ~(MF_COUNTER_GROUP - 1);
+            ps->count_used = 0;
+        }
+        const uint32_t k = ps->count_used++;
+        ps->counters[ps->ncounters] =
+            (struct rp_count){.entry = ps->count_entry - 1,
+                              .bo = ps->count_bo,
+                              .offset = ps->count_offset + k / MF_COUNTERS_PER_GROUP * MF_COUNTER_GROUP +
+                                        k % MF_COUNTERS_PER_GROUP * 4};
+        c = &ps->counters[ps->ncounters++];
+    }
+    mf_job_count_samples(&ps->job, c ? c->bo : NULL, c ? c->offset : 0);
+    ps->count_emitted = ps->count_entry;
+    return true;
+}
+
+/* The job is done and its memory synchronised for the CPU. */
+static void rp_add_counts(struct mfrp_pass *ps) {
+    for (uint32_t i = 0; i < ps->ncounters; i++) {
+        const struct rp_count *c = &ps->counters[i];
+        ps->counts[c->entry] += *(const volatile uint32_t *)((const uint8_t *)c->bo->map + c->offset);
+    }
+    ps->ncounters = 0;
+}
+
 void mfrp_track_output(struct mfrp_pass *ps, struct mfrp_output output) {
     ps->output = output;
     if (ps->nrt && ps->rts[0].surf.bo && ps->rts[0].surf.bo->handle == output.handle)
@@ -474,10 +547,10 @@ void mfrp_track_output(struct mfrp_pass *ps, struct mfrp_output output) {
 static bool rp_can_fold(const struct mfrp_pass *ps) {
     const struct mf_rt_target *rt = &ps->rts[0];
     const struct mf_bo *bo = rt->surf.bo;
-    return g_fold.fold && ps->ticket && !ps->failed && !ps->writes_memory && ps->njobs == 1 && ps->nrt == 1 &&
-           ps->samples == 1 && ps->layers == 1 && !ps->zs_on && bo && rt->store && !rt->resolve.bo &&
-           rt->load == MF_LOAD_LOAD && rt->surf.format == MF_FORMAT_RGBA16F && ps->width >= 1280 &&
-           ps->height >= 720 && !ps->job.failed && ps->job.draw_count &&
+    return g_fold.fold && ps->ticket && !ps->failed && !ps->writes_memory && !ps->ncounters &&
+           ps->njobs == 1 && ps->nrt == 1 && ps->samples == 1 && ps->layers == 1 && !ps->zs_on && bo &&
+           rt->store && !rt->resolve.bo && rt->load == MF_LOAD_LOAD && rt->surf.format == MF_FORMAT_RGBA16F &&
+           ps->width >= 1280 && ps->height >= 720 && !ps->job.failed && ps->job.draw_count &&
            (!ps->output.mark ||
             (ps->output.sid && ps->output.sid == bo->surface_id && ps->output.handle == bo->handle));
 }
@@ -678,7 +751,7 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
                              ps->output.handle == target->handle);
     rp_mark_store(ps, true);
     if (ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->nrt == 1 && !ps->zs_on &&
-        ps->samples == 1 && ps->layers == 1 && ps->njobs == 1) {
+        ps->samples == 1 && ps->layers == 1 && ps->njobs == 1 && !ps->ncounters) {
         rp_room_locked();
         ps->receipt = mf_iokit_submit_cl_async(g_kio_used, sub, &ps->post_sync);
         if (!ps->receipt) {
@@ -695,6 +768,7 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
     }
     bool ok = g_dev.ops->submit_cl(g_dev.backend, sub);
     if (ok) ps->copy_receipt = 0; /* the job ran after the copies */
+    if (ok) rp_add_counts(ps);
     rp_mark_store(ps, ok);
     return ok;
 }

@@ -1341,6 +1341,13 @@ static void set_viewport_offset(struct mf_packet_struct(VIEWPORT_OFFSET) * vp, f
     vp->coarse_y = cy;
 }
 
+void mf_job_count_samples(struct mf_job *job, struct mf_bo *bo, uint32_t offset) {
+    /* v3dvx_cmd_buffer.c: cmd_buffer_emit_occlusion_query() */
+    mf_cl_emit(&job->bcl, OCCLUSION_QUERY_COUNTER, counter) {
+        if (bo) counter.address = mf_addr(bo, offset);
+    }
+}
+
 bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     const struct mf_render_pipeline *p = draw->pipeline;
     struct draw_ctx dc = {.job = job, .draw = draw};

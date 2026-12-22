@@ -302,12 +302,13 @@ check_gs_shader_record(struct vctx *v, uint32_t rec, uint32_t num_attrs)
 #define RCFG_ZS     (0x100 | 1)
 #define RCFG_RT1    (0x100 | 2)
 
+#define MAX_PACKETS 4096
 struct walk {
-   uint16_t ops[1024]; /* opcode, or 0x100|sub_id for the opcode-121 cfg packets */
-   const char *names[1024];
-   uint32_t offsets[1024];
-   uint32_t n;
-   uint32_t end_addr;    /* address after the last packet walked */
+    uint16_t ops[MAX_PACKETS]; /* opcode, or 0x100|sub_id for the opcode-121 cfg packets */
+    const char *names[MAX_PACKETS];
+    uint32_t offsets[MAX_PACKETS];
+    uint32_t n;
+    uint32_t end_addr; /* address after the last packet walked */
 };
 
 static const char *
@@ -368,11 +369,11 @@ walk_cl(struct vctx *v, const char *what, uint32_t start, uint32_t end, int term
       const char *name = v3d_group_get_name(grp);
       const uint8_t op = p[0];
       check_addresses(v, grp, p, addr);
-      if (w->n < 1024) {
-         w->ops[w->n] = op == V3D71_TILE_RENDERING_MODE_CFG_COMMON_opcode ? (0x100 | (p[1] & 7)) : op;
-         w->names[w->n] = name;
-         w->offsets[w->n] = addr - start;
-         w->n++;
+      if (w->n < MAX_PACKETS) {
+          w->ops[w->n] = op == V3D71_TILE_RENDERING_MODE_CFG_COMMON_opcode ? (0x100 | (p[1] & 7)) : op;
+          w->names[w->n] = name;
+          w->offsets[w->n] = addr - start;
+          w->n++;
       }
 
       if (op == V3D71_GL_SHADER_STATE_opcode) {
