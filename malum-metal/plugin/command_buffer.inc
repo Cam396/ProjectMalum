@@ -87,10 +87,9 @@ MALUM_COMMAND_ERRORS("command buffer")
     rv_cb_seeds_done(self);
     rv_cb_unuse(self);
     free(_rvInUse);
-    for (int i = 0; i < _schedCount; ++i) if (_schedHandlers[i]) [_schedHandlers[i] release];
-    for (int i = 0; i < _doneCount; ++i) if (_doneHandlers[i]) [_doneHandlers[i] release];
-    for (int i = 0; i < _commitCount; ++i)
-        if (_commitHandlers[i]) [_commitHandlers[i] release];
+    rv_handlers_free(_scheduled);
+    rv_handlers_free(_completed);
+    rv_handlers_free(_committed);
     for (int i = 0; i < _sigCount; ++i)
         [_sig[i].ev release];
     free(_sig);
@@ -346,7 +345,7 @@ static int gMalumCommitLog = 0;
         malum_invoke_block1((id)block, self);
         return;
     }
-    if (_schedCount < 32) _schedHandlers[_schedCount++] = [(id)block copy];
+    rv_handlers_add(&_scheduled, (id)block);
 }
 - (void)addCompletedHandler:(void (^)(id))block {
     MALUM_TRACE("cb addDone blk=%p st=%lu", block, (unsigned long)_status);
@@ -357,7 +356,7 @@ static int gMalumCommitLog = 0;
         malum_invoke_block1((id)block, self);
         return;
     }
-    if (_doneCount < 32) _doneHandlers[_doneCount++] = [(id)block copy];
+    rv_handlers_add(&_completed, (id)block);
 }
 - (void)addCommittedHandler:(void (^)(id))block {
     if (!block) return;
@@ -366,15 +365,15 @@ static int gMalumCommitLog = 0;
         return;
     }
     /* applications: runs when the command buffer is committed (status Committed) */
-    if (_status >= 2 || _commitCount >= 8) {
+    if (_status >= 2) {
         malum_invoke_block1((id)block, self);
         return;
     }
-    _commitHandlers[_commitCount++] = [(id)block copy];
+    rv_handlers_add(&_committed, (id)block);
 }
 - (void)encodeSignalEvent:(id)ev value:(uint64_t)val {
-    /* the compositor's events are signalled at -commit, unless there are too many to keep */
-    if (_status < 2 && _sigCount < 16)
+    /* the compositor's events are signalled at -commit */
+    if (_status < 2)
         rv_encode_barrier(self);
     else
         rv_render_barrier(self);
@@ -389,6 +388,7 @@ static int gMalumCommitLog = 0;
          * must not be signalled before this command buffer has executed (commit). */
         if (_status < 2 && rv_cb_add_signal(self, ev, val)) return;
         /* committed already, or out of memory: a late client is better off than one that waits forever */
+        rv_render_barrier(self);
         rv_event_signal((MalumV3DEvent *)ev, val, YES);
     }
 }
@@ -652,8 +652,7 @@ extern MalumDispatchQueue dispatch_queue_create(const char *label, void *attr);
 struct rv_overlap {
     MalumV3DCommandBuffer *cb;
     uint64_t seq;
-    int n;
-    id done[32];
+    struct rv_handlers done;
 };
 static void rv_overlap_finish(void *ctx) {
     struct rv_overlap *o = ctx;
@@ -674,11 +673,7 @@ static void rv_overlap_finish(void *ctx) {
         }
         __atomic_store_n(&cb->_status, (NSUInteger)(cb->_rvErr[0] ? 5 : 4), __ATOMIC_RELEASE);
         __atomic_store_n(&cb->_rvOverlap, 0, __ATOMIC_RELEASE);
-        for (int i = 0; i < o->n; ++i)
-            if (o->done[i]) {
-                malum_invoke_block1(o->done[i], cb);
-                [o->done[i] release];
-            }
+        rv_handlers_run(o->done, cb, malum_invoke_block1);
         [cb release];
     }
     free(o);
@@ -1177,31 +1172,15 @@ static int malum_present_timing_fd(void) {
          * itself ran in encode order on the encoders (synchronous V3D jobs), so the command
          * buffer then goes Scheduled -> Completed (or Error) below. */
         if (_status < 2) _status = 2;
-        int nc = _commitCount;
-        id localCommit[8];
-        for (int i = 0; i < nc; ++i) {
-            localCommit[i] = _commitHandlers[i];
-            _commitHandlers[i] = nil;
-        }
-        _commitCount = 0;
-        for (int i = 0; i < nc; ++i) {
-            malum_invoke_block1(localCommit[i], self);
-            [localCommit[i] release];
-        }
+        rv_handlers_run(rv_handlers_take(&_committed), self, malum_invoke_block1);
         if (_gpuStart == 0.0) _gpuStart = _gpuEnd = rv_host_seconds();
     }
     int logIdx = (gMalumCommitLog < 8) ? ++gMalumCommitLog : 0;
-    id localSched[32];
-    int nSched = _schedCount;
-    for (int i = 0; i < nSched; ++i) { localSched[i] = _schedHandlers[i]; _schedHandlers[i] = nil; }
-    _schedCount = 0;
-    id localDone[32];
-    int nDone = _doneCount;
-    for (int i = 0; i < nDone; ++i) { localDone[i] = _doneHandlers[i]; _doneHandlers[i] = nil; }
-    _doneCount = 0;
+    const struct rv_handlers scheduled = rv_handlers_take(&_scheduled),
+                             completed = rv_handlers_take(&_completed);
     if (logIdx) {
         char tmp[128];
-        snprintf(tmp, sizeof(tmp), "commit #%d start sched=%d done=%d", logIdx, nSched, nDone);
+        snprintf(tmp, sizeof(tmp), "commit #%d start sched=%d done=%d", logIdx, scheduled.n, completed.n);
         malum_public_log(tmp);
     }
     static NSUInteger gLastPresentNz = (NSUInteger)-1;
@@ -1478,12 +1457,7 @@ static int malum_present_timing_fd(void) {
             [d release];
         }
     }
-    for (int i = 0; i < nSched; ++i) {
-        if (localSched[i]) {
-            malum_invoke_block1(localSched[i], self);
-            [localSched[i] release];
-        }
-    }
+    rv_handlers_run(scheduled, self, malum_invoke_block1);
     static int sDefer = -1;
     if (sDefer < 0) sDefer = getenv("MALUM_DEFER_DONE") ? 1 : 0;
     if (overlapJob) {
@@ -1491,9 +1465,7 @@ static int malum_present_timing_fd(void) {
         if (o) {
             o->cb = [self retain];
             o->seq = overlapJob;
-            o->n = nDone;
-            for (int i = 0; i < nDone; ++i)
-                o->done[i] = localDone[i];
+            o->done = completed;
             __atomic_store_n(&_rvOverlap, 1, __ATOMIC_RELEASE);
             dispatch_async_f(rv_overlap_queue(), o, rv_overlap_finish);
             [self release];
@@ -1506,17 +1478,13 @@ static int malum_present_timing_fd(void) {
     if (sDefer) {
         /* experiment: completion handlers of this command buffer run after the NEXT commit */
         malum_flush_deferred_done();
-        for (int i = 0; i < nDone; ++i)
-            if (localDone[i]) malum_defer_done(self, localDone[i]);
+        for (int i = 0; i < completed.n; ++i)
+            malum_defer_done(self, completed.list[i]);
+        free(completed.list); /* the blocks are the deferred list's now */
         _status = 4;
     } else {
         _status = _rvErr[0] ? 5 /* MTLCommandBufferStatusError */ : 4;
-        for (int i = 0; i < nDone; ++i) {
-            if (localDone[i]) {
-                malum_invoke_block1(localDone[i], self);
-                [localDone[i] release];
-            }
-        }
+        rv_handlers_run(completed, self, malum_invoke_block1);
     }
     if (logIdx) {
         char tmp[96];
@@ -1557,17 +1525,7 @@ static int malum_present_timing_fd(void) {
         dispatch_group_enter(_rvCompletedGroup);
     }
     __atomic_store_n(&_status, (NSUInteger)2, __ATOMIC_RELEASE);
-    int nc = _commitCount;
-    id localCommit[8];
-    for (int i = 0; i < nc; ++i) {
-        localCommit[i] = _commitHandlers[i];
-        _commitHandlers[i] = nil;
-    }
-    _commitCount = 0;
-    for (int i = 0; i < nc; ++i) {
-        malum_invoke_block1(localCommit[i], self);
-        [localCommit[i] release];
-    }
+    rv_handlers_run(rv_handlers_take(&_committed), self, malum_invoke_block1);
     rv_cb_send_signals(self);
     MalumV3DCommandQueue *q = (MalumV3DCommandQueue *)_queue;
     if (_rvCompletedGroup) {
@@ -1604,32 +1562,11 @@ static int malum_present_timing_fd(void) {
         rv_present_drawable(d, _rvDrawableMode[i], _rvDrawableTime[i]);
         [d release];
     }
-    const int ns = _schedCount;
-    id localSched[32];
-    for (int i = 0; i < ns; ++i) {
-        localSched[i] = _schedHandlers[i];
-        _schedHandlers[i] = nil;
-    }
-    _schedCount = 0;
-    for (int i = 0; i < ns; ++i)
-        if (localSched[i]) {
-            malum_invoke_block1(localSched[i], self);
-            [localSched[i] release];
-        }
-    const int nd2 = _doneCount;
-    id localDone[32];
-    for (int i = 0; i < nd2; ++i) {
-        localDone[i] = _doneHandlers[i];
-        _doneHandlers[i] = nil;
-    }
-    _doneCount = 0;
+    rv_handlers_run(rv_handlers_take(&_scheduled), self, malum_invoke_block1);
+    const struct rv_handlers completed = rv_handlers_take(&_completed);
     __atomic_store_n(&_status, (NSUInteger)(_rvErr[0] ? 5 : 4), __ATOMIC_RELEASE);
     if (_rvCompletedGroup) dispatch_semaphore_signal(((MalumV3DCommandQueue *)_queue)->_rvSlots);
-    for (int i = 0; i < nd2; ++i)
-        if (localDone[i]) {
-            malum_invoke_block1(localDone[i], self);
-            [localDone[i] release];
-        }
+    rv_handlers_run(completed, self, malum_invoke_block1);
     if (_rvCompletedGroup) dispatch_group_leave(_rvCompletedGroup);
 }
 - (NSUInteger)status {

@@ -14,6 +14,9 @@ for name in probe packets geometry texture_access transfer mirror_range integral
     "./$name"
 done
 ./diagnostics disabled
+xcrun clang -fno-objc-arc -O1 -Wall -Werror -fsanitize=undefined,address -I"$root/malum-metal" \
+    "$root/tests/graphics/test_handlers.m" -framework Foundation -o handlers
+./handlers
 xcrun clang -std=c11 -O2 -Wall -Werror -fno-builtin -fsanitize=undefined,address \
     "$root/tests/graphics/test_scanout.c" -o scanout
 ./scanout

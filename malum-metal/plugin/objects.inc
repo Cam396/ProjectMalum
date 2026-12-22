@@ -622,10 +622,7 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
     NSUInteger _status;
     double _gpuDurationSec;
     NSString *_label;
-    id _schedHandlers[32];
-    int _schedCount;
-    id _doneHandlers[32];
-    int _doneCount;
+    struct rv_handlers _scheduled, _completed;
     /* encodeSignalEvent: values become visible when the command buffer completes, not at encode */
     struct rv_cb_signal *_sig;
     int _sigCount, _sigCap;
@@ -633,8 +630,7 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
     int _presentRank; /* malum_present_rank() of _presentTex: 2 = exact FB size, 1 = same-aspect >= FB */
     BOOL _cpuWrotePresent;
     id _userDict;
-    id _commitHandlers[8];
-    int _commitCount;
+    struct rv_handlers _committed;
     struct mfrp_ticket _renderTicket;
     /* IOSurface targets of queued passes (asyncpass, applications): their seeds move once the
      * passes are done (rv_render_barrier), so other readers do not take a frame still drawn */
