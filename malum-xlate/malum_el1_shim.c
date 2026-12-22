@@ -587,8 +587,12 @@ uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
  *   g_gicd_va @ 0xfffffe000ac7d8f8 (reg[0])
  *   g_gicc_va @ 0xfffffe000ac7d900 (reg[1] = GICC on GICv2, GICR on GICv3)
  */
+#ifndef VMA2_GICD_VA_PTR /* tests/early_irq_qemu.c has its own */
 #define VMA2_GICD_VA_PTR 0xfffffe000ac7d8f8ULL
 #define VMA2_GICC_VA_PTR 0xfffffe000ac7d900ULL
+#define VMA2_RTCLOCK_INTR 0xfffffe000a0b17e4ULL
+#define VMA2_G_INT_CTRL 0xfffffe000ac7d8d0ULL
+#endif
 
 static inline void hvc_crumb(uint64_t id, uint64_t a0, uint64_t a1) {
     register uint64_t x0 __asm__("x0") = 0x77770003ULL;
@@ -699,9 +703,14 @@ void ravyn_gicv2_init_cpu(uint8_t *self) {
  * BOTH during early boot (before AppleARMGICv2 attaches) AND after IOKit starts.
  * Hooked at sleh_irq (0xfffffe000a0a7e38):
  *   Returns 0 if handled here (trampoline jumps to 0xfffffe000a0a7e64),
- *   Returns gInterruptController (in x0) to dispatch via handleInterrupt (0xfffffe000a0a7e40). */
-#define VMA2_RTCLOCK_INTR  0xfffffe000a0b17e4ULL
-#define VMA2_G_INT_CTRL    0xfffffe000ac7d8d0ULL
+ *   Returns gInterruptController (in x0) to dispatch via handleInterrupt (0xfffffe000a0a7e40).
+ *
+ * gInterruptController is a PassthruInterruptController. IOKit creates it before any driver matches, but it has
+ * no handler until AppleARMGIC::start registers one, and its externalInterrupt jumps through that pointer without
+ * a check. Stock vma2 cannot be interrupted in between because AppleARMGIC::start is what enables the GIC; here
+ * the GIC is on from the start, for the timer. An interrupt other than PPI 27 in that window (a spurious one is
+ * enough) made the kernel jump to 0. Until the handler exists, treat it like the time before the controller. */
+#define PASSTHRU_HANDLER_OFF 160u /* PassthruInterruptController: the child's handler */
 
 __attribute__((section(".text.gicv2")))
 uint64_t ravyn_gicv2_sleh_irq_hook(void) {
@@ -709,6 +718,8 @@ uint64_t ravyn_gicv2_sleh_irq_hook(void) {
     if (has_gicv3_sysregs()) {
         return ic;
     }
+    const uint64_t published = ic != 0ULL;
+    if (published && *(volatile uint64_t *)(ic + PASSTHRU_HANDLER_OFF) == 0ULL) ic = 0ULL;
     /* Clear any EL2 WFX virtual-IRQ relay pulse (HCR_EL2.IMO|VI) on entry to sleh_irq.
      * Harmless no-op on QEMU; guarantees IMO|VI never leaks past sleh_irq on Pi 5. */
     {
@@ -719,7 +730,10 @@ uint64_t ravyn_gicv2_sleh_irq_hook(void) {
     if (!gicc) return ic;
     uint32_t hppir = gicc[0x018 / 4] & 0x3ffu; /* Non-destructive peek (GICC_HPPIR) */
     if (ic == 0ULL && hppir != 27u) {
-        hvc_crumb(0x6200ULL, hppir, gicc[0x000 / 4]);
+        /* a1: GICC_CTLR, CNTV_CTL (4 = the timer condition still holds) << 32, controller exists << 40 */
+        uint64_t cntv = 0;
+        __asm__ volatile("mrs %0, cntv_ctl_el0" : "=r"(cntv));
+        hvc_crumb(0x6200ULL, hppir, gicc[0x000 / 4] | (cntv << 32) | (published << 40));
     }
     if (hppir == 27u || ic == 0ULL) {
         uint32_t iar = gicc[0x00c / 4]; /* GICC_IAR */
@@ -741,6 +755,12 @@ uint64_t ravyn_gicv2_sleh_irq_hook(void) {
         if (intid < 1020u) {       /* 1020..1023 are special/spurious IDs: never EOI them */
             gicc[0x010 / 4] = iar; /* GICC_EOIR */
             __asm__ volatile("dsb sy\nisb" ::: "memory");
+        }
+        /* Nobody can service a device interrupt yet. If the firmware left one enabled and its line is high, it
+         * would come straight back: turn it off. AppleARMGIC enables a vector when a driver registers it. */
+        if (ic == 0ULL && intid >= 16u && intid != 27u && intid < 1020u) {
+            volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
+            if (gicd) gicd[(0x180u / 4u) + (intid / 32u)] = 1u << (intid % 32u); /* GICD_ICENABLER */
         }
         /* HPPIR is only a peek: an interrupt that became pending between the HPPIR read and
          * the IAR read can be the one IAR acknowledged. Once the controller exists, hand it
