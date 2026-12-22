@@ -68,6 +68,10 @@ struct Firmware {
     bool asks = true, bare_frames = false;
     unsigned lose = 0, commits = 0;
     Bytes sta_method, verdict;
+    // How the next joins end, and how long each takes. Without an entry the firmware says nothing.
+    std::deque<std::pair<uint32_t, unsigned>> outcomes;
+    unsigned joins = 0;
+    Bytes join_request;
 
     bool ready() const { return taken < current.size() || (!queue.empty() && queue.front().at <= clock_ns); }
 
@@ -208,6 +212,16 @@ struct Firmware {
             values[set.back()] = load_le32(value);
             if (set.back() == "escan") escan(value);
             if (set.back() == "join" && values["auth"] == 3 && asks) ask_for_sae();
+            if (set.back() == "join") {
+                ++joins;
+                join_request.assign(value, value + 70);
+                if (!outcomes.empty()) {
+                    const auto [status, ms] = outcomes.front();
+                    outcomes.pop_front();
+                    if (status == 1) event(kAuthEvent, 5, {}, ms * 1000000ull - 1000);
+                    event(kSetSsidEvent, status, {}, ms * 1000000ull);
+                }
+            }
             if (set.back() == "mgmt_frame") station_frame(value);
             if (set.back() == "auth_status") verdict.assign(value, value + 60);
         } else if (command == kGetIovar && !std::strcmp(name, "extsae_pwe")) {
@@ -547,6 +561,42 @@ ByteView text(const char *s) {
 uint64_t exchange_ns = 0; // How long the last exchange took, without the search before it.
 
 // One WPA3 join the way the worker does it. The network's password is "swordfish".
+ControlLink::Station settle(ControlLink &radio, std::deque<std::pair<uint32_t, unsigned>> outcomes) {
+    chip.outcomes = std::move(outcomes);
+    chip.joins = 0;
+    CHECK(join(radio, 0xe02a) && chip.escans.size() == 1);
+    for (unsigned n = 0; n < 20000 && radio.station() == ControlLink::Station::Joining; ++n) {
+        CHECK(radio.service());
+        clock_ns += 1000000;
+    }
+    CHECK(chip.escans.size() == 1); // Trying again never costs another scan.
+    return radio.station();
+}
+
+void test_join_retries(ControlLink &radio) {
+    using Station = ControlLink::Station;
+    CHECK(settle(radio, {{0, 200}}) == Station::Associated && chip.joins == 1);
+    // One channel, long enough for a beacon.
+    CHECK(load_le32(&chip.join_request[44]) > 103 && load_le32(&chip.join_request[64]) == 1);
+    // As on the Pi: not found, then no association, then fine.
+    const Bytes first = chip.join_request;
+    CHECK(settle(radio, {{3, 100}, {1, 5300}, {0, 200}}) == Station::Associated && chip.joins == 3);
+    CHECK(chip.join_request == first);
+    // Three tries at most, and none once macOS has waited long enough.
+    CHECK(settle(radio, {{3, 100}, {3, 100}, {3, 100}, {0, 100}}) == Station::Failed && chip.joins == 3);
+    CHECK(radio.last_disconnect_reason() == 1);
+    CHECK(settle(radio, {{1, 5300}, {1, 5300}, {0, 100}}) == Station::Failed && chip.joins == 2);
+    // Stopped on purpose, by the firmware or by macOS: no second try.
+    CHECK(settle(radio, {{4, 100}, {0, 100}}) == Station::Failed && chip.joins == 1);
+    chip.outcomes = {{3, 1}, {0, 1}};
+    chip.joins = 0;
+    CHECK(join(radio, 0xe02a) && radio.disconnect());
+    for (unsigned n = 0; n < 50; ++n)
+        CHECK(radio.service());
+    CHECK(radio.station() == Station::Idle && chip.joins == 1);
+    chip.outcomes.clear();
+}
+
 SaeJoin::Result wpa3_join(ControlLink &radio, SaeJoin &sae, const char *password, bool hash) {
     CHECK(chip.sae.start(text("swordfish"), {kSsid, 3}, kAp, kOwn, hash, some_random));
     chip.commits = 0;
@@ -648,7 +698,8 @@ int main() {
     test_late_reply(radio, counters);
     test_send_size(radio);
     test_link_reports(radio);
+    test_join_retries(radio);
     test_wpa3(radio, sae);
     std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late "
-              "replies, link reports, WPA3");
+              "replies, link reports, join retries, WPA3");
 }

@@ -128,7 +128,8 @@ void station_frames() {
     pack_station_join(join, {ssid, sizeof(ssid)}, bss);
     CHECK(load_le32(join) == sizeof(ssid) && std::memcmp(join + 4, ssid, sizeof(ssid)) == 0);
     CHECK(join[36] == 255 && join[37] == 0 && join[38] == 0 && join[39] == 0);
-    for (unsigned i = 40; i < 56; ++i) CHECK(join[i] == 255);
+    CHECK(load_le32(join + 40) == 3 && load_le32(join + 44) == 150 && load_le32(join + 48) == 250);
+    CHECK(load_le32(join + 52) == 0xffffffff);
     CHECK(std::memcmp(join + 56, bss.bssid, 6) == 0 && join[62] == 0 && join[63] == 0);
     CHECK(load_le32(join + 64) == 1 && load_le16(join + 68) == bss.chanspec);
     bss.chanspec = 0xe16a; // 80 MHz, center 106, control channel 104.

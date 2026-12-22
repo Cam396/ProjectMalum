@@ -468,8 +468,8 @@ bool ControlLink::prepare_station(ReceiveData receive_data, ExternalAuth auth, R
     if (!exchange(up, true, nullptr, value, sizeof(value), false) ||
         !iovar(kGetIovar, "event_msgs", events, sizeof(events)))
         return false;
-    constexpr uint8_t selected[]{kSetSsidEvent, kDeauthEvent, kDeauthIndEvent, kDisassocIndEvent,
-                                 kLinkEvent,    kRoamEvent,   kPskSupEvent};
+    constexpr uint8_t selected[]{kSetSsidEvent,     kAuthEvent, kDeauthEvent, kDeauthIndEvent, kAssocEvent,
+                                 kDisassocIndEvent, kLinkEvent, kRoamEvent,   kPskSupEvent};
     for (const auto event : selected)
         events[event / 8] |= 1u << (event % 8);
     store_le32(value, 1);
@@ -624,14 +624,15 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
         }
     }
     if (sae_) log_sae_configuration();
-    uint8_t request[70];
-    pack_station_join(request, ssid, bss);
+    pack_station_join(join_request_, ssid, bss);
+    join_tries_ = 0;
+    join_began_us_ = probe_usec();
     station_ssid_bytes_ = static_cast<unsigned>(ssid.count);
     mem_copy(station_ssid_, ssid.bytes, ssid.count);
     mem_copy(bssid_, bss.bssid, sizeof(bssid_));
     ++association_generation_;
     station_ = Station::Joining;
-    if (iovar(kSetIovar, "join", request, sizeof(request))) {
+    if (send_join()) {
         last_join_fail_step_ = 0;
         klog("[RAVYN-WIFI-NATIVE] %s association submitted (bssid=%04x channel=%u scan_chanspec=%04x "
              "join_chanspec=%04x rssi=%d fw_sup=%u)\n",
@@ -642,6 +643,23 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
     last_join_fail_step_ = 8;
     station_ = Station::Failed;
     return false;
+}
+
+bool ControlLink::send_join() noexcept {
+    uint8_t request[sizeof(join_request_)]; // The answer is written over it.
+    mem_copy(request, join_request_, sizeof(request));
+    join_retry_ = false;
+    ++join_tries_;
+    return iovar(kSetIovar, "join", request, sizeof(request));
+}
+
+// The firmware gives up on a join after one lost probe or a few lost authentication frames. Asking again needs no new
+// scan, and macOS does not have to hear about it. Everything it was told about the network is still in place.
+bool ControlLink::join_again() noexcept {
+    constexpr unsigned tries = 3;
+    constexpr uint64_t latest_us = 6000000; // After this, macOS decides.
+    return station_ == Station::Joining && !sae_ && join_tries_ < tries &&
+           probe_usec() - join_began_us_ < latest_us;
 }
 
 unsigned ControlLink::association_rsn(uint8_t *out, uint8_t *rsnxe, unsigned &rsnxe_bytes) noexcept {
@@ -845,6 +863,7 @@ bool ControlLink::disconnect() noexcept {
     const bool started = station_ != Station::Idle;
     if (sae_started_) finish_sae(nullptr);
     station_ = Station::Idle;
+    join_retry_ = false;
     const bool down = !started || exchange(disassoc, true, nullptr, nullptr, 0, false);
     const bool keys_cleared = clear_keys();
     return down && keys_cleared;
@@ -933,6 +952,21 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
         }
         return;
     }
+    if (event.type == kAuthEvent || event.type == kAssocEvent) {
+        // Status 2 is no answer, 5 no acknowledgement; anything else with a reason is the access point refusing.
+        if (station_ == Station::Joining)
+            klog("[RAVYN-WIFI-NATIVE] join step %s (status=%u reason=%u try=%u ms=%u)\n",
+                 event.type == kAuthEvent ? "auth" : "assoc", event.status, event.reason, join_tries_,
+                 static_cast<unsigned>((probe_usec() - join_began_us_) / 1000));
+        return;
+    }
+    if (event.type == kSetSsidEvent && event.status != kEventSuccess && station_ == Station::Joining) {
+        // Sent by service(): a command from here would reuse the buffer this event is still in.
+        join_retry_ = event.status != kEventAborted && join_again();
+        klog("[RAVYN-WIFI-NATIVE] join try %u failed (status=%u ms=%u again=%u)\n", join_tries_, event.status,
+             static_cast<unsigned>((probe_usec() - join_began_us_) / 1000), join_retry_);
+        if (join_retry_) return;
+    }
     const bool down = event.type == kDeauthEvent || event.type == kDeauthIndEvent ||
                       event.type == kDisassocIndEvent || (event.type == kLinkEvent && !(event.flags & 1u));
     if (down || (event.type == kSetSsidEvent && event.status != 0)) {
@@ -960,6 +994,10 @@ bool ControlLink::service() noexcept {
         drain_ = header.size != 0;
         frames_received_ += drain_;
         counters_->frames += drain_;
+    }
+    if (join_retry_ && !send_join() && station_ == Station::Joining) {
+        last_disconnect_reason_ = 1;
+        station_ = Station::Failed;
     }
     return true;
 }

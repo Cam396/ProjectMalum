@@ -131,6 +131,8 @@ class ControlLink {
     bool station_iovar(const char *name, uint32_t value) noexcept;
     bool read_bssid(uint8_t *current) noexcept;
     void station_event(const FirmwareEvent &event) noexcept;
+    bool send_join() noexcept;
+    bool join_again() noexcept;
     void tune_radio() noexcept;
     void stop_scan(bool version2) noexcept;
     uint32_t fast_ = 0;
@@ -149,6 +151,11 @@ class ControlLink {
     Station station_ = Station::Idle;
     uint8_t bssid_[6]{};
     uint8_t roam_peer_[6]{};
+    // The join in progress, for sending it again.
+    uint8_t join_request_[70]{};
+    uint8_t join_tries_ = 0;
+    bool join_retry_ = false;
+    uint64_t join_began_us_ = 0;
     unsigned association_generation_ = 0;
     bool sae_ = false, sae_started_ = false, sae_pwe_ = false;
     bool open_ = false, fw_supplicant_ = false;

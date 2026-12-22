@@ -9,8 +9,10 @@ inline constexpr unsigned kStationFrameMax = 1514;
 inline constexpr unsigned kStationFrameHead = kSdpcmHeader + 4;
 inline constexpr unsigned kRsnIeMax = 257, kRsnxeMax = 17;
 inline constexpr uint32_t kSetSsidEvent = 0;
+inline constexpr uint32_t kAuthEvent = 3;
 inline constexpr uint32_t kDeauthEvent = 5;
 inline constexpr uint32_t kDeauthIndEvent = 6;
+inline constexpr uint32_t kAssocEvent = 7;
 inline constexpr uint32_t kDisassocIndEvent = 12;
 inline constexpr uint32_t kLinkEvent = 16;
 inline constexpr uint32_t kRoamEvent = 19;
@@ -190,8 +192,13 @@ constexpr void pack_station_join(uint8_t (&join)[70], ByteView ssid, const Stati
     for (unsigned i = 0; i < ssid.count && i < 32; ++i)
         join[4 + i] = ssid.bytes[i];
     join[36] = 0xff; // Default scan type.
-    for (unsigned i = 40; i < 56; ++i)
-        join[i] = 0xff; // Firmware dwell and probe defaults.
+    // The network was just seen on this one channel. Stay long enough for its next beacon, one every 102 ms as a
+    // rule, so that finding it does not hang on a single answered probe.
+    store_le32(join + 40, 3);   // Probes.
+    store_le32(join + 44, 150); // Active, ms.
+    store_le32(join + 48, 250); // Passive, ms.
+    for (unsigned i = 52; i < 56; ++i)
+        join[i] = 0xff; // Home channel: firmware default.
     for (unsigned i = 0; i < 6; ++i)
         join[56 + i] = bss.bssid[i];
     store_le32(join + 64, 1);
