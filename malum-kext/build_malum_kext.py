@@ -65,6 +65,7 @@ def empty_addon_slot() -> bytes:
 SOURCES = [
     "boot_device.cpp",
     "vc_mailbox.cpp",
+    "hdmi_ddc.cpp",
     "fan_pi5.cpp",
     "cpu_report.cpp",
     "sysinfo_pi5.cpp",
@@ -139,6 +140,7 @@ SPEED_OPT_SOURCES: frozenset[str] = frozenset({
 
 COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
     "vc_mailbox.cpp",
+    "hdmi_ddc.cpp",
     "fan_pi5.cpp",
     "sdio_bcm2712.cpp",  # these two: malum_wifi=legacy only
     "wifi_bcm43455.cpp",

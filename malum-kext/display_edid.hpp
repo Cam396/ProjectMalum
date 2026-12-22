@@ -64,6 +64,23 @@ struct DisplaySettings {
 };
 bool query_display_count(uint32_t &count) noexcept;
 bool get_display_settings(uint32_t index, DisplaySettings &settings) noexcept;
+
+/* A 128-byte EDID block adds up to 0. */
+inline bool edid_sum_ok(const uint8_t *b) noexcept {
+    uint8_t sum = 0u;
+    for (uint32_t i = 0; i < 128u; ++i)
+        sum = static_cast<uint8_t>(sum + b[i]);
+    return sum == 0u;
+}
+
+/* Block 0: the fixed header, and the sum. */
+inline bool edid_header_ok(const uint8_t *b) noexcept {
+    static constexpr uint8_t kHeader[8] = {0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
+    for (uint32_t i = 0; i < 8u; ++i)
+        if (b[i] != kHeader[i]) return false;
+    return edid_sum_ok(b);
+}
+
 /* Write one HDMI 2.0 SCDC register (7-bit I2C slave 0x54) on HDMI port 0/1 DDC bus. */
 bool scdc_write(uint32_t port, uint8_t reg, uint8_t val) noexcept;
 /* Synthesize a VESA CVT Reduced Blanking timing for (w, h, hz). */

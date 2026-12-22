@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Host test for the lock around HDMI control bus transfers. Two threads use the driver's own functions (cut out
- * of vc_mailbox.cpp by test_ddc_lock.py) on one model bus controller: one reads the EDID, as the hot-plug
+ * of hdmi_ddc.cpp by test_ddc_lock.py) on one model bus controller: one reads the EDID, as the hot-plug
  * check does, the other writes the scrambling setting, as a mode change does. */
 
 #include <atomic>

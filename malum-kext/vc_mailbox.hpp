@@ -96,6 +96,8 @@ uint32_t edid_display_id() noexcept;
 /* BCM2712 HDMI DDC (Broadcom STB BSC I2C at 0x107d508200 / 0x107d508280) presence & EDID reads.
  * Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 enum class DdcProbe : uint8_t { kNoAnswer, kEdid, kNotEdid, kUnavailable };
+/* Makes the lock for the control buses. Called by init(), before any other DDC or SCDC function. */
+bool ddc_init() noexcept;
 DdcProbe probe_ddc(uint32_t port, uint8_t out_head[32], uint32_t *out_st = nullptr) noexcept;
 bool read_ddc_edid(uint8_t out_edid[256], uint32_t *out_len, uint32_t *out_port = nullptr,
                    uint32_t *out_attempts = nullptr) noexcept;

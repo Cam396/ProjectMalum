@@ -22,7 +22,7 @@ class TestDdcLock(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        source = (KEXT / "vc_mailbox.cpp").read_text()
+        source = (KEXT / "hdmi_ddc.cpp").read_text()
         code = "".join(re.findall(r"inline constexpr uint32_t kBsc.*\n", source))
         code += "".join(cut(source, f) for f in [
             "bool bsc_wait_intrp(",
@@ -42,7 +42,7 @@ class TestDdcLock(unittest.TestCase):
             subprocess.run([exe], check=True, timeout=120)
 
     def test_no_bus_access_outside(self):
-        source = (KEXT / "vc_mailbox.cpp").read_text()
+        source = (KEXT / "hdmi_ddc.cpp").read_text()
         for function in ["bool bsc_ddc_read_32(", "bool scdc_write("]:
             source = source.replace(cut(source, function), "")
         self.assertNotIn(".wr32(kBscReg", source, "only a transfer that holds the lock may write to the bus")
