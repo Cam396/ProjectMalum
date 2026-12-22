@@ -749,6 +749,8 @@ static void rv_cb_keep_used(MalumV3DCommandBuffer *cb, id const *objs, NSUIntege
     NSString *_label;
     NSUInteger _dispatchType; /* MTLDispatchType the encoder was made with */
     BOOL _usesIndirect;       /* useResource / useHeap: kernels may reach more than the bound resources */
+    /* the plug-in's own copies: the bytes the dispatch uses of buffers 0 and 1, from their offsets on */
+    uint32_t _rvTouch[2];
 }
 - (void)setComputePipelineState:(MalumV3DComputePipelineState *)pso;
 - (void)setBuffer:(MalumV3DBuffer *)buf offset:(NSUInteger)offset atIndex:(NSUInteger)idx;

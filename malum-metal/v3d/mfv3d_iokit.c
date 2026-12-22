@@ -11,6 +11,11 @@
 #include "drm-uapi/v3d_drm.h"
 #include "iokit_probe.h"
 
+/* A job lists at most as many buffers as the kernel takes: a longer list would run as a v1 job, which does not wait for
+ * this client's queued copies. */
+_Static_assert(MF_MAX_JOB_BOS <= MALUM_JOB_BUFFERS,
+               "a render job can be longer than the kernel's buffer list");
+
 static bool iokit_probe(struct mf_iokit *k, FILE *log);
 
 bool mf_iokit_open(struct mf_iokit *k, FILE *log) {
@@ -179,6 +184,48 @@ bool mf_iokit_cache_sync(struct mf_iokit *k, const struct mf_bo *bo) {
     return kr == KERN_SUCCESS;
 }
 
+static bool g_clean_ranges = true, g_clean_reads = true;
+static int g_clean_kernel; /* 0: not asked yet, 1: knows ranges and read-only buffers, 2: does not */
+static struct mf_clean_total g_clean[MF_CLEAN_CALLERS];
+void mf_iokit_set_cleaning(bool ranges, bool reads) {
+    __atomic_store_n(&g_clean_ranges, ranges, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_clean_reads, reads, __ATOMIC_RELAXED);
+}
+static bool clean_kernel(uint32_t conn) {
+    int known = __atomic_load_n(&g_clean_kernel, __ATOMIC_RELAXED);
+    if (!known) {
+        /* no buffer has handle 0: a kernel that takes ranges looks for it, one that does not refuses the inputs */
+        const uint64_t in[3] = {0, 1, 1};
+        known = IOConnectCallScalarMethod(conn, MALUM_SYNC_BUFFER, in, 3, NULL, NULL) == kIOReturnNotFound
+                    ? 1
+                    : 2;
+        __atomic_store_n(&g_clean_kernel, known, __ATOMIC_RELAXED);
+    }
+    return known == 1;
+}
+bool mf_iokit_cleans_reads(void) {
+    return __atomic_load_n(&g_clean_reads, __ATOMIC_RELAXED);
+}
+void mf_clean_totals(struct mf_clean_total out[MF_CLEAN_CALLERS]) {
+    for (unsigned i = 0; i < MF_CLEAN_CALLERS; i++) {
+        out[i].calls = __atomic_load_n(&g_clean[i].calls, __ATOMIC_RELAXED);
+        out[i].ns = __atomic_load_n(&g_clean[i].ns, __ATOMIC_RELAXED);
+        out[i].bytes = __atomic_load_n(&g_clean[i].bytes, __ATOMIC_RELAXED);
+    }
+}
+uint32_t mf_iokit_clean(uint32_t conn, uint32_t handle, uint32_t va, uint32_t bytes,
+                        enum mf_clean_caller who) {
+    const uint64_t t0 = mf_perf_now_ns(), in[3] = {handle, va, bytes};
+    const bool range = bytes && __atomic_load_n(&g_clean_ranges, __ATOMIC_RELAXED) && clean_kernel(conn);
+    kern_return_t kr = IOConnectCallScalarMethod(conn, MALUM_SYNC_BUFFER, in, range ? 3 : 1, NULL, NULL);
+    if (range && kr != KERN_SUCCESS) /* a range the kernel does not take is no reason to clean nothing */
+        kr = IOConnectCallScalarMethod(conn, MALUM_SYNC_BUFFER, in, 1, NULL, NULL);
+    __atomic_add_fetch(&g_clean[who].calls, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_clean[who].ns, mf_perf_now_ns() - t0, __ATOMIC_RELAXED);
+    if (range) __atomic_add_fetch(&g_clean[who].bytes, bytes, __ATOMIC_RELAXED);
+    return (uint32_t)kr;
+}
+
 static bool io_bo_alloc_ex(void *ctx, uint32_t size, const char *name, bool need_map, struct mf_bo *out) {
     struct mf_iokit *k = ctx;
     (void)name;
@@ -247,7 +294,8 @@ static void io_bo_free(void *ctx, struct mf_bo *bo) {
  * Before a job: clean+invalidate every BO the job references, so the GPU sees
  * CPU writes and no dirty line can later overwrite GPU output. After: the same
  * again, so CPU reads see GPU writes (lines are clean, so clean is a no-op). */
-static bool sync_handles(struct mf_iokit *k, const uint32_t *handles, uint32_t n, uint64_t nosync_mask) {
+static bool sync_handles(struct mf_iokit *k, const uint32_t *handles, const struct mf_touch *touch,
+                         uint32_t n, uint64_t nosync_mask, enum mf_clean_caller who) {
     bool ok = true;
     uint64_t sync_ns = 0;
     uint32_t calls = 0, skipped = 0;
@@ -258,8 +306,8 @@ static bool sync_handles(struct mf_iokit *k, const uint32_t *handles, uint32_t n
             continue;
         }
         const uint64_t t0 = mf_perf_now_ns();
-        uint64_t h = handles[i];
-        kern_return_t kr = IOConnectCallScalarMethod(k->conn, MALUM_SYNC_BUFFER, &h, 1, NULL, NULL);
+        const kern_return_t kr = (kern_return_t)mf_iokit_clean(k->conn, handles[i], touch ? touch[i].va : 0,
+                                                               touch ? touch[i].bytes : 0, who);
         sync_ns += mf_perf_now_ns() - t0;
         calls++;
         if (kr != KERN_SUCCESS) {
@@ -375,7 +423,8 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
     if (s->prefer_userspace_sync) {
         /* Pre-sync only the non-nosync BOs (skipping pre-synced large textures like big_cache);
        * still pass the full bo_handles[] list so the kernel pins every BO during execution. */
-        if (!sync_handles(k, s->bo_handles, s->bo_handle_count, s->bo_nosync_mask)) return 0;
+        if (!sync_handles(k, s->bo_handles, NULL, s->bo_handle_count, s->bo_nosync_mask, MF_CLEAN_RENDER))
+            return 0;
         r2.flags = 0;
         if (out_need_post_sync) *out_need_post_sync = true;
     } else {
@@ -383,6 +432,11 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
     }
     r2.bo_count = s->bo_handle_count;
     memcpy(r2.bo_handles, s->bo_handles, s->bo_handle_count * sizeof(uint32_t));
+    if (r2.flags && s->bo_reads_mask && clean_kernel(k->conn)) {
+        r2.flags |= MALUM_JOB_MARKS_READS;
+        for (uint32_t i = 0; i < r2.bo_count; i++)
+            if (s->bo_reads_mask & (1ull << i)) r2.bo_handles[i] |= MALUM_JOB_READS;
+    }
     const bool census = census_drain(k);
     uint64_t seq = 0;
     const uint64_t t0 = mf_perf_now_ns();
@@ -406,7 +460,8 @@ bool mf_iokit_wait_seqno(struct mf_iokit *k, uint64_t seqno) {
 
 bool mf_iokit_finish_cl(struct mf_iokit *k, const struct mf_submit_cl *s, uint64_t seqno, bool post) {
     if (!mf_iokit_wait_seqno(k, seqno)) return false;
-    return !post || sync_handles(k, s->bo_handles, s->bo_handle_count, s->bo_nosync_mask);
+    return !post || sync_handles(k, s->bo_handles, NULL, s->bo_handle_count,
+                                 s->bo_nosync_mask | s->bo_reads_mask, MF_CLEAN_RENDER);
 }
 
 uint64_t mf_iokit_submit_tfu_async(struct mf_iokit *k, const struct mf_submit_tfu *s) {
@@ -421,7 +476,7 @@ uint64_t mf_iokit_submit_tfu_async(struct mf_iokit *k, const struct mf_submit_tf
     /* The source's CPU writes precede this call. Lines an earlier queued job
      * writes are already clean (its own pre-sync), so cleaning them now
      * cannot overwrite its output. */
-    if (!sync_handles(k, s->bo_handles, 4, s->bo_pre_nosync_mask)) return 0;
+    if (!sync_handles(k, s->bo_handles, NULL, 4, s->bo_pre_nosync_mask, MF_CLEAN_TILING)) return 0;
     r2.tfu = (MalumTfuJob){
         .icfg = s->icfg,
         .iia = s->iia,
@@ -462,7 +517,8 @@ static bool io_submit_cl(void *ctx, const struct mf_submit_cl *s) {
         mf_perf_record_kcall(MF_PERF_K_CL_SYNC, k->last_job_us * 1000u, 0);
         return ok;
     }
-    if (!sync_handles(k, s->bo_handles, s->bo_handle_count, s->bo_nosync_mask)) return false;
+    if (!sync_handles(k, s->bo_handles, NULL, s->bo_handle_count, s->bo_nosync_mask, MF_CLEAN_RENDER))
+        return false;
     MalumClJob req = {
         .bcl_start = s->bcl_start,
         .bcl_end = s->bcl_end,
@@ -484,12 +540,13 @@ static bool io_submit_cl(void *ctx, const struct mf_submit_cl *s) {
         k->last_kr = kr;
         return false;
     }
-    return sync_handles(k, s->bo_handles, s->bo_handle_count, s->bo_nosync_mask);
+    return sync_handles(k, s->bo_handles, NULL, s->bo_handle_count, s->bo_nosync_mask | s->bo_reads_mask,
+                        MF_CLEAN_RENDER);
 }
 
 static bool io_submit_tfu(void *ctx, const struct mf_submit_tfu *s) {
     struct mf_iokit *k = ctx;
-    if (!sync_handles(k, s->bo_handles, 4, s->bo_pre_nosync_mask)) return false;
+    if (!sync_handles(k, s->bo_handles, NULL, 4, s->bo_pre_nosync_mask, MF_CLEAN_TILING)) return false;
     MalumTfuJob req = {
         .icfg = s->icfg,
         .iia = s->iia,
@@ -513,14 +570,16 @@ static bool io_submit_tfu(void *ctx, const struct mf_submit_tfu *s) {
         k->last_kr = kr;
         return false;
     }
-    return sync_handles(k, s->bo_handles, 4, s->bo_post_nosync_mask);
+    return sync_handles(k, s->bo_handles, NULL, 4, s->bo_post_nosync_mask, MF_CLEAN_TILING);
 }
 
 static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
     struct mf_iokit *k = ctx;
     k->last_wait.seqno = 0;
     k->csd_seqno = 0;
-    if (!sync_handles(k, s->bo_handles, s->bo_handle_count, s->bo_pre_nosync_mask)) return false;
+    if (!sync_handles(k, s->bo_handles, s->bo_touch, s->bo_handle_count, s->bo_pre_nosync_mask,
+                      MF_CLEAN_COMPUTE_BEFORE))
+        return false;
     MalumCsdJob req;
     memcpy(req.cfg, s->cfg, sizeof(req.cfg));
     req.cfg7 = s->cfg7;
@@ -560,7 +619,8 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
         k->last_kr = kr;
         return false;
     }
-    return sync_handles(k, s->bo_handles, s->bo_handle_count, s->bo_post_nosync_mask);
+    return sync_handles(k, s->bo_handles, s->bo_touch, s->bo_handle_count, s->bo_post_nosync_mask,
+                        MF_CLEAN_COMPUTE_AFTER);
 }
 
 static bool io_wait_idle(void *ctx) {

@@ -62,6 +62,9 @@ struct mfcs_buffer {
     uint32_t surface_id; /* nonzero for IOSurface-backed storage */
     uint32_t alias;      /* its IOSurface in any process, 0: none. Textures of one can have several handles */
     uint8_t owned_bo;    /* direct allocation with one handle, no heap, mirror or import */
+    /* a dispatch that uses no more than this many bytes from 'offset' on: cache maintenance is for those only.
+     * 0: not known */
+    uint32_t touch_bytes;
     /* what the CPU has written at 'offset' ('size' bytes), NULL: it may not be read. See fs_values */
     const void *contents;
 };
@@ -634,6 +637,12 @@ void mfrp_draw_barrier(void);
 void mfrp_wait_draw(uint32_t handle);
 /* A pass's job is binned for the part of a large target it draws to (airwin; off by default). */
 void mfrp_set_bin_window(int on);
+/* CPU cache maintenance, on by default: "ranges" for the bytes a copy uses instead of the whole buffers; "reads" none
+ * after a job for the buffers it cannot write. */
+void mfcs_set_cleaning(int ranges, int reads);
+/* For the plug-in's own copies ('app' 0) and didModifyRange: (1): the lines with 'bytes' bytes at GPU address 'va',
+ * 0 bytes: all of the buffer. */
+void mfcs_clean(uint32_t conn, uint32_t handle, uint32_t va, uint32_t bytes, int app);
 /* For a job that will be queued behind the passes in flight and uses the allocation 'handle'
  * (or any import of IOSurface 'sid'): the kernel runs it after them, so this waits only where
  * cache maintenance could race them - the job syncs the BO from user space before it is queued

@@ -2904,10 +2904,22 @@ void mf_job_destroy(struct mf_job *job) {
 /* Compute shader dispatch (V3D 7.1 CSD)                                    */
 /* ------------------------------------------------------------------------ */
 
+/* The bytes two bindings of one BO use, or all of it as soon as one of them does not say. */
+static void csd_touch(struct mf_touch *t, const struct mf_bo *bo) {
+    if (!t->bytes || !bo->touch_bytes) {
+        t->bytes = 0;
+        return;
+    }
+    const uint64_t end = (uint64_t)t->va + t->bytes, other = (uint64_t)bo->touch_va + bo->touch_bytes;
+    if (bo->touch_va < t->va) t->va = bo->touch_va;
+    t->bytes = (uint32_t)((end > other ? end : other) - t->va);
+}
+
 static void csd_add_bo(struct mf_submit_csd *sub, struct mf_bo *bo, bool writable, struct mf_bo **bo_ptrs) {
     if (!bo) return;
     for (uint32_t i = 0; i < sub->bo_handle_count; i++) {
         if (sub->bo_handles[i] == bo->handle) {
+            csd_touch(&sub->bo_touch[i], bo);
             if (i < 64) {
                 if (!bo->no_sync) sub->bo_pre_nosync_mask &= ~(1ull << i);
                 if (writable && !bo->no_sync && !bo->no_post_sync) sub->bo_post_nosync_mask &= ~(1ull << i);
@@ -2921,6 +2933,7 @@ static void csd_add_bo(struct mf_submit_csd *sub, struct mf_bo *bo, bool writabl
     if (sub->bo_handle_count < MF_MAX_JOB_BOS) {
         const uint32_t idx = sub->bo_handle_count++;
         sub->bo_handles[idx] = bo->handle;
+        sub->bo_touch[idx] = (struct mf_touch){bo->touch_va, bo->touch_bytes};
         if (bo_ptrs) bo_ptrs[idx] = bo;
         if (idx < 64) {
             if (bo->no_sync) {

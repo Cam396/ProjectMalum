@@ -227,6 +227,12 @@ static void rv_blit_tex_wrote(MalumV3DTexture *t, int host, BOOL done) {
     if (gIsWindowServer && t->_contents) rv_cs_mark(t->_contents, 0);
     if (gIsWindowServer && t->_viewOf && t->_viewOf->_contents) rv_cs_mark(t->_viewOf->_contents, 0);
 }
+/* The bytes from the word at 'off' on that a copy of 'bytes' uses: no more than the buffer has. */
+static uint32_t rv_copy_touch(MalumV3DBuffer *b, NSUInteger off, NSUInteger bytes) {
+    const NSUInteger at = off & ~(NSUInteger)3u, has = b->_length > at ? b->_length - at : 0;
+    if (bytes > has) bytes = has;
+    return bytes <= 0xffffffffu ? (uint32_t)bytes : 0;
+}
 /* 'rows' rows of 'rowBytes' bytes from src+sOff (sPitch apart) to dst+dOff (dPitch apart) by
  * kernel pectin_copy_bytes (malum-air2v3d/runtime/mfcs_copy_bytes.metal; on Apple's GPU it writes the same
  * bytes as Apple's blits, tests/graphics/mfcs/copy_check.m): each side bound at the word of its first byte,
@@ -259,6 +265,9 @@ static BOOL rv_blit_copy_rows(MalumV3DCommandBuffer *cb, MalumV3DBuffer *dst, NS
             [ce setBuffer:dst offset:d & ~(NSUInteger)3u atIndex:0];
             [ce setBuffer:src offset:s & ~(NSUInteger)3u atIndex:1];
             [ce setBytes:prm length:sizeof(prm) atIndex:2];
+            /* the words of all threads; a source word that is not aligned takes the next one too */
+            ce->_rvTouch[0] = rv_copy_touch(dst, d, (nr - 1) * dPitch + words * 4u);
+            ce->_rvTouch[1] = rv_copy_touch(src, s, (nr - 1) * sPitch + (words + 1u) * 4u);
             const MTLSize threads = {words, nr, 1}, tg = {64, 1, 1};
             [ce dispatchThreads:threads threadsPerThreadgroup:tg];
             if (cb->_rvErr[0] && !hadErr) ok = NO; /* the dispatch failed: its reason is recorded */

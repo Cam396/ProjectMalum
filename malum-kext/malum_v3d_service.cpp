@@ -260,9 +260,12 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
     case MALUM_SUBMIT_TFU2:
         return submit(*args, uc_owner(self), v3d::submit_tfu_v2);
     case MALUM_SYNC_BUFFER: { /* CACHE_SYNC */
-        if (args->scalarInputCount != 1u || !args->scalarInput || args->scalarInput[0] > UINT32_MAX)
+        const bool range = args->scalarInputCount == 3u;
+        if ((args->scalarInputCount != 1u && !range) || !args->scalarInput ||
+            args->scalarInput[0] > UINT32_MAX || (range && !args->scalarInput[2]))
             return kIOReturnBadArgument;
-        return v3d::cache_sync_bo(static_cast<uint32_t>(args->scalarInput[0]), uc_owner(self))
+        return v3d::cache_sync_bo(static_cast<uint32_t>(args->scalarInput[0]), uc_owner(self),
+                                  range ? args->scalarInput[1] : 0u, range ? args->scalarInput[2] : 0u)
                    ? kIOReturnSuccess
                    : kIOReturnNotFound;
     }
@@ -667,7 +670,7 @@ void update_perf_stats() noexcept {
     const uint64_t til_pct = pct(d_cl + d_tfu);
 
     const auto display_stats = display::scanout_stats(0u), second_stats = display::scanout_stats(1u);
-    auto *dict = kpi_OSDictionary_withCapacity(80u);
+    auto *dict = kpi_OSDictionary_withCapacity(112u);
     if (!dict) return;
     // Kept out of line: it is called for each of the keys below, and kext code space is short.
     auto put_u64 = [dict](const char *key, uint64_t val) __attribute__((noinline)) noexcept {
@@ -699,6 +702,18 @@ void update_perf_stats() noexcept {
     put_u64("MalumGpuCopyUs", cur.tfu_us);
     put_u64("MalumCacheCleanUs", cur.clean_us);
     put_u64("MalumCacheCleanBytes", cur.clean_bytes);
+    // Who asked (a call, a call for a range, before a job, after it), and by the size of the buffer: up to 64 KB,
+    // 1 MB, 4 MB, 16 MB, 64 MB, larger.
+    for (uint32_t i = 0; i < v3d::kCleanCallers; ++i) {
+        char us[] = "MalumClean0Us", calls[] = "MalumClean0Calls", bytes[] = "MalumClean0Bytes0";
+        us[10] = calls[10] = bytes[10] = static_cast<char>('0' + i);
+        put_u64(us, cur.clean[i].us);
+        put_u64(calls, cur.clean[i].calls);
+        for (uint32_t s = 0; s < v3d::kCleanSizes; ++s) {
+            bytes[16] = static_cast<char>('0' + s);
+            put_u64(bytes, cur.clean[i].bytes[s]);
+        }
+    }
     put_u64("MalumPrimaryFlipsArmed", display_stats.armed);
     put_u64("MalumPrimaryFlipsConfirmed", display_stats.confirmed);
     put_u64("MalumPrimaryFlipsUncertain", display_stats.uncertain);

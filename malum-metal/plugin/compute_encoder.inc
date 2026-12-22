@@ -353,6 +353,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
     uint32_t texMir = 0; /* bit i: texture i runs from its host-memory mirror */
     char emsg[320];
     emsg[0] = 0;
+    rv_set_cleaning();
     if (!b) {
         snprintf(emsg, sizeof(emsg), "out of memory");
         goto fail;
@@ -389,6 +390,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             b->buffers[i].owned_bo = rv_owned_buffer(bb);
             b->buffers[i].va = bva;
             b->buffers[i].offset = (uint32_t)_boundOffs[i];
+            if (i < 2) b->buffers[i].touch_bytes = _rvTouch[i];
             b->buffers[i].size = _boundOffs[i] < bb->_length ? (uint32_t)(bb->_length - _boundOffs[i]) : 0;
         }
     }

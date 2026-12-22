@@ -79,6 +79,7 @@ struct mfcs_pipeline {
     bool has_subgroup, bar_in_loop, bar_if_phi;
     uint32_t buf_used_mask,
         buf_write_mask; /* buffers the code touches / writes (declared ones may be neither) */
+    bool writes_unknown; /* it stores in a way the masks do not describe */
     uint32_t tex_read_mask, tex_write_mask, tex_query_mask, smp_mask;
     uint32_t exact_tex_mask; /* mfcs_pipeline_set_exact_sampling */
     struct variant *variants;
@@ -190,6 +191,16 @@ static void scan_template(struct mfcs_pipeline *p) {
                 case nir_intrinsic_image_store:
                     if (nir_src_is_const(in->src[0]))
                         p->tex_write_mask |= 1u << (nir_src_as_uint(in->src[0]) & 31);
+                    else
+                        p->writes_unknown = true;
+                    break;
+                case nir_intrinsic_store_deref:
+                case nir_intrinsic_deref_atomic:
+                case nir_intrinsic_deref_atomic_swap:
+                    if (!nir_deref_mode_must_be(nir_src_as_deref(in->src[0]), nir_var_function_temp |
+                                                                                  nir_var_shader_temp |
+                                                                                  nir_var_mem_shared))
+                        p->writes_unknown = true;
                     break;
                 case nir_intrinsic_load_local_invocation_id:
                 case nir_intrinsic_load_local_invocation_index:
@@ -211,7 +222,10 @@ static void scan_template(struct mfcs_pipeline *p) {
                 default:
                     if (nir_intrinsic_infos[in->intrinsic].name) {
                         const char *nm = nir_intrinsic_infos[in->intrinsic].name;
-                        if (strstr(nm, "shared")) shape = true;
+                        if (strstr(nm, "shared"))
+                            shape = true;
+                        else if ((strstr(nm, "store") || strstr(nm, "atomic")) && !strstr(nm, "scratch"))
+                            p->writes_unknown = true;
                         if (strstr(nm, "subgroup") || strstr(nm, "quad") || strstr(nm, "shuffle") ||
                             strstr(nm, "ballot") || strstr(nm, "vote")) {
                             shape = true;

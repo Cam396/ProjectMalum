@@ -77,8 +77,10 @@ static kern_return_t our_close(io_connect_t c) {
 }
 static void job(int kind, const uint32_t *handles, uint32_t n) {
     ++gWebGLHostJobs[kind];
-    for (uint32_t i = 0; i < n; ++i)
-        if (handles[i] && (handles[i] >= BUFFERS || !gBuf[handles[i]].mem)) ++gWebGLHostStray;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t h = handles[i] & ~MALUM_JOB_READS;
+        if (h && (h >= BUFFERS || !gBuf[h].mem)) ++gWebGLHostStray;
+    }
 }
 static void let_go(uint32_t handle) {
     if (gBuf[handle].surface)
@@ -124,8 +126,16 @@ static kern_return_t request(uint32_t method, const uint64_t *in, uint32_t nin, 
 #endif
         let_go((uint32_t)in[0]);
         return KERN_SUCCESS;
-    case MALUM_SYNC_BUFFER:
-        return in[0] < BUFFERS && gBuf[in[0]].mem ? KERN_SUCCESS : kIOReturnNotFound;
+    case MALUM_SYNC_BUFFER: {
+        if (in[0] >= BUFFERS || !gBuf[in[0]].mem) return kIOReturnNotFound;
+        uint64_t first = 0, count = gBuf[in[0]].size;
+        if (nin == 3 && !malum_sync_range(gBuf[in[0]].va, gBuf[in[0]].size, in[1], in[2], &first, &count))
+            return kIOReturnNotFound;
+#ifdef WEBGL_HOST_CLEAN
+        WEBGL_HOST_CLEAN((uint32_t)in[0], first, count); /* cache_test.m */
+#endif
+        return KERN_SUCCESS;
+    }
     case MALUM_QUERY_QUEUE:
     case MALUM_WAIT_SEQNO: {
 #ifdef WEBGL_HOST_MODEL

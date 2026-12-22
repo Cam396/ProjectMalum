@@ -32,9 +32,26 @@ struct BoCreateResult {
 bool init() noexcept;
 bool is_online() noexcept;
 
+/* Cache maintenance by caller, and by the size of the buffer. */
+enum CleanCaller : uint32_t { kCleanCall, kCleanRange, kCleanBefore, kCleanAfter, kCleanCallers };
+inline constexpr uint32_t kCleanSizes = 6u;
+struct CleanStats {
+    uint64_t us, calls, bytes[kCleanSizes];
+};
+constexpr uint32_t clean_size_class(uint64_t bytes) noexcept {
+    return bytes <= 64ull << 10   ? 0u
+           : bytes <= 1ull << 20  ? 1u
+           : bytes <= 4ull << 20  ? 2u
+           : bytes <= 16ull << 20 ? 3u
+           : bytes <= 64ull << 20 ? 4u
+                                  : 5u;
+}
+
 struct PerfStats {
-    uint64_t bin_us, render_us, render_jobs; /* queued render jobs; bin_us leaves out what overlapped the job before */
-    uint64_t clean_us, clean_bytes;          /* CPU cache maintenance for jobs */
+    uint64_t bin_us, render_us,
+        render_jobs;                /* queued render jobs; bin_us leaves out what overlapped the job before */
+    uint64_t clean_us, clean_bytes; /* CPU cache maintenance for jobs */
+    CleanStats clean[kCleanCallers]; /* the same by caller and size of the buffer */
     uint64_t cl_us;
     uint64_t csd_us;
     uint64_t tfu_us;
@@ -88,7 +105,9 @@ display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t tas
 bool destroy_bo(uint32_t handle, uintptr_t owner) noexcept;
 uint32_t release_owner(uintptr_t owner) noexcept;
 IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept;
-bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept;
+/* The whole buffer, or with 'bytes' only [address, address + bytes) of the GPU's address space, which must be
+ * inside it (malum_sync_range). */
+bool cache_sync_bo(uint32_t handle, uintptr_t owner, uint64_t address = 0, uint64_t bytes = 0) noexcept;
 bool submit_tfu(const TfuJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
 bool submit_cl(const ClJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
 bool submit_cl_batch(const ClBatchReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
@@ -110,6 +129,7 @@ bool submit_csd(const CsdJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noe
  * per BO per job. */
 inline constexpr uint32_t kV2MaxJobBos = MALUM_JOB_BUFFERS;
 inline constexpr uint32_t kV2FlagCacheSync = MALUM_JOB_CACHE_SYNC;
+inline constexpr uint32_t kV2FlagMarksReads = MALUM_JOB_MARKS_READS;
 using ClJobReqV2 = MalumQueuedCl;
 using TfuJobReqV2 = MalumQueuedTfu;
 

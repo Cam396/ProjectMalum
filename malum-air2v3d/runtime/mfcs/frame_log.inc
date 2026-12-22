@@ -94,7 +94,19 @@ static void perf_frames_log(const struct mf_perf_counters *c) {
         if (n <= 0 || (size_t)n >= sizeof(top) - tl) break;
         tl += (size_t)n;
     }
-    char line[1536];
+    /* cache maintenance asked for since the last line, by enum mf_clean_caller: calls/us/KB of ranges */
+    static struct mf_clean_total clean_last[MF_CLEAN_CALLERS];
+    struct mf_clean_total clean[MF_CLEAN_CALLERS];
+    char clean_text[160] = "";
+    mf_clean_totals(clean);
+    for (unsigned i = 0, at = 0; i < MF_CLEAN_CALLERS && at < sizeof(clean_text); i++) {
+        at += (unsigned)snprintf(clean_text + at, sizeof(clean_text) - at, "%s%u/%u/%u", i ? "/" : "",
+                                 (unsigned)(clean[i].calls - clean_last[i].calls),
+                                 (unsigned)((clean[i].ns - clean_last[i].ns) / 1000u),
+                                 (unsigned)((clean[i].bytes - clean_last[i].bytes) / 1024u));
+        clean_last[i] = clean[i];
+    }
+    char line[1792];
     int n = snprintf(
         line, sizeof(line),
         "t=%llu dt=%lld thr=%lld pu=%lld ps=%lld csd=%llu/%u sh=%llu/%u/%u mfrp=%llu/%u queued=%u/%u/%u "
@@ -102,7 +114,8 @@ static void perf_frames_log(const struct mf_perf_counters *c) {
         "sync=%llu/%u/%llu cl2=%u/%llu wait=%u/%llu lat=%u/%llu clsync=%u/%llu tfu=%u/%llu(%llu) "
         "kcsd=%u/%llu(%llu) busy=%u fl=%u/%u/%llu jobs=%u/%u/%u/%llu/%llu "
         "rpcl=%u/%u/%u rps=%u/%u/%u rpst=%u/%u/%u "
-        "setup=%llu/%llu/%llu/%llu cache=%u/%u/%u/%u/%u scan=%llu/%u/%u/%u/%u/%u route=%u/%u/%u/%u/%u %s "
+        "setup=%llu/%llu/%llu/%llu cache=%u/%u/%u/%u/%u scan=%llu/%u/%u/%u/%u/%u route=%u/%u/%u/%u/%u "
+        "clean=%s%s "
         "top=%s\n",
         (unsigned long long)t, last_t ? (long long)(t - last_t) : -1LL,
         same_thread ? (long long)(thr - last_thr) : -1LL, last_t ? (long long)(u - last_u) : -1LL,
@@ -123,8 +136,8 @@ static void perf_frames_log(const struct mf_perf_counters *c) {
         (unsigned long long)(c->variant_ns / 1000), (unsigned long long)(c->compiler_ns / 1000),
         (unsigned long long)(c->cache_ns / 1000), c->mem_hits, c->disk_hits, c->builds, c->disk_attempts,
         c->stored, (unsigned long long)(c->acquire_ns / 1000), c->direct, c->staged, c->fresh, c->full,
-        c->fused, c->first_slot, c->same_source, c->other_slot, c->lost, c->remapped, traced ? " traced" : "",
-        tl ? top : "-");
+        c->fused, c->first_slot, c->same_source, c->other_slot, c->lost, c->remapped, clean_text,
+        traced ? " traced" : "", tl ? top : "-");
     if (n > 0 && (size_t)n < sizeof(line)) {
         (void)write(fd, line, (size_t)n);
         lines++;
