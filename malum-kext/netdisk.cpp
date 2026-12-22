@@ -198,7 +198,11 @@ bool publish() noexcept {
     kpi_IORegistryEntry_setPropStr(blk, "IOClass", "MalumNetDisk");
     kpi_IORegistryEntry_setPropU64(blk, "IOMaximumByteCountRead", nd::kSlots * nd::kChunk, 64u);
     kpi_IORegistryEntry_setPropU64(blk, "IOMaximumByteCountWrite", nd::kSlots * nd::kChunk, 64u);
-    storage_props::publish(blk, {"Malum", g->c.disk.name, "1", nullptr, nullptr, "Virtual Interface",
+    /* "Virtual Interface" means a disk image to macOS. For a startup disk that selects a boot which never
+     * mounts Preboot, so dyld finds no shared cache. The startup disk names the bus the Ethernet
+     * controller is on instead. */
+    storage_props::publish(blk, {"Malum", g->c.disk.name, "1", nullptr, nullptr,
+                                 g->root ? "PCI-Express" : "Virtual Interface",
                                  g->root ? "Internal" : "External"});
     kpi_IOService_start(blk, parent);
     kpi_IOService_registerService(blk, 0u);
