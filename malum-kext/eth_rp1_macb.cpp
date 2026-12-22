@@ -728,8 +728,9 @@ void set_running(bool up) noexcept {
         stop_tx_locked();
 }
 
-/* Drain up to kNapiBatchMax ready RX frames in ONE batched ifnet_input_extended() call! */
-uint32_t poll_rx_batch() noexcept {
+/* Drain up to kNapiBatchMax ready RX frames in ONE batched ifnet_input_extended() call!
+ * causes: what the interrupt has reported since the last call. */
+uint32_t poll_rx_batch(uint32_t causes) noexcept {
     if (!(g_drv->running || g_drv->raw_on) || !g_drv->ifp) return 0u;
 
     mbuf_t head = nullptr;
@@ -820,7 +821,7 @@ uint32_t poll_rx_batch() noexcept {
     }
 
     /* Clear RSR AFTER refilling descriptors so BNA/RXOVR resumes immediately */
-    const bool look = !g_drv->irq_on || (__atomic_load_n(&g_drv->irq_status, __ATOMIC_RELAXED) & kIntRxError);
+    const bool look = !g_drv->irq_on || (causes & kIntRxError);
     const uint32_t rsr = look ? g_drv->mmio.rd32(kRegRsr) : 0u;
     if ((rsr & 0x0Fu) != 0u) {
         g_drv->mmio.wr32(kRegRsr, rsr & 0x0Fu);
@@ -1426,12 +1427,13 @@ void eth_worker_thread(void *) {
     uint32_t late_in_a_row = 0u, hits_then = 0u;
     bool timed_out = false;
     for (;;) {
-        const uint32_t rx_n = poll_rx_batch();
-        const uint32_t status = __atomic_exchange_n(&g_drv->irq_status, 0u, __ATOMIC_RELAXED);
+        /* Taken before the work: what a late handler adds from here on is for the next round. */
+        const uint32_t status = __atomic_exchange_n(&g_drv->irq_status, 0u, __ATOMIC_ACQUIRE);
+        const uint32_t rx_n = poll_rx_batch(status);
 
         uint32_t tx_n = 0u;
-        if (__atomic_load_n(&g_drv->tx_tail, __ATOMIC_RELAXED) !=
-            __atomic_load_n(&g_drv->tx_head, __ATOMIC_RELAXED)) {
+        if ((status & kIntTxError) || __atomic_load_n(&g_drv->tx_tail, __ATOMIC_RELAXED) !=
+                                          __atomic_load_n(&g_drv->tx_head, __ATOMIC_RELAXED)) {
             TxFreeBatch free_batch{};
             kpi_IOLockLock(g_drv->tx_lock);
             if (!g_drv->irq_on || (status & kIntTxError)) (void)poll_tsr_locked();

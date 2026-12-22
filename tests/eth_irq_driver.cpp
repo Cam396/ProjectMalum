@@ -370,6 +370,21 @@ void second_try() {
         CHECK(g.latest < 200u);
     }
 }
+/* Errors that the interrupt reports are counted and cleared, whatever else happens in that moment. */
+void errors() {
+    reset("transmit error, ring already empty");
+    traffic(20000u);
+    run(4000000u);
+    CHECK(g_drv->irq_on);
+    g.tsr = eth_tx::kTsrRle;
+    g.isr |= kIntTxRetry;
+    run(50000u);
+    CHECK(g_drv->tx_counters.hw_tsr_rle == 1u && !g.tsr);
+    g_case = "receive error while frames are handed over";
+    g.late_overrun = true;
+    run(150000u);
+    CHECK(!g.late_overrun && !g.rsr);
+}
 
 } // namespace
 
@@ -378,6 +393,7 @@ int main() {
     interrupts_stop();
     now_and_then();
     second_try();
+    errors();
     stop();
     if (g_failures) return 1;
     std::puts("eth interrupt: OK");
