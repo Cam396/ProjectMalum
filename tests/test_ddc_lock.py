@@ -18,7 +18,7 @@ def cut(source, start, end="\n}\n"):
 
 
 class TestDdcLock(unittest.TestCase):
-    def test_two_threads(self):
+    def test_transfers(self):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
@@ -29,13 +29,14 @@ class TestDdcLock(unittest.TestCase):
             "uint32_t bsc_clock_locked(",
             "bool bsc_ddc_read_32(",
             "bool bsc_ddc_read_block(",
+            "uint32_t read_more_blocks(",
             "bool scdc_write(",
         ])
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "ddc.inc").write_text(code)
             exe = Path(tmp) / "ddc_lock_driver"
             subprocess.run(
-                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread", "-I", tmp,
+                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread", "-I", tmp, "-I", KEXT,
                  TESTS / "ddc_lock_driver.cpp", "-o", exe],
                 check=True,
             )

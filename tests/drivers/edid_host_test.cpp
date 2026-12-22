@@ -24,8 +24,51 @@ static void identity() {
     assert(!std::strcmp(mode.serial_text, "SN 0042") && !std::strcmp(mode.monitor_name, "Thirteen char"));
 }
 
+// A third block with the size of the panel and two timings: one fits through the port.
+static void display_id() {
+    using namespace malum::mbox;
+    EdidMode mode{};
+    uint8_t data[384] = {0, 255, 255, 255, 255, 255, 255, 0};
+    data[35] = 0x20; // 640x480
+    data[126] = 2;
+    checksum(data);
+    data[128] = 2;
+    data[129] = 3;
+    checksum(data + 128);
+    const uint8_t section[] = {
+        0x70, 0x20, 58, 0, 0, 0x21, 0, 12, 0x4a, 0x24, 0x50, 0x0f, 0x00, 0x14, 0x70, 0x08, 0, 0, 0, 0, // size
+        0x22, 0, 40,                                                                                   //
+        0x05, 0xe1, 0x04, 0x00, 0x6f, 0x0d, 0x9f, 0x00, 0x2f, 0x80, 0x1f, 0x00,                        //
+        0x9f, 0x05, 0x28, 0x00, 0x02, 0x00, 0x09, 0x00,                         // 3440x1440, 319.75 MHz
+        0xff, 0xff, 0x0f, 0x80, 0xff, 0x13, 0x9f, 0x00, 0x2f, 0x80, 0x1f, 0x00, //
+        0x6f, 0x08, 0x28, 0x00, 0x02, 0x00, 0x09, 0x00,                         // 5120x2160, 1048 MHz
+    };
+    std::memcpy(data + 256, section, sizeof section);
+    checksum(data + 256);
+    const auto wide = [&] {
+        const EdidTiming *found = nullptr;
+        for (unsigned i = 0; i < mode.timing_count; ++i) {
+            assert(mode.timings[i].width != 5120);
+            if (mode.timings[i].width == 3440) found = &mode.timings[i];
+        }
+        return found;
+    };
+    assert(parse_edid_full(data, sizeof data, mode));
+    assert(mode.native_w == 5120 && mode.native_h == 2160 && mode.width == 3440);
+    const auto *t = wide();
+    assert(t && t->height == 1440 && t->pclk_hz == 319750000 && t->refresh_mhz == 59972);
+    assert(t->h_blank == 160 && t->h_fp == 48 && t->h_sw == 32 && t->v_blank == 41 && t->v_fp == 3 &&
+           t->v_sw == 10 && t->flags == (kEdidFlagHasDtd | kEdidFlagHPos));
+
+    // Not given, or damaged.
+    assert(parse_edid_full(data, 256, mode) && !mode.native_w && !wide());
+    data[300] ^= 1;
+    assert(parse_edid_full(data, sizeof data, mode) && !mode.native_w && !wide());
+}
+
 int main() {
     identity();
+    display_id();
     using namespace malum::mbox;
     EdidMode mode{};
     uint8_t data[256] = {0, 255, 255, 255, 255, 255, 255, 0};

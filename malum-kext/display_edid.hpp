@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "edid_extension.hpp"
 
 // HDMI timing and firmware contracts from pectin b428f5c (platform/bcm2712/vc_mailbox.hpp).
 namespace malum::mbox {
@@ -8,6 +9,7 @@ inline constexpr uint32_t kClkPixelBvb = 14u; /* HDMI Pixel BVB clock */
 inline constexpr uint32_t kClkDisp = 16u;     /* HVS DISP clock */
 
 inline constexpr uint32_t kEdidMaxTimings = 32u;
+inline constexpr uint32_t kEdidMaxBytes = ::edid::max_blocks * ::edid::block_size;
 inline constexpr uint8_t kEdidFlagPreferred = 1u << 0;
 inline constexpr uint8_t kEdidFlagHasDtd = 1u << 1;
 inline constexpr uint8_t kEdidFlagHPos = 1u << 2;
@@ -34,6 +36,7 @@ struct EdidMode {
     char manufacturer[4];
     char monitor_name[14];
     char serial_text[14];
+    uint16_t native_w, native_h; /* the panel from DisplayID, else 0; no mode may have that size */
     uint16_t product_id;
     uint32_t serial_number;
     uint8_t week_of_manufacture;
