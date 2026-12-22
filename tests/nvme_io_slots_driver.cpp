@@ -105,6 +105,24 @@ void partial_reaps() {
     CHECK(t.done(a));
 }
 
+/* The CPU may read an entry's command id before its phase bit. Only what is read after a barrier that
+ * follows the phase bit is certain: the model shows the old id until then. */
+void id_read_after_phase() {
+    Table<kSlots> t{};
+    FakeCq c;
+    const int s = t.try_acquire();
+    const uint16_t cid = t.issue(s);
+    c.post(0x3Fu, 0u);
+    uint16_t head = 0u;
+    uint8_t phase = 1u;
+    uint32_t strays = 0u;
+    int barriers = 0;
+    const uint32_t n = ravyn::nvme::slots::reap(c.cq, kDepth, head, phase, t, strays, [&] {
+        if (++barriers == 2) c.cq[0].cid = cid;
+    });
+    CHECK(n == 1u && strays == 0u && t.done(s));
+}
+
 void strays_and_stale_cids() {
     Table<kSlots> t{};
     FakeCq c;
@@ -167,6 +185,7 @@ int main() {
     fills_and_frees();
     out_of_order_and_wrap();
     partial_reaps();
+    id_read_after_phase();
     strays_and_stale_cids();
     reset_fails_in_flight_only();
     cid_sequence_wraps();

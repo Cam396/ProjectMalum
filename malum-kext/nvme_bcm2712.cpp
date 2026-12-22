@@ -291,6 +291,9 @@ bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_
         d.needs_reset = true;
         return false;
     }
+    /* The barrier in the loop comes before the phase bit is read. Without one after it, the CPU may have
+     * read the rest of the entry, or the data the command returned, before the controller wrote them. */
+    platform::dsb_ld();
 
     const uint32_t dw0 = cq[q.cq_head].dw0;
     const uint16_t cqe_cid = cq[q.cq_head].cid;
