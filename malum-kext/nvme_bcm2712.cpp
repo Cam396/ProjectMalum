@@ -65,6 +65,7 @@ inline constexpr uint32_t kProvInstanceSize = 0x200u;
 
 inline constexpr uint32_t kPcieStatusPhylinkup = (1u << 4);
 inline constexpr uint32_t kPcieStatusDlActive = (1u << 5);
+inline constexpr uint32_t kPciBusMaster = 1u << 2; /* PCI Command register */
 inline constexpr uint32_t kPcieCapLinkStatusOff = 0xBCu;
 
 struct alignas(64) NvmeSqe {
@@ -244,14 +245,14 @@ void release_queue_pair(QueuePair &q) noexcept {
     q.depth = 0u;
 }
 
+/* Frees everything. Once the controller has been enabled, call stop_controller_dma() first. */
 void cleanup_driver(NvmeDriver *drv) noexcept {
     if (!drv) return;
     release_queue_pair(drv->io_q);
     release_queue_pair(drv->admin_q);
     drv->slot_pages.release();
     drv->scratch_dma.release();
-    /* Callers clean up only before the buffer is offered to the controller. */
-    if (!drv->hmb.enabled) drv->hmb.release();
+    drv->hmb.release();
     if (drv->lock) {
         kpi_IOLockFree(drv->lock);
         drv->lock = nullptr;
@@ -315,6 +316,18 @@ bool wait_csts_ready(NvmeDriver &d, bool expect_ready) noexcept {
     });
 }
 
+/* Ends the controller's access to host memory. Needed before memory it knows about is freed when it did not
+ * confirm a reset or a command: it may still be working on what it was given. A hung controller can ignore
+ * CC.EN, so the endpoint loses Bus Master as well. The read back completes only after the writes the drive
+ * had already sent. With the link down the drive cannot reach memory, and there is nothing to access. */
+void stop_controller_dma(NvmeDriver &d) noexcept {
+    constexpr uint32_t kUp = kPcieStatusPhylinkup | kPcieStatusDlActive;
+    if ((d.rc.rd32(platform::kPcieMiscPcieStatus) & kUp) != kUp) return;
+    d.bar0.wr32(kRegCc, 0u);
+    pcie::ep_wr32(d.rc, 0x04u, pcie::ep_rd32(d.rc, 0x04u) & 0xFFFFu & ~kPciBusMaster);
+    (void)pcie::ep_rd32(d.rc, 0x04u);
+}
+
 bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     d.bar0.wr32(kRegIntms, 0xFFFFFFFFu);
     d.bar0.wr32(kRegCc, 0u);
@@ -375,8 +388,9 @@ bool enable_host_memory(NvmeDriver &d, bool returning) noexcept {
 }
 
 /* Allocate up to the planned size in the largest chunks available, halving the chunk size when
- * contiguous memory runs short. Boot-arg pi5_nvme_hmb_mb=<MiB> changes the 128 MiB cap; 0 = off. */
-void setup_host_memory(NvmeDriver &d) noexcept {
+ * contiguous memory runs short. Boot-arg pi5_nvme_hmb_mb=<MiB> changes the 128 MiB cap; 0 = off.
+ * The drive works without the buffer. False means that the controller no longer answers. */
+bool setup_host_memory(NvmeDriver &d) noexcept {
     const auto &info = d.info;
     uint32_t cap_mb = static_cast<uint32_t>(hmb::kDefaultCapBytes >> 20);
     (void)kpi_PE_parse_boot_argn("pi5_nvme_hmb_mb", &cap_mb, sizeof(cap_mb));
@@ -386,10 +400,10 @@ void setup_host_memory(NvmeDriver &d) noexcept {
         if (info.hmpre_pages)
             klog("[PI5-NVME] HMB not offered (preferred %u pages, minimum %u, cap %u MiB)\n",
                  info.hmpre_pages, info.hmmin_pages, cap_mb);
-        return;
+        return true;
     }
     auto &h = d.hmb;
-    if (!h.list.alloc(hmb::kPageSize, hmb::kPageSize)) return;
+    if (!h.list.alloc(hmb::kPageSize, hmb::kPageSize)) return true;
     auto *entries = h.list.as<volatile hmb::Entry>();
     for (uint64_t chunk = plan.largest; chunk >= plan.smallest; chunk /= 2u) {
         while (h.bytes < plan.target && h.count < plan.entries) {
@@ -413,12 +427,15 @@ void setup_host_memory(NvmeDriver &d) noexcept {
     platform::dsb_st();
     if (!hmb::usable(h.bytes, plan) || !enable_host_memory(d, false)) {
         klog("[PI5-NVME] HMB unavailable (%llu of %llu MiB allocated)\n", h.bytes >> 20, plan.target >> 20);
+        /* A Set Features that timed out can still take effect. Reset the controller before the buffer goes. */
+        if (d.needs_reset && !enable_controller_and_create_ioq(d)) return false;
         h.release();
-        return;
+        return true;
     }
     d.info.hmb_bytes = h.bytes;
     klog("[PI5-NVME] HMB enabled: %llu MiB in %u descriptors (preferred %llu MiB)\n", h.bytes >> 20, h.count,
          (uint64_t(info.hmpre_pages) * hmb::kPageSize) >> 20);
+    return true;
 }
 
 /* Wakes every sleeping waiter whose command is done. */
@@ -436,7 +453,10 @@ bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
     klog("[PI5-NVME] Controller timeout/CFS detected; executing reset recovery #%u\n", d.resets);
     /* A controller reset disables the host memory buffer. Return the same one. */
     const bool ok = enable_controller_and_create_ioq(d) && (!d.hmb.count || enable_host_memory(d, true));
-    d.io.fail_issued(); /* CC.EN was cleared: nothing in flight will complete */
+    /* The owners of the failed commands free their buffers. After a reset nothing in flight can complete, but
+     * a controller that did not confirm the reset could still write to them. */
+    if (!ok) stop_controller_dma(d);
+    d.io.fail_issued();
     wake_done_locked(d);
     if (!ok) {
         d.online = false;
@@ -1221,6 +1241,16 @@ bool shutdown_notify() noexcept {
     return done;
 }
 
+/* Starts the controller. On failure the driver is freed, after the controller has lost access to it. */
+bool start_controller(NvmeDriver *drv) noexcept {
+    if (enable_controller_and_create_ioq(*drv) && nvme_identify_and_smart(*drv) && setup_host_memory(*drv))
+        return true;
+    klog("[PI5-NVME] NVMe controller init/Identify failed\n");
+    stop_controller_dma(*drv);
+    cleanup_driver(drv);
+    return false;
+}
+
 bool register_nvme() noexcept {
     if (g_nvme && g_nvme->online) return true;
 
@@ -1306,12 +1336,7 @@ bool register_nvme() noexcept {
     drv->io_poller_max = pollers < 1u ? 1u : pollers > kIoSlots ? kIoSlots : pollers;
     if (drv->io_poller_max != 1u) klog("[PI5-NVME] %u I/O waiters poll the CQ\n", drv->io_poller_max);
 
-    if (!enable_controller_and_create_ioq(*drv) || !nvme_identify_and_smart(*drv)) {
-        klog("[PI5-NVME] NVMe controller init/Identify failed\n");
-        cleanup_driver(drv);
-        return false;
-    }
-    setup_host_memory(*drv);
+    if (!start_controller(drv)) return false;
 
     drv->online = true;
     drv->info.online = true;
