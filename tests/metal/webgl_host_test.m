@@ -1157,7 +1157,7 @@ static BOOL run_angle(void) {
         gFormat = &kFormats[gChild];
         scene(gFormat->name, 2, draw_to_format, gFormat->gap);
     } else if (gChild == FORMATS)
-        scene("occlusion query", 2, occlusion_query, true);
+        scene("occlusion query", 2, occlusion_query, false);
     else if (gChild == FORMATS + 1)
         scene("transform feedback", 2, transform_feedback, false);
     else if (gChild == FORMATS + 2)
