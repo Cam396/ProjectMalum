@@ -78,8 +78,8 @@ void arguments() {
     static_assert(buffers_arg("-v malum_scanout_buffers=4 debug=0") == 4);
     static_assert(buffers_arg("malum_scanout_buffers=2 malum_scanout_buffers=3") == 3);
     static_assert(buffers_arg("malum_scanout_buffers=3 malum_scanout_buffers=9") == 0);
-    static_assert(digit_arg("-v malum_display_off=3", "malum_display_off=", '1', '3') == 3);
-    static_assert(digit_arg("malum_display_off=4", "malum_display_off=", '1', '3') == 0);
+    static_assert(digit_arg("-v malum_display_off=4", "malum_display_off=", '1', '7') == 4);
+    static_assert(digit_arg("malum_display_off=8", "malum_display_off=", '1', '7') == 0);
     static_assert(buffers_arg("malum_scanout_buffers=34") == 0);
     static_assert(buffers_arg("malum_scanout_buffers=1") == 0);
     static_assert(buffers_arg("xmalum_scanout_buffers=3") == 0);

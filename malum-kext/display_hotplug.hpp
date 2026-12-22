@@ -297,6 +297,7 @@ inline bool needs_new_scanout(bool fb_is_firmware, uint32_t fb_w, uint32_t fb_h,
  * ------------------------------------------------------------------------------------------ */
 inline constexpr uint32_t kNotifyTypes = 12u;
 inline constexpr uint32_t kNotifyHotPlug = 0u;
+inline constexpr uint32_t kNotifyFrameInfo = 3u;
 inline constexpr uint32_t kMaxNotifyClients = 16u;
 
 inline constexpr int32_t kRetSuccess = 0;
@@ -314,8 +315,17 @@ template <typename Port> struct NotifyClient {
     bool hotplug_armed;
 };
 
+/* The client that asked for frame info (display_frame_info.hpp): WindowServer. */
+struct InfoClient {
+    const void *uc; /* nullptr: nobody asked */
+    uint64_t ref[8];
+    uint64_t last; /* time in the last message */
+    uint32_t tags; /* the values it wants */
+};
+
 template <typename Port> struct NotifyTable {
     NotifyClient<Port> c[kMaxNotifyClients]{};
+    InfoClient info{};
 
     NotifyClient<Port> *find(const void *uc) noexcept {
         for (auto &e : c) {
@@ -352,6 +362,7 @@ template <typename Port> struct NotifyTable {
         if (e->ports[type] != port) {
             if (e->ports[type]) release(e->ports[type]);
             if (type == kNotifyHotPlug) e->hotplug_armed = false;
+            if (type == kNotifyFrameInfo) disarm_info(uc);
         }
         e->ports[type] = port;
         return kRetSuccess;
@@ -361,8 +372,20 @@ template <typename Port> struct NotifyTable {
     int32_t set_notify(const void *uc, uint64_t callback, uint64_t refcon, uint32_t type,
                        MakeRef make_ref) noexcept {
         if (type >= kNotifyTypes) return kRetBadArgument;
-        if (type != kNotifyHotPlug) return kRetSuccess;
+        if (type != kNotifyHotPlug && type != kNotifyFrameInfo) return kRetSuccess;
         NotifyClient<Port> *e = find(uc);
+        if (type == kNotifyFrameInfo) {
+            if (callback == 0u) {
+                disarm_info(uc);
+                return kRetSuccess;
+            }
+            if (!e || !e->ports[type]) return kRetNotReady;
+            if (info.uc && info.uc != uc) return kRetNoResources;
+            info = InfoClient{};
+            make_ref(e->ports[type], callback, refcon, info.ref);
+            info.uc = uc;
+            return kRetSuccess;
+        }
         if (callback == 0u) {
             if (e) e->hotplug_armed = false;
             return kRetSuccess;
@@ -377,6 +400,17 @@ template <typename Port> struct NotifyTable {
         return kRetSuccess;
     }
 
+    void disarm_info(const void *uc) noexcept {
+        if (info.uc == uc) info.uc = nullptr;
+    }
+
+    /* Which frame info values the client wants from now on. */
+    bool set_tags(const void *uc, uint32_t tags) noexcept {
+        if (!uc || info.uc != uc) return false;
+        info.tags = tags;
+        return true;
+    }
+
     template <typename Release> void remove(const void *uc, Release release) noexcept {
         NotifyClient<Port> *e = find(uc);
         if (!e) return;
@@ -384,6 +418,7 @@ template <typename Port> struct NotifyTable {
             if (e->ports[t]) release(e->ports[t]);
         }
         *e = NotifyClient<Port>{};
+        disarm_info(uc);
     }
 
     template <typename Send> uint32_t for_each_hotplug(Send send) noexcept {

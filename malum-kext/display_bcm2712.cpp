@@ -20,6 +20,7 @@
 #include "hdmi_kms_bcm2712.hpp"
 #include "hdmi_audio_bcm2712.hpp"
 #include "display_hotplug.hpp"
+#include "display_frame_info.hpp"
 #include "vc_mailbox.hpp"
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
@@ -154,6 +155,7 @@ struct DisplayState {
     uint64_t direct_flips = 0ULL;
     uint64_t direct_skips = 0ULL;
     IOLock *present_lock = nullptr;
+    frameinfo::Display info{}; /* fb_lock */
 };
 
 DisplayState g_primary;
@@ -162,6 +164,7 @@ DisplayState g_secondary;
 /* malum_display_off: each bit brings one earlier behaviour back, to compare both on one image. */
 constexpr unsigned kOffCursorFirst = 1u; /* the pointer waits for its swap's desktop frame */
 constexpr unsigned kOffBlankList = 2u;   /* display sleep only asks the firmware to blank */
+constexpr unsigned kOffFrameInfo = 4u;   /* WindowServer is not told when its swaps are shown */
 uint8_t g_display_off = 0u;
 SwapTimes g_swap_times{};
 
@@ -224,6 +227,8 @@ bool dual_swaps_active() noexcept {
 void register_dual_boot_display(bool enabled) noexcept;
 struct MfbUcState;
 IOReturn present_display_swap(MfbUcState *, uint32_t) noexcept;
+bool frame_info_sample_locked(DisplayState &) noexcept;
+void frame_info_swap(DisplayState &, const frameinfo::Swap *, bool shown) noexcept;
 
 DisplayState &mfb_display(const void *self) noexcept {
     return self == g_secondary.mfb_instance ? g_secondary : g_primary;
@@ -455,7 +460,7 @@ void hvs_cursor_init(DisplayState &d) noexcept {
     if (!d.secondary) {
         unsigned off = 0u;
         for (const char *args : sources)
-            if (const unsigned n = ring::digit_arg(args, "malum_display_off=", '1', '3')) off = n;
+            if (const unsigned n = ring::digit_arg(args, "malum_display_off=", '1', '7')) off = n;
         g_display_off = static_cast<uint8_t>(off);
         if (off) klog("[malum:disp] malum_display_off=%u\n", off);
     }
@@ -552,12 +557,20 @@ static_assert(kUcStateOffset + sizeof(MfbUcState) <= kUcInstanceSize, "MfbUcStat
 inline MfbUcState *uc_state(void *self) noexcept {
     return reinterpret_cast<MfbUcState *>(static_cast<uint8_t *>(self) + kUcStateOffset);
 }
+inline const void *uc_of(const MfbUcState *st) noexcept {
+    return reinterpret_cast<const uint8_t *>(st) - kUcStateOffset;
+}
 
 /* Notification ports and hot-plug callouts of the IOMobileFramebuffer user clients
  * (display_hotplug.hpp). Lock order: a client's st->lock, then g_notify_lock. */
 hotplug::NotifyTable<void> g_notify{};
 IOLock *g_notify_lock = nullptr;
 uint32_t g_notify_logs = 0u;
+
+/* The frame info thread, see frame_info_sample_locked(). */
+IOLock *g_info_lock = nullptr;
+bool g_info_on = false;
+bool g_info_kick = false;
 
 void release_port(void *port) noexcept {
     kpi_ipc_port_release_send(port);
@@ -605,6 +618,8 @@ IOReturn mfb_uc_registerNotificationPort(void *self, void *port, uint32_t type, 
     return rc;
 }
 
+void frame_info_start() noexcept;
+
 /* External method 72 SetNotify {callback, refcon, type, tag mask} (IOMobileFramebufferUserClient::
  * s_set_notify in 26B131). Runs in the client's task, which setAsyncReference64 needs. */
 IOReturn mfb_uc_set_notify(void *self, task_t task, uint64_t callback, uint64_t refcon,
@@ -615,14 +630,16 @@ IOReturn mfb_uc_set_notify(void *self, task_t task, uint64_t callback, uint64_t 
                                             [&](void *port, uint64_t cb, uint64_t rf, uint64_t ref[8]) {
                                                 kpi_IOUserClient_setAsyncReference64(ref, port, cb, rf, task);
                                             });
-    const bool log = type == hotplug::kNotifyHotPlug && g_notify_logs < 24u;
+    const bool info = type == hotplug::kNotifyFrameInfo;
+    const bool log = (type == hotplug::kNotifyHotPlug || info) && g_notify_logs < 24u;
     if (log) ++g_notify_logs;
     kpi_IOLockUnlock(g_notify_lock);
     if (log) {
-        klog("[malum:hotplug] IOMFB client 0x%llx: hot-plug callout %s (rc=0x%x)\n",
+        klog("[malum:hotplug] IOMFB client 0x%llx: %s callout %s (rc=0x%x)\n",
              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(self) & 0xffffu),
-             callback ? "armed" : "removed", static_cast<uint32_t>(rc));
+             info ? "frame info" : "hot-plug", callback ? "armed" : "removed", static_cast<uint32_t>(rc));
     }
+    if (info && callback && rc == kIOReturnSuccess) frame_info_start();
     return rc;
 }
 
@@ -1515,6 +1532,18 @@ static void place_desktop(DisplayState &d, scanout::Rect r) noexcept {
                                        64u);
 }
 
+/* After present_display_swap: a swap that is not waiting for the GPU either was flipped to or needs no flip. */
+void frame_info_presented(DisplayState &d, uint32_t swap, bool ok) noexcept {
+    if (!__atomic_load_n(&g_info_on, __ATOMIC_ACQUIRE) || !d.fb_lock) return;
+    if (!ok) {
+        kpi_IOLockLock(d.fb_lock);
+        d.info.queue.cancel(swap);
+        kpi_IOLockUnlock(d.fb_lock);
+    } else if (!__atomic_load_n(&d.direct_state, __ATOMIC_ACQUIRE)) {
+        frame_info_swap(d, nullptr, true);
+    }
+}
+
 /* Runs with st->lock held. The lock is given up while a desktop frame is presented, which can wait for the
  * GPU and for a free buffer: meanwhile the client can still move the pointer. `ticket` gets the swap's. */
 IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size, uint32_t &ticket) noexcept {
@@ -1549,9 +1578,16 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
             g_swap_times.cursor.add(now_usec() - begun);
         };
         if (early && (updates & cursor::mask)) move_pointer();
-        if (routed && (updates & 1u) != 0u && (disabled & 1u) == 0u && sids[0] != 0u && st->powered) {
+        // The structure starts with the time the client asked for (IOMobileFramebufferSwapSetTimestamp).
+        const bool tell = __atomic_load_n(&g_notify.info.uc, __ATOMIC_RELAXED) == uc_of(st);
+        const frameinfo::Swap told{in[0] | uint64_t(in[1]) << 32, 0ULL, 0ULL, ticket};
+        const bool desktop =
+            routed && (updates & 1u) != 0u && (disabled & 1u) == 0u && sids[0] != 0u && st->powered;
+        if (tell) frame_info_swap(d, &told, !desktop);
+        if (desktop) {
             if (early) kpi_IOLockUnlock(st->lock);
             const IOReturn ret = present_display_swap(st, sids[0]);
+            if (tell) frame_info_presented(d, ticket, ret == kIOReturnSuccess);
             if (early) {
                 kpi_IOLockLock(st->lock);
                 if (st->closed) return kIOReturnNotOpen;
@@ -1813,18 +1849,31 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
         }
         break;
     }
-    case 74u: { /* SupportedFrameInfo (sOut=2, stOut=0x40) */
+    case 74u: { /* SupportedFrameInfo(index) -> number of tags, flags; name[64] (sOut=2, stOut=0x40) */
+        const uint32_t tags = (g_display_off & kOffFrameInfo) ? 0u : frameinfo::kTags;
+        const uint64_t tag = args->scalarInput && args->scalarInputCount ? args->scalarInput[0] : 0ULL;
         if (args->structureOutput && args->structureOutputSize > 0u) {
             mem_zero(args->structureOutput, args->structureOutputSize);
+            if (tag < tags && args->structureOutputSize >= sizeof(frameinfo::kTagNames[0]))
+                mem_copy(args->structureOutput, frameinfo::kTagNames[tag], sizeof(frameinfo::kTagNames[0]));
         }
         if (args->scalarOutput && args->scalarOutputCount >= 2u) {
-            args->scalarOutput[0] = 0ULL;
+            args->scalarOutput[0] = tags;
             args->scalarOutput[1] = 0ULL;
             args->scalarOutputCount = 2u;
         }
-        ret = kIOReturnSuccess;
+        ret = tag && tag >= tags ? kIOReturnBadArgument : kIOReturnSuccess;
         break;
     }
+    case 73u: /* SetTagMask {type, mask} */
+        if (args->scalarInput && args->scalarInputCount >= 2u &&
+            args->scalarInput[0] == hotplug::kNotifyFrameInfo && g_notify_lock) {
+            kpi_IOLockLock(g_notify_lock);
+            (void)g_notify.set_tags(self, static_cast<uint32_t>(args->scalarInput[1]));
+            kpi_IOLockUnlock(g_notify_lock);
+        }
+        ret = kIOReturnSuccess;
+        break;
     case 77u: { /* GetCurrentAbsoluteTime */
         if (!args->scalarOutput || args->scalarOutputCount < 1u) {
             ret = kIOReturnBadArgument;
@@ -1927,7 +1976,6 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
     case 66u: /* SPLCSetBrightness */
     case 68u: /* SetParameter */
     case 69u: /* SwapSetColorMatrix */
-    case 73u: /* SetTagMask */
     case 84u: /* SetContrast */
     case 87u: /* AnnounceNextSwapPTS */
     case 88u: /* MapDisplayType (macOS 27 WindowServer hook) */
@@ -2881,6 +2929,120 @@ uint32_t hvs_frame_count(DisplayState &d) noexcept {
     return (g_hvs.rd32(hvs_status_reg(d.hvs_ch)) >> 16) & 0x3fu; /* SCALER6_DISPX_STATUS_FRCNT */
 }
 
+/* Frame info (display_frame_info.hpp): a thread that sleeps until the next frame start a client waits for,
+ * reads the frame counter and tells the client. Nothing here runs until a client asks (SetNotify type 3).
+ * Lock order: fb_lock, then g_info_lock; the thread sends with neither held. */
+bool frame_info_sample_locked(DisplayState &d) noexcept {
+    if (!__atomic_load_n(&g_info_on, __ATOMIC_ACQUIRE) || !d.hvs_cursor_ready) return false;
+    auto &clock = d.info.clock;
+    if (d.info.refresh_mhz != d.active_refresh_mhz) {
+        uint64_t period = 0ULL;
+        if (d.active_refresh_mhz)
+            kpi_nanoseconds_to_absolutetime(1000000000000ULL / d.active_refresh_mhz, &period);
+        d.info.refresh_mhz = d.active_refresh_mhz;
+        clock.restart(period);
+    }
+    uint64_t before = 0ULL, after = 0ULL;
+    kpi_clock_get_uptime(&before);
+    const uint32_t count = hvs_frame_count(d);
+    kpi_clock_get_uptime(&after);
+    clock.sample(before, after, count);
+    return clock.seen != 0ULL;
+}
+
+void frame_info_wake() noexcept {
+    kpi_IOLockLock(g_info_lock);
+    g_info_kick = true;
+    kpi_IOLockWakeup(g_info_lock, &g_info_kick, true);
+    kpi_IOLockUnlock(g_info_lock);
+}
+
+/* A swap was accepted (`shown`: it is in the armed list, or changes nothing), or is about to be presented. */
+void frame_info_swap(DisplayState &d, const frameinfo::Swap *swap, bool shown) noexcept {
+    if (!__atomic_load_n(&g_info_on, __ATOMIC_ACQUIRE) || !d.fb_lock) return;
+    kpi_IOLockLock(d.fb_lock);
+    if (frame_info_sample_locked(d)) {
+        const uint64_t next = d.info.clock.frame + 1u;
+        if (swap) {
+            d.info.queue.add(*swap, next);
+            d.info.queue.swaps[d.info.queue.used - 1u].noted = d.info.clock.seen;
+        }
+        if (shown) d.info.queue.all_flipped(next);
+        frame_info_wake();
+    }
+    kpi_IOLockUnlock(d.fb_lock);
+}
+
+/* QuartzCore's IOMFBServer::frame_info_callback takes the time in the kernel's continuous time base, which
+ * is the uptime on a machine that never sleeps. */
+void frame_info_send(const frameinfo::Swap &swap, uint64_t time, uint64_t unsure) noexcept {
+    static uint64_t sent = 0ULL;
+    IOReturn rc = kIOReturnNotReady;
+    uint32_t tags = 0u;
+    kpi_IOLockLock(g_notify_lock);
+    if (auto &to = g_notify.info; to.uc) {
+        uint64_t a[frameinfo::kMaxArgs];
+        tags = to.tags;
+        const uint32_t n = frameinfo::message(a, tags, swap.id, time, to.last, swap.requested);
+        to.last = time;
+        rc = kpi_IOUserClient_sendAsyncResult64WithOptions(to.ref, kIOReturnSuccess, a, n,
+                                                           1u /* kIOUserNotifyOptionCanDrop */);
+    }
+    kpi_IOLockUnlock(g_notify_lock);
+    if (rc == kIOReturnNotReady) return;
+    if (++sent <= 3u || sent % 3600u == 0u)
+        klog("[malum:frameinfo] #%llu: swap %u, tags 0x%x, frame start known to %llu ticks (rc=0x%x)\n",
+             static_cast<unsigned long long>(sent), swap.id, tags, static_cast<unsigned long long>(unsure),
+             static_cast<uint32_t>(rc));
+}
+
+/* Tells about every swap that is on the glass. When to look again (0: when something is flipped). */
+uint64_t frame_info_service(DisplayState &d) noexcept {
+    for (;;) {
+        if (!d.fb_lock) return 0ULL;
+        frameinfo::Swap swap{};
+        uint64_t time = 0ULL, at = 0ULL, now = 0ULL;
+        kpi_IOLockLock(d.fb_lock);
+        const auto &clock = d.info.clock;
+        // Without a sample (hot-plug, no refresh rate) the waiting swaps still run out of patience.
+        if (d.info.queue.used) (void)frame_info_sample_locked(d);
+        kpi_clock_get_uptime(&now);
+        const bool shown = d.info.queue.take(clock, now, swap, time);
+        if (!shown) at = d.info.queue.next_look(clock, now);
+        const uint64_t unsure = clock.hi - clock.lo;
+        kpi_IOLockUnlock(d.fb_lock);
+        if (!shown) return at;
+        frame_info_send(swap, time, unsure);
+    }
+}
+
+void frame_info_thread(void *) noexcept {
+    for (;;) {
+        uint64_t at = frame_info_service(g_primary);
+        const uint64_t other = frame_info_service(g_secondary);
+        if (!at || (other && other < at)) at = other;
+        kpi_IOLockLock(g_info_lock);
+        if (!g_info_kick) {
+            if (at)
+                (void)kpi_IOLockSleepDeadline(g_info_lock, &g_info_kick, at, kThreadUnint);
+            else
+                (void)kpi_IOLockSleep(g_info_lock, &g_info_kick, kThreadUnint);
+        }
+        g_info_kick = false;
+        kpi_IOLockUnlock(g_info_lock);
+    }
+}
+
+/* The first client that asks starts the thread. Callers hold their client's lock, not each other's. */
+void frame_info_start() noexcept {
+    static bool started = false;
+    if (__atomic_exchange_n(&started, true, __ATOMIC_ACQ_REL)) return;
+    g_info_lock = kpi_IOLockAlloc();
+    const bool ok = g_info_lock && kpi_IOCreateThread(frame_info_thread, nullptr);
+    __atomic_store_n(&g_info_on, ok, __ATOMIC_RELEASE);
+    klog("[malum:frameinfo] thread %s\n", ok ? "started" : "not started");
+}
+
 unsigned configured_scanout_buffers() noexcept {
     // cmdline.txt can be edited on any computer, so it overrides the packed boot-args.
     unsigned n = ring::buffers_arg(kpi_PE_boot_args());
@@ -2893,6 +3055,7 @@ unsigned configured_scanout_buffers() noexcept {
  * armed buffer, unconfirmed once two frame-counter steps have passed since it was armed (at least one frame
  * start, where LPTRS is latched, lies in between). */
 uint32_t scanout_busy_locked(DisplayState &d) noexcept {
+    frame_info_sample_locked(d);
     const uint32_t status = g_hvs.rd32(hvs_status_reg(d.hvs_ch));
     const uint32_t lact = g_hvs.rd32(hvs_dl_reg(d.hvs_ch)) & 0xfffu;
     const uint32_t head = g_hvs.rd32(hvs_lptrs_reg(d.hvs_ch)) & 0xfffu;
@@ -2940,6 +3103,10 @@ void scanout_arm_locked(DisplayState &d, uint32_t idx, Raster layout = {}) noexc
     d.scan_stats.settle();
     d.scan_arm_frcnt = hvs_frame_count(d);
     d.scan_pending = true;
+    if (frame_info_sample_locked(d)) {
+        d.info.queue.flipped(d.info.clock.frame + 1u);
+        frame_info_wake();
+    }
 }
 
 /* Give up flipping for good. Every single-buffer writer (the TFU present, the software swap path,
