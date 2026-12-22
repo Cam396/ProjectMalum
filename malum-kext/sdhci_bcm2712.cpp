@@ -1473,6 +1473,10 @@ IOReturn blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t b
         return kIOReturnBadArgument;
     }
 
+    /* Map before taking the lock. Mapping may wait for a free page, and the pageout thread that frees one
+     * may need this lock to write to the card. */
+    DirectBuffer direct(buffer, dir == kIODirectionIn);
+
     kpi_IOLockLock(g_ctl.lock);
     static uint32_t s_io_logs = 0;
     if (s_io_logs < 6u) {
@@ -1487,6 +1491,7 @@ IOReturn blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t b
     }
     if (dir == kIODirectionOut && g_ctl.read_only) {
         kpi_IOLockUnlock(g_ctl.lock);
+        direct.unmap();
         complete_storage(completion, kIOReturnLockedWrite, 0u);
         return kIOReturnSuccess;
     }
@@ -1494,7 +1499,6 @@ IOReturn blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t b
     led::activity();
     uint64_t cur_lba = block;
     uint64_t rem = count;
-    DirectBuffer direct(buffer, dir == kIODirectionIn);
     IOByteCount buf_off = 0;
     bool ok = true;
 
