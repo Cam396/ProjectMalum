@@ -11,6 +11,7 @@ import gzip
 import io
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -203,7 +204,7 @@ class TestComposeRuns(Contract):
         with mock.patch.object(mi, "check_kernel", lambda p: {"path": str(p), "sha256": "k", "boot_args": "",
                                                              "warnings": []}), \
                 mock.patch.object(mi, "check_armstub", lambda p: None), \
-                mock.patch.object(mi.build_armstub, "verify_boot_files", lambda boot, src: None), \
+                mock.patch.object(mi.build_armstub, "verify_boot_files", lambda boot, src, stub: None), \
                 mock.patch.object(mi.media, "DTBS", dtbs), \
                 mock.patch.object(mi.media, "fetch_dtbs", fetch_dtbs), \
                 mock.patch.object(mi.media, "dtbs_cached", lambda d: bool(fetched)):
@@ -224,6 +225,24 @@ class TestComposeRuns(Contract):
             code, ev, err = run_cli(argv + ["--out", str(self.dir / "own2.img")])
             self.assertEqual(code, 0, err)
             self.assertIn(("dtbs", "skipped"), {(e["step"], e["status"]) for e in ev})
+
+    def test_an_armstub_under_another_name_is_staged(self) -> None:
+        files = self.dir / "built"
+        files.mkdir()
+        handoff = bytearray(0x1100)
+        handoff[:4] = struct.pack("<I", 0x14000400)
+        handoff[0xF0:0x100] = struct.pack("<4I", 0x5AFE570B, 0, 0, 0)
+        (files / "custom.bin").write_bytes(handoff)
+        (files / mi.build_armstub.NOTICES).write_bytes(mi.build_armstub.notices())
+        (files / "kernel").write_bytes(b"k")
+        (files / "config.txt").write_text(f"armstub={mi.build_armstub.STUB}\n")
+        args = mi.build_parser().parse_args(["--cache", str(self.cache), "--kernel", str(files / "kernel"),
+                                             "--armstub", str(files / "custom.bin"), "--config",
+                                             str(files / "config.txt")])
+        with mock.patch.object(mi.media, "fetch_dtbs", lambda d: []), \
+                mock.patch.object(mi.media, "dtbs_cached", lambda d: True):
+            mi.stage_boot(self.dir / "boot", args)
+        self.assertEqual((self.dir / "boot" / mi.build_armstub.STUB).read_bytes(), handoff)
 
     def test_missing_kernel_is_a_preflight_failure(self) -> None:
         argv = ["--base-image", str(self.base), "--cache", str(self.cache), "--json", "--out",

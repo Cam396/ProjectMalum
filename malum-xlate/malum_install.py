@@ -426,7 +426,7 @@ def stage_boot(boot: Path, args) -> list:
     for name in names:
         shutil.copyfile(firmware / name, boot / name)
     try:
-        build_armstub.verify_boot_files(boot, args.armstub.parent)
+        build_armstub.verify_boot_files(boot, args.armstub.parent, args.armstub)
     except ValueError as error:
         raise InstallError(str(error), events.PREFLIGHT) from None
     return sorted(p.name for p in boot.iterdir())
