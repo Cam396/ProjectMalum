@@ -65,6 +65,7 @@ static uint32_t rv_tex_reback(MalumV3DTexture *t) {
             if (t->_csMirH) {
                 /* the compute mirror it ran from meanwhile is not needed any more */
                 mfrp_wait_resource(t->_csMirH);
+                mfcs_invalidate_bo(t->_csMirH);
                 if (t->_csMirMap)
                     IOConnectUnmapMemory64(gDev.conn, t->_csMirH, mach_task_self(),
                                            (mach_vm_address_t)(uintptr_t)t->_csMirMap);

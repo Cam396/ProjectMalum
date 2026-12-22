@@ -29,6 +29,7 @@
             if (_csMirMap)
                 IOConnectUnmapMemory64(_conn, _csMirH, mach_task_self(),
                                        (mach_vm_address_t)(uintptr_t)_csMirMap);
+            mfcs_invalidate_bo(_csMirH); /* its jobs, and the tiled copies kept under its handle */
             uint64_t fh = _csMirH;
             IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
         }
@@ -55,6 +56,7 @@
     }
     if (_csMirH && _conn) {
         mfrp_wait_resource(_csMirH);
+        mfcs_invalidate_bo(_csMirH);
         if (_csMirMap)
             IOConnectUnmapMemory64(_conn, _csMirH, mach_task_self(), (mach_vm_address_t)(uintptr_t)_csMirMap);
         uint64_t fh = _csMirH;
