@@ -1,10 +1,12 @@
 /* What a kernel computes, without a GPU: mfcs translates and lowers the kernels of air-unit/grid_size.ll
  * for a dispatch, and each of its threads is run through the NIR that goes to the V3D compiler. The grid
- * cases expect what tests/pi/grid_size.m measures on Apple's GPUs. */
+ * cases expect what tests/pi/grid_size.m measures on Apple's GPUs. The fence cases (texture_fence.ll) read a
+ * texel again after writing it; the V3D code must keep every one of those reads too. */
 #include "nir.h"
 #include "nir_constant_expressions.h"
 #include "mfv3d.h"
 #include "mfv3d_offline.h"
+#include "broadcom/qpu/qpu_instr.h"
 
 static nir_shader *lowered; /* the last variant, as handed to the V3D compiler */
 
@@ -164,7 +166,7 @@ static unsigned run_threads(const uint32_t groups[3], struct mf_bo *buffer, stru
    const uint16_t *size = lowered->info.workgroup_size;
    struct thread t = { .defs = calloc(impl->ssa_alloc, sizeof(value)) };
    memcpy(t.groups, groups, sizeof(t.groups));
-   t.memory[0] = buffer->map;
+   t.memory[0] = buffer ? buffer->map : NULL;
    t.memory[1] = second ? second->map : NULL;
    t.memory[MFCS_TEX_SSBO_BASE] = texture ? texture->map : NULL;
    const uint32_t threads = size[0] * size[1] * size[2];
@@ -257,6 +259,60 @@ static void check_grid(const char *kernel, bool threads, const uint32_t amount[3
    mfcs_pipeline_destroy(p);
 }
 
+/* TMU accesses of the last variant's V3D code */
+static unsigned tmu_accesses(const struct mfcs_pipeline *p)
+{
+   const struct mf_shader *cs = &p->variants->cp.cs;
+   const uint64_t *code = (const uint64_t *)((const uint8_t *)cs->bo->map + cs->code_offset);
+   unsigned n = 0;
+   for (unsigned i = 0; i < cs->qpu_count; ++i) {
+      struct v3d_qpu_instr op;
+      if (!v3d_qpu_instr_unpack(g_dev.devinfo, code[i], &op)) return 0;
+      if (op.type != V3D_QPU_INSTR_TYPE_ALU) continue;
+      n += op.alu.add.op != V3D_QPU_A_NOP && op.alu.add.magic_write &&
+           (op.alu.add.waddr == V3D_QPU_WADDR_TMUA || op.alu.add.waddr == V3D_QPU_WADDR_TMUAU);
+      n += op.alu.mul.op != V3D_QPU_M_NOP && op.alu.mul.magic_write &&
+           (op.alu.mul.waddr == V3D_QPU_WADDR_TMUA || op.alu.mul.waddr == V3D_QPU_WADDR_TMUAU);
+   }
+   return n;
+}
+
+static void check_fence(const char *kernel, uint32_t scale, uint32_t add, unsigned accesses)
+{
+   struct mfcs_pipeline *p = pipeline("texture_fence.bc", kernel);
+   if (!p) return;
+   struct mf_bo *texture = mf_bo_create(&g_dev, 4096, "texture"), *w = mf_bo_create(&g_dev, 4096, "w");
+   uint32_t *texel = texture->map;
+   for (uint32_t i = 0; i < 64; ++i) texel[i] = i + 1;
+   memcpy(w->map, (const uint32_t[]){ 3, 5, 7, 9 }, 16);
+   const uint32_t groups[3] = { 1, 1, 1 }, tg[3] = { 8, 8, 1 };
+   struct mfcs_bindings b = {
+      .buffers[1] = { .handle = w->handle, .va = w->offset, .size = w->size },
+      .textures[0] = { .handle = texture->handle, .va = texture->offset, .width = 8, .height = 8, .pitch = 32,
+                       .pixel_format = 53 /* R32Uint */ },
+   };
+   char err[512] = "";
+   if (!mfcs_dispatch(p, &b, groups, tg, NULL, err, sizeof(err))) {
+      fail(kernel, err);
+      return;
+   }
+   run_threads(groups, NULL, w, texture);
+   unsigned bad = 0;
+   for (uint32_t i = 0; i < 64; ++i) bad += texel[i] != (i + 1) * scale + add;
+   if (bad) {
+      snprintf(err, sizeof(err), "%u texels wrong, the first is %u, want %u", bad, texel[0], scale + add);
+      fail(kernel, err);
+   }
+   const unsigned n = tmu_accesses(p);
+   if (n != accesses) {
+      snprintf(err, sizeof(err), "%u memory accesses in the V3D code, want %u", n, accesses);
+      fail(kernel, err);
+   }
+   mf_bo_destroy(&g_dev, texture);
+   mf_bo_destroy(&g_dev, w);
+   mfcs_pipeline_destroy(p);
+}
+
 int main(void)
 {
    mf_offline_init(&gpu);
@@ -270,8 +326,11 @@ int main(void)
    for (unsigned k = 0; k < ARRAY_SIZE(kernels); ++k)
       for (unsigned d = 0; d < ARRAY_SIZE(dispatches); ++d)
          check_grid(kernels[k], dispatches[d].threads, dispatches[d].amount, dispatches[d].group);
+   check_fence("fence_twice", 3, 1, 4);
+   check_fence("fence_loop", 3 * 5 * 7 * 9, 0, 8);
    ralloc_free(lowered);
    if (failed) return 1;
-   puts("PASS kernel values: grid and threadgroup sizes and thread indices of even and uneven dispatches");
+   puts("PASS kernel values: grid and threadgroup sizes and thread indices of even and uneven dispatches; "
+        "reads after a texture fence");
    return 0;
 }
