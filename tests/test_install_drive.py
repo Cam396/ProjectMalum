@@ -237,6 +237,28 @@ class TestPlan(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_a_failed_read_back_leaves_no_partition_table(self) -> None:
+        size = 64 << 20
+        gpt_image(self.image, size, [(drv.EFI_TYPE, 2048, 4095)])
+        target = Path(self.tmp.name) / "target"
+        target.write_bytes(bytes(size))
+        real = os.pread
+
+        def bad_read(fd: int, count: int, offset: int) -> bytes:
+            data = real(fd, count, offset)
+            return bytes([data[0] ^ 0xFF]) + data[1:] if fd == drive and offset == 0 else data
+
+        drive = os.open(target, os.O_RDWR)
+        try:
+            ranges = drv.plan(self.image)
+            with mock.patch("os.pread", bad_read), self.assertRaisesRegex(drv.DriveError, "read-back mismatch"):
+                drv.transfer(self.image, drive, ranges)
+        finally:
+            os.close(drive)
+        data = target.read_bytes()
+        self.assertEqual(data[:drv.HEAD], bytes(drv.HEAD))
+        self.assertEqual(data[-drv.TAIL:], bytes(drv.TAIL))
+
     def test_transfer_requires_both_tables_in_the_plan(self) -> None:
         gpt_image(self.image, 64 << 20, [])
         with self.assertRaises(drv.DriveError):

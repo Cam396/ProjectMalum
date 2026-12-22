@@ -242,7 +242,8 @@ before and after unmounting and again after opening it. On Linux it also opens t
 `lsblk` described. It writes only the parts of the image that hold data, plus both partition tables,
 the whole BOOT partition and the APFS checkpoint areas. It writes the primary partition table last,
 so a drive whose write was interrupted has no valid primary table and won't boot. On Linux it
-drops the page cache before reading back, so the check reads the drive. `--skip-verify` skips the
+drops the page cache before reading back, so the check reads the drive. If the read-back fails, both
+partition tables are cleared again. `--skip-verify` skips the
 read-back. `--keep-image` keeps the work image in the cache after writing.
 
 A local packed base goes straight into the `--out` image, and its SHA-256 is known only at the end; if

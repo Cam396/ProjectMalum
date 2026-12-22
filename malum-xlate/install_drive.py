@@ -16,6 +16,7 @@ reading any input.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -464,6 +465,11 @@ def _flush(fd: int) -> None:
             pass
 
 
+def _clear_tables(dst_fd: int, size: int) -> None:
+    os.pwrite(dst_fd, bytes(HEAD), 0)
+    os.pwrite(dst_fd, bytes(TAIL), size - TAIL)
+
+
 def transfer(image: Path, dst_fd: int, ranges: list, verify: bool = True) -> int:
     """Write ranges of image to dst_fd, primary GPT last, then read them back; returns bytes written."""
     size = image.stat().st_size
@@ -471,15 +477,20 @@ def transfer(image: Path, dst_fd: int, ranges: list, verify: bool = True) -> int
         raise DriveError("the plan must cover both partition tables")
     with image.open("rb") as src:
         # Clear both partition tables first so an interrupted write leaves no valid-looking disk.
-        os.pwrite(dst_fd, bytes(HEAD), 0)
-        os.pwrite(dst_fd, bytes(TAIL), size - TAIL)
+        _clear_tables(dst_fd, size)
         first = ranges[0]
         body = [(HEAD, first[1])] if first[1] > HEAD else []
         _copy(src.fileno(), dst_fd, body + ranges[1:], "Writing", False, "write")
-        _copy(src.fileno(), dst_fd, [(0, HEAD)], "Writing the partition table", False, "write.table")
-        _flush(dst_fd)
-        if verify:
-            _copy(src.fileno(), dst_fd, ranges, "Verifying", True, "verify")
+        try:
+            _copy(src.fileno(), dst_fd, [(0, HEAD)], "Writing the partition table", False, "write.table")
+            _flush(dst_fd)
+            if verify:
+                _copy(src.fileno(), dst_fd, ranges, "Verifying", True, "verify")
+        except (DriveError, OSError):
+            with contextlib.suppress(OSError):  # a drive that failed the check must not look usable
+                _clear_tables(dst_fd, size)
+                _flush(dst_fd)
+            raise
     return sum(end - start for start, end in ranges)
 
 
