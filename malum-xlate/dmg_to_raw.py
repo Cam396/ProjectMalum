@@ -104,11 +104,15 @@ def convert_dmg(src_path: Path, dst_path: Path) -> None:
                     else:
                         raise RuntimeError(f"Unsupported UDIF blkx run type {run_type:#x}")
 
+                    if len(plain) != out_len:
+                        raise ValueError(f"{src_path}: a blkx run holds {len(plain)} bytes, expected {out_len}; "
+                                         "the image is damaged or cut short")
+
                     out.seek(out_pos)
                     out.write(plain)
                     written_bytes += len(plain)
 
-        tmp.rename(dst_path)
+        tmp.replace(dst_path)
         dt = time.monotonic() - t0
         print(
             f"[DMG->RAW DONE] {dst_path.name}: {total_bytes/(1024*1024):.1f} MiB virtual "
