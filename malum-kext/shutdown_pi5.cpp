@@ -1,11 +1,12 @@
 /* Halt/restart quiesce for the Pi 5 (see shutdown_pi5.hpp).
  *
- * How the hook works: IOService::registerService() looks for platform action properties on the
- * service. A service carrying an OSNumber under "IOPlatformHaltRestartAction" is queued, by that
- * priority, on the halt/restart action list. When the system halts or restarts, IOPMrootDomain
- * runs that list from the shutting-down thread (drivers alive, filesystems already synced) and
- * calls each service's callPlatformFunction() with the action name and the halt/restart type.
- * We override only that one vtable slot on a plain IOService and forward every other call.
+ * How the hook works: the EL1 shim replaces halt_all_cpus(), the last step of reboot(2), with a PSCI
+ * call. build_malum_kext.py puts a call to malum_halt_hook() in front of it. It runs on the
+ * shutting-down thread, after every filesystem is unmounted and with the drivers alive.
+ *
+ * The original halt_all_cpus() runs the "IOPlatformHaltRestartAction" list there. With the shim that
+ * list only runs once, early, with the type "paging off" and the filesystems still mounted, which
+ * must not stop any disk. The service below stays for kernels without the shim's halt_all_cpus().
  *
  * Order: Ethernet and USB first (both quick), NVMe last because its shutdown notification can
  * take seconds. Each step is bounded, so a stuck device delays shutdown but cannot hang it. */
@@ -29,6 +30,7 @@ constexpr const char kHaltRestartActionKey[] = "IOPlatformHaltRestartAction";
 
 CallPlatformFunctionFn g_base_call = nullptr;
 bool g_quiesced = false;
+bool g_registered = false;
 
 bool name_is(const OSObject *sym, const char *want) noexcept {
     const char *s = sym ? kpi_OSString_getCStringNoCopy(sym) : nullptr;
@@ -107,8 +109,19 @@ bool register_quiesce() noexcept {
         return false;
     }
     kpi_IOService_registerService(svc, 0u);
+    __atomic_store_n(&g_registered, true, __ATOMIC_RELEASE);
     klog("[MALUM-QUIESCE] halt/restart action registered (priority %u)\n", quiesce::kActionPriority);
     return true;
 }
 
 } // namespace ravyn::shutdown
+
+/* Called by the patched halt_all_cpus(reboot); see hook_halt() in build_malum_kext.py. */
+extern "C" void malum_halt_hook(uint32_t reboot) {
+    using namespace ravyn;
+    uint64_t daif = 0u;
+    __asm__ volatile("mrs %0, daif" : "=r"(daif));
+    /* With interrupts masked this is not reboot(2): do not take locks, just let the Pi go down. */
+    if ((daif & 0x80u) || !__atomic_load_n(&shutdown::g_registered, __ATOMIC_ACQUIRE)) return;
+    shutdown::quiesce_all(reboot ? quiesce::kPeRestartCpu : quiesce::kPeHaltCpu);
+}

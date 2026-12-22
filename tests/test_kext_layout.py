@@ -69,6 +69,67 @@ def _load_build_mod():
     return mod
 
 
+def _load_shim_mod():
+    spec = importlib.util.spec_from_file_location("inject_el1_shim_halt_test",
+                                                  REPO_ROOT / "malum-xlate" / "inject_el1_shim.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestHaltHook(unittest.TestCase):
+    """The kext must be called before the shim's halt_all_cpus powers the Pi off."""
+
+    AT, NEXT = 0x1000, 0x1040  # the original function is 16 words
+
+    def setUp(self):
+        self.mod = _load_build_mod()
+        self.shim = _load_shim_mod()
+        self.kc = bytearray(b"\x5a" * 0x4000)
+        self.kc[self.AT:self.AT + 28] = self.shim.HALT_PSCI_BYTES
+        self.hook = self.mod.VIRT_BASE + 0x3000
+
+    def words(self, n=10):
+        return struct.unpack_from(f"<{n}I", self.kc, self.AT)
+
+    def test_call_comes_first_and_keeps_the_argument(self):
+        self.assertEqual(self.mod.HALT_PSCI, self.shim.HALT_PSCI_BYTES)
+        before = bytes(self.kc)
+        self.assertEqual(self.mod.hook_halt(self.kc, self.hook), self.mod.VIRT_BASE + self.AT)
+        w = self.words()
+        self.assertEqual(w[0], 0xAA0003F3)  # mov x19, x0
+        self.assertEqual(w[1], 0x94000000 | (0x3000 - self.AT - 4) >> 2)
+        self.assertEqual(w[2], 0xAA1303E0)  # mov x0, x19
+        self.assertEqual(w[3:], self.shim.HALT_PSCI)
+        self.assertEqual(self.kc[self.NEXT:], before[self.NEXT:])
+        self.assertEqual(self.kc[:self.AT], before[:self.AT])
+
+    def test_second_build_replaces_the_call(self):
+        self.mod.hook_halt(self.kc, self.hook)
+        once = bytes(self.kc)
+        self.assertEqual(self.mod.hook_halt(self.kc, self.hook), self.mod.VIRT_BASE + self.AT)
+        self.assertEqual(bytes(self.kc), once)
+        self.mod.hook_halt(self.kc, self.hook + 0x40)
+        self.assertEqual(self.words()[1], 0x94000000 | (0x3040 - self.AT - 4) >> 2)
+        self.assertEqual(self.words()[3:], self.shim.HALT_PSCI)
+
+    def test_shim_reinject_accepts_it(self):
+        self.mod.hook_halt(self.kc, self.hook)
+        once = bytes(self.kc)
+        _, patched = self.shim.ensure_halt_psci(self.kc, text_off=0x1000, text_size=0x1000,
+                                                allow_already_patched=True)
+        self.assertFalse(patched)
+        self.assertEqual(bytes(self.kc), once)
+
+    def test_other_kernels_are_left_alone(self):
+        plain = bytearray(0x4000)
+        self.assertIsNone(self.mod.hook_halt(plain, self.hook))
+        self.assertEqual(plain, bytearray(0x4000))
+        self.kc[0x2000:0x2000 + 28] = self.shim.HALT_PSCI_BYTES
+        with self.assertRaises(RuntimeError):
+            self.mod.hook_halt(self.kc, self.hook)
+
+
 class TestKextLayout(unittest.TestCase):
     def setUp(self):
         self.mod = _load_build_mod()

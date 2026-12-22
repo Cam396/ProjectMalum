@@ -5,9 +5,9 @@
 
 namespace ravyn::shutdown {
 
-/* Publish `MalumPi5Quiesce` under IOResources with an IOPlatformHaltRestartAction priority. XNU
- * calls its callPlatformFunction() from the halt/restart path while drivers are still running,
- * before the patched halt_all_cpus() issues PSCI SYSTEM_OFF / SYSTEM_RESET. */
+/* Turn the quiesce on: the patched halt_all_cpus() then calls it before PSCI SYSTEM_OFF / SYSTEM_RESET.
+ * Also publishes `MalumPi5Quiesce` under IOResources with an IOPlatformHaltRestartAction priority, for
+ * kernels whose halt_all_cpus() still runs that list. */
 bool register_quiesce() noexcept;
 
 } // namespace ravyn::shutdown

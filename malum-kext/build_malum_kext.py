@@ -51,6 +51,10 @@ HOST_KEXT = "com.apple.driver.FairPlayIOKit"
 HOOK_BL_VA = 0xfffffe000a474e8c
 HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
 BRK_DEAD_INSN = 0xd429a980  # brk #0x4d4c
+# inject_el1_shim.py replaces halt_all_cpus(reboot) with this. It never returns, and the 9 words after it are
+# the rest of the original function, so there is room for a call in front of it.
+HALT_PSCI = struct.pack("<7I", 0xAA0003E1, 0xD2800100, 0xF2B08000, 0x34000041, 0x91000400, 0xD4000002, 0x14000000)
+MOV_X19_X0, MOV_X0_X19 = 0xAA0003F3, 0xAA1303E0
 
 
 def empty_addon_slot() -> bytes:
@@ -308,6 +312,32 @@ def enc_b(pc: int, target: int) -> int:
     if not (-(1 << 25) <= delta < (1 << 25)):
         raise ValueError(f"B target out of range: {pc:#x} -> {target:#x}")
     return 0x14000000 | (delta & 0x3ffffff)
+
+
+def hook_halt(kc: bytearray, hook_va: int, virt_base: int = VIRT_BASE) -> int | None:
+    """Make the shim's halt_all_cpus call hook_va(reboot) before it asks PSCI for the power-off or reset.
+
+    The original function ran the IOPlatformHaltRestartAction list at this point; the shim's does not. The PSCI
+    words stay in one piece behind the call, so inject_el1_shim.py --reinject still finds them. Returns the
+    function's address, or None if this kernelcache does not have the shim's version."""
+    sites, pos = [], kc.find(HALT_PSCI)
+    while pos >= 0:
+        if pos % 4 == 0:
+            sites.append(pos)
+        pos = kc.find(HALT_PSCI, pos + 1)
+    if not sites:
+        return None
+    if len(sites) != 1:
+        raise RuntimeError(f"expected one patched halt_all_cpus, found {len(sites)}")
+    start = sites[0]
+    if start >= 12:
+        w = struct.unpack_from("<3I", kc, start - 12)
+        if w[0] == MOV_X19_X0 and w[1] >> 26 == 0x25 and w[2] == MOV_X0_X19:  # an earlier kext build
+            start -= 12
+    va = virt_base + start
+    code = struct.pack("<3I", MOV_X19_X0, enc_bl(va + 4, hook_va), MOV_X0_X19) + HALT_PSCI
+    kc[start:start + len(code)] = code
+    return va
 
 
 def validate_region_sizes(
@@ -590,6 +620,7 @@ def main() -> None:
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "--icf=safe", "-z", "max-page-size=16384",
          "-u", "ravyn_hv_vmm_present_hook",
+         "-u", "malum_halt_hook",
          *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
     )
@@ -719,6 +750,9 @@ def main() -> None:
     if cur_vmm not in (0xD503237F, 0xD503245F, new_vmm) and not cur_is_kext_b:
         raise RuntimeError(f"Unexpected instruction at sysctl_hv_vmm_present {vmm_target_va:#x}: {cur_vmm:#010x}")
     struct.pack_into("<I", kc, vmm_off, new_vmm)
+
+    halt_va = hook_halt(kc, syms["malum_halt_hook"])
+    print(f"[PI5-KEXT] halt hook: {f'{halt_va:#x}' if halt_va else 'none, halt_all_cpus is not the shim version'}")
 
     if args.apple_usb:
         import apple_usb_patches
