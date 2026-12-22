@@ -927,7 +927,10 @@ def finish_manifest(rep, image: Path, receipt: dict, p: Plan) -> None:
 def base_boot_files(base: Path) -> dict:
     lay = compose.layout(base)
     with base.open("rb") as f:
-        files = fat32.read_files(f, lay["efi"]["first_lba"] * 512)
+        try:
+            files = fat32.read_files(f, lay["efi"]["first_lba"] * 512)
+        except ValueError as error:
+            raise InstallError(f"{base}: BOOT is damaged ({error})", events.MEDIA) from None
     for name in ("cmdline.txt", "malum-install.json"):
         files.pop(name, None)
     if not {"kernel_2712.img", "config.txt"} <= set(files):

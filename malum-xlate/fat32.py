@@ -239,6 +239,8 @@ def read_files(f: BinaryIO, offset: int) -> dict:
         for c in clusters(first):
             f.seek(offset + (p["data_start"] + (c - 2) * p["spc"]) * SECTOR)
             out += f.read(cb)
+        if size is not None and len(out) < size:
+            raise ValueError(f"a file is cut short: {len(out)} of {size} bytes")
         return bytes(out if size is None else out[:size])
 
     root = read_chain(p["root"])
@@ -272,5 +274,5 @@ def read_files(f: BinaryIO, offset: int) -> dict:
         lfn = []
         first = struct.unpack_from("<H", e, 20)[0] << 16 | struct.unpack_from("<H", e, 26)[0]
         size = struct.unpack_from("<I", e, 28)[0]
-        found[name] = read_chain(first, size) if first else b""
+        found[name] = read_chain(first, size)
     return found
