@@ -592,8 +592,8 @@ def main() -> None:
         extra = f"  imm: {' '.join(r['imm_changes'])}" if r.get("imm_changes") else ""
         print(f"  {r['status']:13s} {r['name']:36s} {r['ref']} -> {r['new'] or '-':20s} {r['method']}{extra}")
     # Malum's own regions live in FairPlayIOKit's dead body: shift them with the kext
-    regions = {"SHIM_VA": (0xFFFFFE0008D80000, 0x8000), "KEXT_RO": (0xFFFFFE0008D00000, 0x6F000),
-               "ADDON_SLOT": (0xFFFFFE0008D6F000, 0x10000),
+    regions = {"SHIM_VA": (0xFFFFFE0008D80000, 0x8000), "KEXT_RO": (0xFFFFFE0008D00000, 0x40000),
+               "KEXT_RX2": (0xFFFFFE0008D40000, 0x2F000), "ADDON_SLOT": (0xFFFFFE0008D6F000, 0x10000),
                "KEXT_RX": (0xFFFFFE0008D88000, 0x6F000), "KEXT_RW": (0xFFFFFE000AD1E000, 0x6000)}
     rsegs = {(lo, hi): None for lo, hi, n in ref.entries if n == "com.apple.driver.FairPlayIOKit"}
     tsegs = [(lo, hi) for lo, hi, n in tgt.entries if n == "com.apple.driver.FairPlayIOKit"]
@@ -614,6 +614,8 @@ def main() -> None:
         nva = rva + delta
         ok = tlo <= nva and nva + size <= thi
         plan[name] = f"{nva:#x} (+{delta:#x}) {'fits' if ok else 'DOES NOT FIT'} in {tlo:#x}..{thi:#x}"
+    # not in FairPlayIOKit: the padding after the last kext's __DATA, checked by build_malum_kext.py
+    plan["KEXT_RW2"] = "padding at the end of __DATA: build_malum_kext.py check_kernelcache_room() checks it"
     rtx = [s for s in rsegs if ref.tx_va <= s[0] < ref.tx_va + ref.tx_sz]
     ttx = [s for s in tsegs if tgt.tx_va <= s[0] < tgt.tx_va + tgt.tx_sz]
     if rtx and ttx and rtx[0][1] - rtx[0][0] == ttx[0][1] - ttx[0][0]:

@@ -20,6 +20,46 @@ UDF_TEXT_EXEC_START = 0xfffffe0009e8f540
 UDF_TEXT_EXEC_END = 0xfffffe0009ec015c
 UDF_DATA_START = 0xfffffe000ae1d9b0
 UDF_DATA_END = 0xfffffe000ae1f7a5
+WEBDAV_DATA_START = 0xfffffe000ae1f7a8  # the last kext in __DATA
+WEBDAV_DATA_END = 0xfffffe000ae20338
+DATA_SEGMENT_END = 0xfffffe000ae24000
+HFS_TEXT_EXEC_START = 0xfffffe0008df7400  # hfs follows FairPlayIOKit in both segments
+HFS_DATA_START = 0xfffffe000ad24328
+
+
+def _macho(segments, entries=()):
+    """A 64-bit Mach-O header with these (name, start, end) segments and (kext, file offset) fileset entries."""
+    cmds = b"".join(
+        struct.pack("<II16sQQQQIIII", 0x19, 72, n.encode(), lo, hi - lo, 0, 0, 5, 5, 0, 0) for n, lo, hi in segments
+    )
+    for kext, off in entries:
+        name = kext.encode().ljust(len(kext) + 8 - len(kext) % 8, b"\0")
+        cmds += struct.pack("<IIQQII", 0x80000035, 32 + len(name), 0, off, 32, 0) + name
+    return struct.pack("<IIIIIIII", 0xfeedfacf, 0, 0, 12, len(segments) + len(entries), len(cmds), 0, 0) + cmds
+
+
+def _fake_kernelcache(extra=()):
+    """Headers like the 27.2.1 vma2 kernelcache's, over an otherwise empty image."""
+    kexts = [
+        ("com.apple.driver.FairPlayIOKit", [
+            ("__TEXT_EXEC", FAIRPLAY_TEXT_EXEC_START, FAIRPLAY_TEXT_EXEC_END),
+            ("__DATA", FAIRPLAY_DATA_START, FAIRPLAY_DATA_END),
+        ]),
+        ("com.apple.filesystems.hfs.kext", [
+            ("__TEXT_EXEC", HFS_TEXT_EXEC_START, HFS_TEXT_EXEC_START + 0x50000),
+            ("__DATA", HFS_DATA_START, HFS_DATA_START + 0x600),
+        ]),
+        ("com.apple.filesystems.webdav", [("__DATA", WEBDAV_DATA_START, WEBDAV_DATA_END)]),
+        *extra,
+    ]
+    kc = bytearray(DATA_SEGMENT_END - 0xfffffe0007004000)
+    top = [("__TEXT_EXEC", 0xfffffe0007f98000, 0xfffffe000a868000), ("__DATA", 0xfffffe000ab64000, DATA_SEGMENT_END)]
+    head = _macho(top, [(name, 0x4000 + 0x400 * i) for i, (name, _) in enumerate(kexts)])
+    kc[: len(head)] = head
+    for i, (_, segs) in enumerate(kexts):
+        head = _macho(segs)
+        kc[0x4000 + 0x400 * i : 0x4000 + 0x400 * i + len(head)] = head
+    return kc
 
 
 def _load_build_mod():
@@ -36,7 +76,7 @@ class TestKextLayout(unittest.TestCase):
     def test_region_constants_aligned_non_overlapping_and_inside_fairplay(self):
         m = self.mod
         self.assertEqual(m.KEXT_RO_VA, 0xfffffe0008d00000)
-        self.assertEqual(m.KEXT_RO_MAX, 0x6f000)
+        self.assertEqual(m.KEXT_RO_MAX, 0x40000)
         self.assertEqual(m.KEXT_RX_VA, 0xfffffe0008d88000)
         self.assertEqual(m.KEXT_RX_MAX, 0x6f000)
         self.assertEqual(m.KEXT_RW_VA, 0xfffffe000ad1e000)
@@ -47,21 +87,33 @@ class TestKextLayout(unittest.TestCase):
 
         # RO and RX stay strictly inside FairPlayIOKit __TEXT_EXEC and do not touch the EL1 shim
         self.assertGreaterEqual(m.KEXT_RO_VA, FAIRPLAY_TEXT_EXEC_START)
-        self.assertEqual(m.ADDON_SLOT_VA, m.KEXT_RO_VA + m.KEXT_RO_MAX)
-        self.assertLessEqual(m.ADDON_SLOT_VA + m.ADDON_SLOT_BYTES, EL1_SHIM_START)
-        self.assertEqual(len(m.empty_addon_slot()), m.ADDON_SLOT_BYTES)
+        self.assertLessEqual(m.KEXT_RO_VA + m.KEXT_RO_MAX, EL1_SHIM_START)
         self.assertGreaterEqual(m.KEXT_RX_VA, EL1_SHIM_END)
         self.assertLessEqual(m.KEXT_RX_VA + m.KEXT_RX_MAX, FAIRPLAY_TEXT_EXEC_END)
+
+        # RX2 is the other half of the read-only slot
+        self.assertEqual(m.KEXT_RX2_VA, m.KEXT_RO_VA + m.KEXT_RO_MAX)
+        self.assertEqual(m.KEXT_RX2_VA + m.KEXT_RX2_MAX, m.ADDON_SLOT_VA)
+        self.assertLessEqual(m.ADDON_SLOT_VA + m.ADDON_SLOT_BYTES, EL1_SHIM_START)
+        self.assertEqual(len(m.empty_addon_slot()), m.ADDON_SLOT_BYTES)
+        self.assertEqual((m.EL1_SHIM_VA, m.EL1_SHIM_VA + m.EL1_SHIM_MAX), (EL1_SHIM_START, EL1_SHIM_END))
+
+        # RW2 starts on the first cache line after webdav's __DATA and ends with the segment
+        self.assertEqual(m.KEXT_RW2_VA & 63, 0)
+        self.assertTrue(0 <= m.KEXT_RW2_VA - WEBDAV_DATA_END < 64)
+        self.assertEqual(m.KEXT_RW2_VA + m.KEXT_RW2_MAX, DATA_SEGMENT_END)
 
         # RW stays strictly inside FairPlayIOKit __DATA
         self.assertGreaterEqual(m.KEXT_RW_VA, FAIRPLAY_DATA_START)
         self.assertLessEqual(m.KEXT_RW_VA + m.KEXT_RW_MAX, FAIRPLAY_DATA_END)
 
-        # UDF is completely disjoint from all three regions
+        # UDF is completely disjoint from every region
         for va, sz in (
             (m.KEXT_RO_VA, m.KEXT_RO_MAX),
             (m.KEXT_RX_VA, m.KEXT_RX_MAX),
             (m.KEXT_RW_VA, m.KEXT_RW_MAX),
+            (m.KEXT_RX2_VA, m.KEXT_RX2_MAX),
+            (m.KEXT_RW2_VA, m.KEXT_RW2_MAX),
         ):
             self.assertTrue(va + sz <= UDF_TEXT_EXEC_START or va >= UDF_TEXT_EXEC_END)
             self.assertTrue(va + sz <= UDF_DATA_START or va >= UDF_DATA_END)
@@ -240,6 +292,90 @@ class TestKextLayout(unittest.TestCase):
         self.assertEqual(kc_brk[fp_exec_lo:ro_off], orig[fp_exec_lo:ro_off])
         self.assertEqual(kc_brk[udf_exec_lo:udf_exec_hi], orig[udf_exec_lo:udf_exec_hi])
         self.assertEqual(kc_brk[udf_data_lo:udf_data_hi], orig[udf_data_lo:udf_data_hi])
+
+    def test_far_sources_exist_and_leave_the_checked_code_in_rx(self):
+        m = self.mod
+        for far in (m.FAR_TEXT_SOURCES, m.FAR_BSS_SOURCES):
+            self.assertEqual(len(far), len(set(far)))
+            self.assertLessEqual(set(far), set(m.SOURCES))
+        for src in m.FAR_TEXT_SOURCES:
+            text = (REPO_ROOT / "malum-kext" / src).read_text()
+            self.assertNotIn("malum_hooks", text, src)
+            self.assertNotIn("ravyn_trap_census_abi", text, src)
+        self.assertNotIn("malum_pi5_entry.cpp", m.FAR_TEXT_SOURCES)
+
+    def test_linker_script_places_far_sections_once(self):
+        m = self.mod
+        for brk in (False, True):
+            ld = m.generate_linker_script(Path("/tmp/kpi.ld"), brk_test_ro=brk)
+            self.assertEqual(ld.count(f". = {m.KEXT_RX2_VA:#x};"), 1)
+            self.assertEqual(ld.count(f". = {m.KEXT_RW2_VA:#x};"), 1)
+            self.assertEqual(ld.count("*/wifi_native.o(.text*)"), 1)
+            self.assertEqual(ld.count("*/display_bcm2712.o(.bss*)"), 1)
+            text = next(line for line in ld.splitlines() if line.strip().endswith(") .text*)"))
+            bss = next(line for line in ld.splitlines() if line.strip().endswith(") .bss*)"))
+            for src in m.FAR_TEXT_SOURCES:
+                self.assertIn(f"*/{Path(src).stem}.o", text)
+            for src in m.FAR_BSS_SOURCES:
+                self.assertIn(f"*/{Path(src).stem}.o", bss)
+
+    def test_far_region_overflow_is_named(self):
+        m = self.mod
+        m.validate_region_sizes(0, 0, 4, 4, 0, rx2_span=m.KEXT_RX2_MAX, rw2_span=m.KEXT_RW2_MAX)
+        with self.assertRaisesRegex(ValueError, "RX2 overflow"):
+            m.validate_region_sizes(0, 0, 4, 4, 0, rx2_span=m.KEXT_RX2_MAX + 4)
+        with self.assertRaisesRegex(ValueError, "RW2 overflow"):
+            m.validate_region_sizes(0, 0, 4, 4, 0, rw2_span=m.KEXT_RW2_MAX + 1)
+
+    def test_kernelcache_room_accepts_the_known_layout(self):
+        self.mod.check_kernelcache_room(_fake_kernelcache())
+
+    def test_kernelcache_room_names_what_a_region_overlaps(self):
+        m = self.mod
+        kc = _fake_kernelcache()
+
+        def grown(name, by):
+            return tuple((n, va, size + (by if n == name else 0), seg, host) for n, va, size, seg, host in m.REGIONS)
+
+        for name, by, message in (
+            ("RO", 0x10, "RO ends at .* inside RX2"),
+            ("RX2", 4, "RX2 ends at .* inside add-on slot"),
+            ("add-on slot", 0x1004, "add-on slot ends at .* inside EL1 shim"),
+            ("RX", 0x1000, "RX .* overlaps com.apple.filesystems.hfs.kext __TEXT_EXEC"),
+            ("RW", 0x1000, "RW .* overlaps com.apple.filesystems.hfs.kext __DATA"),
+            ("RW2", 0x40, "RW2 .* is not inside the kernelcache's __DATA"),
+        ):
+            with self.subTest(region=name), self.assertRaisesRegex(ValueError, message):
+                m.check_kernelcache_room(kc, grown(name, by))
+
+    def test_kernelcache_room_rejects_a_kernelcache_with_other_owners(self):
+        m = self.mod
+        for seg, va, name in (("__DATA", m.KEXT_RW2_VA, "RW2"), ("__TEXT_EXEC", m.KEXT_RX2_VA, "RX2")):
+            kc = _fake_kernelcache([("com.example.new", [(seg, va + 0x100, va + 0x200)])])
+            with self.subTest(region=name), self.assertRaisesRegex(ValueError, f"^{name} .*com.example.new {seg}"):
+                m.check_kernelcache_room(kc)
+        with self.assertRaisesRegex(ValueError, "no 64-bit Mach-O"):
+            m.check_kernelcache_room(bytes(64))
+
+    def test_rw2_must_be_empty(self):
+        m = self.mod
+        kc = _fake_kernelcache()
+        kc[m.KEXT_RW2_VA - m.VIRT_BASE + 0x123] = 1
+        with self.assertRaisesRegex(ValueError, "RW2 .* is not empty"):
+            m.check_kernelcache_room(kc)
+        with self.assertRaisesRegex(ValueError, "RW2 .* is not empty"):
+            m.inject_kext_regions(kc, b"", b"\x55" * 8, b"", 0, rw2_span=0x10)
+
+    def test_far_injection_writes_rx2_only(self):
+        m = self.mod
+        orig = _fake_kernelcache()
+        kc = bytearray(orig)
+        rx2 = b"\x77" * 0x321
+        m.inject_kext_regions(kc, b"\xaa" * 16, b"\x55" * 16, b"", 0, brk_test_ro=True, rx2_bytes=rx2, rw2_span=0x40)
+        off = m.KEXT_RX2_VA - m.VIRT_BASE
+        self.assertEqual(kc[off : off + len(rx2)], rx2)
+        self.assertEqual(kc[off + len(rx2) : m.KEXT_RX_VA - m.VIRT_BASE],
+                         orig[off + len(rx2) : m.KEXT_RX_VA - m.VIRT_BASE])
 
 
 if __name__ == "__main__":
