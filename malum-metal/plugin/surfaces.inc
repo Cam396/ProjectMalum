@@ -344,6 +344,49 @@ static BOOL malum_tex_level(MalumV3DTexture *t, NSUInteger level, uint8_t **p, N
     *h = t->_height >> level ? t->_height >> level : 1;
     return YES;
 }
+/* What a copy moves of a texture: its pixels, or one plane of a depth and stencil texture the driver
+ * allocated. There a level's images are not rows of pixels: a stencil image is UIF S8, one of
+ * Depth32Float_Stencil8 holds rows of depth (half the pitch) and then such a stencil image
+ * (mfrp_s8_pitch, mfrp_zs_pitch). The values are those of MTLBlitOption. */
+enum { RV_PLANE_PIXELS = 0, RV_PLANE_DEPTH = 1, RV_PLANE_STENCIL = 2 };
+/* 'options' choose the plane of a combined texture: without any it is depth, as on Apple's GPU. */
+static int rv_tex_plane(MalumV3DTexture *t, NSUInteger options) {
+    MalumV3DTexture *root = rv_tex_root(t);
+    if (root->_parentBuf || root->_iosurface) return RV_PLANE_PIXELS;
+    if (root->_pixelFormat == 253) return RV_PLANE_STENCIL;
+    if (root->_pixelFormat != 260) return RV_PLANE_PIXELS;
+    return t->_pixelFormat == 261 || (options & RV_PLANE_STENCIL) ? RV_PLANE_STENCIL : RV_PLANE_DEPTH;
+}
+static NSUInteger rv_plane_bpp(MalumV3DTexture *t, int plane) {
+    return plane == RV_PLANE_STENCIL ? 1 : plane == RV_PLANE_DEPTH ? 4 : malum_bpp(t->_pixelFormat);
+}
+/* one of the two is depth and stencil, and the other has no such plane to copy to or from */
+static BOOL rv_planes_differ(MalumV3DTexture *a, MalumV3DTexture *b) {
+    const int pa = rv_tex_plane(a, 0), pb = rv_tex_plane(b, 0);
+    return (pa || pb) && rv_plane_bpp(a, pa) != rv_plane_bpp(b, pb);
+}
+/* Copy samples of such a plane to (load) or from linear rows. 'y' counts through the level's images,
+ * as in rv_tex_mem. */
+static void rv_tex_plane_move(MalumV3DTexture *t, int plane, NSUInteger level, NSUInteger x, NSUInteger y,
+                              NSUInteger w, NSUInteger h, void *rows, NSUInteger pitch, BOOL load) {
+    uint8_t *p = NULL;
+    NSUInteger lp = 0, lw = 0, lh = 0;
+    if (!malum_tex_level(t, level, &p, &lp, &lw, &lh)) return;
+    if (t->_rvKind == 6 /* RV_TEX_2D_MS: the samples are stored as pixels */) lw *= 2, lh *= 2;
+    p += y / lh * lh * lp;
+    y %= lh;
+    if (plane == RV_PLANE_STENCIL) {
+        if (rv_tex_root(t)->_pixelFormat == 260) p += lh * lp / 2;
+        mfrp_s8_move(p, (uint32_t)lw, (uint32_t)lh, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, rows,
+                     (uint32_t)pitch, load);
+        return;
+    }
+    p += y * lp / 2 + x * 4;
+    for (NSUInteger r = 0; r < h; ++r) {
+        uint8_t *image = p + r * lp / 2, *row = (uint8_t *)rows + r * pitch;
+        memcpy(load ? row : image, load ? image : row, w * 4);
+    }
+}
 /* texture types, the values of mfcs.h MFCS_TEX_* */
 enum {
     RV_TEX_2D = 0,

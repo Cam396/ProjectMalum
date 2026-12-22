@@ -2,9 +2,14 @@
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
 static int rv_tex_region_why(MalumV3DTexture *t, NSUInteger slice, NSUInteger level, MTLOrigin o, MTLSize sz,
                              const char *side, char *why, size_t whyLen);
-static MalumV3DBuffer *rv_tex_mem(MalumV3DTexture *t, NSUInteger level, NSUInteger x, NSUInteger y,
+static MalumV3DBuffer *rv_tex_mem(MalumV3DTexture *t, int plane, NSUInteger level, NSUInteger x, NSUInteger y,
                                   NSUInteger rowBytes, NSUInteger rows, BOOL writes, NSUInteger *off,
                                   NSUInteger *pitch, int *host, char *why, size_t whyLen);
+static void rv_tex_stencil_store(MalumV3DTexture *t, int plane, NSUInteger level, NSUInteger x, NSUInteger y,
+                                 NSUInteger rowBytes, NSUInteger rows, MalumV3DBuffer *b, NSUInteger pitch);
+static BOOL rv_blit_tex_rows(MalumV3DCommandBuffer *cb, MalumV3DTexture *src, NSUInteger sl, NSUInteger sx,
+                             NSUInteger sy, MalumV3DTexture *dst, NSUInteger dl, NSUInteger dx, NSUInteger dy,
+                             NSUInteger w, NSUInteger h, char *why, size_t whyLen);
 static void rv_blit_tex_wrote(MalumV3DTexture *t, int host, BOOL done);
 static BOOL rv_blit_copy_rows(MalumV3DCommandBuffer *cb, MalumV3DBuffer *dst, NSUInteger dOff,
                               NSUInteger dPitch, MalumV3DBuffer *src, NSUInteger sOff, NSUInteger sPitch,
@@ -172,6 +177,9 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                malum_bpp(src->_pixelFormat) != malum_bpp(dst->_pixelFormat)) {
         snprintf(why, sizeof(why), "pixel formats %lu and %lu have pixels of another size",
                  (unsigned long)src->_pixelFormat, (unsigned long)dst->_pixelFormat);
+    } else if (rv_planes_differ(src, dst)) {
+        snprintf(why, sizeof(why), "formats %lu and %lu: one is depth and stencil, the other is not",
+                 (unsigned long)src->_pixelFormat, (unsigned long)dst->_pixelFormat);
     } else if ((src->_rvKind == RV_TEX_2D_MS) != (dst->_rvKind == RV_TEX_2D_MS)) {
         snprintf(why, sizeof(why),
                  "a copy between a 4x and a single-sampled texture (Metal copies between textures of the "
@@ -182,21 +190,9 @@ MALUM_COMMAND_ERRORS("blit command encoder")
     } else if (src->_rvKind == RV_TEX_2D_MS) {
         /* 4x to 4x: a pixel's samples are a 2x2 block of the stored rows (_rvKind), so the
          * region's samples are the rows of the region scaled by 2 */
-        const NSUInteger bpp = malum_bpp(dst->_pixelFormat), w2 = 2 * sz.width, h2 = 2 * sz.height;
         mfws_flush();
-        NSUInteger sOff = 0, sPitch = 0, dOff = 0, dPitch = 0;
-        int sHost = 0, dHost = 0;
-        MalumV3DBuffer *sm = rv_tex_mem(src, 0, 2 * so.x, 2 * so.y, w2 * bpp, h2, NO, &sOff, &sPitch, &sHost,
-                                        why, sizeof(why));
-        MalumV3DBuffer *dm = sm ? rv_tex_mem(dst, 0, 2 * do_.x, 2 * do_.y, w2 * bpp, h2, YES, &dOff, &dPitch,
-                                             &dHost, why, sizeof(why))
-                                : nil;
-        if (dm)
-            rv_blit_tex_wrote(
-                dst, dHost,
-                rv_blit_copy_rows(_cb, dm, dOff, dPitch, sm, sOff, sPitch, w2 * bpp, h2, why, sizeof(why)));
-        [sm release];
-        [dm release];
+        (void)rv_blit_tex_rows(_cb, src, 0, 2 * so.x, 2 * so.y, dst, 0, 2 * do_.x, 2 * do_.y, 2 * sz.width,
+                               2 * sz.height, why, sizeof(why));
     } else if (sl == 0 && dl == 0 && rv_img0(src, ss, so, sz) && rv_img0(dst, ds, do_, sz) &&
                gIsWindowServer && rv_gpu_blit_tex(src, so.x, so.y, sz.width, sz.height, dst, do_.x, do_.y)) {
         dst->_srcKind |= 4;
@@ -251,21 +247,8 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         done = YES;
         for (NSUInteger k = 0; k < sz.depth && done; ++k) {
             const NSUInteger si = rv_img_of(src, ss, so, k), di = rv_img_of(dst, ds, do_, k);
-            NSUInteger sOff = 0, sPitch = 0, dOff = 0, dPitch = 0;
-            int sHost = 0, dHost = 0;
-            MalumV3DBuffer *sm = rv_tex_mem(src, sl, so.x, si * rv_lvl_h(src, sl) + so.y, w * bpp, h, NO,
-                                            &sOff, &sPitch, &sHost, why, sizeof(why));
-            MalumV3DBuffer *dm = sm ? rv_tex_mem(dst, dl, do_.x, di * rv_lvl_h(dst, dl) + do_.y, w * bpp, h,
-                                                 YES, &dOff, &dPitch, &dHost, why, sizeof(why))
-                                    : nil;
-            done = NO;
-            if (dm) {
-                done =
-                    rv_blit_copy_rows(_cb, dm, dOff, dPitch, sm, sOff, sPitch, w * bpp, h, why, sizeof(why));
-                rv_blit_tex_wrote(dst, dHost, done);
-            }
-            [sm release];
-            [dm release];
+            done = rv_blit_tex_rows(_cb, src, sl, so.x, si * rv_lvl_h(src, sl) + so.y, dst, dl, do_.x,
+                                    di * rv_lvl_h(dst, dl) + do_.y, w, h, why, sizeof(why));
         }
         if (done && dl == 0) {
             dst->_srcKind |= 4;
@@ -297,6 +280,27 @@ MALUM_COMMAND_ERRORS("blit command encoder")
        destinationSlice:(NSUInteger)ds
        destinationLevel:(NSUInteger)dl
       destinationOrigin:(MTLOrigin)do_ {
+    [self copyFromBuffer:src
+               sourceOffset:srcOff
+          sourceBytesPerRow:sbpr
+        sourceBytesPerImage:sbpi
+                 sourceSize:sz
+                  toTexture:dst
+           destinationSlice:ds
+           destinationLevel:dl
+          destinationOrigin:do_
+                    options:0];
+}
+- (void)copyFromBuffer:(MalumV3DBuffer *)src
+           sourceOffset:(NSUInteger)srcOff
+      sourceBytesPerRow:(NSUInteger)sbpr
+    sourceBytesPerImage:(NSUInteger)sbpi
+             sourceSize:(MTLSize)sz
+              toTexture:(MalumV3DTexture *)dst
+       destinationSlice:(NSUInteger)ds
+       destinationLevel:(NSUInteger)dl
+      destinationOrigin:(MTLOrigin)do_
+                options:(NSUInteger)opts {
     if (!_cb) return;
     rv_cb_use(_cb, dst);
     char why[300];
@@ -311,7 +315,8 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         snprintf(why, sizeof(why), "a copy from a buffer to a 4x texture (Metal has none)");
     } else if (!rv_tex_region_why(dst, ds, dl, do_, sz, "destination", why, sizeof(why))) {
         const NSUInteger side = malum_block_side(dst->_pixelFormat);
-        const NSUInteger rowBytes = malum_blocks(sz.width, side) * malum_bpp(dst->_pixelFormat);
+        const int plane = rv_tex_plane(dst, opts);
+        const NSUInteger rowBytes = malum_blocks(sz.width, side) * rv_plane_bpp(dst, plane);
         const NSUInteger rows = malum_blocks(sz.height, side);
         const NSUInteger pitch = sbpr ? sbpr : rowBytes;
         if (pitch < rowBytes) {
@@ -333,11 +338,15 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                 const NSUInteger di = rv_img_of(dst, ds, do_, k);
                 NSUInteger dOff = 0, dPitch = 0;
                 int dHost = 0;
-                MalumV3DBuffer *dm = rv_tex_mem(dst, dl, do_.x, di * rv_lvl_h(dst, dl) + do_.y, rowBytes,
-                                                rows, YES, &dOff, &dPitch, &dHost, why, sizeof(why));
+                MalumV3DBuffer *dm =
+                    rv_tex_mem(dst, plane, dl, do_.x, di * rv_lvl_h(dst, dl) + do_.y, rowBytes, rows, YES,
+                               &dOff, &dPitch, &dHost, why, sizeof(why));
                 if (dm) {
                     const BOOL done = rv_blit_copy_rows(_cb, dm, dOff, dPitch, src, srcOff + k * sbpi, pitch,
                                                         rowBytes, rows, why, sizeof(why));
+                    if (done)
+                        rv_tex_stencil_store(dst, plane, dl, do_.x, di * rv_lvl_h(dst, dl) + do_.y, rowBytes,
+                                             rows, dm, dPitch);
                     rv_blit_tex_wrote(dst, dHost, done);
                     if (done && dl == 0) dst->_srcKind |= 2;
                     [dm release];
@@ -346,20 +355,6 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         }
     }
     if (why[0]) rv_blit_fail(_cb, "copyFromBuffer:...toTexture:", why);
-}
-- (void)copyFromBuffer:(MalumV3DBuffer *)src
-           sourceOffset:(NSUInteger)srcOff
-      sourceBytesPerRow:(NSUInteger)sbpr
-    sourceBytesPerImage:(NSUInteger)sbpi
-             sourceSize:(MTLSize)sz
-              toTexture:(MalumV3DTexture *)dst
-       destinationSlice:(NSUInteger)ds
-       destinationLevel:(NSUInteger)dl
-      destinationOrigin:(MTLOrigin)do_
-                options:(NSUInteger)opts {
-    (void)opts;
-    [self copyFromBuffer:src sourceOffset:srcOff sourceBytesPerRow:sbpr sourceBytesPerImage:sbpi
-              sourceSize:sz toTexture:dst destinationSlice:ds destinationLevel:dl destinationOrigin:do_];
 }
 - (void)copyFromTexture:(MalumV3DTexture *)src
                  sourceSlice:(NSUInteger)ss
@@ -370,6 +365,27 @@ MALUM_COMMAND_ERRORS("blit command encoder")
            destinationOffset:(NSUInteger)dstOff
       destinationBytesPerRow:(NSUInteger)dbpr
     destinationBytesPerImage:(NSUInteger)dbpi {
+    [self copyFromTexture:src
+                     sourceSlice:ss
+                     sourceLevel:sl
+                    sourceOrigin:so
+                      sourceSize:sz
+                        toBuffer:dst
+               destinationOffset:dstOff
+          destinationBytesPerRow:dbpr
+        destinationBytesPerImage:dbpi
+                         options:0];
+}
+- (void)copyFromTexture:(MalumV3DTexture *)src
+                 sourceSlice:(NSUInteger)ss
+                 sourceLevel:(NSUInteger)sl
+                sourceOrigin:(MTLOrigin)so
+                  sourceSize:(MTLSize)sz
+                    toBuffer:(MalumV3DBuffer *)dst
+           destinationOffset:(NSUInteger)dstOff
+      destinationBytesPerRow:(NSUInteger)dbpr
+    destinationBytesPerImage:(NSUInteger)dbpi
+                     options:(NSUInteger)opts {
     if (!_cb) return;
     char why[300];
     why[0] = 0;
@@ -383,7 +399,8 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         snprintf(why, sizeof(why), "a copy from a 4x texture to a buffer (Metal has none)");
     } else if (!rv_tex_region_why(src, ss, sl, so, sz, "source", why, sizeof(why))) {
         const NSUInteger side = malum_block_side(src->_pixelFormat);
-        const NSUInteger rowBytes = malum_blocks(sz.width, side) * malum_bpp(src->_pixelFormat);
+        const int plane = rv_tex_plane(src, opts);
+        const NSUInteger rowBytes = malum_blocks(sz.width, side) * rv_plane_bpp(src, plane);
         const NSUInteger rows = malum_blocks(sz.height, side);
         const NSUInteger pitch = dbpr ? dbpr : rowBytes;
         if (pitch < rowBytes) {
@@ -406,8 +423,8 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                 const NSUInteger si = rv_img_of(src, ss, so, k);
                 NSUInteger sOff = 0, sPitch = 0;
                 int sHost = 0;
-                MalumV3DBuffer *sm = rv_tex_mem(src, sl, so.x, si * rv_lvl_h(src, sl) + so.y, rowBytes, rows,
-                                                NO, &sOff, &sPitch, &sHost, why, sizeof(why));
+                MalumV3DBuffer *sm = rv_tex_mem(src, plane, sl, so.x, si * rv_lvl_h(src, sl) + so.y, rowBytes,
+                                                rows, NO, &sOff, &sPitch, &sHost, why, sizeof(why));
                 if (sm) {
                     (void)rv_blit_copy_rows(_cb, dst, dstOff + k * dbpi, pitch, sm, sOff, sPitch, rowBytes,
                                             rows, why, sizeof(why));
@@ -417,20 +434,6 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         }
     }
     if (why[0]) rv_blit_fail(_cb, "copyFromTexture:...toBuffer:", why);
-}
-- (void)copyFromTexture:(MalumV3DTexture *)src
-                 sourceSlice:(NSUInteger)ss
-                 sourceLevel:(NSUInteger)sl
-                sourceOrigin:(MTLOrigin)so
-                  sourceSize:(MTLSize)sz
-                    toBuffer:(MalumV3DBuffer *)dst
-           destinationOffset:(NSUInteger)dstOff
-      destinationBytesPerRow:(NSUInteger)dbpr
-    destinationBytesPerImage:(NSUInteger)dbpi
-                     options:(NSUInteger)opts {
-    (void)opts;
-    [self copyFromTexture:src sourceSlice:ss sourceLevel:sl sourceOrigin:so sourceSize:sz
-                 toBuffer:dst destinationOffset:dstOff destinationBytesPerRow:dbpr destinationBytesPerImage:dbpi];
 }
 /* Measured on Apple's GPU (tests/graphics/mfcs/blit_capture.m): every level of a run is
  * copied whole, image by image (3D: all its depth planes); -copyFromTexture:toTexture: copies the

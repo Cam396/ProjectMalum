@@ -124,8 +124,9 @@ static int rv_tex_region_why(MalumV3DTexture *t, NSUInteger slice, NSUInteger le
  * 'level' from pixel (x, y), at *off, *pitch bytes apart. A texture made from a buffer is that
  * buffer; a texture in a BO (its own, an IOSurface's V3D import) a buffer over the BO; one in host
  * memory a buffer over its rows, which the dispatch runs from a GPU mirror like any host-memory
- * binding (*host = 1: what the GPU wrote is copied back into the texture's memory). */
-static MalumV3DBuffer *rv_tex_mem(MalumV3DTexture *t, NSUInteger level, NSUInteger x, NSUInteger y,
+ * binding (*host = 1: what the GPU wrote is copied back into the texture's memory). A stencil plane
+ * (rv_tex_plane) gives a linear copy of the region, which rv_tex_stencil_store puts back. */
+static MalumV3DBuffer *rv_tex_mem(MalumV3DTexture *t, int plane, NSUInteger level, NSUInteger x, NSUInteger y,
                                   NSUInteger rowBytes, NSUInteger rows, BOOL writes, NSUInteger *off,
                                   NSUInteger *pitch, int *host, char *why, size_t whyLen) {
     uint8_t *p = NULL;
@@ -137,8 +138,36 @@ static MalumV3DBuffer *rv_tex_mem(MalumV3DTexture *t, NSUInteger level, NSUInteg
         return nil;
     }
     const NSUInteger side = malum_block_side(t->_pixelFormat);
-    const NSUInteger at =
-        (NSUInteger)(p - (uint8_t *)t->_contents) + (y / side) * lp + (x / side) * malum_bpp(t->_pixelFormat);
+    if (plane == RV_PLANE_STENCIL) {
+        *host = 1;
+        *off = 0;
+        *pitch = (rowBytes + 63) & ~63UL;
+        MalumV3DBuffer *b = [[MalumV3DBuffer alloc] initWithDevice:t->_device
+                                                              conn:gDev.conn
+                                                            length:*pitch * rows];
+        if (!b || !rv_buf_cpu(b)) {
+            snprintf(why, whyLen, "no memory for a %lux%lu stencil copy", (unsigned long)rowBytes,
+                     (unsigned long)rows);
+            [b release];
+            return nil;
+        }
+        if (!writes) {
+            mfws_flush();
+            rv_tex_sync_for_cpu(t);
+            rv_tex_plane_move(t, plane, level, x, y, rowBytes, rows, b->_contents, *pitch, YES);
+            [b didModifyRange:(NSRange){0, b->_length}];
+        }
+        return b;
+    }
+    NSUInteger image = 0; /* rows of depth: from the start of their image */
+    if (plane == RV_PLANE_DEPTH) {
+        if (t->_rvKind == RV_TEX_2D_MS) lh *= 2;
+        image = y / lh * lh * lp;
+        y %= lh;
+        lp /= 2;
+    }
+    const NSUInteger at = (NSUInteger)(p - (uint8_t *)t->_contents) + image + (y / side) * lp +
+                          (x / side) * rv_plane_bpp(t, plane);
     const NSUInteger extent = (rows - 1) * lp + rowBytes;
     *pitch = lp;
     if (t->_parentBuf) {
@@ -169,6 +198,21 @@ static MalumV3DBuffer *rv_tex_mem(MalumV3DTexture *t, NSUInteger level, NSUInteg
                                                   bytes:(uint8_t *)t->_contents + at
                                                  length:extent
                                             deallocator:nil];
+}
+/* pectin_copy_bytes wrote the linear copy 'b' of a stencil region (rv_tex_mem): put it back */
+static void rv_tex_stencil_store(MalumV3DTexture *t, int plane, NSUInteger level, NSUInteger x, NSUInteger y,
+                                 NSUInteger rowBytes, NSUInteger rows, MalumV3DBuffer *b, NSUInteger pitch) {
+    if (plane != RV_PLANE_STENCIL) return;
+    void *linear = rv_buf_cpu(b);
+    if (!linear) return;
+    mfws_flush();
+    rv_tex_sync_for_cpu(t);
+    rv_tex_plane_move(t, plane, level, x, y, rowBytes, rows, linear, pitch, NO);
+    MalumV3DTexture *root = rv_tex_root(t);
+    if (root->_boHandle && root->_conn) {
+        const uint64_t handle = root->_boHandle;
+        IOConnectCallScalarMethod(root->_conn, MALUM_SYNC_BUFFER, &handle, 1, NULL, NULL);
+    }
 }
 /* after pectin_copy_bytes wrote texture 't' (done) or failed to (WindowServer: its contents are stale) */
 static void rv_blit_tex_wrote(MalumV3DTexture *t, int host, BOOL done) {
@@ -224,6 +268,35 @@ static BOOL rv_blit_copy_rows(MalumV3DCommandBuffer *cb, MalumV3DBuffer *dst, NS
     [ce setBuffer:nil offset:0 atIndex:1];
     [ce release];
     return ok;
+}
+
+/* w x h stored pixels of a level of 'src' to a level of 'dst'; y counts through the images. A
+ * combined texture's depth and stencil both move. */
+static BOOL rv_blit_tex_rows(MalumV3DCommandBuffer *cb, MalumV3DTexture *src, NSUInteger sl, NSUInteger sx,
+                             NSUInteger sy, MalumV3DTexture *dst, NSUInteger dl, NSUInteger dx, NSUInteger dy,
+                             NSUInteger w, NSUInteger h, char *why, size_t whyLen) {
+    int sp = rv_tex_plane(src, 0), dp = rv_tex_plane(dst, 0);
+    const BOOL both = sp == RV_PLANE_DEPTH && dp == RV_PLANE_DEPTH;
+    BOOL done = YES;
+    for (int i = 0; i <= both && done; ++i) {
+        if (i) sp = dp = RV_PLANE_STENCIL;
+        const NSUInteger rowBytes = w * rv_plane_bpp(src, sp);
+        NSUInteger sOff = 0, sPitch = 0, dOff = 0, dPitch = 0;
+        int sHost = 0, dHost = 0;
+        MalumV3DBuffer *sm =
+            rv_tex_mem(src, sp, sl, sx, sy, rowBytes, h, NO, &sOff, &sPitch, &sHost, why, whyLen);
+        MalumV3DBuffer *dm =
+            sm ? rv_tex_mem(dst, dp, dl, dx, dy, rowBytes, h, YES, &dOff, &dPitch, &dHost, why, whyLen) : nil;
+        done = NO;
+        if (dm) {
+            done = rv_blit_copy_rows(cb, dm, dOff, dPitch, sm, sOff, sPitch, rowBytes, h, why, whyLen);
+            if (done) rv_tex_stencil_store(dst, dp, dl, dx, dy, rowBytes, h, dm, dPitch);
+            rv_blit_tex_wrote(dst, dHost, done);
+        }
+        [sm release];
+        [dm release];
+    }
+    return done;
 }
 
 @implementation MalumV3DBlitCommandEncoder (MalumBuiltinKernels)
