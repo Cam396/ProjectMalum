@@ -89,6 +89,9 @@ enum {
 };
 
 struct mf_air_varyings {
+    /* in: the buffer numbers the vertex descriptor fetches from. What a vertex function reads through
+     * argument buffers gets other ones (struct mf_air_indirect). */
+    uint32_t vertex_buffers;
     uint32_t count;
     char names[MF_AIR_MAX_VARYINGS][128];
 };
@@ -101,7 +104,7 @@ struct mf_air_varyings {
 /* A buffer a vertex or fragment function reaches through an argument buffer: the pointer with
  * [[id(id)]] in the argument buffer at [[buffer(buffer)]]. V3D binds buffers by number, so the
  * translated function reads it as buffer 'slot', a number the function does not use itself; whoever
- * draws binds there what the argument buffer points to. */
+ * draws binds there what the argument buffer points to. Textures the same way, with texture numbers. */
 #define MF_AIR_MAX_INDIRECT 16
 struct mf_air_indirect {
     uint8_t slot, buffer;
@@ -148,6 +151,8 @@ struct mf_air_info {
     uint32_t vs_output_mask; /* vertex function without a result: the device buffers it may write */
     uint8_t indirect_count;  /* argument buffer entries read (vertex, fragment) */
     struct mf_air_indirect indirect[MF_AIR_MAX_INDIRECT];
+    uint8_t indirect_texture_count;
+    struct mf_air_indirect indirect_texture[MF_AIR_MAX_INDIRECT];
 };
 
 /* Translate function 'name' of one AIR bitcode module. Returns NULL and a

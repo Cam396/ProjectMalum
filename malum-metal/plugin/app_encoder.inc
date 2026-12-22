@@ -1120,24 +1120,63 @@ struct rv_indirect {
     MalumV3DBuffer *obj;
     uint8_t stage, slot;
 };
-- (unsigned)rvBindIndirect:(struct rv_indirect *)was max:(unsigned)max {
+struct rv_indirect_texture {
+    struct mfcs_texture mt;
+    uint8_t stage, slot;
+};
+- (BOOL)rvIndirectEntry:(unsigned)ident ofBuffer:(unsigned)buffer stage:(unsigned)s value:(uint64_t *)value {
+    const struct mfcs_buffer *ab = &rv_stage(self, (int)s)->buffers[buffer];
+    MalumV3DBuffer *abo = _bufObj[s][buffer];
+    const uint8_t *field = abo ? malum_argument_slot(abo->_contents, abo->_length, ab->offset, ident)
+                           : ab->bytes
+                               ? malum_argument_slot((void *)(uintptr_t)ab->bytes, ab->bytes_len, 0, ident)
+                               : NULL;
+    if (field) memcpy(value, field, sizeof(*value));
+    return field != NULL;
+}
+/* The same for textures: the argument buffer holds a texture's gpuResourceID. */
+- (unsigned)rvBindIndirectTextures:(struct rv_indirect_texture *)was max:(unsigned)max {
     unsigned n = 0, slot, buffer, ident;
     for (unsigned s = 0; s < 2; ++s) {
-        for (unsigned i = 0; mfrp_pipeline_indirect(_st.pipeline, s, i, &slot, &buffer, &ident); ++i) {
-            const struct mfcs_buffer *ab = &rv_stage(self, (int)s)->buffers[buffer];
-            MalumV3DBuffer *abo = _bufObj[s][buffer];
+        for (unsigned i = 0; mfrp_pipeline_indirect_texture(_st.pipeline, s, i, &slot, &buffer, &ident);
+             ++i) {
             uint64_t value = 0;
-            const uint8_t *field =
-                abo         ? malum_argument_slot(abo->_contents, abo->_length, ab->offset, ident)
-                : ab->bytes ? malum_argument_slot((void *)(uintptr_t)ab->bytes, ab->bytes_len, 0, ident)
-                            : NULL;
             char m[160];
-            if (!field || n == max) {
+            if (n == max || ![self rvIndirectEntry:ident ofBuffer:buffer stage:s value:&value]) {
                 snprintf(m, sizeof(m), "argument buffer %u: entry %u is not readable", buffer, ident);
                 [self rvFail:m];
                 return n;
             }
-            memcpy(&value, field, sizeof(value));
+            MalumV3DTexture *to = nil;
+            for (NSUInteger k = _nkeep; value && k && !to; --k) {
+                MalumV3DTexture *t = malum_is_cls(_keep[k - 1], "MalumV3DTexture") ? _keep[k - 1] : nil;
+                if (t && [t gpuResourceID] == value) to = t;
+            }
+            if (value && !to) {
+                snprintf(m, sizeof(m), "argument buffer %u: entry %u is no texture the encoder uses", buffer,
+                         ident);
+                [self rvFail:m];
+                return n;
+            }
+            was[n++] = (struct rv_indirect_texture){rv_stage(self, (int)s)->textures[slot], (uint8_t)s,
+                                                    (uint8_t)slot};
+            [self rvSetTexture:to index:slot stage:(int)s];
+            if (_failed) return n;
+        }
+    }
+    return n;
+}
+- (unsigned)rvBindIndirect:(struct rv_indirect *)was max:(unsigned)max {
+    unsigned n = 0, slot, buffer, ident;
+    for (unsigned s = 0; s < 2; ++s) {
+        for (unsigned i = 0; mfrp_pipeline_indirect(_st.pipeline, s, i, &slot, &buffer, &ident); ++i) {
+            uint64_t value = 0;
+            char m[160];
+            if (n == max || ![self rvIndirectEntry:ident ofBuffer:buffer stage:s value:&value]) {
+                snprintf(m, sizeof(m), "argument buffer %u: entry %u is not readable", buffer, ident);
+                [self rvFail:m];
+                return n;
+            }
             MalumV3DBuffer *to = nil;
             for (NSUInteger k = _nkeep; value && k && !to; --k) {
                 MalumV3DBuffer *b = malum_is_cls(_keep[k - 1], "MalumV3DBuffer") ? _keep[k - 1] : nil;
@@ -1181,6 +1220,8 @@ struct rv_indirect {
     rv_app_draw_config(self);
     struct rv_indirect was[2 * MFCS_MAX_BUFFERS];
     const unsigned nwas = [self rvBindIndirect:was max:2 * MFCS_MAX_BUFFERS];
+    struct rv_indirect_texture twas[2 * MFCS_MAX_TEXTURES];
+    const unsigned ntwas = _failed ? 0 : [self rvBindIndirectTextures:twas max:2 * MFCS_MAX_TEXTURES];
     _st.indirect_bound = !_failed;
     const uint64_t t0 = rv_uptime_ns();
     const int drawn = !_failed && mfrp_draw(_pass, &_st, dr, err, sizeof(err));
@@ -1190,6 +1231,8 @@ struct rv_indirect {
         rv_stage(self, w->stage)->buffers[w->slot] = w->mb;
         _bufObj[w->stage][w->slot] = w->obj;
     }
+    for (unsigned i = ntwas; i; --i)
+        rv_stage(self, twas[i - 1].stage)->textures[twas[i - 1].slot] = twas[i - 1].mt;
     if (_failed) return;
     const uint64_t ms = (rv_uptime_ns() - t0) / 1000000u;
     if (ms >= 250) {

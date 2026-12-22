@@ -2045,10 +2045,11 @@ static void group_allocas(struct ctx *c, LLVMValueRef fn) {
 
 /* ---- instructions ---------------------------------------------------------- */
 
-/* The [[id(n)]] of the buffer pointer at byte 'want' of an argument buffer's type, or -1. Each member
+/* The [[id(n)]] of the entry at byte 'want' of an argument buffer's type and what it is ("air.buffer",
+ * "air.texture", ...), or -1. Each member
  * is { offset, size, array length, type, name, "air.indirect_argument", X }: X is the argument's own
  * entry, or for a nested struct or array its first id, with the member's own list in front of it. */
-static int64_t argbuf_id(LLVMValueRef members, uint64_t want, int64_t base_id) {
+static int64_t argbuf_id(LLVMValueRef members, uint64_t want, int64_t base_id, const char **what) {
     LLVMValueRef m[256];
     const unsigned n = members ? md_ops(members, m, 256) : 0;
     LLVMValueRef nested = NULL;
@@ -2062,20 +2063,42 @@ static int64_t argbuf_id(LLVMValueRef members, uint64_t want, int64_t base_id) {
         if (off < 0 || size <= 0 || want < (uint64_t)off) continue;
         const uint64_t at = want - (uint64_t)off;
         if (at >= (uint64_t)size * (uint64_t)(len > 1 ? len : 1)) continue;
-        if (LLVMIsAConstantInt(x)) return len ? -1 : argbuf_id(sub, at, base_id + md_int(x, 0));
+        if (LLVMIsAConstantInt(x)) return len ? -1 : argbuf_id(sub, at, base_id + md_int(x, 0), what);
         LLVMValueRef ops[32];
         const unsigned nops = md_ops(x, ops, 32);
         const char *kind = nops > 1 ? md_str(ops[1]) : NULL;
         const int li = md_find(ops, nops, "air.location_index");
-        if (!kind || strcmp(kind, "air.buffer") || li < 0 || (unsigned)li + 1 >= nops || size != 8 || at % 8)
-            return -1;
+        if (!kind || li < 0 || (unsigned)li + 1 >= nops || size != 8 || at % 8) return -1;
+        *what = kind;
         return base_id + md_int(ops[li + 1], 0) + (int64_t)(at / 8);
     }
     return -1;
 }
 
-/* A pointer read from an argument buffer in a vertex or fragment function: the buffer it points to gets
- * a number of its own (struct mf_air_indirect). The place in the argument buffer must be known now. */
+/* A pointer or texture read from an argument buffer in a vertex or fragment function: the buffer it points to
+ * or the texture gets a number of its own (struct mf_air_indirect). The place in the argument buffer must be
+ * known now. */
+static void argbuf_texture(struct ctx *c, LLVMValueRef inst, unsigned buffer, uint16_t id) {
+    struct mf_air_info *info = c->info;
+    unsigned i = 0;
+    while (i < info->indirect_texture_count &&
+           (info->indirect_texture[i].buffer != buffer || info->indirect_texture[i].id != id))
+        i++;
+    if (i == info->indirect_texture_count) {
+        int slot = 15;
+        while (slot >= 0 && (info->texture_mask & (1u << slot)))
+            slot--;
+        if (slot < 0 || i == MF_AIR_MAX_INDIRECT) {
+            fail(c, "too many textures read through argument buffers");
+            return;
+        }
+        info->indirect_texture[info->indirect_texture_count++] =
+            (struct mf_air_indirect){.slot = (uint8_t)slot, .buffer = (uint8_t)buffer, .id = id};
+        info->texture_mask |= 1u << slot;
+    }
+    new_val(c, inst, AV_TEXTURE)->res = info->indirect_texture[i].slot;
+}
+
 static void argbuf_load(struct ctx *c, LLVMValueRef inst, const struct aval *p) {
     nir_builder *b = &c->b;
     uint64_t off = 0;
@@ -2102,9 +2125,19 @@ static void argbuf_load(struct ctx *c, LLVMValueRef inst, const struct aval *p) 
     }
     const LLVMTypeRef ty = LLVMTypeOf(inst);
     const unsigned space = LLVMGetTypeKind(ty) == LLVMPointerTypeKind ? LLVMGetPointerAddressSpace(ty) : 0;
-    const int64_t id = LLVMIsAArgument(at) && (space == 1 || space == 2) ? argbuf_id(p->argbuf, off, 0) : -1;
-    if (id < 0 || id > UINT16_MAX) {
-        fail(c, "only buffer pointers can be read from an argument buffer (byte %llu)",
+    const char *what = "";
+    const int64_t id =
+        LLVMIsAArgument(at) && (space == 1 || space == 2) ? argbuf_id(p->argbuf, off, 0, &what) : -1;
+    if (id >= 0 && id <= UINT16_MAX && !strcmp(what, "air.texture")) {
+        argbuf_texture(c, inst, p->res, (uint16_t)id);
+        return;
+    }
+    if (id >= 0 && !strcmp(what, "air.sampler")) {
+        fail(c, "a sampler in an argument buffer is not supported (byte %llu)", (unsigned long long)off);
+        return;
+    }
+    if (id < 0 || id > UINT16_MAX || strcmp(what, "air.buffer")) {
+        fail(c, "only buffer pointers and textures can be read from an argument buffer (byte %llu)",
              (unsigned long long)off);
         return;
     }
@@ -2113,9 +2146,12 @@ static void argbuf_load(struct ctx *c, LLVMValueRef inst, const struct aval *p) 
     while (i < info->indirect_count && (info->indirect[i].buffer != p->res || info->indirect[i].id != id))
         i++;
     if (i == info->indirect_count) {
-        /* from the top: vertex descriptors use the low numbers */
+        /* from the top: the functions themselves mostly use low numbers */
+        const uint32_t used =
+            info->buffer_mask |
+            (c->b.shader->info.stage == MESA_SHADER_VERTEX && c->vary ? c->vary->vertex_buffers : 0);
         int slot = 30;
-        while (slot >= 0 && (info->buffer_mask & (1u << slot)))
+        while (slot >= 0 && (used & (1u << slot)))
             slot--;
         if (slot < 0 || i == MF_AIR_MAX_INDIRECT) {
             fail(c, "too many buffers read through argument buffers");

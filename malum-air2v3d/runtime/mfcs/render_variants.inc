@@ -1,14 +1,25 @@
 /* Compiling one variant of a render pipeline.
  * Part of mfcs.c, which is compiled as a whole. */
 
+static int rp_indirect(const struct mf_air_indirect *all, unsigned count, unsigned i, unsigned *slot,
+                       unsigned *buffer, unsigned *id) {
+    if (i >= count) return 0;
+    *slot = all[i].slot;
+    *buffer = all[i].buffer;
+    *id = all[i].id;
+    return 1;
+}
+
 int mfrp_pipeline_indirect(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
                            unsigned *buffer, unsigned *id) {
     const struct mf_air_info *info = p ? (stage ? &p->fs.info : &p->vs.info) : NULL;
-    if (!info || i >= info->indirect_count) return 0;
-    *slot = info->indirect[i].slot;
-    *buffer = info->indirect[i].buffer;
-    *id = info->indirect[i].id;
-    return 1;
+    return info && rp_indirect(info->indirect, info->indirect_count, i, slot, buffer, id);
+}
+
+int mfrp_pipeline_indirect_texture(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
+                                   unsigned *buffer, unsigned *id) {
+    const struct mf_air_info *info = p ? (stage ? &p->fs.info : &p->vs.info) : NULL;
+    return info && rp_indirect(info->indirect_texture, info->indirect_texture_count, i, slot, buffer, id);
 }
 
 /* fragment [[buffer(n)]] -> UBO RP_UBO_FS_BUF + n */

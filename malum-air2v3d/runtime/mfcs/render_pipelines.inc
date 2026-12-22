@@ -678,6 +678,9 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
     __atomic_fetch_add(&g_rp_ntranslations, 1, __ATOMIC_RELAXED);
     struct mf_air_varyings vary;
     memset(&vary, 0, sizeof(vary));
+    for (unsigned loc = 0; d->has_vertex_desc && loc < MFRP_MAX_ATTRS; loc++)
+        if (d->attr[loc].format && d->attr[loc].buffer < MFCS_MAX_BUFFERS)
+            vary.vertex_buffers |= 1u << d->attr[loc].buffer;
     /* the stages' function constants (struct mfcs_constants -> mf_air_constants) */
     struct mf_air_constants fcs[2];
     const struct mf_air_constants *vs_fc = rp_constants(d->vs_constants, &fcs[0]);
