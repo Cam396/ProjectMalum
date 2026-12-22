@@ -238,8 +238,7 @@ static BOOL rv_blit_copy_rows(MalumV3DCommandBuffer *cb, MalumV3DBuffer *dst, NS
         MalumV3DTexture *tex = (MalumV3DTexture *)texture;
         const NSUInteger levels = tex->_rvLevels > 1 ? tex->_rvLevels : 1;
         if (levels < 2) return; /* one level: nothing to generate */
-        const BOOL is3d =
-            tex->_rvKind == RV_TEX_3D; /* one 3D view per level, kernel pectin_generate_mip3d */
+        const BOOL is3d = tex->_rvKind == RV_TEX_3D; /* one 3D view per level, kernel pectin_generate_mip3d */
         const NSUInteger slices = is3d ? 1u : rv_tex_imgs(tex, 0);
         const NSUInteger vtype = is3d                                                           ? 7u
                                  : tex->_rvKind == RV_TEX_1D || tex->_rvKind == RV_TEX_1D_ARRAY ? 0u

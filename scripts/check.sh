@@ -73,56 +73,7 @@ if command -v clang-format >/dev/null 2>&1 && git rev-parse --is-inside-work-tre
         DIFF_BASE="$(git merge-base origin/main HEAD || true)"
     fi
     if [ -n "$DIFF_BASE" ]; then
-        python3 - "$DIFF_BASE" <<'PY'
-import re, subprocess, sys
-from pathlib import Path
-
-base = sys.argv[1]
-diff = subprocess.check_output(
-    ["git", "diff", "-U0", "--diff-filter=ACMR", base, "--", "*.c", "*.cc", "*.cpp", "*.h", "*.hpp", "*.m", "*.mm"],
-    text=True,
-)
-cur_file = None
-ranges: dict[str, list[str]] = {}
-for line in diff.splitlines():
-    if line.startswith("+++ b/"):
-        f = line[6:]
-        if re.match(r"^(malum-kext|malum-xlate|malum-metal|malum-air2v3d|malum-audio)/", f) and not re.search(
-            r"(v3d_packet_v71_pack|v3d71_shaders_gen)\.h$", f
-        ):
-            cur_file = f
-        else:
-            cur_file = None
-    elif cur_file and line.startswith("@@ "):
-        m = re.search(r"\+(\d+)(?:,(\d+))?", line)
-        if m:
-            start = int(m.group(1))
-            count = int(m.group(2)) if m.group(2) is not None else 1
-            if count > 0:
-                ranges.setdefault(cur_file, []).append(f"{start}:{start + count - 1}")
-
-if not ranges:
-    print("[FMT] No changed active C/C++/ObjC lines in range")
-    sys.exit(0)
-
-failed = False
-for f, rlist in sorted(ranges.items()):
-    if not Path(f).is_file():
-        continue
-    cmd = ["clang-format", "--dry-run", "--Werror", "--style=file"]
-    for r in rlist:
-        cmd.append(f"--lines={r}")
-    cmd.append(f)
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        print(res.stderr, file=sys.stderr)
-        failed = True
-    else:
-        print(f"[FMT] PASS {f} ({', '.join(rlist)})")
-
-if failed:
-    sys.exit(1)
-PY
+        python3 scripts/check_format.py "$DIFF_BASE"
     fi
 elif [ -n "${CI:-}" ]; then
     echo "ERROR: clang-format is required in CI" >&2
