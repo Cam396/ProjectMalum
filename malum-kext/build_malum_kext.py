@@ -108,7 +108,7 @@ SOURCES = [
 # Per-file optimisation policy (all units also pass -fno-unroll-loops):
 # - -O2 for hot-path block I/O, Ethernet, xHCI, SDHCI, and the mailbox.
 # - -Oz for cold, init-only, and opt-in modules.
-# - -Os for the remaining active drivers (GPU, display, default SDIO/Wi-Fi).
+# - -Os for the remaining active drivers (GPU, display).
 SPEED_OPT_SOURCES: frozenset[str] = frozenset({
     "vc_mailbox.cpp",
     "sdhci_bcm2712.cpp",
@@ -120,6 +120,8 @@ SPEED_OPT_SOURCES: frozenset[str] = frozenset({
 })
 
 COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
+    "sdio_bcm2712.cpp",  # these two: malum_wifi=legacy only
+    "wifi_bcm43455.cpp",
     "boot_device.cpp",
     "shutdown_pi5.cpp",
     "cpu_report.cpp",
@@ -430,7 +432,7 @@ def main() -> None:
     elf_name = "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf" if args.synthetic_kpi else "pi5_kext.elf"
     elf_path = build / elf_name
     subprocess.run(
-        ["ld.lld", "-T", str(ld_path), "--gc-sections", "-z", "max-page-size=16384",
+        ["ld.lld", "-T", str(ld_path), "--gc-sections", "--icf=safe", "-z", "max-page-size=16384",
          "-u", "ravyn_hv_vmm_present_hook",
          *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
