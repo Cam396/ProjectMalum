@@ -34,7 +34,7 @@
  *   - min/max: the second operand unless the first is strictly smaller (min) or larger (max), so NaN inputs
  *     and equal zeros return the second operand unchanged. Any NaN input raises IOC.
  *   - compares: all-ones or zero element. FCMEQ raises IOC only for a signalling NaN, FCMGE/FCMGT for any NaN.
- * FPCR.FZ and FPCR.DN are not used: Rosetta keeps MXCSR's FTZ/DAZ in AFPCR in this mode, not in FPCR.
+ * FPCR.DN is not used. FPCR.FZ stands for MXCSR's FTZ and DAZ, see nep_afpcr.
  *
  * x86 PF after an FP compare. Rosetta translates ucomisd/comisd as FCMP + AXFLAG and reads PF (jp, setp,
  * cmovp, lahf, pushf) from NZCV bit 26, which Apple cores set for "unordered" and which is RES0 on every
@@ -582,6 +582,38 @@ static inline int nep_estimate_regs(uint32_t w, uint64_t v[2]) {
     return 1;
 }
 
+/* Apple's AFPCR_EL0 (S3_6_C15_C2_5), where Rosetta keeps MXCSR's DAZ (bit 0) and FTZ (bit 1). The A76 has no such
+ * register. FPCR.FZ is the closest it has when both are on: it flushes denormal inputs and results. With only one
+ * of them on nothing is flushed. ldmxcsr writes AFPCR and then FPCR with FZ clear, so both writes are done here;
+ * next is the word after w, or 0. */
+#define NEP_FPCR_FZ (1u << 24)
+static inline int nep_afpcr(arm_saved_state64_t *ss, uint32_t w, uint32_t next) {
+    if ((w & 0xffdfffe0u) != 0xd51ef2a0u) return SHIM_UNHANDLED;
+    if (!neon_state_ok(ss)) return SHIM_UNHANDLED;
+    volatile uint32_t *fpcr = (volatile uint32_t *)((uint8_t *)ss + CTX_FPCR_OFF);
+    ss->pc += 4ULL;
+    if (w & (1u << 21)) {
+        set_reg(ss, w & 31u, (*fpcr & NEP_FPCR_FZ) ? 3ULL : 0ULL);
+        return SHIM_HANDLED;
+    }
+    const uint32_t fz = (get_reg(ss, w & 31u) & 3ULL) == 3ULL ? NEP_FPCR_FZ : 0u;
+    uint32_t value = *fpcr;
+    if ((next & 0xffffffe0u) == 0xd51b4400u) { /* MSR FPCR, Xt */
+        value = (uint32_t)get_reg(ss, next & 31u);
+        ss->pc += 4ULL;
+    }
+    *fpcr = (value & ~NEP_FPCR_FZ) | fz;
+    return SHIM_HANDLED;
+}
+
+/* A denormal becomes a zero with its sign. */
+static inline int nep_flush(uint64_t *v, int dbl) {
+    const uint64_t mag = *v & (nep_sign_bit(dbl) - 1u);
+    if (mag == 0u || mag >= (dbl ? 1ULL << 52 : 1ULL << 23)) return 0;
+    *v &= nep_sign_bit(dbl);
+    return 1;
+}
+
 /* Emulates one marked instruction on the saved context and advances PC. Returns SHIM_UNHANDLED, with the
  * state untouched, for any other word or when the context has no NEON save area. */
 static inline int nep_emulate(arm_saved_state64_t *ss, uint32_t w) {
@@ -606,7 +638,11 @@ static inline int nep_emulate(arm_saved_state64_t *ss, uint32_t w) {
     read_qreg(ss, rm, vm);
     read_qreg(ss, rd, vd);
     const uint64_t lane_mask = dbl ? ~0ULL : 0xffffffffULL;
-    const uint64_t a = vn[0] & lane_mask, b = vm[0] & lane_mask;
+    uint64_t a = vn[0] & lane_mask, b = vm[0] & lane_mask;
+    if (fpcr & NEP_FPCR_FZ) {
+        nep_flush(&a, dbl);
+        nep_flush(&b, dbl);
+    }
     uint64_t res;
     uint32_t flags = 0u;
     int res_dbl = dbl; /* element size of the result */
@@ -649,6 +685,7 @@ static inline int nep_emulate(arm_saved_state64_t *ss, uint32_t w) {
         }
         res = t ? lane_mask : 0u;
     }
+    if ((fpcr & NEP_FPCR_FZ) && kind <= NEP_UNARY && nep_flush(&res, res_dbl)) flags |= NEP_UFC | NEP_IXC;
     if (res_dbl) {
         out[0] = res;
     } else {

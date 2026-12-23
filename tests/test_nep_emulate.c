@@ -50,10 +50,13 @@ static uint32_t mx_to_fpsr(uint32_t m) {
            (((m >> 5) & 1u) << 4);
 }
 
+/* MXCSR's FTZ and DAZ, FPCR.FZ on the other side. */
+static int flush_to_zero;
+
 #define X86_OP(name, text)                                                                                   \
     static v128 x86_##name(v128 d, v128 s, uint32_t rc, uint32_t *fl) {                                      \
         __attribute__((aligned(16))) v128 dd = d, ss = s;                                                    \
-        mxcsr_set(0x1f80u | (rc << 13));                                                                     \
+        mxcsr_set(0x1f80u | (rc << 13) | (flush_to_zero ? 0x8040u : 0u));                                    \
         __asm__ volatile("movdqa %0, %%xmm0\n\tmovdqa %1, %%xmm1\n\t" text "\n\tmovdqa %%xmm0, %0"           \
                          : "+m"(dd)                                                                          \
                          : "m"(ss)                                                                           \
@@ -147,7 +150,7 @@ static void check3(const char *what, uint32_t insn, v128 d, v128 s, uint32_t rd,
     const v128 want = ref(d, s, arm_to_x86_rc[fpcr_rmode], &xfl);
     set_ctx(rd, rs, d, s);
     if (out != NONE_REG) rd = out;
-    *(uint32_t *)((uint8_t *)ctx_mem + CTX_FPCR_OFF) = fpcr_rmode << 22;
+    *(uint32_t *)((uint8_t *)ctx_mem + CTX_FPCR_OFF) = fpcr_rmode << 22 | (flush_to_zero ? NEP_FPCR_FZ : 0u);
     const uint32_t m = mark(insn);
     if (m == insn || nep_decode(m) == NEP_NONE || nep_decode(insn) != NEP_NONE) {
         printf("FAIL %s: %08x not marked (%08x)\n", what, insn, m);
@@ -593,6 +596,45 @@ static void section_estimates(void) {
     if (failures == before) printf("estimates: ok\n");
 }
 
+/* AFPCR_EL0 as ldmxcsr and stmxcsr use it. */
+static void section_afpcr(void) {
+    static const struct {
+        uint64_t afpcr, fpcr;
+        uint32_t old, next, want;
+        uint64_t pc;
+    } writes[] = {
+        {3, 0x00400000u, 0, 0xd51b4402u, 0x01400000u, 8},           /* both on, and MSR FPCR, X2 */
+        {3, 0x00400000u, 0x01800000u, 0xd51b4402u, 0x01400000u, 8}, /* only the rounding mode changes */
+        {1, 0, 0x01000000u, 0xd51b4402u, 0, 8},                     /* DAZ alone */
+        {2, 0, 0x01000000u, 0xd51b4402u, 0, 8},                     /* FTZ alone */
+        {0, 0x00c00000u, 0x01000000u, 0xd51b4402u, 0x00c00000u, 8}, /* off */
+        {3, 0x00400000u, 0x00800000u, 0xd65f03c0u, 0x01800000u, 4}, /* followed by RET */
+        {0, 0x00400000u, 0x01800000u, 0, 0x00800000u, 4},           /* at the end of a page */
+    };
+    int before = failures;
+    volatile uint32_t *fpcr = (volatile uint32_t *)((uint8_t *)ctx_mem + CTX_FPCR_OFF);
+    for (unsigned i = 0; i < sizeof writes / sizeof writes[0]; i++) {
+        set_ctx(0, 1, vec_d(0), vec_d(0));
+        CTX->pc = 0;
+        *fpcr = writes[i].old;
+        set_reg(CTX, 1, writes[i].afpcr);
+        set_reg(CTX, 2, writes[i].fpcr);
+        const int done = nep_afpcr(CTX, 0xd51ef2a1u, writes[i].next); /* MSR AFPCR_EL0, X1 */
+        if (done != SHIM_HANDLED || *fpcr != writes[i].want || CTX->pc != writes[i].pc) {
+            printf("FAIL afpcr write %u: fpcr %08x pc %llx\n", i, *fpcr, (unsigned long long)CTX->pc);
+            failures++;
+        }
+        const uint64_t bits = (writes[i].want & NEP_FPCR_FZ) ? 3u : 0u;
+        if (nep_afpcr(CTX, 0xd53ef2a3u, 0) != SHIM_HANDLED ||
+            get_reg(CTX, 3) != bits) { /* MRS X3, AFPCR_EL0 */
+            printf("FAIL afpcr read %u\n", i);
+            failures++;
+        }
+    }
+    if (nep_afpcr(CTX, 0xd51b4402u, 0) != SHIM_UNHANDLED) failures++;
+    if (failures == before) printf("afpcr: ok\n");
+}
+
 int main(int argc, char **argv) {
     const long n = argc > 1 ? strtol(argv[1], NULL, 0) : 100000;
     section_ucomisd();
@@ -601,6 +643,13 @@ int main(int argc, char **argv) {
     section_compare();
     section_unary();
     section_estimates();
+    section_random(n);
+    section_afpcr();
+    printf("flush to zero:\n");
+    flush_to_zero = 1;
+    section_binary();
+    section_compare();
+    section_unary();
     section_random(n);
     if (failures) {
         printf("FAILED (%d)\n", failures);
