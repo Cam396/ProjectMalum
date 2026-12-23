@@ -150,7 +150,34 @@ static int test_sha512_run(void) {
     return 0;
 }
 
+/* A third-party arm64 page with an XPACI keeps every byte; Apple's arm64e pages are still rewritten. */
+static int test_keep_page(void) {
+    static uint32_t page[4096];
+    const uint32_t arm64e[] = {0xd65f0bff, 0xd65f0fff, 0xd73f0bc1, 0xd73f0c20, 0xd71f0fa0,
+                               0xd71f0820, 0xd63f0c3f, 0xd63f081f, 0xd61f081f, 0xd61f0c3f};
+    uint32_t replacement;
+    page[1] = 0xa9bf7bfd; /* stp x29, x30, [sp, #-16]! */
+    page[2] = 0xdac143fe; /* xpaci x30, as in Spotify's framework */
+    page[3] = 0xd65f03c0; /* ret */
+    page[4] = 0xd63f0100; /* blr x8 */
+    page[5] = 0xd61f0200; /* br x16 */
+    CHECK(tier1_rewrite_word(page[2], &replacement));
+    CHECK(tier1_keep_page(page, replacement));
+    arm_saved_state64_t state = {.pc = 8, .lr = 0x1234};
+    CHECK(tier1_emulate(&state, replacement) == SHIM_HANDLED && state.pc == 12 && state.lr == 0x1234);
+    for (size_t i = 0; i < sizeof(arm64e) / sizeof(arm64e[0]); ++i) {
+        page[4095] = arm64e[i];
+        CHECK(!tier1_keep_page(page, replacement));
+    }
+    page[4095] = 0;
+    CHECK(tier1_rewrite_word(0xd53be0c1, &replacement) && !tier1_keep_page(page, replacement));
+    CHECK(tier1_rewrite_word(0xd53be0a1, &replacement) && !tier1_keep_page(page, replacement));
+    CHECK(tier1_rewrite_word(0xd53b42a0, &replacement) && tier1_keep_page(page, replacement));
+    return 0;
+}
+
 int main(void) {
+    CHECK(test_keep_page() == 0);
     CHECK(test_state() == 0);
     CHECK(test_sha3() == 0);
     CHECK(test_sha512_run() == 0);

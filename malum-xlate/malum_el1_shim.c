@@ -267,7 +267,8 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     if (kept == 0) return 0;
     volatile uint64_t *slot = &kept[flagm_kept_slot(pa)];
     if (*slot == (pa | 1ULL)) return 0;
-    int ok = (at_el0(pc, 1) & 1ULL) != 0ULL; /* not writable by EL0 */
+    /* Translated code only (a native app's page is signed), and not writable by EL0. */
+    int ok = current_thread_translated() && (at_el0(pc, 1) & 1ULL) != 0ULL;
     if (ok)
         ok = flagm_site_nop((const volatile uint32_t *)(kva & ~0x3fffULL), 0x1000u,
                             (uint32_t)(kva & 0x3fffULL) >> 2, FS_OPT_CALLS, 0);
@@ -392,9 +393,10 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         uint64_t kva_page = kva & ~0x3fffULL;
         uint64_t par_w = 1;
         __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva_page) : "memory");
-        int cnt = (par_w & 1ULL) ? -1
-                                 : tier1_rewrite_page((volatile uint32_t *)kva_page,
-                                                      (abi_flags() & TRAP_ABI_FLAG_CORECRYPTO_RW) != 0ULL);
+        int cnt = ((par_w & 1ULL) || tier1_keep_page((volatile uint32_t *)kva_page, repl))
+                      ? -1
+                      : tier1_rewrite_page((volatile uint32_t *)kva_page,
+                                           (abi_flags() & TRAP_ABI_FLAG_CORECRYPTO_RW) != 0ULL);
         if (cnt < 0) {
             if (repl == 0xd5033fdfu) __asm__ volatile("isb" ::: "memory");
             note->disp = CENSUS_EMUL_TIER1;
