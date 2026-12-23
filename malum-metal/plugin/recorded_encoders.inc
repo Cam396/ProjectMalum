@@ -693,6 +693,7 @@ static BOOL rv_cb_step(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
             const double t0 = rv_host_seconds();
             rv_rec_replay((MalumV3DRecEncoder *)op->obj, cb);
             if (cb->_gpuStart == 0.0) cb->_gpuStart = t0;
+            if (cb->_gpuEnd < t0) cb->_gpuEnd = rv_host_seconds(); /* copies do not set it */
         }
         [op->obj release];
         op->obj = nil;

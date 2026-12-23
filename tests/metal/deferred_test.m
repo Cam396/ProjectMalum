@@ -131,6 +131,7 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   [sev notifyListener:L atValue:3 block:^(id<MTLSharedEvent> e, uint64_t v) { e.signaledValue = 4; }];
   CHECK(waitFor(^{ return (BOOL)(c5.status == MTLCommandBufferStatusCompleted); }, 2.0), "signal-then-wait in one buffer + shared event from a listener: completed");
   CHECK(bb[32] == 5, "its work ran (b32=%u)", bb[32]);
+  CHECK(c5.GPUStartTime > 0 && c5.GPUEndTime >= c5.GPUStartTime, "nobody waited for it: GPU times of a recorded copy (%f to %f)", c5.GPUStartTime, c5.GPUEndTime);
 
   // 6. compute recorder: pointer arguments are copied at encoding
   id<MTLCommandBuffer> c6 = [q commandBuffer];
