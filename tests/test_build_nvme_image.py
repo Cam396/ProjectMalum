@@ -95,6 +95,15 @@ class TestProvisionDataHost(unittest.TestCase):
         netsetup = plistlib.loads((self.data / "Library/LaunchDaemons/local.malum.netsetup.plist").read_bytes())
         self.assertEqual(netsetup["ProgramArguments"], ["/bin/sh", "-c", "/usr/sbin/networksetup -detectnewhardware"])
 
+    def test_display_keep_job_is_installed(self) -> None:
+        with mock.patch("os.chown"):
+            bni.provision_data(self.data, None, None, "malum", "America/Chicago", None)
+        scripts = Path(__file__).resolve().parent.parent / "scripts"
+        job = self.data / "Library/LaunchAgents/local.malum.display-keep.plist"
+        self.assertEqual(job.read_bytes(), (scripts / job.name).read_bytes())
+        script = self.data / plistlib.loads(job.read_bytes())["ProgramArguments"][-1].lstrip("/")
+        self.assertEqual(script.read_bytes(), (scripts / "malum-display-keep.js").read_bytes())
+
     def test_graphics_keeps_window_server_and_sshd_without_root_key(self) -> None:
         with mock.patch("os.chown"):
             bni.provision_data(self.data, None, None, ntp_server=None, enable_sshd=True, graphics=True)
