@@ -195,7 +195,8 @@ translator, expect its `OF=` column to read 1 for unordered compares, and its `i
 and the `lahf` AF bit to differ.
 
 `malum-xlate/insncheck/x86signal.c` computes while a timer signal arrives every 50 microseconds and its handler uses the
-same registers. It must report 0 wrong rounds and the hash 77916ce61f4fe149.
+same registers. It must report 0 wrong rounds and the hash 77916ce61f4fe149 on an M1, 3890ea4d6e47fd1e on the Pi. The only
+difference behind it: `sqrtsd` and `sqrtss` of a negative number give a NaN with the sign clear, x86 one with the sign set.
 
 ## Tested
 
@@ -276,5 +277,5 @@ instructions were added to the vector, `3` took gzip to 4.1 s, bzip2 to 63 s and
   of 0 (both wrong), and OF reads 1 after an unordered `ucomisd` instead of 0 (compilers don't read it there).
 - **MXCSR flush-to-zero and denormals-are-zero** work only together, as FPCR.FZ. One without the other is ignored. With
   both on, some results differ from an M1's: a result that rounds up to the smallest normal number becomes 0, since Arm
-  flushes before rounding and x86 after, and min/max can return a denormal operand unchanged.
+  flushes before rounding and x86 after (for `cvtsd2ss`, doubles less than 2^-151 below 2^-126), and min/max can return a denormal operand unchanged.
 - No Rosetta for Linux VMs.
