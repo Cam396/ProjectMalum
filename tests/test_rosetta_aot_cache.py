@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -15,11 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-xlate"))
 import rosetta_aot_cache as rc  # noqa: E402
 
 
-def translation(number: int, version: int = 1, body: bytes = b"apple") -> bytes:
+def translation(number: int, version: int = 1, body: bytes = b"apple", code: int = 0x1000) -> bytes:
     head = bytearray(rc.HEADER)
     head[:8] = rc.MAGIC
     head[8] = number
     head[rc.VERSION] = bytes([version]) * 32
+    struct.pack_into("<2Q", head, rc.SIZES, rc.HEADER, len(body))
+    for i, (at, size) in enumerate(zip(rc.MAPPINGS, (0x1000, 0x1000, code))):
+        struct.pack_into("<2Q", head, at, number * rc.WINDOW + 0x80000000 + 0x1000 * i, size)
     return bytes(head) + body
 
 
@@ -41,12 +45,15 @@ class TestAotCache(unittest.TestCase):
         self.state = "patched"
         self.made: list[str] = []
         self.version = 1
-        self.body = b"malum"
+        self.body = b"longer than apple's"
+        self.code = 0x2000
+        self.cut = 0
 
     def translate(self, helper: Path, library: Path, out: Path) -> None:
         self.made.append(library.name)
         self.assertEqual([p.name for p in out.parent.glob("aot_shared_cache.*")], [])  # one at a time
-        out.write_bytes(translation(library.read_bytes()[0], self.version, self.body))
+        data = translation(library.read_bytes()[0], self.version, self.body, self.code)
+        out.write_bytes(data[: len(data) - self.cut])
 
     def run_tool(self) -> None:
         with (
@@ -62,7 +69,7 @@ class TestAotCache(unittest.TestCase):
         self.run_tool()
         self.assertEqual(self.made, [rc.LIBRARY, rc.LIBRARY + ".01", rc.LIBRARY + ".02"])
         self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()},
-                         {f"aot_shared_cache.{i}": translation(i, body=b"malum") for i in range(3)})
+                         {f"aot_shared_cache.{i}": translation(i, body=self.body, code=self.code) for i in range(3)})
 
     def test_goes_on_where_it_stopped(self) -> None:
         self.run_tool()
@@ -84,13 +91,18 @@ class TestAotCache(unittest.TestCase):
         self.assertEqual(list(self.out.iterdir()), [])
 
     def test_refuses_a_translation_without_the_patch(self) -> None:
-        self.body = b"apple"
+        self.body, self.code = b"apple", 0x1000
         with self.assertRaisesRegex(rc.CacheError, "no effect"):
             self.run_tool()
 
     def test_refuses_another_layout(self) -> None:
-        self.body = b"longer than apple's"
+        self.code = 0x80000000  # into the next library cache
         with self.assertRaisesRegex(rc.CacheError, "layout"):
+            self.run_tool()
+
+    def test_refuses_half_a_file(self) -> None:
+        self.cut = 1
+        with self.assertRaisesRegex(rc.CacheError, "incomplete"):
             self.run_tool()
 
     def test_needs_every_cache_and_translation(self) -> None:

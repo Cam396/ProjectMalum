@@ -44,25 +44,40 @@ The Cortex-A76 has no such mode, and Rosetta on macOS has no other code path: at
 Apple's mode or FEAT_AFP and stops with "Unsupported floating point mode" otherwise.
 
 `malum-xlate/rosetta_nep_patch.py` patches your copy of the two translators. It hooks the function both use to
-append each AArch64 instruction word to the translated code, and changes the words that depend on the FP mode into
-UNALLOCATED variants with the same register fields: FP 2-source FMUL/FDIV/FADD/FSUB/FMAX/FMIN, FP 1-source
-FSQRT/FCVT/FRINT* written in place, and the scalar FCMEQ/FCMGE/FCMGT that `cmpeqsd`/`cmplesd`/`cmpltsd` become.
-The translated code keeps its size and layout. On the Pi each marked instruction traps to the EL1 shim, which
-computes what an M1 computes (`malum-xlate/nep_emulate.h`); on any other machine it would raise SIGILL, so a
-patched Rosetta is only for the Pi. Native code is not affected: the shim only takes the markers from Rosetta
-threads.
+append each AArch64 instruction word to the translated code, and replaces the words that depend on Apple's FP mode or
+that the A76 lacks with a few ordinary instructions:
+
+| x86 | Translated code on the Pi |
+|---|---|
+| `addsd`, `mulss`, ... | The operation into a temporary register, a check of the result for NaN, and an insert of the low part |
+| `minsd`, `maxps`, ... (scalar and packed) | FCMGT and BSL, which pick x86's operand for NaN and signed zero |
+| `cmpltsd`, `vcmpsd`, in-place `sqrtsd`, `roundsd`, `cvtsd2ss` | The operation into a temporary register, then an insert |
+| `cvttsd2si` and others that use FRINT32/FRINT64 | FCVTZS, FRINT and a range check |
+| `ucomisd`, `comisd` | AXFLAG becomes three instructions that keep V set for "unordered" |
+
+The method and most of the hook (`malum-xlate/rosetta_hook.c`) are Pectin's (github.com/Cosmo/pectin, MIT). The
+replacements borrow v30 and v31, and only if the translator's register allocator lists them as free at that point, and
+x30, which translated code uses only for calls. `malum-xlate/build_rosetta_hook.py` compiles the hook and writes it into
+the patch script; it is needed only after a change to the hook.
+
+What the hook can't replace it marks: the instruction becomes an UNALLOCATED variant with the same register fields and
+traps to the EL1 shim, which computes what an M1 computes (`malum-xlate/nep_emulate.h`). That happens when
+
+- the result is NaN, since x86 and Arm choose different ones,
+- v30 or v31 is taken,
+- the instruction is FRECPE or FRSQRTE, which `rcpps`, `rsqrtps`, `rcpss` and `rsqrtss` become. In Apple's mode they have
+  12 correct bits, as x86 promises; on the A76 they have 8, and code that refines them with one Newton step (Accelerate's
+  `vDSP_vdiv`, for example) ends up with about 16 bits instead of 23. The emulation gives an M1's results bit for bit,
+  for every input fraction, and runs in the EL0 exception vector (`malum-xlate/flagm_fast.S`), not in XNU's full
+  exception path.
+
+On any other machine a marker raises SIGILL, so a patched Rosetta is only for the Pi. Native code is not affected: the
+shim only takes the markers from Rosetta threads.
 
 The same hook fixes x86 PF after `ucomisd`/`comisd`. Rosetta reads PF from NZCV bit 26 (`mrs x24, nzcv` then
 `ubfx w24, w24, #26, #1`), an Apple-only bit that is always 0 on the A76, so a NaN compared "equal" to any
-number. The patched translator reads bit 28 (V) there instead, and for Rosetta threads the shim's AXFLAG
-emulation leaves V set for an unordered compare. Rewritten are only such UBFX words that follow an
+number. The patched translator reads bit 28 (V) there instead. Rewritten are only such UBFX and SBFX words that follow an
 `mrs Xn, nzcv` of the same register within 4 instructions, with no instruction writing that register in between.
-
-It also marks FRECPE and FRSQRTE, which `rcpps`, `rsqrtps`, `rcpss` and `rsqrtss` become. In Apple's mode they have 12
-correct bits, as x86 promises; on the A76 they have 8, and code that refines them with one Newton step (Accelerate's
-`vDSP_vdiv`, for example) ends up with about 16 bits instead of 23. The emulation gives an M1's results bit for bit, for
-every input fraction. These markers are handled in the EL0 exception vector (`malum-xlate/flagm_fast.S`), not in XNU's
-full exception path.
 
 Copy `/Library/Apple/usr/libexec/oah/libRosettaRuntime` and `/Library/Apple/usr/lib/libRosettaAot.dylib` from the
 Pi to a Mac (the patching itself works anywhere Python 3 runs; the signing needs macOS `codesign`) and patch them:
@@ -72,7 +87,7 @@ python3 malum-xlate/rosetta_nep_patch.py --sign libRosettaRuntime     # keeps li
 python3 malum-xlate/rosetta_nep_patch.py --sign libRosettaAot.dylib
 ```
 
-`--sign` re-signs the file ad hoc (keeping its identifier) and prints its CDHash. A file patched by the first
+`--sign` re-signs the file ad hoc (keeping its identifier) and prints its CDHash. A file patched by an older
 version of the script is upgraded in place; `--check` exits 0 only for the current version. The
 Rosetta runtime and `oahd-helper` only load libraries the kernel trusts, so build the next boot image with both
 patched files in the TrustCache (add them to any `--extra-bins` list you already pass; the single-module `--trustcache` path ignores
@@ -104,23 +119,26 @@ requirement off (one instruction in `supplementalVnodeCheckSignature`). Such AOT
 signature that `oahd-helper` gets from the kernel for each file, as the AOT of every non-system x86 program
 always has.
 
-`rosetta_nep_patch.py --check FILE` says whether a file is patched. The script finds the emitter by the shape of
-its code and refuses, changing nothing, on a Rosetta build where it doesn't match exactly once. To undo, put the
+`rosetta_nep_patch.py --check FILE` says whether a file is patched. The script finds the emitter and the register
+allocator by the shape of their code and refuses, changing nothing, on a Rosetta build where either doesn't match. To undo, put the
 `.nep-orig` files (Apple's originals, which need no TrustCache entry) back the same way and clear `/var/db/oah`
 again.
 
-What the two steps do not fix: vector instructions (`addpd`, `minps`, ...) still follow Arm NaN and min/max rules, the few
-scalar operations Rosetta computes in a temporary register (`sqrtsd` into another register, FMA) still
-give Arm's default NaN (sign bit clear) for invalid operations, and MXCSR FTZ/DAZ are still ignored. Each marked
-instruction costs an exception and a software computation (the shim does the arithmetic with integer
-instructions, since it must not use the FP registers), so FP-heavy x86 code gets slower; how much is not measured
-yet.
+What the two steps do not fix:
+
+- Packed arithmetic (`addps`, `mulpd`, `dpps`, ...) and FMA with NaN: which NaN comes out, and the sign of the NaN for an
+  invalid operation, follow Arm. That it is a NaN is right. The same goes for the few scalar operations Rosetta computes
+  in a temporary register (`sqrtsd` into another register, for example).
+- OF reads 1 after an unordered `ucomisd` instead of 0. ZF, PF and CF are right.
+- The exception flags in MXCSR can differ from an M1's.
+- If v31 is taken, a packed min/max that writes over one of its operands follows Arm's rules for NaN and signed zero, and
+  a compare into its second operand clears the upper part. No program translated in the tests had such a place.
 
 ## The system libraries
 
 libSystem, libm, Accelerate, AppKit and the other Intel system libraries live in the x86_64 shared cache, and Apple
 ships that already translated: `aot_shared_cache.0` to `.6` beside `dyld_shared_cache_x86_64*` in the cryptex's
-`System/Library/dyld`. Apple's translator made them, so they have no markers, and patching the Pi's translator doesn't
+`System/Library/dyld`. Apple's translator made them, so they lack the replacements, and patching the Pi's translator doesn't
 change them. Programs then compute correctly in their own code and wrongly in the libraries: on a Pi 5 with the patched
 translator, 25 of 117 library functions still differ from an M1, and `sinf` returns 0 instead of 0.84.
 
@@ -146,7 +164,8 @@ x86 programs keep the old ones, and `--hfsCompression` keeps them at about a thi
 What checks these files when an x86 program starts (26B131):
 
 - Rosetta's `runtime` compares the UUID with the x86_64 cache, the version with its own, and the sizes with the file.
-  The patch changes none of them, and `rosetta_aot_cache.py` checks that. The runtime then attaches the ad hoc
+  The patch makes the code longer, so the sizes differ from Apple's, but they still match the file.
+  `rosetta_aot_cache.py` checks that, and that each file stays inside its 4 GB of address space. The runtime then attaches the ad hoc
   signature in the file, which must cover all of it.
 - The kernel maps a file into the shared region only if its CDHash is in a trust cache or root owns the file, so the
   new files need no TrustCache entry but must belong to root. It also wants the SIP flag `restricted` on the file
@@ -164,6 +183,9 @@ gives Apple's file byte for byte. The new files have not run under Malum on the 
 (`./x86libs x86libs_m1.txt`), and three of its own code, which tell a wrong library from a wrong translator.
 
 ## Tests
+
+`tests/test_rosetta_hook.py` runs the hook out of a patched file, and the code it writes, in QEMU as a Cortex-A76 and
+compares each replacement with the emulation of an M1, with v30 and v31 free and taken.
 
 `malum-xlate/insncheck/sselanes.c` tests the scalar instructions from the x86 side; `sselanes_m1.txt` and `sselanes_m1_avx.txt`
 are its output on an M1 (`./sselanes`, `ROSETTA_ADVERTISE_AVX=1 ./sselanes`). `malum-xlate/insncheck/pfcheck.c` does

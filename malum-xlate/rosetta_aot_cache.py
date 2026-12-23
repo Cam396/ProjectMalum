@@ -2,7 +2,7 @@
 """Translate the Intel system libraries again, with the patched Rosetta translator (run on a Mac with Rosetta).
 
 Apple ships the x86_64 shared cache with finished translations, aot_shared_cache.0 to .6 in the Rosetta cryptex.
-Apple's translator made them, so they lack the markers of rosetta_nep_patch.py and libm, Accelerate and the rest
+Apple's translator made them, so they lack the changes of rosetta_nep_patch.py and libm, Accelerate and the rest
 compute wrong values on the Cortex-A76. This runs the Mac's own oahd-helper with the patched libRosettaAot.dylib
 over the caches in your copy of the cryptex and writes replacements. Nothing of Apple's is included or fetched.
 
@@ -36,6 +36,12 @@ MAGIC = b"AotCache"
 # Magic, the caches' UUIDs, Rosetta's version, then sizes and mappings. Rosetta's runtime compares version and UUID.
 HEADER = 0xC0
 VERSION = slice(0x28, 0x48)
+# u64: the size of the mapped part and of the rest. Three mappings of address, size, file offset and protections:
+# branch tables, data, code.
+SIZES = 0x48
+MAPPINGS = (0x60, 0x80, 0xA0)
+# Each library cache and its translation share 4 GB of addresses.
+WINDOW = 1 << 32
 
 
 class CacheError(Exception):
@@ -59,12 +65,18 @@ def read_header(path: Path) -> bytes:
 
 
 def check(new: Path, apple: Path) -> None:
-    """The replacement must describe the same caches and the same Rosetta: the patch changes no size or layout."""
+    """The replacement must describe the same caches and the same Rosetta. Its code is a little longer than Apple's."""
     ours, theirs = read_header(new), read_header(apple)
     if ours[VERSION] != theirs[VERSION]:
         raise CacheError("this Mac's Rosetta is another version than the cryptex's: the Pi would refuse the result")
-    if ours != theirs or new.stat().st_size != apple.stat().st_size:
-        raise CacheError(f"{new.name}: the layout differs from Apple's translation")
+    if ours[:SIZES] != theirs[:SIZES]:
+        raise CacheError(f"{new.name}: a translation of other libraries")
+    if sum(struct.unpack_from("<2Q", ours, SIZES)) != new.stat().st_size:
+        raise CacheError(f"{new.name}: incomplete")
+    for at in MAPPINGS:
+        (address, size), (apples, _) = (struct.unpack_from("<2Q", head, at) for head in (ours, theirs))
+        if address // WINDOW != apples // WINDOW or address % WINDOW + size > WINDOW:
+            raise CacheError(f"{new.name}: the layout doesn't fit between the libraries")
     with new.open("rb") as a, apple.open("rb") as b:
         while True:
             x, y = a.read(1 << 24), b.read(1 << 24)
