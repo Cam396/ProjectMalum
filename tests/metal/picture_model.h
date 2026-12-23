@@ -380,6 +380,14 @@ static uint64_t pm_shader(uint32_t va, uint32_t attrs, uint32_t lo, uint32_t hi,
     return h;
 }
 
+static bool pm_constant(uint32_t factor) {
+    return factor >= V3D_BLEND_FACTOR_CONST_COLOR && factor <= V3D_BLEND_FACTOR_INV_CONST_ALPHA;
+}
+
+/* The blend colour outlives a job: V3D keeps the register, and a job that does not set it blends with
+ * what the one before it left there. */
+static uint64_t pm_blend_colour;
+
 static uint32_t pm_draws(uint32_t start, uint32_t end, struct pm_draw **out) {
     static uint64_t zero[256];
     if (!zero[V3D71_FLUSH_opcode]) {
@@ -389,9 +397,10 @@ static uint32_t pm_draws(uint32_t start, uint32_t end, struct pm_draw **out) {
     }
     uint64_t state[256];
     memcpy(state, zero, sizeof(state));
+    if (pm_blend_colour) state[V3D71_BLEND_CONSTANT_COLOR_opcode] = pm_blend_colour;
     uint32_t left, base, n = 0, cap = 0, record = 0, attrs = 0, index = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     int32_t base_vertex = 0;
-    bool blend = false;
+    bool blend = false, constant = false, coloured = false;
     struct pm_draw *d = NULL;
     const uint8_t *p = start != end ? pm_at(start, &left, &base) : NULL;
     for (uint32_t i = 0, len; p && i < end - start; i += len) {
@@ -413,7 +422,18 @@ static uint32_t pm_draws(uint32_t start, uint32_t end, struct pm_draw **out) {
         }
         case V3D71_BLEND_ENABLES_opcode:
             blend = q[1] != 0;
+            constant = false; /* the factors follow */
             break;
+        case V3D71_BLEND_CONSTANT_COLOR_opcode:
+            coloured = true;
+            break;
+        case V3D71_BLEND_CFG_opcode: {
+            struct V3D71_BLEND_CFG b;
+            V3D71_BLEND_CFG_unpack(q, &b);
+            constant |= pm_constant(b.color_blend_src_factor) || pm_constant(b.color_blend_dst_factor) ||
+                        pm_constant(b.alpha_blend_src_factor) || pm_constant(b.alpha_blend_dst_factor);
+            break;
+        }
         case V3D71_GL_SHADER_STATE_opcode: {
             struct V3D71_GL_SHADER_STATE s;
             V3D71_GL_SHADER_STATE_unpack(q, &s);
@@ -478,10 +498,12 @@ static uint32_t pm_draws(uint32_t start, uint32_t end, struct pm_draw **out) {
             state[op] = pm_hash(7, q + 1, len - 1);
             continue;
         }
+        if (blend && constant && !coloured) PM_BAD("a draw blends with the colour an earlier job left");
         uint64_t h = pm_hash(op, q + 1, len - 1);
         for (int s = 0; s < 256; s++) {
             /* set only by draws that blend, and only used by them */
-            if (!blend && (s == V3D71_BLEND_CFG_opcode || s == V3D71_BLEND_CONSTANT_COLOR_opcode)) continue;
+            if (!blend && s == V3D71_BLEND_CFG_opcode) continue;
+            if (!(blend && constant) && s == V3D71_BLEND_CONSTANT_COLOR_opcode) continue;
             if (state[s] != zero[s]) h = pm_mix(h, state[s] + (uint64_t)s);
         }
         state[V3D71_FLAT_SHADE_FLAGS_opcode] = zero[V3D71_FLAT_SHADE_FLAGS_opcode];
@@ -514,6 +536,7 @@ static uint32_t pm_draws(uint32_t start, uint32_t end, struct pm_draw **out) {
         d[n++] = (struct pm_draw){h, x0, y0, x1, y1};
         pm.draws++;
     }
+    pm_blend_colour = state[V3D71_BLEND_CONSTANT_COLOR_opcode];
     *out = d;
     return n;
 }
