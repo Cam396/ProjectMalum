@@ -17,9 +17,16 @@ mode.
 ### The Displays slider
 
 Open System Settings > Displays and select the TV. It has an **Underscan** slider. WindowServer saves the
-value for that display while the slider moves and applies it at the next boot, before the login window. No
-Malum setting is needed. See [How macOS remembers the slider](#how-macos-remembers-the-slider) for the one
-case in which it is lost: changing between Malum versions that describe the TV differently.
+value for that display while the slider moves and applies it at the next boot, before the login window.
+
+macOS alone keeps the value for **one** restart only: at the login after it, it saves "Off" in its place. A small
+launchd job of ours corrects that. New images have it; on a running install, once:
+
+```sh
+sudo ./scripts/malum-display-keep.sh    # --undo removes it
+```
+
+See [How macOS remembers the slider](#how-macos-remembers-the-slider).
 
 `malum_underscan_ui=0` in the kernel's boot-args hides the slider again (see below for why it is shown).
 
@@ -118,14 +125,27 @@ Malum published the vendor only as letters (`ManufacturerID`) until December 202
 **once**: set the slider again after that update. All five come from `product_identity` in
 `malum-kext/display_edid.hpp`, which reads only the EDID; its test pins them.
 
+**At login macOS replaces the value with "Off".** This is a bug in macOS and not of the Pi: it happens the same way on
+an M1 MacBook Air. WindowServer keeps a configuration in memory, with the factor of each display in it, and saves that
+whole configuration. If it was made from the displays (`config_set::create_config_set`) or by the slider, the factor in
+it is right. If it was made from the saved sets (`stored_config_sets`), which happens at boot and when a saved
+arrangement comes back, the factor in it is 1, because that function reads the mode, the position and the rotation, but
+not `Underscan`. At login, loginwindow hands WindowServer the user's display settings
+(`SLSSetPerUserConfigurationData`), WindowServer saves, and the 1 lands in the file. The picture still has the right
+size, since the display itself got its factor from the file earlier. The next boot reads the 1.
+
+`local.malum.display-keep` is a launchd job of the signed-in user. launchd starts it at login and when the file changes.
+`scripts/malum-display-keep.js` compares the factor in use with the saved one and, if they differ, calls
+`SLSDisplaySetUnderscan` with the factor in use, as the slider would. That also puts it into WindowServer's
+configuration, so later saves keep it. The job keeps no value of its own and ends after about 0.1 s. If the power goes
+within about a minute after login (50 s measured on a Pi 5), before the corrected file is written, the value can still be lost.
+
 **There is a second copy per user**, `DisplaySets` in
 `~/Library/Preferences/ByHost/com.apple.windowserver.displays.<UUID>.plist`. A client writes it after a permanent
-change of resolution, arrangement or rotation, but the Underscan slider does not. loginwindow hands it to
-WindowServer at login. From then on every save starts from the user's copy, adds the display that is connected
-and replaces the machine-wide set with the result. For the connected display this is harmless, since its present
-value is added. But the machine-wide entry of any *other* display that the user's copy does not have is gone
-after a login. So, one login with an older Malum (vendor 0) removes the value that a newer one had saved, and the
-newer one starts at "Off" again.
+change of resolution, arrangement or rotation, but the Underscan slider does not. After login every save starts from
+the user's copy, adds the display that is connected and replaces the machine-wide set with the result. So the value of
+any *other* display that the user's copy does not have is gone after a login. One login with an older Malum (vendor 0)
+removes in this way what a newer one had saved.
 
 ## Checking it
 

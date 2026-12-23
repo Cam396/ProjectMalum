@@ -336,6 +336,15 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
                    "; /usr/sbin/systemsetup -setusingnetworktime on")
     netsetup = {"Label": "local.malum.netsetup", "RunAtLoad": True, "ProgramArguments": ["/bin/sh", "-c", script]}
     root_file(data / "Library/LaunchDaemons/local.malum.netsetup.plist", plistlib.dumps(netsetup))
+    # macOS forgets the Underscan slider without it (docs/OVERSCAN.md); the same files as scripts/malum-display-keep.sh
+    scripts = Path(__file__).resolve().parent.parent / "scripts"
+    keep_dir = data / "Library/Application Support/Malum"
+    keep_dir.mkdir(parents=True, exist_ok=True)
+    os.chown(keep_dir, 0, 0)
+    keep_dir.chmod(0o755)
+    root_file(keep_dir / "display-keep.js", (scripts / "malum-display-keep.js").read_bytes())
+    root_file(data / "Library/LaunchAgents/local.malum.display-keep.plist",
+              (scripts / "local.malum.display-keep.plist").read_bytes())
     if ip:
         daemon = {"Label": "local.malum.en0", "RunAtLoad": True,
                   "ProgramArguments": ["/sbin/ifconfig", "en0", "inet", str(ip.ip), "netmask", str(ip.netmask), "alias"]}
