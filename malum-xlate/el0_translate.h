@@ -523,6 +523,27 @@ static inline int corecrypto_page(const volatile uint32_t *page) {
     return 0;
 }
 
+/* 1 if the page holds arm64e code: a pointer-authenticated return, call or jump. Only Apple's own programs are
+ * arm64e. Other developers' apps are arm64, yet can hold a stray XPACI (Chromium's return address helper). */
+static inline int arm64e_page(const volatile uint32_t *page) {
+    for (uint32_t i = 0; i < 4096u; ++i) {
+        uint32_t w = page[i];
+        if ((w >> 25) != 0x6bu) continue;
+        if (w == 0xd65f0bffu || w == 0xd65f0fffu || (w & 0xfffff800u) == 0xd73f0800u ||
+            (w & 0xfffff800u) == 0xd71f0800u || (w & 0xfffff81fu) == 0xd63f081fu ||
+            (w & 0xfffff81fu) == 0xd61f081fu)
+            return 1;
+    }
+    return 0;
+}
+
+/* Must the page around a trapped word stay as it is? A rewrite changes the copy of the file in memory that every
+ * reader gets, so a signed app stops matching its signature, and data between the code can be hit. That was the
+ * end of Spotify. The counter reads have no emulation and still need the rewrite. */
+static inline int tier1_keep_page(const volatile uint32_t *page, uint32_t replacement) {
+    return (replacement & 0xffffff00u) != 0xd53be000u && !arm64e_page(page);
+}
+
 /* Return -1 to emulate, or the number of replacements. Zero still requires
  * cache maintenance when another core has already rewritten the page.
  * corecrypto_ok: the kext found that this boot never runs the userspace corecrypto
