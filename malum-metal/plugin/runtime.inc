@@ -260,6 +260,12 @@ static inline void malum_invoke_block2(id blk, id a1, id a2) {
     uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
     if (fn) ((void (*)(void *, id, id))fn)(b, a1, a2);
 }
+static inline void malum_invoke_block3(id blk, id a1, id a2, id a3) {
+    if (!blk) return;
+    struct malum_block_literal *b = (struct malum_block_literal *)blk;
+    uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
+    if (fn) ((void (*)(void *, id, id, id))fn)(b, a1, a2, a3);
+}
 
 /* Y'CbCr description of a 4:2:2 texture (see the MalumV3DTexture ivars).
  * Order from the Metal pixel format: GBGR422 (240) and YCBCR8_422_1P (501) are Y'0 Cb Y'1 Cr,

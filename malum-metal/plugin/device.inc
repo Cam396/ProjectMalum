@@ -1806,19 +1806,21 @@ static void malum_warn_stub_library(void) {
     return [self newDefaultLibrary];
 }
 - (id)newRenderPipelineStateWithDescriptor:(id)desc options:(NSUInteger)opts reflection:(id *)refl error:(NSError **)err {
-    (void)opts; if (refl) *refl = nil;
-    return [self newRenderPipelineStateWithDescriptor:desc error:err];
+    id pso = [self newRenderPipelineStateWithDescriptor:desc error:err];
+    if (refl) *refl = pso ? reflect_render_pipeline(desc, opts) : nil;
+    return pso;
 }
 - (void)newRenderPipelineStateWithDescriptor:(id)desc completionHandler:(void (^)(id, NSError *))handler {
-    if (handler && malum_rv_async_pso(self, desc, (id)handler, 2)) return;
+    if (handler && malum_rv_async_pso(self, desc, (id)handler, 2, 0)) return;
     NSError *err = nil;
     id pso = [self newRenderPipelineStateWithDescriptor:desc error:&err];
     if (handler) malum_invoke_block2((id)handler, pso, err);
     if (pso) [pso release];
 }
 - (id)newComputePipelineStateWithFunction:(id)fn options:(NSUInteger)opts reflection:(id *)refl error:(NSError **)err {
-    (void)opts; if (refl) *refl = nil;
-    return [self newComputePipelineStateWithFunction:fn error:err];
+    id pso = [self newComputePipelineStateWithFunction:fn error:err];
+    if (refl) *refl = pso ? reflect_compute_pipeline(fn, opts) : nil;
+    return pso;
 }
 /* A buffer over an IOSurface's memory (shared with every process that has the surface): the
  * CPU address is the surface's, locked for the buffer's lifetime like an IOSurface texture's, and
@@ -2016,14 +2018,13 @@ static void malum_warn_stub_library(void) {
     return nil;
 }
 - (void)newRenderPipelineStateWithDescriptor:(id)desc options:(NSUInteger)opts completionHandler:(void (^)(id, id, NSError *))handler {
-    if (handler && malum_rv_async_pso(self, desc, (id)handler, 3)) return;
-    (void)opts; NSError *err = nil;
-    id pso = [self newRenderPipelineStateWithDescriptor:desc error:&err];
-    if (handler) {
-        struct malum_block_literal *b = (struct malum_block_literal *)handler;
-        uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-        if (fn) ((void (*)(void *, id, id, id))fn)(b, pso, nil, err);
-    }
+    if (handler && malum_rv_async_pso(self, desc, (id)handler, 3, opts)) return;
+    NSError *err = nil;
+    id refl = nil, pso = [self newRenderPipelineStateWithDescriptor:desc
+                                                            options:opts
+                                                         reflection:&refl
+                                                              error:&err];
+    if (handler) malum_invoke_block3((id)handler, pso, refl, err);
     if (pso) [pso release];
 }
 /* a tile render pipeline (MTLTileRenderPipelineDescriptor). Its tile function is a kernel on
@@ -2133,11 +2134,7 @@ static id rv_new_tile_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **err) {
 - (void)newRenderPipelineStateWithTileDescriptor:(id)desc options:(NSUInteger)opts completionHandler:(void (^)(id, id, NSError *))handler {
     NSError *err = nil;
     id pso = [self newRenderPipelineStateWithTileDescriptor:desc options:opts reflection:NULL error:&err];
-    if (handler) {
-        struct malum_block_literal *b = (struct malum_block_literal *)handler;
-        uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-        if (fn) ((void (*)(void *, id, id, id))fn)(b, pso, nil, err);
-    }
+    if (handler) malum_invoke_block3((id)handler, pso, nil, err);
     if (pso) [pso release];
 }
 /* Mesh render pipelines (object and mesh functions): V3D has no mesh shading - applications get nil
@@ -2236,9 +2233,9 @@ static const char *rv_cs_desc_refusal(id desc) {
     return [self rvNewCSWithDescriptor:desc error:err];
 }
 - (id)newComputePipelineStateWithDescriptor:(id)desc options:(NSUInteger)opts reflection:(id *)refl error:(NSError **)err {
-    (void)opts;
-    if (refl) *refl = nil;
-    return [self rvNewCSWithDescriptor:desc error:err];
+    id pso = [self rvNewCSWithDescriptor:desc error:err];
+    if (refl) *refl = pso ? reflect_compute_pipeline(malum_cs_desc_fn(desc), opts) : nil;
+    return pso;
 }
 - (void)newComputePipelineStateWithDescriptor:(id)desc completionHandler:(void (^)(id, NSError *))handler {
     NSError *err = nil;
@@ -2247,14 +2244,12 @@ static const char *rv_cs_desc_refusal(id desc) {
     if (pso) [pso release];
 }
 - (void)newComputePipelineStateWithDescriptor:(id)desc options:(NSUInteger)opts completionHandler:(void (^)(id, id, NSError *))handler {
-    (void)opts;
     NSError *err = nil;
-    id pso = [self rvNewCSWithDescriptor:desc error:&err];
-    if (handler) {
-        struct malum_block_literal *b = (struct malum_block_literal *)handler;
-        uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-        if (fn) ((void (*)(void *, id, id, id))fn)(b, pso, nil, err);
-    }
+    id refl = nil, pso = [self newComputePipelineStateWithDescriptor:desc
+                                                             options:opts
+                                                          reflection:&refl
+                                                               error:&err];
+    if (handler) malum_invoke_block3((id)handler, pso, refl, err);
     if (pso) [pso release];
 }
 - (void)newComputePipelineStateWithFunction:(id)fn completionHandler:(void (^)(id, NSError *))handler {
@@ -2264,13 +2259,12 @@ static const char *rv_cs_desc_refusal(id desc) {
     if (pso) [pso release];
 }
 - (void)newComputePipelineStateWithFunction:(id)fn options:(NSUInteger)opts completionHandler:(void (^)(id, id, NSError *))handler {
-    (void)opts; NSError *err = nil;
-    id pso = [self newComputePipelineStateWithFunction:fn error:&err];
-    if (handler) {
-        struct malum_block_literal *b = (struct malum_block_literal *)handler;
-        uintptr_t fnPtr = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-        if (fnPtr) ((void (*)(void *, id, id, id))fnPtr)(b, pso, nil, err);
-    }
+    NSError *err = nil;
+    id refl = nil, pso = [self newComputePipelineStateWithFunction:fn
+                                                           options:opts
+                                                        reflection:&refl
+                                                             error:&err];
+    if (handler) malum_invoke_block3((id)handler, pso, refl, err);
     if (pso) [pso release];
 }
 - (id)newComputePipelineWithDescriptor:(id)desc variant:(void *)v errorMessage:(id *)em {

@@ -15,7 +15,7 @@ PYTEST
 principal=$(plutil -extract NSPrincipalClass raw -o - "$(dirname "$B")/../Info.plist")
 mkdir -p "$ROOT/build/tests/metal/caps"
 cd "$ROOT/build/tests/metal"
-for t in bundle_host_test texture_bindings inline_data layer_caps_test ycc2p_ivars deferred_test ws_fn_test mip_host_test cs_honest_test fill_host_test copy_host_test tile_host_test ws_air_host_test swz_host_test tt_host_test caps_host_test surfuse_host_test ms_host_test lay_host_test stitch_refl_test blitall_host_test smp_host_test vis_host_test vst_host_test par_host_test bar_host_test p3_host_test p4_host_test sim_host_test surface_size_test lifetime_host_test; do
+for t in bundle_host_test texture_bindings inline_data layer_caps_test ycc2p_ivars deferred_test ws_fn_test mip_host_test cs_honest_test fill_host_test copy_host_test tile_host_test ws_air_host_test swz_host_test tt_host_test caps_host_test surfuse_host_test ms_host_test lay_host_test stitch_refl_test blitall_host_test smp_host_test vis_host_test vst_host_test par_host_test bar_host_test p3_host_test p4_host_test reflection_host_test sim_host_test surface_size_test lifetime_host_test; do
   xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -I"$ROOT/malum-air2v3d/runtime" -I"$ROOT/malum-metal/v3d" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface -framework CoreVideo -framework QuartzCore "$ROOT/tests/metal/$t.m" -o "$t"
 done
 mkdir -p surfuse; cp surfuse_host_test surfuse/WindowServer
@@ -94,6 +94,7 @@ run minecraft ./minecraft_host_test "$B"
 run spritekit ./spritekit_host_test "$B"
 run heap_alias ./heap_alias_host_test "$B"
 run root ./root_host_test "$B"
+run reflection ./reflection_host_test "$B" "$ROOT"/malum-air2v3d/runtime/*.metal "$ROOT"/tests/graphics/*/*.metal "$ROOT"/tests/pi/*.metal
 run stencil_access ./stencil_access_test "$B"
 stitch_input="$INPUTS/tests/fisheye_coreimage.ci.metal"
 if [[ -f "$stitch_input" ]]; then
