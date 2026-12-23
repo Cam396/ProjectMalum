@@ -8,6 +8,7 @@
  */
 
 #include "display_bcm2712.hpp"
+#include "addon_slot.h"
 #include "boot_device.hpp"
 #include "display_modes.hpp"
 #include "display_software_frame.hpp"
@@ -168,6 +169,7 @@ constexpr unsigned kOffBlankList = 2u;   /* display sleep only asks the firmware
 constexpr unsigned kOffFrameInfo = 4u;   /* WindowServer is not told when its swaps are shown */
 uint8_t g_display_off = 0u;
 SwapTimes g_swap_times{};
+uint64_t g_desktop_swap = 0ULL; /* addon_scanout::swap, for the first display */
 
 // Scanout buffer `index` other than the framebuffer (buffer 0): scan1, then scan_more.
 platform::UncachedDmaRegion *scan_region(DisplayState &d, uint32_t index) noexcept {
@@ -1624,6 +1626,10 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
             for (uint32_t layer = 2u; layer < 4u; ++layer) {
                 if ((updates & ~disabled & (1u << layer)) && sids[layer]) return kIOReturnUnsupported;
             }
+        }
+        if (!d.secondary && (updates & ~disabled & 1u) && sids[0]) {
+            const uint64_t count = (__atomic_load_n(&g_desktop_swap, __ATOMIC_RELAXED) >> 32) + 1u;
+            __atomic_store_n(&g_desktop_swap, count << 32 | sids[0], __ATOMIC_RELEASE);
         }
         const bool early = (g_display_off & kOffCursorFirst) == 0u;
         const uint64_t begun = st->begun_us;
@@ -3386,9 +3392,10 @@ static ScanoutResult scanout_acquire_for_display(DisplayState &d, uintptr_t owne
 }
 
 // `surface`: whose picture the buffer holds (0: not a known surface's), for a later acquire to prefer.
+// `only_lent`: refuse every buffer but the one handed out last.
 static ScanoutResult scanout_flip_for_display(DisplayState &d, uintptr_t owner, uint32_t index,
                                               uint32_t *out_frame, Raster layout = {}, uint32_t surface = 0u,
-                                              uint32_t shown = 0u) noexcept {
+                                              uint32_t shown = 0u, bool only_lent = false) noexcept {
     if (index >= ring::kMaxBuffers || !d.fb_lock) return ScanoutResult::kUnavailable;
     kpi_IOLockLock(d.fb_lock);
     if (d.scan_broken || !d.scan1.valid()) {
@@ -3400,7 +3407,8 @@ static ScanoutResult scanout_flip_for_display(DisplayState &d, uintptr_t owner, 
         return ScanoutResult::kBusy;
     }
     /* only a buffer that no list reads may be flipped to: one handed out by scanout_acquire */
-    if (!scan_phys(d, index) || !d.flips.flippable(index, scanout_busy_locked(d))) {
+    if (!scan_phys(d, index) || (only_lent && d.flips.lent != index) ||
+        !d.flips.flippable(index, scanout_busy_locked(d))) {
         kpi_IOLockUnlock(d.fb_lock);
         return ScanoutResult::kBadState;
     }
@@ -3493,6 +3501,72 @@ ScanoutResult scanout_flip(uintptr_t owner, uint32_t index, uint32_t *out_frame)
 
 void scanout_release(uintptr_t owner) noexcept {
     scanout_release_for_display(g_primary, owner);
+}
+
+bool addon_view(addon_scanout &out) noexcept {
+    auto &d = g_primary;
+    if (!d.fb_lock) return false;
+    kpi_IOLockLock(d.fb_lock);
+    // The firmware's virtual-offset double buffer is not described here.
+    const bool known = d.fb.phys_addr != 0ULL && !d.fb_double_buffered;
+    if (known) {
+        const Raster shown =
+            d.scan_layout.width ? d.scan_layout : Raster{d.fb.width, d.fb.height, d.fb.stride};
+        out.phys = scan_phys(d, d.flips.armed);
+        out.width = shown.width;
+        out.height = shown.height;
+        out.pitch = shown.pitch;
+        out.flip = static_cast<uint32_t>(d.scan_stats.armed);
+        // The size is the bitmap's: the HVS may show it scaled to pointer.rect.
+        const auto &p = d.pointer;
+        const bool cursor = d.hvs_cursor_ready && d.cursor_memory.valid() && p.rect.width > 0 &&
+                            p.rect.height > 0 && p.width > 0 && p.height > 0;
+        out.cursor = cursor ? d.cursor_memory.phys + d.cursor_storage.current * cursor::bank_bytes : 0ULL;
+        out.cursor_x = p.rect.x;
+        out.cursor_y = p.rect.y;
+        out.cursor_w = static_cast<uint32_t>(p.width);
+        out.cursor_h = static_cast<uint32_t>(p.height);
+        out.cursor_pitch = cursor::row_bytes(static_cast<unsigned>(p.width));
+        out.generation = d.fb_phys_gen;
+        out.swap = __atomic_load_n(&g_desktop_swap, __ATOMIC_ACQUIRE);
+    }
+    kpi_IOLockUnlock(d.fb_lock);
+    return known;
+}
+
+ScanoutResult addon_target(uintptr_t owner, addon_scanout &out) noexcept {
+    auto &d = g_primary;
+    if (owner == 0u) return ScanoutResult::kBusy; // 0 is "nobody" in scan_owner
+    if (__atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE) == 0u) return ScanoutResult::kUnavailable;
+    // scanout_setup() gives up flipping for good on an output that is not ready, so ask only a ready one.
+    if (dual_swaps_active() || !d.hvs_cursor_ready || d.fb_double_buffered || !scanout_setup(d))
+        return ScanoutResult::kBusy;
+    auto result = ScanoutResult::kBusy;
+    kpi_IOLockLock(d.fb_lock);
+    // Looked at again under the lock: enable_dual_presentation() publishes its owner, then takes the display.
+    if (!dual_swaps_active() && d.hvs_cursor_ready && !d.scan_broken && d.scan1.valid() &&
+        (d.scan_owner == 0u || d.scan_owner == owner)) {
+        // Buffers 0 and 1 only: an add-on tracks what each of two buffers misses.
+        const unsigned index = d.flips.acquire(scanout_busy_locked(d), 2u);
+        result = ScanoutResult::kBadState;
+        if (index != ring::kNone) {
+            d.scan_owner = owner;
+            out.flip = index;
+            out.phys = scan_phys(d, index);
+            out.width = d.fb.width;
+            out.height = d.fb.height;
+            out.pitch = d.fb.stride;
+            out.generation = d.fb_phys_gen;
+            result = ScanoutResult::kOk;
+        }
+    }
+    kpi_IOLockUnlock(d.fb_lock);
+    return result;
+}
+
+ScanoutResult addon_flip(uintptr_t owner, uint32_t index) noexcept {
+    if (owner == 0u) return ScanoutResult::kBusy;
+    return scanout_flip_for_display(g_primary, owner, index, nullptr, {}, 0u, 0u, true);
 }
 
 IOMemoryDescriptor *retain_scanout_memory(uint32_t display, uint32_t index, bool &dram, uint64_t base,
@@ -3831,6 +3905,13 @@ IOReturn enable_dual_presentation(task_t task, uintptr_t owner) noexcept {
     }
     __atomic_store_n(&g_dual_task, task, __ATOMIC_RELEASE);
     __atomic_store_n(&g_dual_owner, owner, __ATOMIC_RELEASE);
+    // An add-on may still hold the first display, and every swap there would fail until it lets go.
+    if (g_primary.fb_lock) {
+        kpi_IOLockLock(g_primary.fb_lock);
+        const uintptr_t holder = g_primary.scan_owner;
+        kpi_IOLockUnlock(g_primary.fb_lock);
+        if (holder != owner) scanout_release_for_display(g_primary, holder);
+    }
     klog("[malum:dual-hdmi] native swap routing active: HDMI%u display-id=%u, HDMI%u display-id=%u\n",
          g_primary.port, g_primary.mfb_display_id, g_secondary.port, g_secondary.mfb_display_id);
     kpi_IOLockUnlock(g_dual_lock);

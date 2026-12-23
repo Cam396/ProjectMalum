@@ -105,15 +105,42 @@ static void publish_board_serial() noexcept {
 /* Volatile: an installer fills the slot in the finished image. */
 extern "C" const volatile addon_slot malum_addon_slot;
 
+static int addon_view(addon_scanout *out) {
+    return malum::display::addon_view(*out);
+}
+
+static int32_t addon_target(uintptr_t owner, addon_scanout *out) {
+    using malum::display::ScanoutResult;
+    switch (malum::display::addon_target(owner, *out)) {
+    case ScanoutResult::kOk:
+        return malum::kIOReturnSuccess;
+    case ScanoutResult::kUnavailable:
+        return malum::kIOReturnNotReady;
+    case ScanoutResult::kBadState:
+        return malum::kIOReturnBusy;
+    case ScanoutResult::kBusy:
+        break;
+    }
+    return malum::kIOReturnError;
+}
+
+static int addon_flip(uintptr_t owner, uint32_t index) {
+    return malum::display::addon_flip(owner, index) == malum::display::ScanoutResult::kOk;
+}
+
+static void addon_release(uintptr_t owner) {
+    malum::display::scanout_release(owner);
+}
+
 static const addon_host kAddonHost = {
     .bytes = sizeof(addon_host),
     .reserved = 0,
     .name = "malum",
     .kext_lock = reinterpret_cast<void *const *>(&kpi_OSKext_sKextLock),
-    .scanout_view = nullptr,
-    .scanout_target = nullptr,
-    .scanout_flip = nullptr,
-    .scanout_release = nullptr,
+    .scanout_view = addon_view,
+    .scanout_target = addon_target,
+    .scanout_flip = addon_flip,
+    .scanout_release = addon_release,
 };
 
 static void start_addon() noexcept {
