@@ -25,6 +25,44 @@ static void identity() {
     assert(!std::strcmp(mode.serial_text, "SN 0042") && !std::strcmp(mode.monitor_name, "Thirteen char"));
 }
 
+// What macOS keeps a display's settings under. A change of any of these numbers loses the settings of every user.
+static void settings_key() {
+    using namespace malum::mbox;
+    const auto same = [](const ProductIdentity &i, const char *maker, uint32_t vendor, uint32_t product,
+                         uint32_t serial, uint32_t week, uint32_t year) {
+        return !std::strcmp(i.maker, maker) && i.vendor == vendor && i.product == product &&
+               i.serial == serial && i.week == week && i.year == year;
+    };
+    EdidMode mode{};
+    uint8_t data[128] = {0,    255,  255,  255,  255,  255,  255,  0, 0x04,
+                         0x43, 0x34, 0x12, 0x78, 0x56, 0x34, 0x12, 7, 30};
+    data[35] = 0x20;
+    checksum(data);
+    assert(parse_edid_full(data, sizeof data, mode));
+    assert(same(product_identity(&mode, data), "ABC", 0x0443, 0x1234, 0x12345678, 7, 2020));
+
+    // Other modes, size, colours and names: the same display.
+    data[36] = 0x40;
+    data[21] = 60;
+    data[24] = 0x0a;
+    std::memcpy(data + 72, "\0\0\0\xfc\0Other name\n  ", 18);
+    checksum(data);
+    assert(parse_edid_full(data, sizeof data, mode));
+    assert(same(product_identity(&mode, data), "ABC", 0x0443, 0x1234, 0x12345678, 7, 2020));
+
+    // A TV without a serial number and with week 255, the year of the model.
+    std::memset(data + 12, 0, 4);
+    data[16] = 255;
+    data[17] = 17;
+    checksum(data);
+    assert(parse_edid_full(data, sizeof data, mode));
+    assert(same(product_identity(&mode, data), "ABC", 0x0443, 0x1234, 1, 255, 2007));
+
+    // Without an EDID there is no vendor number to publish.
+    assert(same(product_identity(nullptr, data), "RPI", 0, 0x2712, 1, 1, 2025));
+    assert(same(product_identity(&mode, nullptr), "RPI", 0, 0x2712, 1, 1, 2025));
+}
+
 static bool is_srgb(const malum::mbox::PublishedColors &c) {
     // What main has always published: red, green, blue, white.
     static constexpr uint32_t kSrgb[8] = {41943, 21627, 19661, 39322, 9830, 3932, 20493, 21561};
@@ -115,6 +153,7 @@ static void display_id() {
 
 int main() {
     identity();
+    settings_key();
     colors();
     display_id();
     using namespace malum::mbox;

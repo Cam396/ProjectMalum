@@ -16,9 +16,10 @@ mode.
 
 ### The Displays slider
 
-Open System Settings > Displays and select the TV. It has an **Underscan** slider. WindowServer remembers
-the value for that display across reboots (it keeps an `Underscan` entry in its display preferences). No
-Malum setting is needed.
+Open System Settings > Displays and select the TV. It has an **Underscan** slider. WindowServer saves the
+value for that display while the slider moves and applies it at the next boot, before the login window. No
+Malum setting is needed. See [How macOS remembers the slider](#how-macos-remembers-the-slider) for the one
+case in which it is lost: changing between Malum versions that describe the TV differently.
 
 `malum_underscan_ui=0` in the kernel's boot-args hides the slider again (see below for why it is shown).
 
@@ -97,14 +98,51 @@ cursor layer also uses at `+0x11c`) and has the HVS scale the desktop into it. T
 published as `MalumSwapDestination` (`MalumSwapDestination1` for the second display) on the platform
 expert, packed as `x << 48 | y << 32 | width << 16 | height`.
 
+### How macOS remembers the slider
+
+Also traced in the binaries, in SkyLight.
+
+`SLSDisplaySetUnderscan` has WindowServer save the display configuration at once and permanently. The factor
+goes into the dictionary `Underscan`, one number per display UUID (1 is "Off", 0.75 the smallest picture), in
+`/Library/Preferences/com.apple.windowserver.displays.plist` under `DisplayAnyUserSets`. When a display is
+connected, also at boot, `SLCADisplay::process_display_connect` looks its UUID up there.
+
+**The UUID is random.** WindowServer makes one for each new display and finds it again through
+`DisplayUUIDMappings_v3` in the same file. The key there is a hash (XXH3) of five numbers of the framebuffer's
+`ProductAttributes`: vendor, product, serial number, year and week, with a second hash for the port. If one of
+the five changes, the display is a new one for macOS and starts with default settings; the old ones stay in the
+file under the old UUID. The mode, the colour depth and the size do not matter.
+
+Malum published the vendor only as letters (`ManufacturerID`) until December 2026. macOS reads the number
+`LegacyManufacturerID`, so every display had vendor 0. Now the number is there, and each display is a new one
+**once**: set the slider again after that update. All five come from `product_identity` in
+`malum-kext/display_edid.hpp`, which reads only the EDID; its test pins them.
+
+**There is a second copy per user**, `DisplaySets` in
+`~/Library/Preferences/ByHost/com.apple.windowserver.displays.<UUID>.plist`. A client writes it after a permanent
+change of resolution, arrangement or rotation, but the Underscan slider does not. loginwindow hands it to
+WindowServer at login. From then on every save starts from the user's copy, adds the display that is connected
+and replaces the machine-wide set with the result. For the connected display this is harmless, since its present
+value is added. But the machine-wide entry of any *other* display that the user's copy does not have is gone
+after a login. So, one login with an older Malum (vendor 0) removes the value that a newer one had saved, and the
+newer one starts at "Off" again.
+
 ## Checking it
 
 ```sh
 ioreg -l -w0 | grep -E 'IsOverscanned|MalumSwapDestination|MalumHvsCursorReady'
 ```
 
-With the slider at its smallest setting, `MalumSwapDestination` holds the full output (`0x7800438` for
+With the slider at "Off", `MalumSwapDestination` holds the full output (`0x7800438` for
 1920 x 1080). An ignored `malum_underscan` value is logged on the UART and in the kernel log.
+
+The saved values and the five numbers in WindowServer's log (`v` vendor, `m` product, `s` serial, `y` year,
+`w` week, `p` port):
+
+```sh
+plutil -p /Library/Preferences/com.apple.windowserver.displays.plist | grep -A8 Underscan
+log show --last boot --predicate 'process == "WindowServer" AND eventMessage CONTAINS "Display:Persist"'
+```
 
 The pure arithmetic (parsing, areas, slider rectangles, pointer mapping, plane words) is in
 `malum-kext/display_underscan.hpp` and is tested by `tests/drivers/underscan_host_test.cpp`.

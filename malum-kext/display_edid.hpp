@@ -71,6 +71,27 @@ struct DisplaySettings {
 bool query_display_count(uint32_t &count) noexcept;
 bool get_display_settings(uint32_t index, DisplaySettings &settings) noexcept;
 
+/* What macOS knows a display by. WindowServer hashes vendor, product, serial, year and week into the key under
+ * which it keeps the display's settings (underscan, resolution, arrangement). If one of them changes, macOS sees
+ * another display and its settings are gone, so they come from the EDID alone and never from the mode, the port or
+ * a boot argument. See docs/OVERSCAN.md. */
+struct ProductIdentity {
+    const char *maker;
+    uint32_t vendor; /* 0: not published */
+    uint32_t product, serial, week, year;
+};
+
+/* edid: the raw block 0 that m was read from, or null without a display's EDID. */
+inline ProductIdentity product_identity(const EdidMode *m, const uint8_t *edid) noexcept {
+    if (!m || !edid) return {"RPI", 0u, 0x2712u, 1u, 1u, 2025u};
+    return {m->manufacturer[0] ? m->manufacturer : "RPI",
+            (static_cast<uint32_t>(edid[8]) << 8) | edid[9],
+            m->product_id ? m->product_id : 0x2712u,
+            m->serial_number ? m->serial_number : 1u,
+            m->week_of_manufacture,
+            m->year_of_manufacture >= 1990u ? m->year_of_manufacture : 2025u};
+}
+
 /* The primaries and the white point are all there and can be right. */
 inline bool edid_colors_ok(const EdidMode &m) noexcept {
     return m.red_x > m.green_x && m.green_y > m.blue_y && m.green_x && m.red_y && m.blue_x && m.blue_y &&
