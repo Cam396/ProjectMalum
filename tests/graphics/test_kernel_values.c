@@ -1,7 +1,8 @@
 /* What a kernel computes, without a GPU: mfcs translates and lowers the kernels of air-unit/grid_size.ll
  * for a dispatch, and each of its threads is run through the NIR that goes to the V3D compiler. The grid
  * cases expect what tests/pi/grid_size.m measures on Apple's GPUs. The fence cases (texture_fence.ll) read a
- * texel again after writing it; the V3D code must keep every one of those reads too. */
+ * texel again after writing it; the V3D code must keep every one of those reads too. The mix cases (mix.ll) are
+ * taken apart as the V3D compiler does it, which stops at a mix() that nothing took apart. */
 #include "nir.h"
 #include "nir_constant_expressions.h"
 #include "mfv3d.h"
@@ -34,6 +35,7 @@ struct thread {
 };
 
 static struct mf_offline gpu;
+static unsigned mixes; /* mix() left in the last variant */
 static int failed;
 
 static void fail(const char *kernel, const char *what)
@@ -313,6 +315,63 @@ static void check_fence(const char *kernel, uint32_t scale, uint32_t add, unsign
    mfcs_pipeline_destroy(p);
 }
 
+static bool count_mix(nir_builder *b, nir_alu_instr *alu, void *n)
+{
+   (void)b;
+   *(unsigned *)n += alu->op == nir_op_flrp;
+   return false;
+}
+
+/* a and b in -8..8, the factor in -0.5..1.5 with 0 and 1 among them; all of them exact as halves */
+static float mix_input(unsigned thread, unsigned which, unsigned c)
+{
+   const unsigned n = (thread * 12 + which * 4 + c) * 2654435761u >> 16;
+   return which == 2 ? (float)(n % 33) / 16 - 0.5f : (float)(n % 257) / 16 - 8;
+}
+
+static void check_mix(const char *kernel, float step)
+{
+   enum { THREADS = 64 };
+   struct mfcs_pipeline *p = pipeline("mix.bc", kernel);
+   if (!p) return;
+   struct mf_bo *out = mf_bo_create(&g_dev, THREADS * 64, "out"), *in = mf_bo_create(&g_dev, THREADS * 48, "in");
+   float *from = in->map;
+   const float *got = out->map;
+   for (unsigned i = 0; i < THREADS * 12; ++i) from[i] = mix_input(i / 12, i / 4 % 3, i % 4);
+   memset(out->map, 0xee, out->size);
+   const uint32_t groups[3] = { 1, 1, 1 }, tg[3] = { THREADS, 1, 1 };
+   struct mfcs_bindings b = { .buffers[0] = { .handle = out->handle, .va = out->offset, .size = out->size },
+                              .buffers[1] = { .handle = in->handle, .va = in->offset, .size = in->size } };
+   char err[512] = "";
+   if (!mfcs_dispatch(p, &b, groups, tg, NULL, err, sizeof(err))) {
+      fail(kernel, err);
+      return;
+   }
+   const nir_shader_compiler_options *o = lowered->options;
+   mixes = 0;
+   nir_shader_alu_pass(lowered, count_mix, nir_metadata_all, &mixes);
+   if (!mixes) fail(kernel, "has no mix() to take apart");
+   NIR_PASS(_, lowered, nir_lower_flrp, (o->lower_flrp16 ? 16 : 0) | (o->lower_flrp32 ? 32 : 0), false);
+   nir_index_ssa_defs(nir_shader_get_entrypoint(lowered));
+   mixes = 0;
+   nir_shader_alu_pass(lowered, count_mix, nir_metadata_all, &mixes);
+   if (mixes) fail(kernel, "a mix() is left");
+   run_threads(groups, out, in, NULL);
+   unsigned bad = 0;
+   for (unsigned i = 0; i < THREADS * 16; ++i) {
+      const unsigned row = i / 4 % 4, c = i % 4, at = i / 16 * 12;
+      if (row == 3 && c > 1) continue;
+      const float t = row == 2 || (row == 3 && c) ? 0.3125f : row == 3 ? from[at + 9] : from[at + 8 + (row ? 0 : c)];
+      const float want = from[at + c] + (from[at + 4 + c] - from[at + c]) * t;
+      if (!(fabsf(got[i] - want) <= step * 16) && !bad++)
+         snprintf(err, sizeof(err), "mix(%g, %g, %g) is %g, want %g", from[at + c], from[at + 4 + c], t, got[i], want);
+   }
+   if (bad) fail(kernel, err);
+   mf_bo_destroy(&g_dev, out);
+   mf_bo_destroy(&g_dev, in);
+   mfcs_pipeline_destroy(p);
+}
+
 int main(void)
 {
    mf_offline_init(&gpu);
@@ -328,9 +387,11 @@ int main(void)
          check_grid(kernels[k], dispatches[d].threads, dispatches[d].amount, dispatches[d].group);
    check_fence("fence_twice", 3, 1, 4);
    check_fence("fence_loop", 3 * 5 * 7 * 9, 0, 8);
+   check_mix("mix_float", 0x1p-23f);
+   check_mix("mix_half", 0x1p-10f);
    ralloc_free(lowered);
    if (failed) return 1;
    puts("PASS kernel values: grid and threadgroup sizes and thread indices of even and uneven dispatches; "
-        "reads after a texture fence");
+        "reads after a texture fence; mix()");
    return 0;
 }
