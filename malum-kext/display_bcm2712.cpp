@@ -1241,26 +1241,19 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
     /* 1. DisplayAttributes dictionary (matching AppleParavirtDisplay::createDisplayAttributes) */
     if (OSObject *disp_attr = kpi_OSDictionary_withCapacity(12u)) {
         if (OSObject *prod = kpi_OSDictionary_withCapacity(6u)) {
-            dict_set_str(prod, "ManufacturerID",
-                         (d.has_edid && d.edid_mode.manufacturer[0]) ? d.edid_mode.manufacturer : "RPI");
+            const auto id = mbox::product_identity(d.has_edid ? &m : nullptr, d.edid_raw);
+            dict_set_str(prod, "ManufacturerID", id.maker);
             /* The only one that QuartzCore reads, for CGDisplayVendorNumber and the override files. */
-            if (d.has_edid)
-                dict_set_u32(prod, "LegacyManufacturerID",
-                             (static_cast<uint32_t>(d.edid_raw[8]) << 8) | d.edid_raw[9]);
+            if (id.vendor) dict_set_u32(prod, "LegacyManufacturerID", id.vendor);
             if (d.has_edid && d.edid_mode.serial_text[0])
                 dict_set_str(prod, "AlphanumericSerialNumber", d.edid_mode.serial_text);
-            dict_set_u32(prod, "ProductID",
-                         (d.has_edid && d.edid_mode.product_id) ? d.edid_mode.product_id : 0x2712u);
-            dict_set_u32(prod, "SerialNumber",
-                         (d.has_edid && d.edid_mode.serial_number) ? d.edid_mode.serial_number : 1u);
+            dict_set_u32(prod, "ProductID", id.product);
+            dict_set_u32(prod, "SerialNumber", id.serial);
             dict_set_str(prod, "ProductName",
                          (d.has_edid && d.edid_mode.monitor_name[0]) ? d.edid_mode.monitor_name
                                                                      : "HDMI Display");
-            dict_set_u32(prod, "WeekOfManufacture", d.has_edid ? d.edid_mode.week_of_manufacture : 1u);
-            dict_set_u32(prod, "YearOfManufacture",
-                         (d.has_edid && d.edid_mode.year_of_manufacture >= 1990u)
-                             ? d.edid_mode.year_of_manufacture
-                             : 2025u);
+            dict_set_u32(prod, "WeekOfManufacture", id.week);
+            dict_set_u32(prod, "YearOfManufacture", id.year);
             dict_set_subdict(disp_attr, "ProductAttributes", prod);
         }
 
