@@ -141,7 +141,7 @@ static void meet(const struct group *g, const struct lanes *l)
 static void run_block(struct group *g, nir_block *block, struct lanes *l)
 {
    for (unsigned i = 0; i < g->threads; ++i) {
-      value next[16];
+      value next[64];
       unsigned n = 0;
       if (!l->on[i]) continue;
       nir_foreach_phi(phi, block) {
@@ -267,7 +267,6 @@ static void check(const char *kernel, bool threads, const uint32_t amount[3], co
       groups[i] = DIV_ROUND_UP(grid[i], tg[i]);
    }
    const bool barrier = strcmp(kernel, "plain"), sizes = !strcmp(kernel, "sizes");
-   const bool small = tg[0] * tg[1] * tg[2] <= V3D_MAX_WG;
    struct mfcs_bindings b = { .buffers = { { .handle = out->handle, .va = out->offset, .size = out->size },
                                            { .handle = rounds->handle, .va = rounds->offset, .size = rounds->size } } };
    memset(out->map, 0xee, out->size);
@@ -288,7 +287,7 @@ static void check(const char *kernel, bool threads, const uint32_t amount[3], co
       fail(err);
    }
    unsigned bad = 0;
-   for (uint32_t i = 0; i < WIDTH * HEIGHT * DEPTH && small; ++i) {
+   for (uint32_t i = 0; i < WIDTH * HEIGHT * DEPTH; ++i) {
       const uint32_t at[3] = { i % WIDTH, i / WIDTH % HEIGHT, i / WIDTH / HEIGHT };
       const bool in = at[0] < grid[0] && at[1] < grid[1] && at[2] < grid[2];
       const uint32_t *got = (const uint32_t *)out->map + i * WORDS;
@@ -332,9 +331,11 @@ int main(void)
    static const struct { uint32_t threads[3], group[3]; unsigned boxes; } partial[] = {
       { { 40, 8, 1 }, { 32, 8, 1 }, 2 }, { { 16, 50, 1 }, { 16, 8, 1 }, 2 }, { { 100, 50, 1 }, { 16, 8, 1 }, 4 },
       { { 13, 11, 7 }, { 4, 4, 4 }, 8 }, { { 5, 3, 1 }, { 8, 8, 1 }, 1 }, { { 5, 18, 1 }, { 8, 8, 1 }, 2 },
+      /* over 256 threads, which run as rounds of 256; the partial groups have fewer or not */
+      { { 45, 21, 1 }, { 32, 16, 1 }, 4 }, { { 50, 40, 1 }, { 32, 32, 1 }, 4 },
    };
    static const uint32_t whole[3] = { 48, 16, 1 }, count[3] = { 3, 2, 1 }, group[3] = { 16, 8, 1 };
-   static const uint32_t large[3] = { 40, 20, 1 }, large_group[3] = { 32, 16, 1 };
+   static const uint32_t large[3] = { 64, 32, 1 }, large_count[3] = { 2, 2, 1 }, large_group[3] = { 32, 16, 1 };
    for (unsigned i = 0; i < ARRAY_SIZE(partial); ++i) {
       check("once", true, partial[i].threads, partial[i].group, partial[i].boxes);
       check("loop", true, partial[i].threads, partial[i].group, partial[i].boxes);
@@ -345,10 +346,10 @@ int main(void)
    for (unsigned k = 0; k < ARRAY_SIZE(kernels); ++k) {
       check(kernels[k], true, whole, group, 0);
       check(kernels[k], false, count, group, 0);
+      if (!strcmp(kernels[k], "plain")) continue;
+      check(kernels[k], true, large, large_group, 0);
+      check(kernels[k], false, large_count, large_group, 0);
    }
-   /* over 256 threads: one shader of 256 that keeps its barriers out of the guards */
-   check("once", true, large, large_group, 0);
-   check("loop", true, large, large_group, 0);
    if (failed) return 1;
    puts("PASS partial groups: with a barrier each hardware thread comes to it, each thread of the grid runs once "
         "and knows its place; without one, and for whole groups, one shader as before");

@@ -344,12 +344,12 @@ struct cs_box {
  * threads cuts groups that have a barrier. V3D's barrier waits for every hardware thread of the group, and
  * one whose 16 threads are all past the grid would skip it behind guard_grid(): the others wait until the
  * GPU is reset. So these run without the guard: along each axis the whole groups, then the partial one at
- * its own size. All variants are compiled before the first box runs. */
+ * its own size. All variants are compiled before the first box runs. Groups of more than 256 threads too:
+ * a coarsened one with a barrier in a loop or an `if` cannot leave out the threads past the grid. */
 static unsigned cs_boxes(struct mfcs_pipeline *p, const struct variant_key *key, const uint32_t wg[3],
                          const uint32_t *grid, struct cs_box box[8], char *err, size_t err_size) {
     const uint32_t *tpg = key->whole;
-    if (!grid || !p->has_barrier || key->coarsened ||
-        !(grid[0] % tpg[0] || grid[1] % tpg[1] || grid[2] % tpg[2])) {
+    if (!grid || !p->has_barrier || !(grid[0] % tpg[0] || grid[1] % tpg[1] || grid[2] % tpg[2])) {
         box[0] = (struct cs_box){.groups = {wg[0], wg[1], wg[2]}, .v = get_variant(p, key, err, err_size)};
         return box[0].v ? 1 : 0;
     }
@@ -367,6 +367,7 @@ static unsigned cs_boxes(struct mfcs_pipeline *p, const struct variant_key *key,
             empty |= !b->groups[i] || !k.local[i];
         }
         if (empty) continue;
+        k.coarsened = k.local[0] * k.local[1] * k.local[2] > V3D_MAX_WG;
         b->v = get_variant(p, &k, err, err_size);
         if (!b->v) return 0;
         n++;

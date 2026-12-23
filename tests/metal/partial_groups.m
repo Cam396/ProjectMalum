@@ -69,6 +69,7 @@ static bool check(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipelin
     double ms[2];
     for (unsigned run = 0; run < 2; ++run) { // the first one also compiles
         memset(out.contents, 0xee, out.length);
+        NSDate *start = [NSDate date];
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:pipeline];
@@ -78,7 +79,6 @@ static bool check(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipelin
         [enc dispatchThreads:MTLSizeMake(n[0], n[1], n[2])
             threadsPerThreadgroup:MTLSizeMake(t[0], t[1], t[2])];
         [enc endEncoding];
-        NSDate *start = [NSDate date];
         [cb commit];
         [cb waitUntilCompleted];
         ms[run] = -start.timeIntervalSinceNow * 1e3;
@@ -89,7 +89,7 @@ static bool check(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipelin
         }
     }
     const struct seen *v = out.contents;
-    unsigned bad = 0, simds = 0;
+    unsigned bad = 0;
     uint32_t got[22], want[22];
     for (uint32_t i = 0; i < n[0] * n[1] * n[2]; ++i, ++v) {
         const uint32_t g[3] = {i % n[0], i / n[0] % n[1], i / n[0] / n[1]};
@@ -107,10 +107,7 @@ static bool check(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipelin
         w.index = (w.local[2] * w.size[1] + w.local[1]) * w.size[0] + w.local[0];
         w.count = w.size[0] * w.size[1] * w.size[2];
         w.sum = 0;
-        // The plug-in splits groups of more than 256 threads itself: there the number of SIMD groups is only reported
-        const bool split = t[0] * t[1] * t[2] > 256;
-        w.simds = split ? v->simds : 1;
-        simds += split && v->simds != 1;
+        w.simds = 1;
         for (uint32_t k = 0; k < (once ? w.count : ROUNDS); ++k)
             w.sum += number(n, base, w.size, once ? k : (w.index + 1 + k) % w.count);
         if (memcmp(v, &w, sizeof(w)) && !bad++) {
@@ -121,7 +118,6 @@ static bool check(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipelin
     printf("%s %s %ux%ux%u in %ux%ux%u: %u threads wrong, first run %.1f ms, second %.1f\n",
            bad ? "BAD " : "ok  ", pipeline.label.UTF8String, n[0], n[1], n[2], t[0], t[1], t[2], bad, ms[0],
            ms[1]);
-    if (simds) printf("note %u threads were told another number of SIMD groups\n", simds);
     for (unsigned k = 0; bad && k < 2; ++k) {
         printf(k ? "     want" : "     got ");
         for (unsigned i = 0; i < 22; ++i)
