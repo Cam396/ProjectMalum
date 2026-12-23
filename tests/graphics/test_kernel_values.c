@@ -2,11 +2,13 @@
  * for a dispatch, and each of its threads is run through the NIR that goes to the V3D compiler. The grid
  * cases expect what tests/pi/grid_size.m measures on Apple's GPUs. The fence cases (texture_fence.ll) read a
  * texel again after writing it; the V3D code must keep every one of those reads too. The mix cases (mix.ll) are
- * taken apart as the V3D compiler does it, which stops at a mix() that nothing took apart. */
+ * taken apart as the V3D compiler does it, which stops at a mix() that nothing took apart. The neighbour cases
+ * (neighbours.ll) go through the passes with which the V3D compiler joins and splits loads. */
 #include "nir.h"
 #include "nir_constant_expressions.h"
 #include "mfv3d.h"
 #include "mfv3d_offline.h"
+#include "broadcom/compiler/v3d_compiler.h"
 #include "broadcom/qpu/qpu_instr.h"
 
 static nir_shader *lowered; /* the last variant, as handed to the V3D compiler */
@@ -29,6 +31,7 @@ typedef nir_const_value value[NIR_MAX_VEC_COMPONENTS];
 struct thread {
    uint32_t group[3], groups[3], local[3];
    uint8_t *memory[64];
+   uint64_t size[64]; /* 0: not checked */
    value *defs;
    const nir_block *from;
    unsigned param_loads;
@@ -52,6 +55,23 @@ static uint32_t word(const struct thread *t, nir_src src, unsigned c)
 static void set3(nir_const_value *v, const uint32_t *w)
 {
    for (unsigned i = 0; i < 3; ++i) v[i].u32 = w[i];
+}
+
+static void bind(struct thread *t, unsigned slot, const struct mf_bo *bo)
+{
+   t->memory[slot] = bo ? bo->map : NULL;
+   t->size[slot] = bo ? bo->size : 0;
+}
+
+/* The address in a buffer; what the shader reads or writes there has to lie inside. */
+static uint8_t *inside(const struct thread *t, uint32_t slot, uint32_t offset, unsigned bytes)
+{
+   if (t->size[slot] && (uint64_t)offset + bytes > t->size[slot]) {
+      fprintf(stderr, "FAIL %u bytes at offset %u of buffer %u, which has %llu\n", bytes, offset, slot,
+              (unsigned long long)t->size[slot]);
+      exit(1);
+   }
+   return t->memory[slot] + offset;
 }
 
 static void run_intrinsic(struct thread *t, const nir_intrinsic_instr *in)
@@ -79,16 +99,19 @@ static void run_intrinsic(struct thread *t, const nir_intrinsic_instr *in)
          memcpy(&v[i].u32, from + word(t, in->src[1], 0) + 4 * i, 4);
       break;
    }
-   case nir_intrinsic_load_ssbo:
-      for (unsigned i = 0; i < in->def.num_components; ++i)
-         memcpy(&v[i].u32, t->memory[word(t, in->src[0], 0)] + word(t, in->src[1], 0) + 4 * i, 4);
+   case nir_intrinsic_load_ssbo: {
+      const unsigned bytes = in->def.bit_size / 8, n = in->def.num_components;
+      const uint8_t *from = inside(t, word(t, in->src[0], 0), word(t, in->src[1], 0), n * bytes);
+      for (unsigned i = 0; i < n; ++i) memcpy(&v[i], from + bytes * i, bytes);
       break;
-   case nir_intrinsic_store_ssbo:
-      for (unsigned i = 0; i < in->src[0].ssa->num_components; ++i)
-         if (nir_intrinsic_write_mask(in) >> i & 1)
-            memcpy(t->memory[word(t, in->src[1], 0)] + word(t, in->src[2], 0) + 4 * i,
-                   &t->defs[in->src[0].ssa->index][i].u32, 4);
+   }
+   case nir_intrinsic_store_ssbo: {
+      const unsigned bytes = in->src[0].ssa->bit_size / 8, n = in->src[0].ssa->num_components;
+      uint8_t *to = inside(t, word(t, in->src[1], 0), word(t, in->src[2], 0), n * bytes);
+      for (unsigned i = 0; i < n; ++i)
+         if (nir_intrinsic_write_mask(in) >> i & 1) memcpy(to + bytes * i, &t->defs[in->src[0].ssa->index][i], bytes);
       break;
+   }
    default:
       fprintf(stderr, "cannot run %s\n", nir_intrinsic_infos[in->intrinsic].name);
       exit(1);
@@ -162,15 +185,14 @@ static int run_list(struct thread *t, struct exec_list *list)
 }
 
 /* Runs every thread of the dispatch; returns the parameter block loads of one thread. */
-static unsigned run_threads(const uint32_t groups[3], struct mf_bo *buffer, struct mf_bo *second, struct mf_bo *texture)
+static unsigned run_threads(const uint32_t groups[3], struct mf_bo *const buffers[3], struct mf_bo *texture)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(lowered);
    const uint16_t *size = lowered->info.workgroup_size;
    struct thread t = { .defs = calloc(impl->ssa_alloc, sizeof(value)) };
    memcpy(t.groups, groups, sizeof(t.groups));
-   t.memory[0] = buffer ? buffer->map : NULL;
-   t.memory[1] = second ? second->map : NULL;
-   t.memory[MFCS_TEX_SSBO_BASE] = texture ? texture->map : NULL;
+   for (unsigned i = 0; i < 3; ++i) bind(&t, i, buffers[i]);
+   bind(&t, MFCS_TEX_SSBO_BASE, texture);
    const uint32_t threads = size[0] * size[1] * size[2];
    for (uint32_t g = 0; g < groups[0] * groups[1] * groups[2]; ++g)
       for (uint32_t i = 0; i < threads; ++i) {
@@ -231,7 +253,7 @@ static void check_grid(const char *kernel, bool threads, const uint32_t amount[3
    const uint16_t *size = lowered->info.workgroup_size;
    const bool whole = tg[0] * tg[1] * tg[2] > 256 && !p->retile_ok;
    for (unsigned i = 0; i < 3; ++i) hw[i] = whole ? groups[i] : groups[i] * tg[i] / size[i];
-   const unsigned loads = run_threads(hw, out, NULL, NULL);
+   const unsigned loads = run_threads(hw, (struct mf_bo *[3]){ out }, NULL);
    if (!threads && strcmp(kernel, "grid") && loads) fail(kernel, "reads the dispatch's size without a need");
    unsigned bad = 0;
    uint32_t got[3] = {0}, want[3] = {0};
@@ -298,7 +320,7 @@ static void check_fence(const char *kernel, uint32_t scale, uint32_t add, unsign
       fail(kernel, err);
       return;
    }
-   run_threads(groups, NULL, w, texture);
+   run_threads(groups, (struct mf_bo *[3]){ NULL, w }, texture);
    unsigned bad = 0;
    for (uint32_t i = 0; i < 64; ++i) bad += texel[i] != (i + 1) * scale + add;
    if (bad) {
@@ -356,7 +378,7 @@ static void check_mix(const char *kernel, float step)
    mixes = 0;
    nir_shader_alu_pass(lowered, count_mix, nir_metadata_all, &mixes);
    if (mixes) fail(kernel, "a mix() is left");
-   run_threads(groups, out, in, NULL);
+   run_threads(groups, (struct mf_bo *[3]){ out, in }, NULL);
    unsigned bad = 0;
    for (unsigned i = 0; i < THREADS * 16; ++i) {
       const unsigned row = i / 4 % 4, c = i % 4, at = i / 16 * 12;
@@ -369,6 +391,83 @@ static void check_mix(const char *kernel, float step)
    if (bad) fail(kernel, err);
    mf_bo_destroy(&g_dev, out);
    mf_bo_destroy(&g_dev, in);
+   mfcs_pipeline_destroy(p);
+}
+
+static bool count_access(nir_builder *b, nir_intrinsic_instr *in, void *n)
+{
+   (void)b;
+   *(unsigned *)n += in->intrinsic == nir_intrinsic_load_ssbo || in->intrinsic == nir_intrinsic_store_ssbo;
+   return false;
+}
+
+/* The loads are joined and split in the V3D compiler, after the NIR that is kept: its passes, in its order. */
+static void join_and_split(void)
+{
+   static const struct v3d_key key;
+   struct v3d_compile *c = rzalloc(NULL, struct v3d_compile);
+   c->devinfo = g_dev.devinfo;
+   c->key = (struct v3d_key *)&key;
+   c->s = lowered;
+   v3d_optimize_nir(c, lowered);
+   NIR_PASS(_, lowered, v3d_nir_lower_load_store_bitsize);
+   NIR_PASS(_, lowered, nir_lower_pack);
+   v3d_optimize_nir(c, lowered);
+   ralloc_free(c);
+   nir_index_ssa_defs(nir_shader_get_entrypoint(lowered));
+}
+
+/* Elements of bytes each, around the first ones of a buffer and around its last ones. In the word cases i is a
+ * multiple of 4 and the last component holds i + 2 and i + 3. */
+static void check_neighbours(const char *kernel, unsigned bytes, bool words, unsigned accesses)
+{
+   enum { THREADS = 64, BUFFER = 4096 };
+   struct mfcs_pipeline *p = pipeline("neighbours.bc", kernel);
+   if (!p) return;
+   struct mf_bo *out = mf_bo_create(&g_dev, BUFFER, "out"), *in = mf_bo_create(&g_dev, BUFFER, "in"),
+                *at = mf_bo_create(&g_dev, BUFFER, "at");
+   const uint32_t count = BUFFER / bytes, step = words ? 4 : 1, last = words ? count / 4 - 1 : count - 2;
+   uint32_t *index = at->map;
+   for (unsigned i = 0; i < BUFFER; ++i) ((uint8_t *)in->map)[i] = i * 2654435761u >> 24;
+   for (unsigned i = 0; i < THREADS; ++i) index[i] = i < THREADS / 2 ? 1 + i : last - (THREADS - 1 - i);
+   memset(out->map, 0xee, out->size);
+   const uint32_t groups[3] = { 1, 1, 1 }, tg[3] = { THREADS, 1, 1 };
+   struct mfcs_bindings b = { .buffers[0] = { .handle = out->handle, .va = out->offset, .size = out->size },
+                              .buffers[1] = { .handle = in->handle, .va = in->offset, .size = in->size },
+                              .buffers[2] = { .handle = at->handle, .va = at->offset, .size = at->size } };
+   char err[512] = "";
+   if (!mfcs_dispatch(p, &b, groups, tg, NULL, err, sizeof(err))) {
+      fail(kernel, err);
+      return;
+   }
+   for (unsigned joined = 0; joined < 2; ++joined) {
+      if (joined) join_and_split();
+      memset(out->map, 0xee, out->size);
+      run_threads(groups, (struct mf_bo *[3]){ out, in, at }, NULL);
+      for (unsigned t = 0; t < THREADS; ++t) {
+         const uint32_t i = index[t] * step, *got = (const uint32_t *)out->map + 4 * t;
+         uint32_t e[5] = {0};
+         for (unsigned k = 0; k < (words ? 5 : 3); ++k)
+            memcpy(&e[k], (const uint8_t *)in->map + (i - 1 + k) * bytes, bytes);
+         const uint32_t want[4] = { e[0], e[1], e[2], e[3] | e[4] << 16 };
+         if (!memcmp(got, want, sizeof(want))) continue;
+         snprintf(err, sizeof(err), "%s, around element %u of %u: %x %x %x %x, want %x %x %x %x",
+                  joined ? "joined and split" : "as translated", i, count, got[0], got[1], got[2], got[3], want[0],
+                  want[1], want[2], want[3]);
+         fail(kernel, err);
+         break;
+      }
+   }
+   unsigned n = 0;
+   nir_shader_intrinsics_pass(lowered, count_access, nir_metadata_all, &n);
+   if (n != accesses || tmu_accesses(p) != n) {
+      snprintf(err, sizeof(err), "%u memory accesses after the passes and %u in the V3D code, want %u", n,
+               tmu_accesses(p), accesses);
+      fail(kernel, err);
+   }
+   mf_bo_destroy(&g_dev, out);
+   mf_bo_destroy(&g_dev, in);
+   mf_bo_destroy(&g_dev, at);
    mfcs_pipeline_destroy(p);
 }
 
@@ -389,9 +488,15 @@ int main(void)
    check_fence("fence_loop", 3 * 5 * 7 * 9, 0, 8);
    check_mix("mix_float", 0x1p-23f);
    check_mix("mix_half", 0x1p-10f);
+   check_neighbours("index_byte", 1, false, 5);
+   check_neighbours("index_short", 2, false, 5);
+   check_neighbours("pointer_byte", 1, false, 5);
+   check_neighbours("pointer_short", 2, false, 5);
+   check_neighbours("word_byte", 1, true, 6); /* i and i + 1 are one load */
+   check_neighbours("word_short", 2, true, 4); /* i to i + 3 are one load */
    ralloc_free(lowered);
    if (failed) return 1;
    puts("PASS kernel values: grid and threadgroup sizes and thread indices of even and uneven dispatches; "
-        "reads after a texture fence; mix()");
+        "reads after a texture fence; mix(); loads at i - 1, i and i + 1");
    return 0;
 }
