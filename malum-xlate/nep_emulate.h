@@ -20,6 +20,9 @@
  *     FCMEQ (U=0 E=0) -> E=1                    mask 0xffa0fc00 match 0x5ea0e400
  *     FCMGE (U=1 E=0) -> U=0, opcode 11101      mask 0xffa0fc00 match 0x5e20ec00
  *     FCMGT (U=1 E=1) -> U=0, opcode 11101      mask 0xffa0fc00 match 0x5ea0ec00
+ *   Estimates (rcpps, rsqrtps, rcpss, rsqrtss), U = 1 for the square root:
+ *     FRECPE/FRSQRTE Vd.4S -> Q=0, sz=1         mask 0xdffffc00 match 0x0ee1d800
+ *     FRECPE/FRSQRTE Sd    -> opcode 11110      mask 0xdffffc00 match 0x5ea1e800
  *
  * Results (checked against an M1 running the same x86 code, insncheck/sselanes.c, and against an x86 SSE
  * unit, tests/test_nep_emulate.c):
@@ -54,6 +57,10 @@
 /* Included from el0_translate.h after read_qreg/write_qreg and the CTX_FPSR/FPCR offsets. */
 
 enum nep_kind { NEP_NONE, NEP_ARITH2, NEP_MINMAX, NEP_UNARY, NEP_FCMEQ, NEP_FCMGE, NEP_FCMGT };
+
+/* The estimate markers; bit 29 is set for the square root. */
+#define NEP_ESTIMATE_4S 0x0ee1d800u
+#define NEP_ESTIMATE_S 0x5ea1e800u
 
 #define NEP_IOC 0x01u
 #define NEP_DZC 0x02u
@@ -517,12 +524,78 @@ static inline uint64_t nep_unary(uint32_t opc, uint64_t a, uint32_t rm, int dbl,
     }
 }
 
+/* RCPPS / RSQRTPS on one binary32 value, as an M1 computes them for a translated thread: the exact value for the
+ * middle of the input's step (12 fraction bits), rounded to 12 fraction bits. Like FEAT_RPRES's estimates, where
+ * the A76's own FRECPE and FRSQRTE have 8. No flags. Checked against an M1 for every fraction. */
+static inline uint32_t nep_rcp_estimate(uint32_t v) {
+    const uint32_t sign = v & 0x80000000u, e = (v >> 23) & 0xffu;
+    if (nep_is_nan(v, 0)) return (uint32_t)nep_quiet(v, 0);
+    if (e == 0u) return sign | 0x7f800000u; /* zeros, and denormals too */
+    if (e >= 253u) return sign;             /* the result would be denormal */
+    const uint32_t mid = 8193u + 2u * ((v >> 11) & 0xfffu);
+    const uint32_t r = ((1u << 27) / mid + 1u) >> 1; /* 4096 .. 8191 */
+    return sign | ((253u - e) << 23) | ((r - 4096u) << 11);
+}
+
+static inline uint32_t nep_rsqrt_estimate(uint32_t v) {
+    /* 8192 / sqrt(1 + k/64) and 8192 / sqrt(2 + k/32) */
+    static const uint16_t knots[2][65] = {
+        {8192, 8129, 8067, 8006, 7947, 7890, 7833, 7778, 7723, 7670, 7618, 7567, 7517, 7469, 7420, 7373, 7327,
+         7282, 7237, 7194, 7151, 7108, 7067, 7026, 6986, 6947, 6908, 6870, 6833, 6796, 6760, 6724, 6689, 6654,
+         6620, 6587, 6554, 6521, 6489, 6457, 6426, 6396, 6365, 6336, 6306, 6277, 6249, 6220, 6193, 6165, 6138,
+         6111, 6085, 6059, 6033, 6008, 5983, 5958, 5933, 5909, 5885, 5862, 5838, 5815, 5793},
+        {5793, 5748, 5704, 5661, 5620, 5579, 5539, 5500, 5461, 5424, 5387, 5351, 5316, 5281, 5247, 5214, 5181,
+         5149, 5118, 5087, 5056, 5026, 4997, 4968, 4940, 4912, 4885, 4858, 4831, 4805, 4780, 4754, 4730, 4705,
+         4681, 4657, 4634, 4611, 4588, 4566, 4544, 4522, 4501, 4480, 4459, 4439, 4418, 4398, 4379, 4359, 4340,
+         4321, 4303, 4284, 4266, 4248, 4230, 4213, 4196, 4178, 4162, 4145, 4128, 4112, 4096},
+    };
+    const uint32_t sign = v & 0x80000000u, e = (v >> 23) & 0xffu;
+    if (nep_is_nan(v, 0)) return (uint32_t)nep_quiet(v, 0);
+    if (e == 0u) return sign | 0x7f800000u;
+    if (sign) return (uint32_t)nep_default_nan(0);
+    if (e == 255u) return 0u;
+    const uint32_t i = (v >> 11) & 0xfffu, wide = (e & 1u) ^ 1u; /* the value is in [2, 4) */
+    const uint16_t *const k = &knots[wide][i >> 6];
+    uint32_t r = k[0] - ((uint32_t)(k[0] - k[1]) * (i & 63u) >> 6);
+    /* The largest r with (r - 1/2) * sqrt(mid) <= 8192. The line between two knots is off by one at most. */
+    const uint64_t mid = (uint64_t)(8193u + 2u * i) << wide;
+    while ((uint64_t)(2u * r - 1u) * (2u * r - 1u) * mid > (1ULL << 41))
+        r--;
+    while ((uint64_t)(2u * r + 1u) * (2u * r + 1u) * mid <= (1ULL << 41))
+        r++;
+    return (((380u - e) >> 1) << 23) + ((r - 4096u) << 11); /* r = 8192 carries into the exponent */
+}
+
+/* The estimate markers on register values: v = Vn in, Vd out. Returns 0, v untouched, for any other word. */
+static inline int nep_estimate_regs(uint32_t w, uint64_t v[2]) {
+    const uint32_t form = w & 0xdffffc00u;
+    if (form != NEP_ESTIMATE_4S && form != NEP_ESTIMATE_S) return 0;
+    const uint32_t root = w & 0x20000000u;
+    const int lanes = form == NEP_ESTIMATE_4S ? 4 : 1;
+    uint64_t out[2] = {0u, 0u};
+    for (int i = 0; i < lanes; i++) {
+        const uint32_t x = (uint32_t)(v[i >> 1] >> (32 * (i & 1)));
+        out[i >> 1] |= (uint64_t)(root ? nep_rsqrt_estimate(x) : nep_rcp_estimate(x)) << (32 * (i & 1));
+    }
+    v[0] = out[0];
+    v[1] = out[1];
+    return 1;
+}
+
 /* Emulates one marked instruction on the saved context and advances PC. Returns SHIM_UNHANDLED, with the
  * state untouched, for any other word or when the context has no NEON save area. */
 static inline int nep_emulate(arm_saved_state64_t *ss, uint32_t w) {
     const enum nep_kind kind = nep_decode(w);
-    if (kind == NEP_NONE || !neon_state_ok(ss)) return SHIM_UNHANDLED;
+    if (!neon_state_ok(ss)) return SHIM_UNHANDLED;
     const uint32_t rd = w & 31u, rn = (w >> 5) & 31u, rm = (w >> 16) & 31u;
+    if (kind == NEP_NONE) {
+        uint64_t v[2];
+        read_qreg(ss, rn, v);
+        if (!nep_estimate_regs(w, v)) return SHIM_UNHANDLED;
+        write_qreg(ss, rd, v);
+        ss->pc += 4ULL;
+        return SHIM_HANDLED;
+    }
     const uint32_t opc1 = (w >> 15) & 63u;
     /* Element size of the inputs: ftype (bit 22) for FP data-processing, sz (bit 22) for compares. */
     const int dbl = (int)((w >> 22) & 1u);

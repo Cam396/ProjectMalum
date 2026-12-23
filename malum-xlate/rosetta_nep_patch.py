@@ -7,7 +7,9 @@ scalar FP instructions that write the XMM register in place. That is only correc
 which the Cortex-A76 doesn't have (docs/ROSETTA.md). This script hooks the translator's code emitter, the one
 function every translated instruction word passes through, and changes those words into UNALLOCATED variants that
 keep every register field. On the Pi they trap to the Malum EL1 shim, which computes the x86 result
-(malum-xlate/nep_emulate.h). Nothing else changes: the translated code is the same size and layout.
+(malum-xlate/nep_emulate.h). rcpps, rsqrtps and their scalar forms are marked too: they become FRECPE and FRSQRTE,
+which give 8 correct bits on the A76 and 12 in Apple's mode. Nothing else changes: the translated code is the same
+size and layout.
 
 The hook also redirects Rosetta's x86 parity-flag reads. Rosetta reads PF as bit 26 of NZCV (`mrs xN, nzcv`, then
 `ubfx wD, wN, #26, #1` for jp/setp/lahf/pushf, `sbfx xD, xN, #26, #1` for cmovp), a bit only Apple cores have; on
@@ -118,7 +120,23 @@ CAVE_ASM = """\
 4:  and   w1, w1, #0xdfffffff         // FCMGE/FCMGT -> U = 0, opcode 11101
     orr   w1, w1, #0x800
     b     9f
-5:  and   w17, w1, #0x3ffffc00        // UBFX/SBFX Rd, Rn, #26, #1, W or X: x86 PF from NZCV (Apple-only bit 26)
+5:  mov   w16, #0xfc00                // FRECPE, FRSQRTE: 8 bits on the A76, where rcpps and rsqrtps have 12
+    movk  w16, #0xdfff, lsl #16
+    and   w17, w1, w16
+    mov   w16, #0xd800
+    movk  w16, #0x4ea1, lsl #16
+    cmp   w17, w16
+    b.ne  2f
+    eor   w1, w1, #0x40000000         // Vd.4S -> Q = 0, sz = 1
+    eor   w1, w1, #0x400000
+    b     9f
+2:  mov   w16, #0xd800
+    movk  w16, #0x5ea1, lsl #16
+    cmp   w17, w16
+    b.ne  8f
+    eor   w1, w1, #0x3000             // Sd -> opcode 11110
+    b     9f
+8:  and   w17, w1, #0x3ffffc00        // UBFX/SBFX Rd, Rn, #26, #1, W or X: x86 PF from NZCV (Apple-only bit 26)
     and   w17, w17, #0xffbfffff       // sf, opc<1> and N ignored
     mov   w16, #0x6800
     movk  w16, #0x131a, lsl #16
@@ -151,6 +169,33 @@ CAVE_ASM = """\
 # the last word is the branch back, filled in per file.
 CAVE_WORDS = [
     0x52818010, 0x72BFF410, 0x0A100031, 0x52810010, 0x72A3C410, 0x6B10023F, 0x540000C1, 0x530C3C31,
+    0x7100163F, 0x54000AA8, 0x32010021, 0x14000053, 0x528F8010, 0x72BFF410, 0x0A100031, 0x52880010,
+    0x72A3C410, 0x6B10023F, 0x540001E1, 0x12001030, 0x53052431, 0x6B11021F, 0x54000901, 0x7100421F,
+    0x540008C2, 0x530F5031, 0x71003E3F, 0x54000868, 0x529BE710, 0x1AD12610, 0x36000810, 0x32010021,
+    0x1400003E, 0x529F8010, 0x72BBE410, 0x0A100031, 0x529C8010, 0x72ABC410, 0x6B10023F, 0x540001C1,
+    0x12001030, 0x53105031, 0x6B11021F, 0x54000661, 0x7100421F, 0x54000622, 0x37E80081, 0x37B805E1,
+    0x32090021, 0x1400002D, 0x12027821, 0x32150021, 0x1400002A, 0x529F8010, 0x72BBFFF0, 0x0A100031,
+    0x529B0010, 0x72A9D430, 0x6B10023F, 0x54000081, 0x52020021, 0x520A0021, 0x14000020, 0x529B0010,
+    0x72ABD430, 0x6B10023F, 0x54000061, 0x52140421, 0x1400001A, 0x12164C31, 0x12097A31, 0x528D0010,
+    0x72A26350, 0x6B10023F, 0x54000281, 0xA9402408, 0x5305242A, 0x52884010, 0x72BAA770, 0x2A10014A,
+    0x52800090, 0xB40001A9, 0xD1001129, 0xB8696911, 0x4A0A0231, 0x340000D1, 0x7200123F, 0x540000E0,
+    0x71000610, 0x54FFFF01, 0x14000004, 0x52810010, 0x72A00050, 0x0B100021, EMIT_WORD_FIRST, None,
+]  # fmt: skip
+
+# Earlier versions of the hook: scalar FP markers only, then without the estimates. A file patched with one is
+# upgraded in place: the hook sits at the same address and the new one only needs zero padding after it.
+CAVE_WORDS_V1 = [
+    0x52818010, 0x72BFF410, 0x0A100031, 0x52810010, 0x72A3C410, 0x6B10023F, 0x540000C1, 0x530C3C31,
+    0x7100163F, 0x54000568, 0x32010021, 0x14000029, 0x528F8010, 0x72BFF410, 0x0A100031, 0x52880010,
+    0x72A3C410, 0x6B10023F, 0x540001E1, 0x12001030, 0x53052431, 0x6B11021F, 0x540003C1, 0x7100421F,
+    0x54000382, 0x530F5031, 0x71003E3F, 0x54000328, 0x529BE710, 0x1AD12610, 0x360002D0, 0x32010021,
+    0x14000014, 0x529F8010, 0x72BBE410, 0x0A100031, 0x529C8010, 0x72ABC410, 0x6B10023F, 0x540001A1,
+    0x12001030, 0x53105031, 0x6B11021F, 0x54000121, 0x7100421F, 0x540000E2, 0x37E80081, 0x37B800A1,
+    0x32090021, 0x14000003, 0x12027821, 0x32150021, EMIT_WORD_FIRST, None,
+]  # fmt: skip
+
+CAVE_WORDS_V2 = [
+    0x52818010, 0x72BFF410, 0x0A100031, 0x52810010, 0x72A3C410, 0x6B10023F, 0x540000C1, 0x530C3C31,
     0x7100163F, 0x540008A8, 0x32010021, 0x14000043, 0x528F8010, 0x72BFF410, 0x0A100031, 0x52880010,
     0x72A3C410, 0x6B10023F, 0x540001E1, 0x12001030, 0x53052431, 0x6B11021F, 0x54000701, 0x7100421F,
     0x540006C2, 0x530F5031, 0x71003E3F, 0x54000668, 0x529BE710, 0x1AD12610, 0x36000610, 0x32010021,
@@ -160,18 +205,6 @@ CAVE_WORDS = [
     0x72A26350, 0x6B10023F, 0x54000281, 0xA9402408, 0x5305242A, 0x52884010, 0x72BAA770, 0x2A10014A,
     0x52800090, 0xB40001A9, 0xD1001129, 0xB8696911, 0x4A0A0231, 0x340000D1, 0x7200123F, 0x540000E0,
     0x71000610, 0x54FFFF01, 0x14000004, 0x52810010, 0x72A00050, 0x0B100021, EMIT_WORD_FIRST, None,
-]  # fmt: skip
-
-# The first version of the hook (scalar FP markers only). A file patched with it is upgraded in place: the hook
-# sits at the same address and the new one only needs zero padding after it.
-CAVE_WORDS_V1 = [
-    0x52818010, 0x72BFF410, 0x0A100031, 0x52810010, 0x72A3C410, 0x6B10023F, 0x540000C1, 0x530C3C31,
-    0x7100163F, 0x54000568, 0x32010021, 0x14000029, 0x528F8010, 0x72BFF410, 0x0A100031, 0x52880010,
-    0x72A3C410, 0x6B10023F, 0x540001E1, 0x12001030, 0x53052431, 0x6B11021F, 0x540003C1, 0x7100421F,
-    0x54000382, 0x530F5031, 0x71003E3F, 0x54000328, 0x529BE710, 0x1AD12610, 0x360002D0, 0x32010021,
-    0x14000014, 0x529F8010, 0x72BBE410, 0x0A100031, 0x529C8010, 0x72ABC410, 0x6B10023F, 0x540001A1,
-    0x12001030, 0x53105031, 0x6B11021F, 0x54000121, 0x7100421F, 0x540000E2, 0x37E80081, 0x37B800A1,
-    0x32090021, 0x14000003, 0x12027821, 0x32150021, EMIT_WORD_FIRST, None,
 ]  # fmt: skip
 
 PF_UBFX_MASK, PF_UBFX = 0x3FBFFC00, 0x131A6800  # UBFX/SBFX Wd, Wn, #26, #1 and the X forms
@@ -213,6 +246,10 @@ def mark_word(w: int) -> int:
         if w & (1 << 29):
             return (w & ~(1 << 29)) | 0x800
         return w if w & (1 << 23) else w | 0x800000
+    if (w & 0xDFFFFC00) == 0x4EA1D800:
+        return w ^ 0x40400000
+    if (w & 0xDFFFFC00) == 0x5EA1D800:
+        return w ^ 0x3000
     return w
 
 
@@ -317,7 +354,7 @@ def cave_bytes(cave: int, emitter: int, words: list[int | None] = CAVE_WORDS) ->
 
 
 def plan(data: bytes) -> tuple[str, Text, int, int]:
-    """('unpatched' | 'patched' | 'patched-v1', text, emitter, cave), all offsets slice-relative."""
+    """('unpatched' | 'patched' | 'patched-v1' | 'patched-v2', text, emitter, cave), all offsets slice-relative."""
     t = parse_text(data)
     emitter = find_emitter(data, t)
     (first,) = struct.unpack_from("<I", data, t.slice_off + emitter)
@@ -337,17 +374,18 @@ def plan(data: bytes) -> tuple[str, Text, int, int]:
         at = t.slice_off + cave
         if 0 <= cave and at + need <= len(data) and data[at : at + need] == cave_bytes(cave, emitter):
             return "patched", t, emitter, cave
-        old = cave_bytes(cave, emitter, CAVE_WORDS_V1)
-        if 0 <= cave and data[at : at + len(old)] == old:
-            if cave + need > t.fileoff + t.filesize or any(data[at + len(old) : at + need]):
-                raise PatchError("patched by the first version of this script, and the new hook does not fit: "
-                                 "start again from the .nep-orig file")
-            return "patched-v1", t, emitter, cave
+        for name, words in (("patched-v2", CAVE_WORDS_V2), ("patched-v1", CAVE_WORDS_V1)):
+            old = cave_bytes(cave, emitter, words)
+            if 0 <= cave and data[at : at + len(old)] == old:
+                if cave + need > t.fileoff + t.filesize or any(data[at + len(old) : at + need]):
+                    raise PatchError("patched by an earlier version of this script, and the new hook does not fit: "
+                                     "start again from the .nep-orig file")
+                return name, t, emitter, cave
     raise PatchError("the emitter's first instruction is neither the original nor this patch: unknown file")
 
 
 def patch_bytes(data: bytes) -> tuple[bytes, str, int, int]:
-    """Patch (or upgrade a first-version patch); returns (data, state before, emitter, cave)."""
+    """Patch (or upgrade an earlier patch); returns (data, state before, emitter, cave)."""
     state, t, emitter, cave = plan(data)
     if state == "patched":
         return data, state, emitter, cave
@@ -394,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         return 0 if state == "patched" else 2
     out = args.output or args.input
-    if state in ("unpatched", "patched-v1"):
+    if state != "patched":
         if args.output is None and state == "unpatched":
             backup = args.input.with_name(args.input.name + ".nep-orig")
             if not backup.exists():
@@ -410,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
             print("--sign needs macOS codesign", file=sys.stderr)
             return 1
         print(f"CDHash {sign(out)}")
-    elif state in ("unpatched", "patched-v1"):
+    elif state != "patched":
         print("the old signature is now invalid: run `codesign -f -s - FILE`, then add FILE to the TrustCache")
     return 0
 

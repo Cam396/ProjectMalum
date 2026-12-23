@@ -58,6 +58,12 @@ number. The patched translator reads bit 28 (V) there instead, and for Rosetta t
 emulation leaves V set for an unordered compare. Rewritten are only such UBFX words that follow an
 `mrs Xn, nzcv` of the same register within 4 instructions, with no instruction writing that register in between.
 
+It also marks FRECPE and FRSQRTE, which `rcpps`, `rsqrtps`, `rcpss` and `rsqrtss` become. In Apple's mode they have 12
+correct bits, as x86 promises; on the A76 they have 8, and code that refines them with one Newton step (Accelerate's
+`vDSP_vdiv`, for example) ends up with about 16 bits instead of 23. The emulation gives an M1's results bit for bit, for
+every input fraction. These markers are handled in the EL0 exception vector (`malum-xlate/flagm_fast.S`), not in XNU's
+full exception path.
+
 Copy `/Library/Apple/usr/libexec/oah/libRosettaRuntime` and `/Library/Apple/usr/lib/libRosettaAot.dylib` from the
 Pi to a Mac (the patching itself works anywhere Python 3 runs; the signing needs macOS `codesign`) and patch them:
 
@@ -67,7 +73,7 @@ python3 malum-xlate/rosetta_nep_patch.py --sign libRosettaAot.dylib
 ```
 
 `--sign` re-signs the file ad hoc (keeping its identifier) and prints its CDHash. A file patched by the first
-version of the script (FP markers only) is upgraded in place; `--check` exits 0 only for the current version. The
+version of the script is upgraded in place; `--check` exits 0 only for the current version. The
 Rosetta runtime and `oahd-helper` only load libraries the kernel trusts, so build the next boot image with both
 patched files in the TrustCache (add them to any `--extra-bins` list you already pass; the single-module `--trustcache` path ignores
 `--extra-bins`, see [malum-xlate/README.md](../malum-xlate/README.md)):
@@ -104,7 +110,7 @@ its code and refuses, changing nothing, on a Rosetta build where it doesn't matc
 again.
 
 What the two steps do not fix: vector instructions (`addpd`, `minps`, ...) still follow Arm NaN and min/max rules, the few
-scalar operations Rosetta computes in a temporary register (`sqrtsd` into another register, `rcpss`, FMA) still
+scalar operations Rosetta computes in a temporary register (`sqrtsd` into another register, FMA) still
 give Arm's default NaN (sign bit clear) for invalid operations, and MXCSR FTZ/DAZ are still ignored. Each marked
 instruction costs an exception and a software computation (the shim does the arithmetic with integer
 instructions, since it must not use the FP registers), so FP-heavy x86 code gets slower; how much is not measured

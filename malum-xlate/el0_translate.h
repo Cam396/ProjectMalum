@@ -408,6 +408,12 @@ static inline uint32_t fp_fast_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
     return FP_FAST_VREG | (fl << 8);
 }
 
+/* What flagm_fast.S calls in the EL0 vector: fp_fast_regs and, for translated threads only, the estimate markers. */
+static inline uint32_t fp_vector_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
+    const uint32_t r = fp_fast_regs(w, v, fpcr);
+    return r != FP_FAST_NONE ? r : nep_estimate_regs(w, v) ? FP_FAST_VREG : FP_FAST_NONE;
+}
+
 /* The shim's first check on every trapped word: FEAT_FRINTTS and FEAT_JSCVT, the steady-state traps from
  * JavaScriptCore's JIT and runtime (Safari: about 13k FRINTTS a second). Neither overlaps any Tier 1 or
  * other Tier 3 encoding, so handling them before those decoders changes no other result. Works on XNU's

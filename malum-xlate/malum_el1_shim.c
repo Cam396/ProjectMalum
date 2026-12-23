@@ -609,11 +609,11 @@ __attribute__((section(".text.entry"))) int malum_arm64e_el1_shim(arm_saved_stat
     return rc;
 }
 
-/* flagm_fast.S calls this from the EL0 vector for FJCVTZS and FRINT<32|64><Z|X>, with v holding the live Vn
- * (see fp_fast_regs). Integer-only like the rest of the shim, so it leaves the live V registers alone. */
+/* flagm_fast.S calls this from the EL0 vector for FJCVTZS, FRINT<32|64><Z|X> and Rosetta's estimate markers, with
+ * v holding the live Vn (see fp_vector_regs). Integer-only like the rest of the shim, so it leaves the live V registers alone. */
 uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr);
 uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
-    return fp_fast_regs(w, v, fpcr);
+    return fp_vector_regs(w, v, fpcr);
 }
 
 /*
