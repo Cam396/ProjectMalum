@@ -104,6 +104,7 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
 /* Attachment setup needs the full image pitch for locating stencil. */
 static void rv_app_shader_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mir) {
     rv_app_tex(mt, obj, mir);
+    if (!obj || !malum_is_cls(obj, "MalumV3DTexture")) return; /* the slot is empty now */
     rv_bind_plane(mt, rv_tex_root(obj)->_pixelFormat);
 }
 

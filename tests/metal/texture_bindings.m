@@ -79,12 +79,26 @@ static void references(void) {
     assert(!first && !last);
 }
 
+// The encoder apps get: taking a texture out of a slot is legal, and so is a slot that never had one.
+static void app_slots(void) {
+    id<MTLRenderCommandEncoder> pass = class_createInstance(objc_getClass("MalumV3DAppRenderEncoder"), 0);
+    id<MTLTexture> none[] = {nil, nil};
+    assert(pass);
+    [pass setVertexTexture:nil atIndex:0];
+    [pass setFragmentTexture:nil atIndex:0];
+    [pass setVertexTextures:none withRange:NSMakeRange(0, 2)];
+    [pass setFragmentTextures:none withRange:NSMakeRange(0, 2)];
+    [pass setFragmentTexture:(id)[NSObject new] atIndex:0];
+    [pass setFragmentTexture:nil atIndex:0];
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         assert(argc == 2 && dlopen(argv[1], RTLD_NOW));
         direct();
         overflow();
         references();
+        app_slots();
         puts("PASSED texture slots, range clipping, indirect reference limits and release");
     }
 }
