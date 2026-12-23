@@ -47,7 +47,8 @@ struct rp_unit {
 
 struct variant_key {
     uint32_t raster_reads;
-    uint32_t local[3];
+    /* whole: the size of a whole group; local is smaller for a partial one (cs_boxes) */
+    uint32_t local[3], whole[3];
     uint8_t bounded;                      /* dispatchThreads: guard against the thread count */
     uint8_t coarsened;                    /* virtual threadgroup > 256 coarsened onto 256x1x1 HW WG */
     uint16_t ib_w, ib_h;                  /* explicit compute imageblock dimensions (0 = none) */
@@ -76,7 +77,7 @@ struct mfcs_pipeline {
     char name[128];
     bool retile_ok;
     bool coarsen_ok;
-    bool has_subgroup, bar_in_loop, bar_if_phi;
+    bool has_subgroup, has_barrier, bar_in_loop, bar_if_phi;
     uint32_t buf_used_mask,
         buf_write_mask; /* buffers the code touches / writes (declared ones may be neither) */
     bool writes_unknown; /* it stores in a way the masks do not describe */
@@ -154,9 +155,9 @@ static bool is_group_size_load(const nir_intrinsic_instr *in) {
 static void scan_template(struct mfcs_pipeline *p) {
     bool shape = p->tmpl->info.shared_size > 0 || p->info.tg_buffer_mask;
     bool has_subgroup = false;
-    bool bar_in_loop = false, bar_if_phi = false;
+    bool has_barrier = false, bar_in_loop = false, bar_if_phi = false;
     nir_foreach_function_impl(impl, p->tmpl) {
-        cf_list_has_wg_barrier(&impl->body, &bar_in_loop, false, &bar_if_phi);
+        has_barrier |= cf_list_has_wg_barrier(&impl->body, &bar_in_loop, false, &bar_if_phi);
         nir_foreach_block(block, impl) {
             nir_foreach_instr(instr, block) {
                 if (instr->type == nir_instr_type_tex) {
@@ -243,6 +244,7 @@ static void scan_template(struct mfcs_pipeline *p) {
     * (vidx = k * 256 + hardware index), so one round of the k loop is whole virtual SIMD-groups */
     p->coarsen_ok = !bar_if_phi;
     p->has_subgroup = has_subgroup;
+    p->has_barrier = has_barrier;
     p->bar_in_loop = bar_in_loop;
     p->bar_if_phi = bar_if_phi;
 }
