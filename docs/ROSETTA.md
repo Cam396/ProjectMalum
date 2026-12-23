@@ -23,7 +23,8 @@ You also need Apple's Rosetta software, which Malum doesn't ship:
    is untested. Copying `/Library/Apple/usr/libexec/oah` from your own Mac (same or newer macOS) works.
 2. **The Rosetta cryptex** (the x86_64 system libraries). It is a disk image inside the macOS IPSW you install from
    (for 27.2.1 / 26B131: `141-12278-177.dmg`). Copy its contents as plain files into
-   `/System/Volumes/Preboot/Cryptexes/Rosetta`, so that folder holds `System` and `usr`, as on a Mac.
+   `/System/Volumes/Preboot/Cryptexes/Rosetta`, so that folder holds `System` and `usr`, as on a Mac. It takes
+   about 6 GB with APFS compression, as Apple stores it, and more than twice that without.
 
 Then `arch -x86_64 /usr/bin/true` should exit 0, and Intel apps open normally.
 
@@ -31,7 +32,10 @@ AVX/AVX2/FMA are off unless the app runs with `ROSETTA_ADVERTISE_AVX=1` in its e
 
 ## Scalar SSE: patching the translator
 
-Without this step, translated `addsd`, `mulss`, `minsd`, `cmpltsd`, `roundsd` and similar instructions clear the
+This takes two steps: patch the translator (this section), then translate the system libraries again with it
+([next section](#the-system-libraries)). The first covers only code the Pi translates itself.
+
+Without it, translated `addsd`, `mulss`, `minsd`, `cmpltsd`, `roundsd` and similar instructions clear the
 upper bits of the XMM register (see the first known limit). Rosetta translates each of them into one AArch64
 scalar instruction that writes the XMM register in place (`addsd %xmm1, %xmm0` becomes `fadd d0, d0, d1`). On
 Apple's cores Rosetta turns on an alternate FP mode for translated threads (the same thing FEAT_AFP's FPCR.NEP and
@@ -84,7 +88,7 @@ sudo rm -rf /var/db/oah/*
 ```
 
 Boot the new image before running anything x86: until the CDHashes are in the TrustCache, every x86 program fails
-to start.
+to start. `/var/db/oah` holds the translations the Pi made, not those of the system libraries.
 
 The patched AOT library also needs a kernel built from this tree. Apple lists the CDHash of every AOT file its own
 translator makes for a system binary (`dyld.aot`, the AOT of `/usr/bin/true`, ...) in the static TrustCache, and
@@ -99,14 +103,63 @@ its code and refuses, changing nothing, on a Rosetta build where it doesn't matc
 `.nep-orig` files (Apple's originals, which need no TrustCache entry) back the same way and clear `/var/db/oah`
 again.
 
-What it does not fix: vector instructions (`addpd`, `minps`, ...) still follow Arm NaN and min/max rules, the few
+What the two steps do not fix: vector instructions (`addpd`, `minps`, ...) still follow Arm NaN and min/max rules, the few
 scalar operations Rosetta computes in a temporary register (`sqrtsd` into another register, `rcpss`, FMA) still
 give Arm's default NaN (sign bit clear) for invalid operations, and MXCSR FTZ/DAZ are still ignored. Each marked
 instruction costs an exception and a software computation (the shim does the arithmetic with integer
 instructions, since it must not use the FP registers), so FP-heavy x86 code gets slower; how much is not measured
 yet.
 
-`malum-xlate/insncheck/sselanes.c` tests all of this from the x86 side; `sselanes_m1.txt` and `sselanes_m1_avx.txt`
+## The system libraries
+
+libSystem, libm, Accelerate, AppKit and the other Intel system libraries live in the x86_64 shared cache, and Apple
+ships that already translated: `aot_shared_cache.0` to `.6` beside `dyld_shared_cache_x86_64*` in the cryptex's
+`System/Library/dyld`. Apple's translator made them, so they have no markers, and patching the Pi's translator doesn't
+change them. Programs then compute correctly in their own code and wrongly in the libraries: on a Pi 5 with the patched
+translator, 25 of 117 library functions still differ from an M1, and `sinf` returns 0 instead of 0.84.
+
+Make new ones on a Mac with Rosetta, from your own copy of the cryptex and the patched `libRosettaAot.dylib`:
+
+```sh
+python3 malum-xlate/rosetta_aot_cache.py --translator libRosettaAot.dylib 141-12278-177.dmg aot
+```
+
+It runs the Mac's own `oahd-helper` with the patched library, one cache at a time, and stops if the Mac's Rosetta is
+another version than the cryptex's. macOS 27.4 beta has the version of 27.2.1. Expect half a minute and up to 5 GB of
+memory for each cache on an M1, and about 3 GB for the result. Then replace Apple's files on the Pi, with SIP off, and
+restart:
+
+```sh
+tar -C aot --uid 0 --gid 80 -cf - . | ssh PI \
+  'sudo tar -C /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld -U --no-fflags --hfsCompression -xpf -'
+```
+
+(`sudo` must not ask for a password there. Otherwise copy the folder over first.) `-U` writes new files, so running
+x86 programs keep the old ones, and `--hfsCompression` keeps them at about a third of their size.
+
+What checks these files when an x86 program starts (26B131):
+
+- Rosetta's `runtime` compares the UUID with the x86_64 cache, the version with its own, and the sizes with the file.
+  The patch changes none of them, and `rosetta_aot_cache.py` checks that. The runtime then attaches the ad hoc
+  signature in the file, which must cover all of it.
+- The kernel maps a file into the shared region only if its CDHash is in a trust cache or root owns the file, so the
+  new files need no TrustCache entry but must belong to root. It also wants the SIP flag `restricted` on the file
+  unless SIP's file system protection is off, as in Malum's images. Apple's files have it (`chflags restricted`).
+- They are not AOT supplements, so `supplementalVnodeCheckSignature` and its patch above don't matter for them.
+
+Don't just delete Apple's files. According to Pectin, macOS then translates the libraries on the Pi for over ten
+minutes, and Intel programs can't load the result. Translate again whenever `rosetta_nep_patch.py` changes. To undo,
+copy Apple's files from the cryptex image back.
+
+The method is Pectin's (github.com/Cosmo/pectin). The tool is tested on a Mac, where Apple's translator run this way
+gives Apple's file byte for byte. The new files have not run under Malum on the Pi yet.
+
+`malum-xlate/insncheck/x86libs.c` compares 117 results of libm, libc and Accelerate with an M1
+(`./x86libs x86libs_m1.txt`), and three of its own code, which tell a wrong library from a wrong translator.
+
+## Tests
+
+`malum-xlate/insncheck/sselanes.c` tests the scalar instructions from the x86 side; `sselanes_m1.txt` and `sselanes_m1_avx.txt`
 are its output on an M1 (`./sselanes`, `ROSETTA_ADVERTISE_AVX=1 ./sselanes`). `malum-xlate/insncheck/pfcheck.c` does
 the same for PF after FP compares (`pfcheck_m1.txt`, identical to a real x86 CPU). On the Pi, with the patched
 translator, expect its `OF=` column to read 1 for unordered compares, and its `int` lines (PF after `test`/`add`)
@@ -165,7 +218,8 @@ instructions were added to the vector, `3` took gzip to 4.1 s, bzip2 to 63 s and
 
 ## Known limits
 
-- **Some x86 floating-point code computes wrong values unless the translator is patched.** Apple's cores have a
+- **Some x86 floating-point code computes wrong values unless the translator is patched and the system
+  libraries are translated again with it.** Apple's cores have a
   mode, set through AFPCR_EL0, in which scalar floating-point instructions keep the upper half of the destination
   register, as x86 SSE does. Rosetta relies on it, and the A76 doesn't have it, so translated `addsd`, `subsd`,
   `mulsd`, `divsd`, `minsd`, `maxsd` (and the `ss` forms), `cmpeqsd`/`cmplesd`/`cmpltsd` and in-place
@@ -173,7 +227,8 @@ instructions were added to the vector, `3` took gzip to 4.1 s, bzip2 to 63 s and
   with NaN or zero inputs and arithmetic with NaN inputs return Arm's choice instead of x86's. `cvtsi2sd` and
   `sqrtsd`/`cvtss2sd` into a different register are correct. Code that keeps a value in the upper half across such
   an instruction gets a wrong result without any error. The SIMD test above only looks at the low half, which is
-  why it passes. See "Scalar SSE: patching the translator" above for the fix and what it leaves.
+  why it passes. See "Scalar SSE: patching the translator" and "The system libraries" above for the fix and what it
+  leaves.
 - **One CPU.** All x86 threads of all x86 processes share CPU 3 (the boot-arg `malum_rosetta_cpu=N` picks another). Multithreaded Intel apps don't scale, and a
   thread that spins waiting for another translated thread holds the CPU until it is preempted.
 - **Threads are bound lazily**, at their first trap into the shim. Rosetta code traps within microseconds of
