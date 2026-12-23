@@ -121,6 +121,10 @@ The Metal checks need a Mac ([malum-metal](malum-metal/README.md#verification)).
 - Music shows an "unknown error (-42408)" when it first starts, and protected songs don't play. New images turn off
   `fairplayd`, which Music would otherwise wait for forever without opening a window.
   [Details](docs/DAEMON-DIET.md#fairplayd-and-music), and the command for an existing drive.
+- While nobody is signed in, `audiomxd` and `configd` can keep more than one CPU core busy at the login window, and
+  the CPU at full clock. Sign in, then use **Apple menu → Lock Screen** (Control-Command-Q) instead of logging out.
+  After a restart, signing in (or an image built with `--auto-login`) ends it. Measured on Pectin, not yet on Malum
+  ([Pectin issue #21](https://github.com/Cosmo/pectin/issues/21), found by geerlingguy).
 - The App Store and Apple ID sign-in are untested and probably won't work.
 
 ## How it works
