@@ -49,6 +49,9 @@ model=(-I"$ROOT/malum-kext" -I"$ROOT/malum-metal" -I"$ROOT/malum-metal/freestand
 frameworks=(-fobjc-arc -g -O2 -framework Foundation -framework Metal -framework IOSurface -framework IOKit)
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebjobs.dylib -Wno-initializer-overrides "${model[@]}" "${frameworks[@]}" "$ROOT/tests/metal/web_jobs_test.m" -o libwebjobs.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/web_jobs_test.m" libwebjobs.dylib -o web_jobs_test
+# A pass on two planes, as WindowServer records the screen
+mkdir -p targets; cp libwebjobs.dylib targets/
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/two_targets_test.m" libwebjobs.dylib -o targets/WindowServer
 # Depth and stencil textures filled, copied and read, against what a pass loads from them
 xcrun clang -DSTENCIL_ACCESS_STANDIN -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libstencil.dylib -Wno-initializer-overrides "${model[@]}" "${frameworks[@]}" "$ROOT/tests/metal/stencil_access_test.m" -o libstencil.dylib
 xcrun clang -DSTENCIL_ACCESS_HOST "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/stencil_access_test.m" libstencil.dylib -o stencil_access_test
@@ -89,6 +92,7 @@ run caps_isa ./caps/iconservicesagent "$B"
 run sim_metal_host "./$SIMHOST" "$B"
 run webgl ./webgl_host_test "$B"
 run web_jobs web_jobs
+run two_targets ./targets/WindowServer "$B"
 run cache cache
 run minecraft ./minecraft_host_test "$B"
 run spritekit ./spritekit_host_test "$B"

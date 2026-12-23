@@ -402,6 +402,7 @@ static int rv_ws_air_allows(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipel
     const RvWsAir *w = (const RvWsAir *)pso->_rvAir;
     if (m == 2) return 1;
     if (m != 1 || !w) return 0;
+    if (e->_planes) return 1;
     if (w->glass || w->needsShader || dynamicShader) return 1;
 
     /* A solid fill or procedural rim between two translated draws can
@@ -1154,7 +1155,70 @@ static int rv_glass_dump(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeline
     close(fd);
     return slot;
 }
+/* The encoder's AIR pass, on all its colour attachments: 'mt' is the first. It draws over what earlier
+ * passes of the encoder left; with several attachments the first pass does their load actions. */
+static BOOL rv_ws_air_pass_open(MalumV3DRenderCommandEncoder *e, const struct mfcs_texture *mt, char *err,
+                                size_t errSize) {
+    MalumV3DTexture *dst = e->_colorTex;
+    struct mfrp_pass_desc pd;
+    memset(&pd, 0, sizeof(pd));
+    pd.width = mt->width;
+    pd.height = mt->height;
+    for (unsigned i = 0; i < (e->_targets ? e->_targets : 1u); ++i) {
+        struct mfcs_texture more;
+        MalumV3DTexture *t = i ? e->_moreTex[i - 1] : dst;
+        if (!t) continue;
+        if (i) {
+            if (t->_parentBuf) {
+                snprintf(err, errSize, "colour attachment %u is in a buffer", i);
+                return NO;
+            }
+            rv_app_tex(&more, t, NULL);
+            /* as on Apple's GPUs, a pass covers what its smallest attachment does */
+            if (more.width < pd.width) pd.width = more.width;
+            if (more.height < pd.height) pd.height = more.height;
+        }
+        const struct mfcs_texture *m = i ? &more : mt;
+        struct mfrp_attachment *ca = &pd.color[i];
+        ca->pixel_format = (uint32_t)t->_pixelFormat;
+        ca->handle = m->handle;
+        ca->va = m->va;
+        ca->offset = m->offset;
+        ca->width = m->width;
+        ca->height = m->height;
+        ca->pitch = m->pitch;
+        ca->gpu_clean = m->gpu_clean;
+        /* the planes of a recording are read by the CPU of another process */
+        ca->no_post_sync = e->_planes && t->_iosurface ? 0 : m->no_post_sync;
+        ca->load = e->_targets ? e->_loads[i] : 1; /* MTLLoadActionLoad: draw over what earlier draws left */
+        ca->store = 1;
+        memcpy(ca->clear, e->_clears[i], sizeof(ca->clear));
+    }
+    mfrp_set_bin_window(gIsWindowServer && !e->_planes && !rv_off_word("airwin"));
+    e->_airPass = mfrp_pass_begin(&pd, err, errSize);
+    if (!e->_airPass) return NO;
+    memset(e->_loads, 1, sizeof(e->_loads));
+    e->_airDst = [dst retain];
+    return YES;
+}
+/* A clear that no draw came for: a pass without draws. */
+static void rv_ws_clear_targets(MalumV3DRenderCommandEncoder *e) {
+    BOOL clears = NO;
+    for (unsigned i = 0; i < e->_targets; ++i)
+        clears |= e->_loads[i] == 2 && (i ? e->_moreTex[i - 1] : e->_colorTex);
+    if (!clears) return;
+    struct mfcs_texture mt;
+    char err[360] = "";
+    rv_app_tex(&mt, e->_colorTex, NULL);
+    mfrp_desktop_barrier();
+    mfws_flush();
+    if (!mfcs_init(gDev.conn) || !rv_ws_air_pass_open(e, &mt, err, sizeof(err)))
+        rv_ws_air_log("%u colour attachments not cleared: %s", e->_targets,
+                      err[0] ? err : "V3D back end unavailable");
+    memset(e->_loads, 1, sizeof(e->_loads)); /* once, also when it failed */
+}
 static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
+    if (!e->_airPass && e->_targets) rv_ws_clear_targets(e);
     if (!e->_airPass) return;
     struct mfrp_pass *pass = (struct mfrp_pass *)e->_airPass;
     e->_airPass = NULL;
@@ -1182,9 +1246,9 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
     uint64_t stored;
     /* Only a complete, tracked IOSurface can defer its damage notification.
      * The kernel pins every binding. Mirror reuse waits on the same receipt. */
-    const BOOL trackedSurface = gIsWindowServer && root && root == dst && root->_iosurface &&
+    const BOOL trackedSurface = gIsWindowServer && !e->_planes && root && root == dst && root->_iosurface &&
                                 root->_boHandle && IOSurfaceGetID(root->_iosurface);
-    if (root && e->_cb && !root->_parentBuf &&
+    if (root && e->_cb && !e->_planes && !root->_parentBuf &&
         (trackedSurface || (!root->_iosurface && (gIsWindowServer || !e->_airMir || !e->_airMir->n))))
         mfrp_enqueue(pass, &e->_cb->_renderTicket);
     if (gIsWindowServer)
@@ -1207,7 +1271,13 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
         if (dst) {
             rv_cs_mark(dst->_contents, 0);
             rv_tex_finish_gpu_draw(dst, 1, stored);
-            if (dst->_viewOf) rv_tex_damage_all(dst);
+            if (dst->_viewOf || e->_targets) rv_tex_damage_all(dst);
+        }
+        for (unsigned i = 1; i < e->_targets; ++i) {
+            MalumV3DTexture *t = e->_moreTex[i - 1];
+            if (!t) continue;
+            rv_cs_mark(t->_contents, 0);
+            rv_tex_mark_gpu_wrote(t, 1);
         }
         if (e->_cb) e->_cb->_gpuDurationSec += (double)us / 1e6;
     }
@@ -1286,6 +1356,10 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
             }
             MalumV3DTexture *t = s ? e->_textures.fragment[i] : e->_textures.vertex[i];
             if (t) {
+                for (unsigned k = 1; k < e->_targets && !bad; ++k)
+                    if (e->_moreTex[k - 1] && t->_contents == e->_moreTex[k - 1]->_contents)
+                        bad = "a texture is also a further colour attachment";
+                if (bad) break;
                 if (t == dst || t->_contents == dst->_contents) {
                     snprintf(err, sizeof(err), "texture %d aliases render target %lux%lu at mip %lu", i,
                              dst->_width, dst->_height, dst->_rvBaseLevel);
@@ -1395,7 +1469,8 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
      * A draw without a built-in renderer must not disappear on a cold cache. Nor is glass drawn by the
      * approximation meanwhile: WindowServer redraws only what is damaged, so a menu or the Dock kept that
      * look until something else changed there. "glassdefer" in malum_off: the approximation, as before. */
-    const BOOL waitCompile = w->needsShader || dynamicShader || (w->glass && !rv_off_word("glassdefer"));
+    const BOOL waitCompile =
+        w->needsShader || dynamicShader || e->_planes || (w->glass && !rv_off_word("glassdefer"));
     const int ready = waitCompile ? 1 : mfrp_draw_ready(&st, err, sizeof(err));
     if (ready < 0) {
         rv_mirror_free(&mir);
@@ -1424,8 +1499,14 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
         mfrp_desktop_barrier();
         mfws_flush();
     } else {
-        struct mfws_use uses[2 * (MFCS_MAX_BUFFERS + MFCS_MAX_TEXTURES) + 1];
+        struct mfws_use uses[2 * (MFCS_MAX_BUFFERS + MFCS_MAX_TEXTURES) + MFRP_MAX_RTS];
         unsigned n = 0;
+        for (unsigned i = 1; i < e->_targets; ++i) {
+            struct mfcs_texture more;
+            if (!e->_moreTex[i - 1]) continue;
+            rv_app_tex(&more, e->_moreTex[i - 1], NULL);
+            if (more.handle) uses[n++] = (struct mfws_use){more.handle, more.surface_id, true};
+        }
         for (int sg = 0; sg < 2; ++sg) {
             const struct mfrp_stage_bindings *sb = sg ? &st.fs : &st.vs;
             for (unsigned i = 0; i < MFCS_MAX_BUFFERS; ++i)
@@ -1458,31 +1539,12 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
     }
     if (e->_airPass && (e->_airDst != dst || e->_airDraws >= RV_AIR_PASS_DRAWS)) rv_ws_air_pass_end(e);
     if (!e->_airPass) {
-        struct mfrp_pass_desc pd;
-        memset(&pd, 0, sizeof(pd));
-        struct mfrp_attachment *ca = &pd.color[0];
-        ca->pixel_format = (uint32_t)dst->_pixelFormat;
-        ca->handle = mt.handle;
-        ca->va = mt.va;
-        ca->offset = mt.offset;
-        ca->width = mt.width;
-        ca->height = mt.height;
-        ca->pitch = mt.pitch;
-        ca->gpu_clean = mt.gpu_clean;
-        ca->no_post_sync = mt.no_post_sync;
-        ca->load = 1; /* MTLLoadActionLoad: draw over what earlier draws left */
-        ca->store = 1;
-        pd.width = mt.width;
-        pd.height = mt.height;
-        mfrp_set_bin_window(gIsWindowServer && !rv_off_word("airwin"));
-        e->_airPass = mfrp_pass_begin(&pd, err, sizeof(err));
-        if (!e->_airPass) {
+        if (!rv_ws_air_pass_open(e, &mt, err, sizeof(err))) {
             rv_mirror_free(&mir);
             rv_ws_air_decline(pso, err);
             return NO;
         }
-        e->_airDst = [dst retain];
-        if (gIsWindowServer && dst->_iosurface && !dst->_viewOf) {
+        if (gIsWindowServer && !e->_planes && dst->_iosurface && !dst->_viewOf) {
             mfrp_track_output(e->_airPass,
                               (struct mfrp_output){IOSurfaceGetID(dst->_iosurface), dst->_boHandle,
                                                    (uint32_t)dst->_width, (uint32_t)dst->_height,

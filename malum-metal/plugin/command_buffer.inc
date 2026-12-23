@@ -192,6 +192,51 @@ static int gMalumCommitLog = 0;
     [self rvUnsupported:"parallel render encoding is unavailable in the display compositor"];
     return nil;
 }
+/* The colour attachments after the first. The first pass of the encoder clears or loads all of them. */
+static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
+    unsigned n = 0;
+    char sizes[200];
+    size_t at = 0;
+    sizes[0] = 0;
+    for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
+        id a = [atts objectAtIndexedSubscript:i];
+        id t = a ? rv_msg_o(a, @selector(texture)) : nil;
+        if (!t || !malum_is_cls(t, "MalumV3DTexture")) continue;
+        const NSUInteger level = rv_msg_u(a, @selector(level), 0);
+        MalumV3DTexture *tex = (MalumV3DTexture *)t;
+        if (i) {
+            if (level && tex->_rvKind == RV_TEX_2D)
+                e->_moreTex[i - 1] = [tex rvViewWithPixelFormat:tex->_pixelFormat
+                                                    textureType:rv_kind_mtl(tex->_rvKind)
+                                                         levels:(NSRange){level, 1}
+                                                         slices:(NSRange){0, 1}
+                                                        swizzle:RV_SWIZZLE_IDENTITY];
+            else
+                e->_moreTex[i - 1] = [tex retain];
+            if (!e->_moreTex[i - 1]) continue;
+            n = i + 1;
+        }
+        e->_loads[i] = (uint8_t)rv_msg_u(a, @selector(loadAction), 2);
+        const MTLClearColor c = [a clearColor];
+        e->_clears[i][0] = c.red;
+        e->_clears[i][1] = c.green;
+        e->_clears[i][2] = c.blue;
+        e->_clears[i][3] = c.alpha;
+        const int k = snprintf(sizes + at, sizeof(sizes) - at, "%s%lux%lu pf=%lu surface=%u.%lu load=%u",
+                               i ? ", " : "", (unsigned long)tex->_width, (unsigned long)tex->_height,
+                               (unsigned long)tex->_pixelFormat,
+                               tex->_iosurface ? (unsigned)IOSurfaceGetID(tex->_iosurface) : 0u,
+                               (unsigned long)tex->_ioPlane, e->_loads[i]);
+        if (k > 0 && at + (size_t)k < sizeof(sizes)) at += (size_t)k;
+    }
+    e->_targets = n;
+    static int logs;
+    if (n && logs < 6) {
+        ++logs;
+        rv_ws_air_log("pass with %u colour attachments: %s", n, sizes);
+    }
+    return n != 0;
+}
 - (id)renderCommandEncoderWithDescriptor:(id)desc {
     /* applications draw with their own (AIR) render pipelines */
     if (!gDev.isWindowServer) {
@@ -277,7 +322,12 @@ static int gMalumCommitLog = 0;
                         e->_hwPassActive = YES;
                     }
                 }
-                if (!e->_hwPassActive && loadAct == 2 /* MTLLoadActionClear */) {
+                const NSUInteger pf = tex->_pixelFormat;
+                if (gIsWindowServer && !rv_off_word("targets"))
+                    e->_planes = rv_ws_more_targets(e, atts) || pf == 20u || pf == 30u || pf == 60u;
+                if (e->_targets) {
+                    /* the clears of all attachments belong to the pass (rv_ws_air_pass_open) */
+                } else if (!e->_hwPassActive && loadAct == 2 /* MTLLoadActionClear */) {
                     /* Queued, a GPU clear is a hand-drawn job (rv_gpu_surface waits for it), and
                      * only the CPU fallback below drains the passes. */
                     const BOOL queuedClear = rv_ws_hand_queue();
