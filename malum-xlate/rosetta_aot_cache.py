@@ -33,8 +33,10 @@ MAC_TRANSLATOR = "/Library/Apple/usr/lib/libRosettaAot.dylib"
 CACHES = "System/Library/dyld"
 LIBRARY = "dyld_shared_cache_x86_64"
 MAGIC = b"AotCache"
-# Magic, the caches' UUIDs, Rosetta's version, then sizes and mappings. Rosetta's runtime compares version and UUID.
+# Magic, the translation's own UUID, the library cache's UUID, Rosetta's version, then sizes and mappings. Rosetta's
+# runtime compares the library's UUID and the version. The first UUID changes with the content.
 HEADER = 0xC0
+LIBRARY_UUID = slice(0x18, 0x28)
 VERSION = slice(0x28, 0x48)
 # u64: the size of the mapped part and of the rest. Three mappings of address, size, file offset and protections:
 # branch tables, data, code.
@@ -69,7 +71,7 @@ def check(new: Path, apple: Path) -> None:
     ours, theirs = read_header(new), read_header(apple)
     if ours[VERSION] != theirs[VERSION]:
         raise CacheError("this Mac's Rosetta is another version than the cryptex's: the Pi would refuse the result")
-    if ours[:SIZES] != theirs[:SIZES]:
+    if ours[LIBRARY_UUID] != theirs[LIBRARY_UUID]:
         raise CacheError(f"{new.name}: a translation of other libraries")
     if sum(struct.unpack_from("<2Q", ours, SIZES)) != new.stat().st_size:
         raise CacheError(f"{new.name}: incomplete")

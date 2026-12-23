@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import shutil
 import struct
@@ -19,7 +20,8 @@ import rosetta_aot_cache as rc  # noqa: E402
 def translation(number: int, version: int = 1, body: bytes = b"apple", code: int = 0x1000) -> bytes:
     head = bytearray(rc.HEADER)
     head[:8] = rc.MAGIC
-    head[8] = number
+    head[8:0x18] = hashlib.md5(body).digest()
+    head[rc.LIBRARY_UUID] = bytes([number]) * 16
     head[rc.VERSION] = bytes([version]) * 32
     struct.pack_into("<2Q", head, rc.SIZES, rc.HEADER, len(body))
     for i, (at, size) in enumerate(zip(rc.MAPPINGS, (0x1000, 0x1000, code))):
@@ -48,11 +50,12 @@ class TestAotCache(unittest.TestCase):
         self.body = b"longer than apple's"
         self.code = 0x2000
         self.cut = 0
+        self.other = 0
 
     def translate(self, helper: Path, library: Path, out: Path) -> None:
         self.made.append(library.name)
         self.assertEqual([p.name for p in out.parent.glob("aot_shared_cache.*")], [])  # one at a time
-        data = translation(library.read_bytes()[0], self.version, self.body, self.code)
+        data = translation(library.read_bytes()[0] + self.other, self.version, self.body, self.code)
         out.write_bytes(data[: len(data) - self.cut])
 
     def run_tool(self) -> None:
@@ -93,6 +96,11 @@ class TestAotCache(unittest.TestCase):
     def test_refuses_a_translation_without_the_patch(self) -> None:
         self.body, self.code = b"apple", 0x1000
         with self.assertRaisesRegex(rc.CacheError, "no effect"):
+            self.run_tool()
+
+    def test_refuses_other_libraries(self) -> None:
+        self.other = 1
+        with self.assertRaisesRegex(rc.CacheError, "other libraries"):
             self.run_tool()
 
     def test_refuses_another_layout(self) -> None:
