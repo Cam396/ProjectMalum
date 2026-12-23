@@ -194,6 +194,9 @@ the same for PF after FP compares (`pfcheck_m1.txt`, identical to a real x86 CPU
 translator, expect its `OF=` column to read 1 for unordered compares, and its `int` lines (PF after `test`/`add`)
 and the `lahf` AF bit to differ.
 
+`malum-xlate/insncheck/x86signal.c` computes while a timer signal arrives every 50 microseconds and its handler uses the
+same registers. It must report 0 wrong rounds and the hash 77916ce61f4fe149.
+
 ## Tested
 
 On a Pi 5 at 3.1 GHz:
