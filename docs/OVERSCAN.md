@@ -23,7 +23,8 @@ macOS alone keeps the value for **one** restart only: at the login after it, it 
 launchd job of ours corrects that. New images have it; on a running install, once:
 
 ```sh
-sudo ./scripts/malum-display-keep.sh    # --undo removes it
+./scripts/malum-display-keep.sh --build   # on a Mac with the command line tools; then copy scripts/ to the Pi
+sudo ./scripts/malum-display-keep.sh      # on the Pi. --undo removes it
 ```
 
 See [How macOS remembers the slider](#how-macos-remembers-the-slider).
@@ -134,11 +135,18 @@ not `Underscan`. At login, loginwindow hands WindowServer the user's display set
 (`SLSSetPerUserConfigurationData`), WindowServer saves, and the 1 lands in the file. The picture still has the right
 size, since the display itself got its factor from the file earlier. The next boot reads the 1.
 
-`local.malum.display-keep` is a launchd job of the signed-in user. launchd starts it at login and when the file changes.
-`scripts/malum-display-keep.js` compares the factor in use with the saved one and, if they differ, calls
-`SLSDisplaySetUnderscan` with the factor in use, as the slider would. That also puts it into WindowServer's
-configuration, so later saves keep it. The job keeps no value of its own and ends after about 0.1 s. If the power goes
-within about a minute after login (50 s measured on a Pi 5), before the corrected file is written, the value can still be lost.
+`local.malum.display-keep` is a launchd daemon that starts a small program, `scripts/malum-display-keep.c`, at boot and
+when the file changes. It keeps no value of its own and ends each time.
+
+- **The first run of a boot** does nothing if every saved factor is 1. Otherwise it waits until WindowServer has given the
+  display its factor, and calls `SLSDisplaySetUnderscan` with it, as the slider would. That puts the factor into
+  WindowServer's configuration, so the login saves the right one. `/var/run/malum-display-keep` says that this was done.
+- **Later runs** compare the factor in use with the saved one and set it again if they differ, for the other occasions
+  where macOS goes back to a saved arrangement, and for a login that was faster than the first run.
+
+While the file says 1, a restart or a power cut loses the value: the next start shows the full picture, and the slider has
+to be set again. The job used to be a script of the signed-in user, for `osascript`. It could only start after the login,
+and there `osascript` alone needed up to 36 s to start on a Pi.
 
 **There is a second copy per user**, `DisplaySets` in
 `~/Library/Preferences/ByHost/com.apple.windowserver.displays.<UUID>.plist`. A client writes it after a permanent

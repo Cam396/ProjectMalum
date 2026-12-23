@@ -31,6 +31,7 @@ import macos_account
 ROOTFS = Path(os.environ.get("MALUM_ROOTFS_DIR", "build/macos27-rootfs"))
 OS_DMG, SYSTEMOS_DMG, APPOS_DMG = "141-12228-174.dmg", "141-12293-176.dmg", "141-12233-179.dmg"
 APFS_GROW_SRC = Path(__file__).with_name("apfs_grow.c")
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 ISC_TYPE = "69646961-6700-11AA-AA11-00306543ECAC"
 ISC_BYTES = 2 << 30
 ISC_VOLUMES = (("iSCPreboot", "b"), ("xART", None), ("Hardware", "h"))  # xART's role: apfs_xart.assign_xart
@@ -167,6 +168,10 @@ def build_apfs_grow(out: Path, xart_out: Path) -> None:
     run("codesign", "-s", "-", "-f", "--entitlements", str(ents), str(xart_out))
 
 
+def build_display_keep(out: Path) -> None:
+    run("bash", str(SCRIPTS / "malum-display-keep.sh"), "--build", str(out))
+
+
 def isc_partition(disk: str) -> str:
     parts = plist("diskutil", "list", "-plist", disk)["AllDisksAndPartitions"][0]["Partitions"]
     isc = ["/dev/" + p["DeviceIdentifier"] for p in parts if p.get("Content") in ("Apple_APFS_ISC", ISC_TYPE)]
@@ -297,10 +302,11 @@ def validate_ntp_server(server: str) -> bool:
 def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface | None,
                    hostname: str | None = None, timezone: str | None = None,
                    ntp_server: str | None = None, enable_sshd: bool = False, graphics: bool = False,
-                   disable_coreauth: bool = False) -> None:
+                   disable_coreauth: bool = False, display_keep: Path | None = None) -> None:
     """graphics: a Metal bundle is installed, so WindowServer and DumpPanic stay enabled.
     enable_sshd: turn on sshd without a root key (the account's own key is installed elsewhere).
-    disable_coreauth: also disable COREAUTH_DAEMONS / COREAUTH_AGENTS."""
+    disable_coreauth: also disable COREAUTH_DAEMONS / COREAUTH_AGENTS.
+    display_keep: the program from build_display_keep."""
     launchd_db = data / "private/var/db/com.apple.xpc.launchd"
     disabled_path = launchd_db / "disabled.plist"
     disabled = plistlib.loads(disabled_path.read_bytes()) if disabled_path.exists() else {}
@@ -336,15 +342,15 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
                    "; /usr/sbin/systemsetup -setusingnetworktime on")
     netsetup = {"Label": "local.malum.netsetup", "RunAtLoad": True, "ProgramArguments": ["/bin/sh", "-c", script]}
     root_file(data / "Library/LaunchDaemons/local.malum.netsetup.plist", plistlib.dumps(netsetup))
-    # macOS forgets the Underscan slider without it (docs/OVERSCAN.md); the same files as scripts/malum-display-keep.sh
-    scripts = Path(__file__).resolve().parent.parent / "scripts"
-    keep_dir = data / "Library/Application Support/Malum"
-    keep_dir.mkdir(parents=True, exist_ok=True)
-    os.chown(keep_dir, 0, 0)
-    keep_dir.chmod(0o755)
-    root_file(keep_dir / "display-keep.js", (scripts / "malum-display-keep.js").read_bytes())
-    root_file(data / "Library/LaunchAgents/local.malum.display-keep.plist",
-              (scripts / "local.malum.display-keep.plist").read_bytes())
+    if display_keep:
+        # macOS forgets the Underscan slider without it (docs/OVERSCAN.md); the same files as malum-display-keep.sh
+        keep_dir = data / "Library/Application Support/Malum"
+        keep_dir.mkdir(parents=True, exist_ok=True)
+        os.chown(keep_dir, 0, 0)
+        keep_dir.chmod(0o755)
+        root_file(keep_dir / "malum-display-keep", display_keep.read_bytes(), 0o755)
+        root_file(data / "Library/LaunchDaemons/local.malum.display-keep.plist",
+                  (SCRIPTS / "local.malum.display-keep.plist").read_bytes())
     if ip:
         daemon = {"Label": "local.malum.en0", "RunAtLoad": True,
                   "ProgramArguments": ["/sbin/ifconfig", "en0", "inet", str(ip.ip), "netmask", str(ip.netmask), "alias"]}
@@ -435,6 +441,8 @@ def main() -> None:
     grow = tools / "apfs_grow"
     grow_xart = tools / "apfs_grow_xart"
     build_apfs_grow(grow, grow_xart)
+    display_keep = tools / "malum-display-keep"
+    build_display_keep(display_keep)
     # Block-copy the OS image's container (sealed System volume intact) into an APFS partition of the
     # same size followed by free space, which resizeContainer then grows into.
     os_ents = attach(args.rootfs_dir / OS_DMG, "-readonly", "-nomount")
@@ -481,7 +489,7 @@ def main() -> None:
         run("ditto", str(sys_mnt / "System/Library/Templates/Data"), str(data_mnt))
         provision_data(data_mnt, ssh_key, args.ip, args.hostname, args.timezone, ntp_server,
                        enable_sshd=bool(user_key), graphics=bool(args.metal_bundle),
-                       disable_coreauth=args.disable_coreauth)
+                       disable_coreauth=args.disable_coreauth, display_keep=display_keep)
         if args.account:
             name = macos_account.install(data_mnt, sys_mnt, args.account, args.kcpassword, user_key)
             print(f"[NVME-IMG] created administrator {name} (uid {macos_account.UID})", flush=True)

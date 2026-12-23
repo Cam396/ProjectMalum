@@ -97,12 +97,13 @@ class TestProvisionDataHost(unittest.TestCase):
 
     def test_display_keep_job_is_installed(self) -> None:
         with mock.patch("os.chown"):
-            bni.provision_data(self.data, None, None, "malum", "America/Chicago", None)
-        scripts = Path(__file__).resolve().parent.parent / "scripts"
-        job = self.data / "Library/LaunchAgents/local.malum.display-keep.plist"
-        self.assertEqual(job.read_bytes(), (scripts / job.name).read_bytes())
-        script = self.data / plistlib.loads(job.read_bytes())["ProgramArguments"][-1].lstrip("/")
-        self.assertEqual(script.read_bytes(), (scripts / "malum-display-keep.js").read_bytes())
+            built = self.data / "built"
+            built.write_bytes(b"program")
+            bni.provision_data(self.data, None, None, "malum", "America/Chicago", None, display_keep=built)
+        job = self.data / "Library/LaunchDaemons/local.malum.display-keep.plist"
+        self.assertEqual(job.read_bytes(), (bni.SCRIPTS / job.name).read_bytes())
+        program = self.data / plistlib.loads(job.read_bytes())["ProgramArguments"][0].lstrip("/")
+        self.assertEqual((program.read_bytes(), program.stat().st_mode & 0o777), (b"program", 0o755))
 
     def test_graphics_keeps_window_server_and_sshd_without_root_key(self) -> None:
         with mock.patch("os.chown"):
