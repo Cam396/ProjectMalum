@@ -254,6 +254,10 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
         if (att0 && [att0 respondsToSelector:@selector(texture)]) {
             id rawTex = [att0 texture];
             malum_assign_retained((id *)&e->_colorTex, rawTex, "MalumV3DTexture");
+            if (e->_colorTex && e->_colorTex->_rvTooLarge) {
+                [e->_colorTex release];
+                e->_colorTex = nil;
+            }
             MalumV3DTexture *tex = e->_colorTex;
             /* Metal selects a single image of the attachment. Use the same
              * level view for clears, bounds, alias checks and render output.
@@ -274,6 +278,10 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
                 }
                 [tex release];
                 tex = e->_colorTex = image;
+            }
+            if (rv_ycc_begin(e, rv_msg_u(att0, @selector(loadAction), 2), [att0 clearColor])) {
+                e->_yccWrote = e->_loads[0] == 2 && !e->_yccMarked;
+                return [e autorelease];
             }
             const int presentRank = malum_present_rank(tex);
             if (malum_frame_trace() && tex && tex->_iosurface) {

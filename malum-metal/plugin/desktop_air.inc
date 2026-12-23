@@ -462,6 +462,7 @@ static void rv_ws_air_prepare(MalumV3DRenderPipelineState *pso, id desc) {
     w->glass = rv_ws_air_fs(fn);
     w->needsShader = pso->_rvFs == RV_FS_SKIP;
     rv_rp_desc_state(&w->d, desc);
+    if (malum_ycbcr_metal(w->d.color[0].pixel_format)) w->d.color[0].pixel_format = 115; /* rv_ycc_begin */
     w->d.vs_name = w->vn;
     w->d.fs_name = w->fn;
     const char *vfrom = "", *ffrom = "";
@@ -1355,6 +1356,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
                     sb->buffers[i].contents = (const uint8_t *)b->_contents + off;
             }
             MalumV3DTexture *t = s ? e->_textures.fragment[i] : e->_textures.vertex[i];
+            if (t && s && t->_rvYccOrder == 3) t = rv_ycc_source(e, t);
             if (t) {
                 for (unsigned k = 1; k < e->_targets && !bad; ++k)
                     if (e->_moreTex[k - 1] && t->_contents == e->_moreTex[k - 1]->_contents)

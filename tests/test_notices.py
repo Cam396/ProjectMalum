@@ -181,7 +181,7 @@ class ProvenanceNoticeTests(unittest.TestCase):
 
     def test_generated_air_headers_are_documented(self):
         headers = sorted((PROJECT / "malum-air2v3d/runtime").glob("mfcs_*_air.h"))
-        self.assertEqual(len(headers), 4)
+        self.assertEqual(len(headers), 6)
         for header in headers:
             with self.subTest(header=header.name):
                 first = header.read_text(encoding="utf-8").splitlines()[0]

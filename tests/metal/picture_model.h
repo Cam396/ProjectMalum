@@ -630,7 +630,8 @@ static void pm_cl(uint32_t bcl_start, uint32_t bcl_end, uint32_t rcl_start, uint
             } else if ((q[1] & 7) == part2.sub_id) {
                 struct V3D71_TILE_RENDERING_MODE_CFG_RENDER_TARGET_PART2 c;
                 V3D71_TILE_RENDERING_MODE_CFG_RENDER_TARGET_PART2_unpack(q, &c);
-                clear[c.render_target_number & 3] |= (uint64_t)(uint32_t)c.clear_color_mid_bits << 32;
+                /* not c.clear_color_mid_bits: the unpack helper masks fields of more than 32 bits wrongly */
+                clear[c.render_target_number & 3] |= (uint64_t)pm_word(q + 4) << 32;
             }
         } else if (op == V3D71_MULTICORE_RENDERING_SUPERTILE_CFG_opcode) {
             struct V3D71_MULTICORE_RENDERING_SUPERTILE_CFG c;

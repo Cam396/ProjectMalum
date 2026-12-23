@@ -456,7 +456,7 @@ static void rv_iosurface_refused(uint32_t sid, const char *why) {
 static BOOL rv_pf_known(NSUInteger pf, BOOL iosurface) {
     /* 2-plane formats: only over an IOSurface, whose planes they read */
     if (malum_block_side(pf) > 1) return !iosurface;
-    if (pf == 505u) return iosurface && gIsWindowServer;
+    if (pf >= 505u && pf <= 507u) return iosurface && gIsWindowServer;
     if (pf == 500u || pf == 502u || pf == 503u || pf == 550u || pf == 551u) return iosurface;
     switch (pf) {
     case 1:
@@ -768,12 +768,21 @@ static BOOL rv_x420_layout(uintptr_t root, uintptr_t base, size_t alloc, size_t 
     const size_t off = base - root;
     return !(off & 3u) && off < alloc && h <= (alloc - off) / stride;
 }
+/* SkyLight does not check that a recording has its target: a client that asks for a size only Apple's GPUs can
+ * draw would end WindowServer. Such a target exists, and its passes draw nothing. */
+static BOOL rv_target_too_large(id desc) {
+    char why[160];
+    return gIsWindowServer && desc &&
+           (rv_msg_u(desc, @selector(usage), 0) & 4u /* MTLTextureUsageRenderTarget */) &&
+           !rv_tex_desc_refusal(desc, YES, why, sizeof(why)) && rv_tex_size_refusal(desc, why, sizeof(why));
+}
 - (id)newTextureWithDescriptor:(id)desc iosurface:(void *)iosurface plane:(NSUInteger)plane {
     if (!iosurface) return nil;
     const int x420 = desc && [desc pixelFormat] == 505u && plane == 0 &&
                      IOSurfaceGetPixelFormat(iosurface) == 0x78343230u &&
                      IOSurfaceGetPlaneCount(iosurface) == 2;
-    if (desc && !rv_tex_desc_ok(desc, YES, "IOSurface texture")) return nil;
+    const BOOL tooLarge = rv_target_too_large(desc);
+    if (desc && !rv_tex_desc_ok(desc, YES, "IOSurface texture") && !tooLarge) return nil;
     if (x420 && gIsWindowServer) {
         static int logged;
         if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
@@ -834,6 +843,7 @@ static BOOL rv_x420_layout(uintptr_t root, uintptr_t base, size_t alloc, size_t 
     tex->_device = self;
     tex->_conn = gDev.conn;
     tex->_iosurface = iosurface;
+    tex->_rvTooLarge = tooLarge;
     tex->_ioPlane = plane < pCnt ? plane : 0;
     tex->_ioLockOpts = lockOpts;
     tex->_contents = base;
@@ -874,7 +884,7 @@ static BOOL rv_x420_layout(uintptr_t root, uintptr_t base, size_t alloc, size_t 
         size_t cW = IOSurfaceGetWidthOfPlane(iosurface, 1);
         size_t cH = IOSurfaceGetHeightOfPlane(iosurface, 1);
         size_t cP = IOSurfaceGetBytesPerRowOfPlane(iosurface, 1);
-        if (cBase && cW && cH && cW <= sw && cH <= sh && cP >= cW * (tex->_pixelFormat == 505u ? 4u : 2u)) {
+        if (cBase && cW && cH && cW <= sw && cH <= sh && cP >= cW * (malum_bpp(tex->_pixelFormat) * 2u)) {
             tex->_alphaContents = cBase;
             tex->_alphaPitch = cP;
             tex->_alphaLen = cP * cH;
@@ -1667,6 +1677,11 @@ static void malum_warn_stub_library(void) {
 - (BOOL)supportsSRGBwrites { return YES; }
 - (BOOL)supportsBGR10A2 { return YES; }
 - (BOOL)supportsP3DisplaySpace { return YES; }
+/* Only for WindowServer, which draws recordings into them (ycbcr_target.inc). QuartzCore in it asks too, for the
+ * packed formats of video surfaces (tv20 and the like), and does without those when it gets no texture. */
+- (BOOL)supportsYCBCRFormats12 {
+    return rv_ycc_on();
+}
 - (BOOL)isFramebufferReadSupported { return YES; }
 - (BOOL)isFloat32FilteringSupported {
     return NO;

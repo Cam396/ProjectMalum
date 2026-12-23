@@ -197,6 +197,10 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
       indexType:(NSUInteger)it
      baseVertex:(NSInteger)bv {
     MalumV3DRenderPipelineState *pso = _pso;
+    if (_ycc) {
+        rv_ycc_before_draw(self, pso);
+        _yccWrote = YES;
+    }
     if (gRvForceLegacy < 0) gRvForceLegacy = getenv("MALUM_WS_LEGACY_COMPOSITE") ? 1 : 0;
     /* Generic pipelines share a descriptor. Resolve their image functions per draw,
      * before choosing a renderer. The specialized path already rejects unknown inputs. */
@@ -1621,9 +1625,13 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
     return (uint64_t)(uintptr_t)self;
 }
 - (void)dealloc {
+    if (_ycc && _colorTex) rv_ycc_give_back(_colorTex);
     if (_colorTex) [_colorTex release];
     for (unsigned i = 0; i < MFRP_MAX_RTS - 1; ++i)
         [_moreTex[i] release];
+    [_ycc release];
+    if (_yccSource) rv_ycc_give_back(_yccSource);
+    [_yccSource release];
     if (_pso) [_pso release];
     if (_dss) [_dss release];
     for (int i = 0; i < 16; ++i) {
@@ -2391,6 +2399,10 @@ static int gMalumPresentSeq = 0;
 }
 - (void)endEncoding {
     rv_ws_air_pass_end(self); /* WindowServer's AIR draws */
+    if (_ycc) {
+        rv_ycc_end(self);
+        return;
+    }
     /* Only kick async early for offscreen passes; leave display-surface passes open so consecutive
      * load=1 encoders targeting the 1920x1080 display surface merge into ONE V3D tile pass! */
     int isDisplay = (_colorTex && malum_present_rank_size(_colorTex) > 0);

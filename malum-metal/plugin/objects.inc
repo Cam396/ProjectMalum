@@ -109,6 +109,8 @@
      * _rvYccRaw: GBGR422/BGRG422 sample the raw components (R = Cr, G = Y', B = Cb);
      * else RGB through the kr/kb matrix in video or full range (the YCBCR8 formats). */
     uint8_t _rvYccOrder, _rvYccRaw, _rvYccFull;
+    uint8_t
+        _rvTooLarge; /* for V3D: a target WindowServer must not miss (rv_target_too_large), but nothing is drawn */
     float _rvYccKr, _rvYccKb;
     NSUInteger _rvCw, _rvCh;
     /* channel swizzle (METAL-GAPS C5): the descriptor's or the view's MTLTextureSwizzleChannels,
@@ -212,7 +214,9 @@ static void rv_ycc_describe(id texObj) {
         t->_rvYccOrder = 2;
     else if (pf == 241u || pf == 562u)
         t->_rvYccOrder = 1;
-    else if (pf == 505u && t->_iosurface && IOSurfaceGetPixelFormat(t->_iosurface) == 0x78343230u) /* x420 */
+    else if ((pf == 505u && t->_iosurface &&
+              IOSurfaceGetPixelFormat(t->_iosurface) == 0x78343230u /* x420 */) ||
+             (gIsWindowServer && pf >= 505u && pf <= 507u))
         t->_rvYccOrder = 3;
     else if (pf == 500u || pf == 502u || pf == 503u)
         t->_rvYccOrder = 3;
@@ -227,7 +231,9 @@ static void rv_ycc_describe(id texObj) {
     /* full range: 'yuvf' and the 2-plane '420f' / '422f' / '444f' (QuartzCore makes 500 from both
      * '420v' and '420f': the range is the surface's) */
     t->_rvYccFull = (fcc == 0x79757666u /* 'yuvf' */ || fcc == 0x34323066u /* '420f' */ ||
-                     fcc == 0x34323266u /* '422f' */ || fcc == 0x34343466u /* '444f' */)
+                     fcc == 0x34323266u /* '422f' */ || fcc == 0x34343466u /* '444f' */ ||
+                     fcc == 0x78663230u /* 'xf20' */ || fcc == 0x78663232u /* 'xf22' */ ||
+                     fcc == 0x78663434u /* 'xf44' */)
                         ? 1
                         : 0;
     id v = (id)IOSurfaceCopyValue(t->_iosurface, (void *)@"IOSurfaceYCbCrMatrix");
@@ -810,6 +816,11 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
     BOOL _planes;
     uint8_t _loads[MFRP_MAX_RTS]; /* MTLLoadAction, until the first pass has done it */
     double _clears[MFRP_MAX_RTS][4];
+    /* A target of two Y'CbCr planes (ycbcr_target.inc): _colorTex is a picture of its colours, stored into the
+     * planes when the encoder ends. _yccMarked: pixels not drawn are marked in it; _yccWrote: something was
+     * drawn or cleared. The source is such a surface that a draw reads, as a picture. */
+    MalumV3DTexture *_ycc, *_yccSource, *_yccSourceOf;
+    BOOL _yccMarked, _yccWrote;
 }
 - (void)setRenderPipelineState:(id)pso;
 - (void)setDepthStencilState:(id)dss;
