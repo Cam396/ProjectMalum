@@ -8,7 +8,8 @@
  *
  * Every round computes the same values, NaN results included, and hashes all 128 bits of each register. The handler
  * uses the same registers itself. Prints the number of rounds, signals and wrong rounds, and exits 1 if any was wrong.
- * An M1 gives the same hash.
+ * The hash is 77916ce61f4fe149 on an M1 and 3890ea4d6e47fd1e on a Pi, where the NaN from the root of a negative number
+ * has the other sign.
  */
 #include <signal.h>
 #include <stdint.h>
