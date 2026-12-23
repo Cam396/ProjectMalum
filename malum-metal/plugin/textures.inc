@@ -124,7 +124,9 @@
 - (NSUInteger)bufferBytesPerRow {
     return _rvTexels ? _rvTexels * malum_bpp(_pixelFormat) : _pitch;
 }
-- (id)rootResource { return self; }
+- (id)rootResource {
+    return _viewOf ? (id)_viewOf : _parentBuf;
+} /* nil for a texture with memory of its own, as Apple */
 - (id)heap { return nil; }
 - (NSUInteger)heapOffset { return 0; }
 - (NSUInteger)allocatedSize { return _bytesLen; }
