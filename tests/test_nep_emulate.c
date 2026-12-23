@@ -101,7 +101,7 @@ X86_OP(roundss_i, "roundss $12, %%xmm0, %%xmm0")
 
 typedef v128 (*x86_fn)(v128, v128, uint32_t, uint32_t *);
 
-/* ---------------- the hook's marking rule (rosetta_nep_patch.py mark_word) ---------------- */
+/* ---------------- how the hook marks (rosetta_hook.c) ---------------- */
 
 static uint32_t mark(uint32_t w) {
     if ((w & 0xffa00c00u) == 0x1e200800u) return ((w >> 12) & 15u) <= 5u ? w | 0x80000000u : w;
