@@ -16,12 +16,13 @@ extract read bit 28 (the V flag) when it follows `mrs` of the same register with
 emulation leaves V set after an unordered compare on translated threads (nep_emulate.h, NEP_AXFLAG).
 
 Patch both translators:
-  /Library/Apple/usr/libexec/oah/libRosettaRuntime   (JIT; also translates the x86 shared cache)
+  /Library/Apple/usr/libexec/oah/libRosettaRuntime   (JIT)
   /Library/Apple/usr/lib/libRosettaAot.dylib         (ahead-of-time translator run by oahd)
 
 The patched files must be re-signed (--sign, macOS only, or `codesign -f -s - FILE`) and their CDHashes added to
 the boot image's TrustCache (malum_pack.py --extra-bins FILE,...), and the AOT cache /var/db/oah must be cleared
-so programs are translated again. docs/ROSETTA.md has the full procedure.
+so programs are translated again. Apple ships the x86 shared cache already translated: rosetta_aot_cache.py makes
+those translations again. docs/ROSETTA.md has the full procedure.
 
 The emitter is found by the shape of its code, not by address, so the script works on any Rosetta build whose
 emitter is unchanged, and refuses (changing nothing) otherwise.
