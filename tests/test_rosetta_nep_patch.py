@@ -120,10 +120,10 @@ def run_hook(words, base, w1, emitter, emitted=()):
             immr, imms = (w >> 16) & 63, (w >> 10) & 63
             assert imms >= immr
             reg[rd] = (r32(rn) >> immr) & ((1 << (imms - immr + 1)) - 1)
-        elif (w & 0xFFC00000) in (0x32000000, 0x12000000, 0x72000000):  # orr/and/ands w, w, #imm
+        elif (w & 0xFFC00000) in (0x32000000, 0x12000000, 0x72000000, 0x52000000):  # orr/and/ands/eor w, w, #imm
             imm = decode_bitmask32((w >> 16) & 63, (w >> 10) & 63)
             op = w & 0xFFC00000
-            res = (r32(rn) | imm) if op == 0x32000000 else (r32(rn) & imm)
+            res = r32(rn) | imm if op == 0x32000000 else r32(rn) ^ imm if op == 0x52000000 else r32(rn) & imm
             if op == 0x72000000:
                 nzcv = ((res >> 31) << 3) | (int(res == 0) << 2)
             if rd != 31:
@@ -173,12 +173,12 @@ def model(w, emitted=()):
     return rp.mark_pf_read(rp.mark_word(w), list(emitted))
 
 
-def v1_patched(data):
-    """`data` as the first version of the script left it, and as this one patches it."""
+def old_patched(data, words=rp.CAVE_WORDS_V1):
+    """`data` as an earlier version of the script left it, and as this one patches it."""
     new, _, emitter, cave = rp.patch_bytes(data)
     out = bytearray(new)
     out[cave : cave + 4 * len(rp.CAVE_WORDS)] = bytes(4 * len(rp.CAVE_WORDS))
-    old = rp.cave_bytes(cave, emitter, rp.CAVE_WORDS_V1)
+    old = rp.cave_bytes(cave, emitter, words)
     out[cave : cave + len(old)] = old
     return bytes(out), new
 
@@ -242,12 +242,12 @@ class TestPatch(unittest.TestCase):
             f = Path(td) / "lib"
             f.write_bytes(build_macho())
             self.assertEqual(rp.main(["--check", str(f)]), 2)
-            f.write_bytes(v1_patched(build_macho())[0])
+            f.write_bytes(old_patched(build_macho())[0])
             self.assertEqual(rp.main(["--check", str(f)]), 2)
-            self.assertEqual(f.read_bytes(), v1_patched(build_macho())[0])  # --check writes nothing
+            self.assertEqual(f.read_bytes(), old_patched(build_macho())[0])  # --check writes nothing
 
     def test_upgrade_first_version(self):
-        old, want = v1_patched(build_macho())
+        old, want = old_patched(build_macho())
         self.assertEqual(rp.plan(old)[0], "patched-v1")
         new, state, _, _ = rp.patch_bytes(old)
         self.assertEqual(state, "patched-v1")
@@ -262,8 +262,11 @@ class TestPatch(unittest.TestCase):
         junk = bytearray(old)
         _, _, _, cave = rp.plan(old)
         junk[cave + 4 * len(rp.CAVE_WORDS) - 4] = 0xAA
-        with self.assertRaisesRegex(rp.PatchError, "first version"):
+        with self.assertRaisesRegex(rp.PatchError, "earlier version"):
             rp.patch_bytes(bytes(junk))
+        old, want = old_patched(build_macho(), rp.CAVE_WORDS_V2)
+        self.assertEqual(rp.plan(old)[0], "patched-v2")
+        self.assertEqual(rp.patch_bytes(old)[0], want)
 
 
 class TestHook(unittest.TestCase):
@@ -278,7 +281,8 @@ class TestHook(unittest.TestCase):
         out = []
         for _ in range(20000):
             base, spread = rnd.choice(
-                [(0x1E200800, 0x0040F3FF), (0x1E204000, 0x005F83FF), (0x5E20E400, 0x20DF03FF), (0, MASK32)]
+                [(0x1E200800, 0x0040F3FF), (0x1E204000, 0x005F83FF), (0x5E20E400, 0x20DF03FF), (0x4EA1D800, 0x304133FF),
+                 (0, MASK32)]
             )
             out.append(base | (rnd.getrandbits(32) & spread))
         # The words Rosetta emits for addsd/minsd/sqrtsd/cmpltsd and a few that must stay.
@@ -303,6 +307,12 @@ class TestHook(unittest.TestCase):
         self.assertEqual(m(0x7EE0E401), 0x7EE0E401)  # fcmgt d1, d0, d0: Rd != Rm
         self.assertEqual(m(0x7E61E401), 0x5E61EC01)  # fcmge d1, d0, d1
         self.assertEqual(m(0x5E61E421), 0x5EE1E421)  # fcmeq d1, d1, d1
+        self.assertEqual(m(0x4EA1D801), 0x0EE1D801)  # frecpe v1.4s, v0.4s
+        self.assertEqual(m(0x6EA1D801), 0x2EE1D801)  # frsqrte v1.4s, v0.4s
+        self.assertEqual(m(0x5EA1D818), 0x5EA1E818)  # frecpe s24, s0
+        self.assertEqual(m(0x7EA1D818), 0x7EA1E818)  # frsqrte s24, s0
+        self.assertEqual(m(0x4EE1D801), 0x4EE1D801)  # frecpe v1.2d, v0.2d
+        self.assertEqual(m(0x0EA1D801), 0x0EA1D801)  # frecpe v1.2s, v0.2s
         self.assertEqual(m(0x1E604000), 0x1E604000)  # fmov d0, d0
         self.assertEqual(m(0x1E616800), 0x1E616800)  # fmaxnm d0, d0, d1
 

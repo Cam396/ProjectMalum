@@ -115,6 +115,8 @@ static uint32_t mark(uint32_t w) {
         if (w & (1u << 29)) return (w & ~(1u << 29)) | 0x800u;
         return (w & (1u << 23)) ? w : w | 0x800000u;
     }
+    if ((w & 0xdffffc00u) == 0x4ea1d800u) return w ^ 0x40400000u;
+    if ((w & 0xdffffc00u) == 0x5ea1d800u) return w ^ 0x3000u;
     return w;
 }
 
@@ -308,6 +310,11 @@ static void section_unary(void) {
     }
 }
 
+static int is_marker(uint32_t w) {
+    uint64_t v[2] = {0, 0};
+    return nep_decode(w) != NEP_NONE || nep_estimate_regs(w, v);
+}
+
 static void section_decode(void) {
     int before = failures;
     /* What the hook must leave alone. */
@@ -341,17 +348,17 @@ static void section_decode(void) {
     }
     /* Every word the hook changes decodes as a marker (except FCVT to its own precision, which Rosetta never
      * emits), and a marker is never changed again. Words are drawn near the FP encodings so most hit a rule. */
-    static const uint32_t bases[] = {0x1e200800u, 0x1e204000u, 0x5e20e400u, 0x00000000u};
-    static const uint32_t spread[] = {0x0040f3ffu, 0x005f83ffu, 0x20df03ffu, 0xffffffffu};
+    static const uint32_t bases[] = {0x1e200800u, 0x1e204000u, 0x5e20e400u, 0x4ea1d800u, 0x00000000u};
+    static const uint32_t spread[] = {0x0040f3ffu, 0x005f83ffu, 0x20df03ffu, 0x304133ffu, 0xffffffffu};
     for (int i = 0; i < 2000000; i++) {
-        const unsigned k = (unsigned)(rnd() & 3u);
+        const unsigned k = (unsigned)(rnd() % 5u);
         const uint32_t w = bases[k] | ((uint32_t)rnd() & spread[k]);
         const uint32_t m = mark(w);
         const int own_precision =
             (w & 0xffa07c00u) == 0x1e204000u &&
             ((((w >> 15) & 63u) == 4u && !(w & 0x400000u)) || (((w >> 15) & 63u) == 5u && (w & 0x400000u)));
-        if ((m != w && nep_decode(m) == NEP_NONE && !own_precision) || (m != w && mark(m) != m) ||
-            (m != w && nep_decode(w) != NEP_NONE)) {
+        if ((m != w && !is_marker(m) && !own_precision) || (m != w && mark(m) != m) ||
+            (m != w && is_marker(w))) {
             printf("FAIL decode: %08x -> %08x\n", w, m);
             failures++;
             break;
@@ -528,6 +535,64 @@ static void section_ucomisd(void) {
     if (failures == before) printf("ucomisd PF: ok\n");
 }
 
+static uint64_t fnv(uint64_t h, uint32_t v) {
+    return (h ^ v) * 0x100000001b3ULL;
+}
+
+/* rcpps and rsqrtps. Every CPU maker has its own estimates, so the reference is an M1 under Rosetta: a hash of its
+ * results for every fraction (two exponents for the square root), and its results at the edges. */
+static void section_estimates(void) {
+    int before = failures;
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (uint32_t v = 0x3f800000u; v < 0x40000000u; v++)
+        h = fnv(h, nep_rcp_estimate(v));
+    for (uint32_t v = 0x3f800000u; v < 0x40800000u; v++)
+        h = fnv(h, nep_rsqrt_estimate(v));
+    if (h != 0x8672a20d7be2a325ULL) {
+        printf("FAIL estimates: hash %016llx\n", (unsigned long long)h);
+        failures++;
+    }
+    static const uint32_t edges[][3] = {
+        /* input, rcpps, rsqrtps */
+        {0x00000000u, 0x7f800000u, 0x7f800000u}, {0x80000000u, 0xff800000u, 0xff800000u},
+        {0x007fffffu, 0x7f800000u, 0x7f800000u}, {0x807fffffu, 0xff800000u, 0xff800000u},
+        {0x00800000u, 0x7e7ff800u, 0x5f000000u}, {0x80800000u, 0xfe7ff800u, 0xffc00000u},
+        {0x7e800000u, 0x00000000u, 0x20000000u}, {0xfe800000u, 0x80000000u, 0xffc00000u},
+        {0x7f800000u, 0x00000000u, 0x00000000u}, {0xff800000u, 0x80000000u, 0xffc00000u},
+        {0x7f800001u, 0x7fc00001u, 0x7fc00001u}, {0xffc12345u, 0xffc12345u, 0xffc12345u},
+    };
+    const unsigned n = sizeof edges / sizeof edges[0];
+    for (unsigned i = 0; i < n; i++) {
+        for (uint32_t form = 0; form < 4; form++) { /* FRECPE, FRSQRTE; Vd.4S, Sd */
+            const uint32_t rd = (uint32_t)(rnd() & 31u), rn = (uint32_t)(rnd() & 31u), root = form & 1u;
+            const uint32_t w = ((form & 2u) ? 0x5ea1d800u : 0x4ea1d800u) | root << 29 | rn << 5 | rd;
+            uint32_t in[4], want[4] = {0, 0, 0, 0};
+            v128 v;
+            for (unsigned k = 0; k < 4; k++) {
+                in[k] = edges[(i + k) % n][0];
+                if (k == 0 || !(form & 2u)) want[k] = edges[(i + k) % n][1 + root];
+            }
+            memcpy(&v, in, 16);
+            set_ctx(rd, rn, v, v);
+            uint64_t got[2];
+            if (mark(w) == w || nep_emulate(CTX, w) != SHIM_UNHANDLED ||
+                nep_emulate(CTX, mark(w)) != SHIM_HANDLED) {
+                printf("FAIL estimates: %08x not marked or not handled\n", w);
+                failures++;
+                continue;
+            }
+            read_qreg(CTX, rd, got);
+            if (memcmp(got, want, 16) != 0 || CTX->pc != 0x100000004ULL ||
+                *(uint32_t *)((uint8_t *)ctx_mem + CTX_FPSR_OFF) != 0u) {
+                printf("FAIL estimates: %08x of %08x gives %016llx_%016llx\n", w, in[0],
+                       (unsigned long long)got[1], (unsigned long long)got[0]);
+                failures++;
+            }
+        }
+    }
+    if (failures == before) printf("estimates: ok\n");
+}
+
 int main(int argc, char **argv) {
     const long n = argc > 1 ? strtol(argv[1], NULL, 0) : 100000;
     section_ucomisd();
@@ -535,6 +600,7 @@ int main(int argc, char **argv) {
     section_binary();
     section_compare();
     section_unary();
+    section_estimates();
     section_random(n);
     if (failures) {
         printf("FAILED (%d)\n", failures);

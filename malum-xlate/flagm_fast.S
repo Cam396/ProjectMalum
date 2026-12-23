@@ -6,6 +6,8 @@
 //     flag-setting x86 instructions.
 //   FEAT_JSCVT FJCVTZS and FEAT_FRINTTS FRINT32Z/32X/64Z/64X (scalar and vector). JavaScriptCore and V8 emit
 //     them for JavaScript number-to-int32 conversions.
+//   The markers for rcpps, rsqrtps, rcpss and rsqrtss from a patched Rosetta translator (nep_emulate.h), on
+//     translated threads.
 //
 // Through XNU each trap costs about 1100 cycles: the vector stub, the full register save (31 GPRs, q0-q31,
 // FPSR/FPCR), SCTLR and ACTLR writes with their barriers, sleh_synchronous, the C shim and the same again on
@@ -154,7 +156,7 @@ flagm_fast_entry:
     ldr     x6, [x7, x5, lsl #3]
     orr     x5, x3, #1
     cmp     x5, x6
-    b.ne    .Lxnu                           // not known to be kept: the C shim may rewrite it
+    b.ne    .Lestimate                      // not known to be kept: the C shim may rewrite it
 2:
     movz    w5, #0x401f
     movk    w5, #0xd500, lsl #16
@@ -176,6 +178,18 @@ flagm_fast_entry:
     ldr     w7, .Lrmif_match
     cmp     w6, w7
     b.eq    .Lrmif
+
+.Lestimate:                                 // last, so that FlagM traps don't pay for it
+    adr     x0, .Lestimate_words
+    ldp     w5, w6, [x0]
+    ldr     w7, [x0, #8]
+    and     w5, w4, w5
+    cmp     w5, w6
+    ccmp    w5, w7, #4, ne
+    b.ne    .Lxnu
+    mrs     x5, tpidr_el1
+    ldr     x5, [x5, #THREAD_TRANSLATED_OFF]
+    tbnz    x5, #0, .Lfp
     b       .Lxnu
 
 .Lcfinv:                                    // C = NOT C
@@ -262,7 +276,7 @@ flagm_fast_entry:
     ldp     x0, x1, [sp], #64
     b       flagm_xnu_el0_sync
 
-// FJCVTZS / FRINT<32|64><Z|X>. w4 = instruction.
+// FJCVTZS / FRINT<32|64><Z|X> / an estimate marker. w4 = instruction.
 .Lfp:
     mrs     x0, cpacr_el1
     ubfx    x0, x0, #20, #2
@@ -371,6 +385,8 @@ flagm_fast_entry:
 .Lfp_words:
     .word   0xffbe7c00, 0x1e284000          // FRINT<32|64><Z|X> scalar: mask, match
     .word   0x9fbfec00, 0x0e21e800          // FRINT<32|64><Z|X> vector: mask, match
+.Lestimate_words:
+    .word   0xdffffc00, 0x0ee1d800, 0x5ea1e800 // mask, NEP_ESTIMATE_4S, NEP_ESTIMATE_S
 .Lsetf_mask:
     .word   0xffffbc1f
 .Lsetf_match:

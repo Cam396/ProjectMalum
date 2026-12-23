@@ -10,6 +10,8 @@
  * checks which path took the trap: the fast path when the ABI word, the thread, CPACR_EL1 and the kept table
  * say so, the XNU stand-in (which emulates the same way) otherwise.
  *
+ * The markers of a patched Rosetta translator for rcpps and rsqrtps are checked the same way (nep_emulate.h).
+ *
  * The fast path calls flagm_fp_regs for the FP instructions; this file provides it from el0_translate.h,
  * as malum_el1_shim.c does, and like the shim it is built with -mgeneral-regs-only and -ffixed-x18.
  *
@@ -42,7 +44,7 @@ static uint64_t fake_thread[0x300 / 8];
 
 uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr);
 uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
-    return fp_fast_regs(w, v, fpcr);
+    return fp_vector_regs(w, v, fpcr);
 }
 
 #define MAGIC 0x32534e4350415254ull
@@ -123,7 +125,8 @@ static void emulate(struct hframe *f, uint32_t w) {
     *(uint32_t *)(b + CTX_FPSR_OFF) = (uint32_t)f->fpsr;
     *(uint32_t *)(b + CTX_FPCR_OFF) = (uint32_t)f->fpcr;
     const uint32_t cpsr_before = ss->cpsr;
-    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) {
+    if (fp_fast_emulate(ss, w) == SHIM_HANDLED ||
+        ((fake_thread[0x120 / 8] & 1u) != 0u && nep_emulate(ss, w) == SHIM_HANDLED)) {
     } else if (!flagm_emulate(ss, w)) {
         ss->pc += 4; /* any other undefined instruction: skip it */
     } else if (w == 0xd500405fu && (fake_thread[0x120 / 8] & 1u) != 0u) {
@@ -329,6 +332,15 @@ static void every_fp(int want_fast, int random_cases) {
                  want_fast);
 }
 
+/* FRECPE and FRSQRTE markers, Vd.4S and Sd, with every register as source and destination. */
+static void every_estimate(int want_fast) {
+    for (uint32_t r = 0; r < 128; ++r) {
+        const uint32_t form = ((r & 32) ? NEP_ESTIMATE_S : NEP_ESTIMATE_4S) | ((r & 64) ? 1u << 29 : 0u);
+        run_case(form | (r & 31) << 5 | (uint32_t)(rnd() & 31), 0, want_fast);
+        run_case(form | (uint32_t)(rnd() & 31) << 5 | (r & 31), 0, want_fast);
+    }
+}
+
 void harness_main(void) {
     puts_("flagm_fast: start\n");
     flagm_ptov_table[0] = 0x40000000ull; /* pa */
@@ -349,6 +361,7 @@ void harness_main(void) {
     run_case(0x04000000u, 0, 0);
     for (uint32_t r = 0; r < 32; r += 5)
         run_case(0x0e61e800u | r << 5 | (31u - r), 0, 0);
+    every_estimate(0); /* only translated threads have them */
     /* CPACR_EL1.FPEN 0b00, FP trapped at EL0 and EL1: FP traps go to XNU (a fast path that touched the FP
      * registers would take an EL1 FP trap and stop in harness_bad), FlagM stays fast. 0b01, FP trapped at
      * EL0 only: EL0 has no FP access to emulate, so XNU too. */
@@ -377,12 +390,19 @@ void harness_main(void) {
     fake_thread[0x120 / 8] = 1; /* translated, not yet bound */
     run_case(0xd500401fu, 0, 0);
     run_case(fp_word(1, 9, 10, 0), 0, 0);
+    every_estimate(0);
     /* AXFLAG through the C shim keeps V (the x86 "unordered" the patched Rosetta reads PF from) */
     for (int k = 0; k < 32; ++k)
         run_case(0xd500405fu, 0, 0);
     fake_thread[0x270 / 8] = 0xfffffe0012345678ull; /* bound */
     run_case(0xd500401fu, 0, 1);
     run_case(fp_word(1, 9, 10, 0), 0, 1);
+    every_estimate(1);
+    flagm_trap_abi.kept = kept_table; /* site rewriting on: they are not in the kept table */
+    flagm_trap_abi.flags = FLAG_FAST | FLAG_NOP;
+    every_estimate(1);
+    flagm_trap_abi.kept = 0;
+    flagm_trap_abi.flags = FLAG_FAST;
     /* and through the fast path */
     for (int k = 0; k < 32; ++k)
         run_case(0xd500405fu, 0, 1);

@@ -97,6 +97,8 @@ class TestLayout(unittest.TestCase):
         for mask, match in (("0xfffffc00", "0x1e7e0000"), ("0xffbe7c00", "0x1e284000"), ("0x9fbfec00", "0x0e21e800")):
             self.assertIn(f"(w & {mask}u) == {match}u", el0)
             self.assertTrue(f"{mask}, {match}" in asm or (f"#{mask}" in asm and f"#{match}" in asm), mask)
+        nep = (XLATE / "nep_emulate.h").read_text()
+        self.assertIn(f".word   0xdffffc00, {_define(nep, 'NEP_ESTIMATE_4S'):#010x}, {_define(nep, 'NEP_ESTIMATE_S'):#010x}", asm)
         self.assertEqual(_equ(asm, "FP_FAST_WREG"), int(re.search(r"#define FP_FAST_WREG (\d+)u", el0).group(1)))
 
 
