@@ -62,9 +62,11 @@ DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True
 # lskdd (FairPlay streaming keys) exits 92 about 300 ms after every start and launchd starts it again 10 seconds
 # later for as long as the system runs; each start makes a window drag hitch (issue #45, geerlingguy). It never gets
 # as far as doing its job, so turning it off takes nothing away that worked. docs/DAEMON-DIET.md has the details.
+# fairplayd (FairPlay) doesn't answer on a Pi, and Music waits for it forever at launch; turned off, Music gets an
+# error and opens. Cosmo's fix, from Pectin. This entry is the only switch: take it out if the service comes to work.
 IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd",
                 "com.apple.dasd", "com.apple.peakpowermanagerd", "com.apple.iomfb_fdr_loader",
-                "com.apple.lskdd")
+                "com.apple.lskdd", "com.apple.fairplayd")
 # The same for per-user agents, disabled for the first account (uid 501) before it's created. WallpaperAgent's
 # extensions time out without a user keybag, so it only ever shows the fallback still. intelligenceplatformd
 # runs into its own per-process memory limit during first-boot indexing and gets jetsammed.

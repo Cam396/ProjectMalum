@@ -273,6 +273,7 @@ class TestProvisionData(unittest.TestCase):
                                            **dict.fromkeys(bni.IDLE_DAEMONS, True), "com.openssh.sshd": False})
         self.assertEqual(self.disabled("disabled.501.plist"), dict.fromkeys(bni.IDLE_AGENTS, True))
         self.assertNotIn("com.apple.mobileactivationd", self.disabled())  # launchd would ignore it
+        self.assertIs(self.disabled()["com.apple.fairplayd"], True)  # Music waits for it forever
         self.assertTrue(self.disabled("disabled.501.plist")["com.apple.intelligenceplatformd"])
         keys = self.data / "private/var/root/.ssh/authorized_keys"
         self.assertEqual(keys.read_text(), KEY + "\n")
