@@ -21,6 +21,7 @@
  *
  * The values per AIR type are those of Apple's compiler (tests/test_air_stitch.c). */
 #include "air_stitch.h"
+#include "air_metadata.h"
 
 #include <stdarg.h>
 #include <stdint.h>
@@ -29,31 +30,7 @@
 #include <string.h>
 
 #include <llvm-c/BitReader.h>
-#include <llvm-c/Core.h>
 
-enum {
-    DT_NONE = 0,
-    DT_STRUCT = 1,
-    DT_ARRAY = 2,
-    DT_FLOAT = 3,
-    DT_FLOAT2X2 = 7,
-    DT_HALF = 16,
-    DT_HALF2X2 = 20,
-    DT_INT = 29,
-    DT_UINT = 33,
-    DT_SHORT = 37,
-    DT_USHORT = 41,
-    DT_CHAR = 45,
-    DT_UCHAR = 49,
-    DT_BOOL = 53,
-    DT_TEXTURE = 58,
-    DT_SAMPLER = 59,
-    DT_POINTER = 60,
-    DT_VOID = 61,
-    DT_LONG = 81,
-    DT_ULONG = 85,
-    DT_BFLOAT = 121,
-};
 #define DEPTH_TEXTURE 0x10000u
 
 struct wr {
@@ -112,39 +89,6 @@ static void set32(struct wr *w, size_t at, uint32_t v) {
     w->b[at + 1] = (uint8_t)(v >> 8);
     w->b[at + 2] = (uint8_t)(v >> 16);
     w->b[at + 3] = (uint8_t)(v >> 24);
-}
-
-/* ---- metadata access ---- */
-
-#define MAX_OPS 64
-
-static unsigned md_ops(LLVMValueRef node, LLVMValueRef *ops) {
-    if (!node || !LLVMIsAMDNode(node)) return 0;
-    const unsigned total = LLVMGetMDNodeNumOperands(node);
-    if (total > MAX_OPS) {
-        LLVMValueRef *tmp = malloc(total * sizeof(*tmp));
-        if (!tmp) return 0;
-        LLVMGetMDNodeOperands(node, tmp);
-        memcpy(ops, tmp, MAX_OPS * sizeof(*ops));
-        free(tmp);
-        return MAX_OPS;
-    }
-    LLVMGetMDNodeOperands(node, ops);
-    return total;
-}
-
-static const char *md_str(LLVMValueRef v) {
-    unsigned len;
-    return v && LLVMIsAMDString(v) ? LLVMGetMDString(v, &len) : NULL;
-}
-
-static int md_is(LLVMValueRef v, const char *s) {
-    const char *t = md_str(v);
-    return t && !strcmp(t, s);
-}
-
-static int64_t md_int(LLVMValueRef v, int64_t dflt) {
-    return v && LLVMIsAConstantInt(v) ? LLVMConstIntGetSExtValue(v) : dflt;
 }
 
 /* the type node's tag ("air.float_type", ...) */
@@ -411,13 +355,6 @@ static void write_entry(struct wr *w, const char *name, LLVMValueRef stype) {
     for (unsigned k = 0; k < 8; k++)
         put32(w, ti[k]);
     if (body) write_struct(w, body, 0);
-}
-
-static const char *function_name(LLVMValueRef v, size_t *len) {
-    while (v && LLVMIsAConstantExpr(v))
-        v = LLVMGetOperand(v, 0);
-    if (!v || !LLVMIsAFunction(v)) return NULL;
-    return LLVMGetValueName2(v, len);
 }
 
 /* the "air.stitching_info" node of 'function' (or of the only stitchable function) */

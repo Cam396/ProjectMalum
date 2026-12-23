@@ -11,6 +11,7 @@
 #include "plugin/raster_pixels.inc"
 #include "plugin/raster_effects.inc"
 #include "plugin/raster_triangle.inc"
+#include "plugin/reflection.inc"
 #include "plugin/pipeline_classify.inc"
 #include "plugin/buffers.inc"
 #include "plugin/textures.inc"

@@ -814,25 +814,23 @@ struct MalumAsyncPso {
     id desc;
     id handler;
     int kind;
+    NSUInteger options;
 };
 static void malum_rv_async_pso_work(void *ctx) {
     struct MalumAsyncPso *a = (struct MalumAsyncPso *)ctx;
     NSError *err = nil;
     id pso = [a->dev newRenderPipelineStateWithDescriptor:a->desc error:&err];
-    if (a->kind == 2) {
+    if (a->kind == 2)
         malum_invoke_block2(a->handler, pso, err);
-    } else {
-        struct malum_block_literal *b = (struct malum_block_literal *)a->handler;
-        uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-        if (fn) ((void (*)(void *, id, id, id))fn)(b, pso, nil, err);
-    }
+    else
+        malum_invoke_block3(a->handler, pso, pso ? reflect_render_pipeline(a->desc, a->options) : nil, err);
     if (pso) [pso release];
     [a->handler release];
     [a->desc release];
     [a->dev release];
     free(a);
 }
-static int malum_rv_async_pso(id dev, id desc, id handler, int kind) {
+static int malum_rv_async_pso(id dev, id desc, id handler, int kind, NSUInteger options) {
     /* Opt-in (MALUM_ASYNC_PSO=1): the default stays synchronous, as before this change. */
     if (!gIsWindowServer || !getenv("MALUM_ASYNC_PSO")) return 0;
     struct MalumAsyncPso *a = (struct MalumAsyncPso *)malloc(sizeof(*a));
@@ -841,6 +839,7 @@ static int malum_rv_async_pso(id dev, id desc, id handler, int kind) {
     a->desc = desc ? [desc copy] : nil; /* the caller may mutate its descriptor after returning */
     a->handler = [handler copy];
     a->kind = kind;
+    a->options = options;
     dispatch_async_f(dispatch_get_global_queue(0, 0), a, malum_rv_async_pso_work);
     return 1;
 }
