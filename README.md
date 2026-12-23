@@ -1,8 +1,6 @@
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/malum-dark.svg">
-    <img src="docs/assets/logo/malum-light.svg" alt="Malum" width="440">
-  </picture>
+  <a href="docs/assets/logo/malum-light.svg#gh-light-mode-only"><img src="docs/assets/logo/malum-light.svg" alt="Malum" width="440"></a>
+  <a href="docs/assets/logo/malum-dark.svg#gh-dark-mode-only"><img src="docs/assets/logo/malum-dark.svg" alt="Malum" width="440"></a>
 </h1>
 
 <p align="center"><strong>macOS running directly on a Raspberry Pi 5, with hardware-accelerated Metal graphics.</strong></p>
