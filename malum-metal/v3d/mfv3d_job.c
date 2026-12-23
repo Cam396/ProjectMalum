@@ -830,6 +830,9 @@ static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_j
     *  prefix state data before the binning list proper starts." */
     mf_cl_emit(&job->bcl, START_TILE_BINNING, bin);
     job->draws_at = mf_cl_offset(&job->bcl);
+    /* V3D keeps the blend colour from one job to the next, and draws only set it when the application
+     * did: a pass starts with Metal's default, 0. It is part of the draws, for mf_job_append. */
+    mf_cl_emit(&job->bcl, BLEND_CONSTANT_COLOR, color);
     return !job->failed;
 }
 
