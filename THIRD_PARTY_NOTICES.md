@@ -28,10 +28,12 @@ by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
 ### Generated AIR headers in `malum-air2v3d/runtime/`
 
-`mfcs_copy_bytes_air.h`, `mfcs_fill_buffer_air.h`, `mfcs_mip_air.h` and
-`mfcs_mip3d_air.h` hold byte arrays of AIR (LLVM bitcode). They are compiled
+`mfcs_copy_bytes_air.h`, `mfcs_fill_buffer_air.h`, `mfcs_mip_air.h`,
+`mfcs_mip3d_air.h`, `mfcs_ycbcr_store_air.h` and `mfcs_ycbcr_load_air.h` hold
+byte arrays of AIR (LLVM bitcode). They are compiled
 output of this repository's own Metal sources, `mfcs_copy_bytes.metal`,
-`mfcs_fill_buffer.metal` and `mfcs_mip.metal` (MIT, from pectin). They are
+`mfcs_fill_buffer.metal` and `mfcs_mip.metal` (MIT, from pectin) and
+`mfcs_ycbcr.metal` (MIT, written for this repository). They are
 not Apple-authored shaders and contain no Apple source code. Apple's Metal
 front end only did the compilation, through `-[MTLFunction bitcodeData]` in
 [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m). They are under the same
@@ -46,6 +48,8 @@ build/mip_air_gen malum-air2v3d/runtime/mfcs_mip.metal malum-air2v3d/runtime/mfc
 build/mip_air_gen malum-air2v3d/runtime/mfcs_mip.metal malum-air2v3d/runtime/mfcs_mip3d_air.h pectin_generate_mip3d MFCS_MIP3D
 build/mip_air_gen malum-air2v3d/runtime/mfcs_fill_buffer.metal malum-air2v3d/runtime/mfcs_fill_buffer_air.h pectin_fill_buffer MFCS_FILL
 build/mip_air_gen malum-air2v3d/runtime/mfcs_copy_bytes.metal malum-air2v3d/runtime/mfcs_copy_bytes_air.h pectin_copy_bytes MFCS_COPY
+build/mip_air_gen malum-air2v3d/runtime/mfcs_ycbcr.metal malum-air2v3d/runtime/mfcs_ycbcr_store_air.h malum_store_ycbcr MFCS_YCC_STORE
+build/mip_air_gen malum-air2v3d/runtime/mfcs_ycbcr.metal malum-air2v3d/runtime/mfcs_ycbcr_load_air.h malum_load_ycbcr MFCS_YCC_LOAD
 ```
 
 The bytes depend on the macOS Metal compiler version, so review the diff after a

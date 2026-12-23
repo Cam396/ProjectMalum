@@ -69,9 +69,11 @@ with tempfile.TemporaryDirectory(dir=".") as output:
 PY
 
 # Compare the Metal sources embedded for V3D with the system blit encoders.
-for check in fill copy; do
-    xcrun clang -O2 -fobjc-arc -framework Metal -framework Foundation \
+for check in fill copy ycbcr; do
+    xcrun clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework IOSurface \
+        -Wno-four-char-constants "-I$project/malum-metal" \
         "$fixtures/mfcs/${check}_check.m" -o "${check}_check"
 done
 ./fill_check "$project/malum-air2v3d/runtime/mfcs_fill_buffer.metal"
 ./copy_check "$project/malum-air2v3d/runtime/mfcs_copy_bytes.metal"
+./ycbcr_check "$project/malum-air2v3d/runtime/mfcs_ycbcr.metal"

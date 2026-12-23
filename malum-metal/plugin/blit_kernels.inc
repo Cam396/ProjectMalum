@@ -15,9 +15,20 @@
 #include "mfcs_mip3d_air.h"
 #include "mfcs_fill_buffer_air.h"
 #include "mfcs_copy_bytes_air.h"
+#include "mfcs_ycbcr_store_air.h"
+#include "mfcs_ycbcr_load_air.h"
+#include "ycbcr_target.h"
 /* The plug-in's built-in kernels (malum-air2v3d/runtime/mfcs_*.metal, AIR built in): translated once
  * by mfcs and run through the compute encoder like an application kernel. */
-enum { RV_BUILTIN_MIP = 0, RV_BUILTIN_FILL = 1, RV_BUILTIN_COPY = 2, RV_BUILTIN_MIP3D = 3, RV_BUILTIN_COUNT };
+enum {
+    RV_BUILTIN_MIP = 0,
+    RV_BUILTIN_FILL = 1,
+    RV_BUILTIN_COPY = 2,
+    RV_BUILTIN_MIP3D = 3,
+    RV_BUILTIN_YCC_STORE = 4,
+    RV_BUILTIN_YCC_LOAD = 5,
+    RV_BUILTIN_COUNT
+};
 static const struct {
     const unsigned char *air;
     size_t size;
@@ -27,6 +38,8 @@ static const struct {
     {kMfcsFillAir, sizeof(kMfcsFillAir), MFCS_FILL_KERNEL},
     {kMfcsCopyAir, sizeof(kMfcsCopyAir), MFCS_COPY_KERNEL},
     {kMfcsMip3DAir, sizeof(kMfcsMip3DAir), MFCS_MIP3D_KERNEL},
+    {kMfcsYccStoreAir, sizeof(kMfcsYccStoreAir), MFCS_YCC_STORE_KERNEL},
+    {kMfcsYccLoadAir, sizeof(kMfcsYccLoadAir), MFCS_YCC_LOAD_KERNEL},
 };
 static rv_lock_t gRvBuiltinLock; /* held while a kernel compiles */
 static MalumV3DComputePipelineState *gRvBuiltinPso[RV_BUILTIN_COUNT];

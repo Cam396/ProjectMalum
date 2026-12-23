@@ -52,6 +52,9 @@ xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/test
 # A pass on two planes, as WindowServer records the screen
 mkdir -p targets; cp libwebjobs.dylib targets/
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/two_targets_test.m" libwebjobs.dylib -o targets/WindowServer
+# Targets of two Y'CbCr planes, as WindowServer records in the other formats
+mkdir -p ycbcr; cp libwebjobs.dylib ycbcr/
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -Wno-four-char-constants "-I$ROOT/malum-metal" "${frameworks[@]}" "$ROOT/tests/metal/ycbcr_targets_test.m" libwebjobs.dylib -o ycbcr/WindowServer
 # Depth and stencil textures filled, copied and read, against what a pass loads from them
 xcrun clang -DSTENCIL_ACCESS_STANDIN -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libstencil.dylib -Wno-initializer-overrides "${model[@]}" "${frameworks[@]}" "$ROOT/tests/metal/stencil_access_test.m" -o libstencil.dylib
 xcrun clang -DSTENCIL_ACCESS_HOST "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/stencil_access_test.m" libstencil.dylib -o stencil_access_test
@@ -93,6 +96,7 @@ run sim_metal_host "./$SIMHOST" "$B"
 run webgl ./webgl_host_test "$B"
 run web_jobs web_jobs
 run two_targets ./targets/WindowServer "$B"
+run ycbcr_targets ./ycbcr/WindowServer "$B" "$ROOT/malum-air2v3d/runtime/mfcs_ycbcr.metal"
 run cache cache
 run minecraft ./minecraft_host_test "$B"
 run spritekit ./spritekit_host_test "$B"
