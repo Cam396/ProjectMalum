@@ -118,6 +118,9 @@ The Metal checks need a Mac ([malum-metal](malum-metal/README.md#verification)).
 - Don't expect copy-protected (FairPlay) streaming video to play. The macOS service behind it, `lskdd`, quits
   right after every start on a Pi, so new images turn it off.
   [Details](docs/DAEMON-DIET.md#lskdd-and-protected-video), and how to do the same on a running install.
+- Music shows an "unknown error (-42408)" when it first starts, and protected songs don't play. New images turn off
+  `fairplayd`, which Music would otherwise wait for forever without opening a window.
+  [Details](docs/DAEMON-DIET.md#fairplayd-and-music), and the command for an existing drive.
 - The App Store and Apple ID sign-in are untested and probably won't work.
 
 ## How it works

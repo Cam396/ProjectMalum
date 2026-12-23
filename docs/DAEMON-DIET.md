@@ -46,6 +46,24 @@ sudo ./scripts/malum-quiet.sh --only com.apple.lskdd
 
 `malum-polish.sh` turns it off too. If you ran an older version of that script, use the command above.
 
+## fairplayd and Music
+
+`com.apple.fairplayd` is another part of FairPlay. Music and its library agent ask it a question when they start. On a
+Pi it exits before it answers, and both wait for it forever: Music's window never comes. Cosmo found this and turns the
+service off in [Pectin](https://github.com/Cosmo/pectin). Malum does the same.
+
+With it off, Music's window came up after 12 seconds on a Pi 5, and Music showed "an unknown error occurred (-42408)"
+at its first start. Click **OK**. Pectin sees the error at every launch, and local files play there; playing one hasn't
+been tried on Malum. Protected songs don't play.
+
+New images have it off. On a running install, turn it off and restart:
+
+```sh
+sudo launchctl disable system/com.apple.fairplayd
+```
+
+To undo it, run `sudo launchctl enable system/com.apple.fairplayd` and restart.
+
 ## Labels launchd won't disable
 
 `/System/Library/LaunchDaemons/com.apple.jetsamproperties.Mac.plist` marks some labels `DisableAllowed = false`.
