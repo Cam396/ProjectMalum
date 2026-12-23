@@ -801,6 +801,15 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
     MalumV3DTexture *_airDst;
     struct rv_mirror_set *_airMir;
     uint32_t _airDraws;
+    /* a pass with more colour attachments than the first (SkyLight's 420v recording draws luma and
+     * chroma at once): the others, and how all begin. Only draws from AIR fill them. */
+    MalumV3DTexture *_moreTex[MFRP_MAX_RTS - 1];
+    unsigned _targets; /* 0: only _colorTex */
+    /* Drawing into the planes of a recording: several attachments, or one with chroma or 10-bit samples.
+     * The built-in drawing knows neither, and the CPU of another process reads the result. */
+    BOOL _planes;
+    uint8_t _loads[MFRP_MAX_RTS]; /* MTLLoadAction, until the first pass has done it */
+    double _clears[MFRP_MAX_RTS][4];
 }
 - (void)setRenderPipelineState:(id)pso;
 - (void)setDepthStencilState:(id)dss;

@@ -1622,6 +1622,8 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
 }
 - (void)dealloc {
     if (_colorTex) [_colorTex release];
+    for (unsigned i = 0; i < MFRP_MAX_RTS - 1; ++i)
+        [_moreTex[i] release];
     if (_pso) [_pso release];
     if (_dss) [_dss release];
     for (int i = 0; i < 16; ++i) {
