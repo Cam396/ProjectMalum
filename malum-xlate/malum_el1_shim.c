@@ -347,14 +347,9 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
             note->disp = CENSUS_WORD_REWRITE;
         return SHIM_HANDLED;
     }
-    /* Apple's AFPCR_EL0 (S3_6_C15_C2_5), which translated x86_64 code reads and writes to follow MXCSR.
-     * The A76 has no such register and its EL0 accesses arrive here as undefined instructions. Read 0
-     * and ignore writes, as the EL2 handler does for the kernel's accesses (perl died on the read). */
-    if ((w & 0xffffffe0u) == 0xd53ef2a0u || (w & 0xffffffe0u) == 0xd51ef2a0u) {
-        if (w & (1u << 21)) set_reg(ss, w & 31u, 0ULL);
-        ss->pc += 4;
-        return SHIM_HANDLED;
-    }
+    /* Apple's AFPCR_EL0, which translated x86_64 code reads and writes to follow MXCSR (nep_emulate.h). */
+    const uint32_t next = (pc & 0xfffULL) != 0xffcULL ? *(volatile uint32_t *)(kva + 4ULL) : 0u;
+    if (nep_afpcr(ss, w, next) == SHIM_HANDLED) return SHIM_HANDLED;
     /* Scalar FP instructions a patched Rosetta translator marked (nep_emulate.h). The markers are
      * UNALLOCATED encodings; native code that executes one still gets SIGILL. */
     if (current_thread_translated() && nep_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;

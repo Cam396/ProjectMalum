@@ -14,7 +14,8 @@ The Cortex-A76 lacks several things Rosetta relies on. Malum supplies them:
 | FEAT_FlagM / FlagM2 (CFINV, RMIF, SETF8/16, AXFLAG, XAFLAG) | Missing | Emulated in the EL1 shim (`malum-xlate/flagm_emulate.h`) |
 | FEAT_FRINTTS, FEAT_JSCVT | Missing | Emulated in the EL1 shim (`malum-xlate/el0_translate.h`), also used by native JavaScriptCore |
 | Apple's TSO memory-ordering mode | Missing | Every translated thread runs on CPU 3, so translated threads never run in parallel and can't see each other's reordering |
-| Apple IMPDEF registers on translated threads' kernel entry/exit, and AFPCR_EL0 | Missing | Reads return 0 and writes are ignored |
+| Apple IMPDEF registers on translated threads' kernel entry/exit | Missing | Reads return 0 and writes are ignored |
+| AFPCR_EL0, which holds MXCSR's FTZ and DAZ | Missing | FPCR.FZ is set when both are on (`nep_afpcr` in `malum-xlate/nep_emulate.h`) |
 
 You also need Apple's Rosetta software, which Malum doesn't ship:
 
@@ -270,6 +271,7 @@ instructions were added to the vector, `3` took gzip to 4.1 s, bzip2 to 63 s and
   `Math.trunc(undefined)` gives -2147483648 instead of NaN and `Buffer.toString('hex')` throws `RangeError`. The
   patched translator fixes PF after FP compares. AF still reads 0; PF after integer instructions reads as OF instead
   of 0 (both wrong), and OF reads 1 after an unordered `ucomisd` instead of 0 (compilers don't read it there).
-- **MXCSR flush-to-zero / denormals-are-zero** are ignored: writes to AFPCR_EL0 are dropped, so x86 code that turns
-  on FTZ/DAZ still gets IEEE denormals.
+- **MXCSR flush-to-zero and denormals-are-zero** work only together, as FPCR.FZ. One without the other is ignored. With
+  both on, some results differ from an M1's: a result that rounds up to the smallest normal number becomes 0, since Arm
+  flushes before rounding and x86 after, and min/max can return a denormal operand unchanged.
 - No Rosetta for Linux VMs.
