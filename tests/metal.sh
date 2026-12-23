@@ -24,6 +24,7 @@ webgl=(-I"$ROOT/malum-kext" -fobjc-arc -g -framework Foundation -framework Metal
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebglhost.dylib "${webgl[@]}" -o libwebglhost.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${webgl[@]}" libwebglhost.dylib -o webgl_host_test
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/metal/minecraft_host_test.m" libwebglhost.dylib -o minecraft_host_test
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework AppKit -framework Metal -framework SpriteKit "$ROOT/tests/metal/spritekit_host_test.m" libwebglhost.dylib -o spritekit_host_test
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/metal/heap_alias_host_test.m" libwebglhost.dylib -o heap_alias_host_test
 # Cache maintenance, on a stand-in whose CPU cache the GPU does not see
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libcachetest.dylib -I"$ROOT/malum-kext" -fobjc-arc -g -O2 -framework Foundation -framework Metal -framework IOSurface -framework IOKit "$ROOT/tests/metal/cache_test.m" -o libcachetest.dylib
@@ -89,6 +90,7 @@ run webgl ./webgl_host_test "$B"
 run web_jobs web_jobs
 run cache cache
 run minecraft ./minecraft_host_test "$B"
+run spritekit ./spritekit_host_test "$B"
 run heap_alias ./heap_alias_host_test "$B"
 run stencil_access ./stencil_access_test "$B"
 stitch_input="$INPUTS/tests/fisheye_coreimage.ci.metal"

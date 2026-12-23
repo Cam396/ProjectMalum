@@ -1672,7 +1672,6 @@ static void malum_warn_stub_library(void) {
     return YES; /* descriptor and view swizzles (C5: mfcs_texture.swizzle) */
 }
 - (id)deviceWrapper { return self; }
-- (id)originalObject { return self; }
 - (id)newCommandQueueWithDescriptor:(id)desc {
     return
         [self newCommandQueueWithMaxCommandBufferCount:rv_msg_u(desc, @selector(maxCommandBufferCount), 64)];
