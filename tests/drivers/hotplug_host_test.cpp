@@ -296,6 +296,20 @@ static void test_modes() {
     CHECK("firmware fb of other size replaced", needs_new_scanout(true, 1024, 768, {1920, 1080}));
 }
 
+static void test_known_state() {
+    KnownState k{};
+    CHECK("a client that never asked is left alone", !k.outdated(0) && !k.outdated(1));
+    k.learned(0); /* read "no display"; the monitor comes up before it arms its callout */
+    CHECK("missed connect", k.outdated(1) && !k.outdated(0));
+    k.learned(1);
+    CHECK("told once, not again", !k.outdated(1));
+    CHECK("missed disconnect", k.outdated(0));
+    k.dropped(); /* also with an unchanged state: the modes may be new */
+    CHECK("dropped message is repeated", k.outdated(0) && k.outdated(1));
+    k.learned(1);
+    CHECK("repeat arrived", !k.outdated(1));
+}
+
 struct FakePort { int id; };
 
 static void test_notify_table() {
@@ -365,6 +379,7 @@ int main() {
     test_no_scanout_retry();
     test_boot_edid_but_no_fb();
     test_modes();
+    test_known_state();
     test_notify_table();
     printf("failures: %d\n", g_fail);
     return g_fail;

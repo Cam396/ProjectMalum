@@ -316,6 +316,23 @@ struct InfoClient {
     uint64_t ref[8];
 };
 
+/* The connection state a client knows. One that read the state before a change, but armed its
+ * callout after it, or whose message was dropped, has to be told again. */
+struct KnownState {
+    static constexpr uint32_t kNothing = 0u, kDropped = UINT32_MAX;
+    uint32_t word; /* state + 1, or one of the above */
+
+    void learned(uint64_t state) noexcept {
+        __atomic_store_n(&word, static_cast<uint32_t>(state) + 1u, __ATOMIC_RELEASE);
+    }
+    void dropped() noexcept { __atomic_store_n(&word, kDropped, __ATOMIC_RELEASE); }
+    /* A client that never asked has nothing to correct. */
+    bool outdated(uint64_t state) const noexcept {
+        const uint32_t w = __atomic_load_n(&word, __ATOMIC_ACQUIRE);
+        return w != kNothing && w != static_cast<uint32_t>(state) + 1u;
+    }
+};
+
 template <typename Port> struct NotifyClient {
     const void *uc;
     Port *ports[kNotifyTypes];

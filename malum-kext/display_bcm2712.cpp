@@ -557,6 +557,7 @@ struct MfbUcState {
     uint32_t last_surface_id[4];
     uint32_t block_log_count;
     uint64_t begun_us; /* when the open swap's SwapBegin came in, before it had the lock */
+    hotplug::KnownState known;
 };
 
 inline constexpr uint32_t kUcStateOffset = 0x180u;
@@ -628,6 +629,7 @@ IOReturn mfb_uc_registerNotificationPort(void *self, void *port, uint32_t type, 
 }
 
 void frame_info_start() noexcept;
+void resend_hotplug_locked() noexcept;
 
 /* External method 72 SetNotify {callback, refcon, type, tag mask} (IOMobileFramebufferUserClient::
  * s_set_notify in 26B131). Runs in the client's task, which setAsyncReference64 needs. */
@@ -644,6 +646,7 @@ IOReturn mfb_uc_set_notify(void *self, task_t task, uint64_t callback, uint64_t 
     const bool info = type == hotplug::kNotifyFrameInfo;
     const bool log = (type == hotplug::kNotifyHotPlug || info) && g_notify_logs < 24u;
     if (log) ++g_notify_logs;
+    if (type == hotplug::kNotifyHotPlug) resend_hotplug_locked();
     kpi_IOLockUnlock(g_notify_lock);
     if (log) {
         klog("[malum:hotplug] IOMFB client 0x%llx, display %u: %s callout %s (rc=0x%x)\n",
@@ -659,6 +662,34 @@ IOReturn mfb_uc_set_notify(void *self, task_t task, uint64_t callback, uint64_t 
  * async result kIOReturnSuccess with two 32-bit arguments (state low, high), may be dropped if
  * the client's queue is full (kIOUserNotifyOptionCanDrop). QuartzCore's
  * IOMFBServer::hotplug_callback then re-reads the display modes. */
+IOReturn tell_hotplug(hotplug::NotifyClient<void> &e, uint64_t state) noexcept {
+    uint64_t a[2] = {state & 0xffffffffULL, state >> 32};
+    auto &known = uc_state(const_cast<void *>(e.uc))->known;
+    known.learned(state);
+    const IOReturn r = kpi_IOUserClient_sendAsyncResult64WithOptions(e.hotplug_ref, kIOReturnSuccess, a, 2u,
+                                                                     1u /* kIOUserNotifyOptionCanDrop */);
+    if (r != kIOReturnSuccess) known.dropped();
+    return r;
+}
+
+/* Tells the armed clients that missed the last change. Called when a callout is armed and on
+ * every round of the monitor watch. */
+void resend_hotplug_locked() noexcept {
+    static uint32_t logs = 0u; /* g_notify_lock */
+    (void)g_notify.for_each_hotplug([](hotplug::NotifyClient<void> &e) {
+        const auto *st = uc_state(const_cast<void *>(e.uc));
+        const uint64_t state = __atomic_load_n(&st->display->digital_out_state, __ATOMIC_ACQUIRE);
+        if (!st->known.outdated(state)) return;
+        const IOReturn r = tell_hotplug(e, state);
+        if (logs >= 16u) return;
+        ++logs;
+        klog("[malum:hotplug] IOMFB client 0x%llx, display %u missed state %llu: sent again (rc=0x%x)\n",
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(e.uc) & 0xffffu),
+             st->display->secondary ? 1u : 0u, static_cast<unsigned long long>(state),
+             static_cast<uint32_t>(r));
+    });
+}
+
 void send_hotplug(DisplayState &d, uint64_t state) noexcept {
     if (!g_notify_lock) return;
     uint32_t failed = 0u;
@@ -668,9 +699,7 @@ void send_hotplug(DisplayState &d, uint64_t state) noexcept {
     (void)g_notify.for_each_hotplug([&](hotplug::NotifyClient<void> &e) {
         if (uc_state(const_cast<void *>(e.uc))->display != &d) return;
         ++sent;
-        uint64_t a[2] = {state & 0xffffffffULL, state >> 32};
-        const IOReturn r = kpi_IOUserClient_sendAsyncResult64WithOptions(
-            e.hotplug_ref, kIOReturnSuccess, a, 2u, 1u /* kIOUserNotifyOptionCanDrop */);
+        const IOReturn r = tell_hotplug(e, state);
         if (r != kIOReturnSuccess) {
             ++failed;
             last_err = r;
@@ -1839,6 +1868,7 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
             ret = kIOReturnBadArgument;
         } else {
             args->scalarOutput[0] = __atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE);
+            uc_state(self)->known.learned(args->scalarOutput[0]);
             args->scalarOutputCount = 1u;
             ret = kIOReturnSuccess;
         }
@@ -4544,6 +4574,11 @@ void hp_thread(void *) noexcept {
         const uint32_t interval = dual_started ? hotplug::Monitor::kPollAbsentMs : g_mon.poll_interval_ms();
         kpi_IOSleep(interval);
         DisplayWatchGuard guard;
+        if (g_notify_lock) {
+            kpi_IOLockLock(g_notify_lock);
+            resend_hotplug_locked();
+            kpi_IOLockUnlock(g_notify_lock);
+        }
         if (dual_displays_published()) {
             if (!dual_started) {
                 const bool pri_conn = __atomic_load_n(&g_primary.digital_out_state, __ATOMIC_ACQUIRE) != 0u;
