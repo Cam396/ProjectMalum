@@ -124,13 +124,15 @@ Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
 2. Answer a few questions and pick the SD card. The mascot does the rest.
 3. Put the card in the Pi and plug in the power.
 
+**The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
+and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
+[tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
+
 No Linux machine, no Xcode, no Homebrew. macOS comes straight from Apple, and nothing from Apple is in this repo.
 
 You need an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. NVMe needs [a new test](docs/STATUS.md).
 
 Want to look before you run it? [Read the script](install.sh), or [clone the repo and start it yourself](docs/INSTALL.md).
-
-It's new, so please [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
 **[The full install guide →](docs/INSTALL.md)**
 

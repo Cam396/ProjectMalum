@@ -27,6 +27,10 @@ On an Apple silicon Mac, paste this line into Terminal:
 curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
 ```
 
+**The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
+and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
+[tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
+
 It downloads the current release into `~/Malum`, checks its SHA-256 and starts `malum-install`. That checks the Mac,
 asks for the drive, a name and an account, shows the whole plan and starts only after you've confirmed it.
 
