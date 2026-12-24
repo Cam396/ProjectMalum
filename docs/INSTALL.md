@@ -470,6 +470,15 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 - `<disk> can't be used: ...`: the reason is the rule from the drive list above that the drive fails.
 - `<disk> is now a different disk`: the drive was swapped or reconnected after you chose it. Nothing
   was written. Run the command again.
+- `This computer didn't let the installer open the drive`, or `Operation not permitted` while writing: most likely
+  macOS's question about files on a removable volume was answered with "Don't Allow". macOS doesn't ask twice. There are
+  two ways out:
+  1. In Terminal, make it ask again: `tccutil reset SystemPolicyRemovableVolumes com.apple.Terminal`. Then start the
+     installer again and click Allow.
+  2. In another terminal app, turn that app on in System Settings > Privacy & Security > Full Disk Access and start the
+     installer again. This works for Terminal too. It opens the whole disk to the app, so turn it off again afterwards.
+
+  A locked card or a Mac that a company manages can give the same error.
 - `writing <disk> failed`: run the same command again. The composed or built image is reused.
 - A checksum mismatch on the IPSW, an image or the base: delete that file and its `.verified` file
   and run again, or copy the base again.
