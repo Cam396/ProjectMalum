@@ -12,6 +12,7 @@ used with permission.
 from __future__ import annotations
 
 import argparse
+import copy
 import getpass
 import gzip
 import hashlib
@@ -43,6 +44,7 @@ import install_compose as compose  # noqa: E402
 import install_drive  # noqa: E402
 import install_events as events  # noqa: E402
 import install_media as media  # noqa: E402
+import installer_ui  # noqa: E402
 import macos_account  # noqa: E402
 import metal_plugin  # noqa: E402
 import radio_firmware  # noqa: E402
@@ -110,6 +112,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="never prompt; stop with exit 2 naming the missing flag instead. Implied by --json and "
                         "by stdin not being a terminal")
     c.add_argument("--json", action="store_true", help="JSON events on stdout, one per line (docs/INSTALL.md)")
+    c.add_argument("--plain", action="store_true", help="plain text instead of the screens with the logo; also used "
+                                                        "with NO_COLOR and when the output isn't a terminal")
     c.add_argument("--dry-run", action="store_true", help="check everything, print each step and every disk it "
                                                           "would touch, then stop")
     c.add_argument("-v", "--verbose", action="store_true", help="show the image build's own output")
@@ -357,6 +361,8 @@ def check_trusts(kernel: Path, cdhashes: list) -> None:
 
 def read_password(args) -> str:
     try:
+        if getattr(args, "password", None):  # already asked for by installer_ui
+            return macos_account.check_password(args.password)
         if args.password_file:
             text = sys.stdin.readline() if args.password_file == "-" else Path(args.password_file).read_text()
             lines = text.splitlines()
@@ -398,6 +404,8 @@ def choose_target(args, drives: list) -> None:
 
 def confirm_erase(drive, args, rep) -> None:
     phrase = f"ERASE {drive.name}"
+    if rep.pretty:
+        rep.erase_box(drive)
     rep.say(f"\n{drive.label}\nPartitions now: {', '.join(drive.volumes) or 'none'}")
     rep.say(f"Everything on {drive.name} will be erased.")
     if args.confirm_erase is not None:
@@ -412,7 +420,7 @@ def confirm_erase(drive, args, rep) -> None:
         return
     if not args.interactive:
         raise usage(f"erasing {drive.name} needs confirmation", f"--confirm-erase {drive.name}")
-    answer = input(f"Type {phrase} to continue, or press Return to cancel: ").strip()
+    answer = rep.read(f"Type {phrase} to continue, or press Return to cancel: ").strip()
     if answer != phrase:
         raise InstallError("cancelled. Nothing was changed", events.REFUSED)
 
@@ -420,7 +428,7 @@ def confirm_erase(drive, args, rep) -> None:
 def ask_continue(args) -> None:
     if args.yes or not args.interactive:
         return
-    if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+    if events.CURRENT.read("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
         raise InstallError("cancelled. Nothing was changed", events.REFUSED)
 
 
@@ -629,27 +637,33 @@ def write_drive(args, rep, drive, image: Path) -> dict:
         cmd.append("--skip-verify")
     if os.environ.get(install_drive.TEST_IMAGES_ENV) == "1":
         cmd.append("--test-disk-images")
-    if rep.json:
+    if rep.json or rep.pretty:
         cmd.append("--json")
     rep.start("write", f"Writing {drive.name}")
-    if rep.json:
+    rep.before_sudo("Writing the drive needs administrator rights.")
+    if rep.json or rep.pretty:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors="replace")
-        for line in proc.stdout:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                event = None
-            if isinstance(event, dict) and event.get("step") == "result":
-                if event.get("exit_code"):
-                    rep.failed("write", event.get("message", ""))
-                continue
-            rep.raw(line)
+        try:
+            for line in proc.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    event = None
+                if isinstance(event, dict) and event.get("step") == "result":
+                    if event.get("exit_code"):
+                        rep.failed("write", event.get("message", ""))
+                    continue
+                rep.raw(line)
+        except KeyboardInterrupt:
+            if rep.pretty:  # it says what state the drive is in, so let the writer end first
+                rep.wait_for(proc)
+            raise
         code = proc.wait()
     else:
         code = subprocess.run(cmd).returncode
     if code:
         known = code in events.KINDS and code not in (events.OK, events.ERROR)
-        raise InstallError(f"writing {drive.name} failed" + ("" if rep.json else "; see above") +
+        raise InstallError(f"writing {drive.name} failed" + ("" if rep.json or rep.pretty else "; see above") +
                            ". Run the same command again; the built image is reused",
                            code if known else events.WRITE)
     written = json.loads(result.read_text())
@@ -740,7 +754,10 @@ def prepare(args, rep, mode: str) -> Plan:
     if not args.out and not args.disk:
         if not args.interactive or args.dry_run:
             raise usage("pick a target", "--out FILE or --disk DISK (see malum-install list-drives)")
-        choose_target(args, install_drive.drives(protect)[0])
+        if events.CURRENT.pretty:
+            events.CURRENT.choose_drive(protect)
+        else:
+            choose_target(args, install_drive.drives(protect)[0])
         protect = protect_paths(args)
     if args.disk:
         if os.geteuid() == 0:
@@ -885,6 +902,8 @@ def install(args, rep) -> int:
     rep.say(f"Malum installer on {host_label()}, {'building on the Mac' if mode == 'build' else 'from a base image'}."
             f" Cache: {args.cache}")
     steps = describe(args, p, mode)
+    if rep.pretty:
+        rep.plan(args, p, mode)
     for i, (step, text) in enumerate(steps, 1):
         rep.planned(step, i, text)
     touches = [p.drive.name] if p.drive else []
@@ -994,6 +1013,8 @@ def build_flow(args, rep, p: Plan) -> tuple:
             log = args.cache / "logs" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-build.log")
             rep.start("build", f"Building the disk image (about 5 minutes; log: {log}). sudo may ask for your "
                                "Mac password")
+            rep.before_sudo("Building the image needs administrator rights on this Mac: it attaches and formats a disk "
+                            "image. Your own drives aren't touched.")
             code = run_logged(cmd, log, rep, "build", args.verbose)
             if code:
                 raise InstallError(f"the image build failed (exit {code}). Last lines of {log}:\n{tail(log)}",
@@ -1356,6 +1377,17 @@ class _nothing:
 
 # ---- entry -----------------------------------------------------------------------------------
 
+def guide(args, rep) -> None:
+    """./malum-install alone in a terminal: installer_ui asks for the options."""
+    def checked(options):
+        options = copy.copy(options)  # validate fills in defaults, and run() calls it again
+        validate(options)
+        options.cache = options.cache.expanduser().resolve()
+        return options
+
+    rep.guide(lambda quiet: doctor(checked(args), quiet), lambda a: protect_paths(checked(a)))
+
+
 def run(args, rep=None) -> int:
     rep = rep or events.CURRENT
     validate(args)
@@ -1377,6 +1409,10 @@ def main(argv: list | None = None) -> int:
     rep = events.set_reporter(events.Reporter("--json" in argv))
     try:
         args = build_parser().parse_args(argv)
+        if installer_ui.wanted(args):
+            rep = events.set_reporter(installer_ui.Screen(args))
+            if not argv:
+                guide(args, rep)
         return run(args, rep)
     except InstallError as error:
         rep.result(error.code, str(error), error.hint)
@@ -1388,7 +1424,7 @@ def main(argv: list | None = None) -> int:
         rep.result(events.INTERRUPTED, "interrupted. Downloads resume on the next run")
         return events.INTERRUPTED
     except Exception as error:  # noqa: BLE001 - the contract promises a result line for every exit
-        traceback.print_exc(file=sys.stderr)
+        traceback.print_exc(file=rep.trace)
         rep.result(events.ERROR, f"unexpected error: {type(error).__name__}: {error}")
         return events.ERROR
 

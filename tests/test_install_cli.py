@@ -332,7 +332,7 @@ class TestDriveSafety(Contract):
             ran.append(cmd)
             return mock.Mock(returncode=events.WRITE)
 
-        rep = mock.Mock(json=False)
+        rep = mock.Mock(json=False, pretty=False)
         drive = drv.Drive("sdb", 1, "m", "USB", (), "f")
         with mock.patch.dict(os.environ, {"HOME": str(self.dir)}), mock.patch.object(mi.subprocess, "run", run), \
                 self.assertRaises(mi.InstallError):

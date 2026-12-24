@@ -21,6 +21,13 @@ This is an experimental port. Use a spare drive and a Pi with nothing on it you 
 On an Apple silicon Mac, from the repository root:
 
 ```bash
+./malum-install
+```
+
+It checks the Mac, asks for the drive, a name and an account, shows the whole plan and starts only after you've
+confirmed it. Or give the answers as options:
+
+```bash
 ./malum-install doctor
 ./malum-install list-drives
 ./malum-install --disk disk4 --account cam --ssh-key ~/.ssh/id_ed25519.pub --hostname malum
@@ -46,6 +53,10 @@ gzip -1 -k ~/malum-base.img          # optional; the installer unpacks .gz and .
 `--boot-from-base` takes the kernel, armstub and `config.txt` that the Mac put on the base image. Without it
 Linux uses its own (section 1). `--base-image` also takes an `http://`, `https://` or `file://` URL. The manifest is looked up next
 to it (`<image>.json`, without the `.gz`/`.xz`), or pass `--base-manifest`.
+
+In a terminal, `malum-install` shows its steps with a picture. `--plain` or `NO_COLOR` gives plain text, and scripts
+always get that. With VoiceOver on or in a small window there's no picture. Every run in a terminal also writes
+everything to `<cache>/logs/<time>-install.log`.
 
 Add `--dry-run` to any command to see every step and every disk it would touch.
 

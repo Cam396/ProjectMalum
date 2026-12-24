@@ -55,6 +55,8 @@ def usage(message: str, hint: str | None = None) -> InstallError:
 
 
 class Reporter:
+    pretty = False  # installer_ui.Screen, which has more to show, says True
+
     def __init__(self, json_mode: bool = False, out=None, err=None) -> None:
         self.json = json_mode
         self._out, self._err = out, err
@@ -172,6 +174,16 @@ class Reporter:
     def say(self, text: str = "") -> None:
         """Human-only text (plans, summaries). --json carries the same facts in events."""
         self._human(text)
+
+    def read(self, prompt: str) -> str:
+        return input(prompt)
+
+    def before_sudo(self, why: str) -> None:
+        """sudo asks by itself."""
+
+    @property
+    def trace(self):
+        return sys.stderr
 
     # ---- the last line -----------------------------------------------------------------------
     def result(self, code: int, message: str, hint: str | None = None, **data) -> None:

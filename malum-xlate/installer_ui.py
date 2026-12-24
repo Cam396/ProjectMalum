@@ -1,0 +1,1020 @@
+"""The screens of malum-install in a terminal: welcome, questions, plan, progress, errors and the end.
+
+Only what is shown lives here. Screen is an install_events.Reporter: malum_install.py runs the same steps and checks
+in the same order with it and with the plain one, which is still used without a terminal, with NO_COLOR, --plain,
+--json, --non-interactive and --dry-run. The plain text of a run always goes to the log.
+
+With VoiceOver on, or in a window smaller than 80x24, there is no picture and nothing is redrawn: every step gets a
+line when it starts and one when it is done.
+"""
+from __future__ import annotations
+
+import atexit
+import errno
+import getpass
+import io
+import os
+import re
+import select
+import shlex
+import shutil
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+
+import install_drive
+import install_events as events
+import install_media as media
+import macos_account
+import metal_plugin
+
+HELP = "github.com/Cam396/ProjectMalum/issues"
+IMAGE_DATA = 18.1e9  # what a finished image holds; the build has no byte count of its own
+IMAGES_DATA = 17.2e9  # the three decrypted images
+CHECK_TIME = 60  # seconds to read the download once
+WIDTH, HEIGHT = 80, 24
+
+# The logo, 18x24: leaf, red body, dark screen with a face, yellow button and feet.
+LOGO = """
+.........gggg.....
+........ggggg.....
+........gggg......
+........gg........
+....rrr....rrr....
+..rrrrrrrrrrrrrr..
+.rrrrrrrrrrrrrrrr.
+rrrrrrrrrrrrrrrrrr
+rrrddddddddddddrrr
+rrddddddddddddddrr
+rrddddddddddddddrr
+rrdddwddddddwdddrr
+rrdddwddddddwdddrr
+rrddddddddddddddrr
+rrddddwddddwddddrr
+rrdddddwwwwdddddrr
+rrddddddddddddddrr
+.rrddddddddddddrr.
+.rrrrrrrrrrrrrrrr.
+..rrrrrrrrrryyrr..
+...rrrrrrrrrrrr...
+....rrrr..rrrr....
+....y.y...y.y.....
+....y.y...y.y.....
+""".split()
+INK = {"g": (63, 155, 79), "r": (211, 39, 62), "d": (74, 20, 32), "w": (255, 241, 208), "y": (229, 168, 35)}
+EMPTY = {"g": (128, 128, 128), "r": (128, 128, 128), "d": (88, 88, 88), "w": (168, 168, 168), "y": (128, 128, 128)}
+# Both have a contrast of about 4.5 on white and on black.
+GREEN, RED = (0, 136, 62), (222, 48, 60)
+# For terminals with 256 colours, picked by eye.
+NEAREST = {INK["g"]: 71, INK["r"]: 160, INK["d"]: 52, INK["w"]: 230, INK["y"]: 178, (128, 128, 128): 244,
+           (88, 88, 88): 240, (168, 168, 168): 248, GREEN: 28, RED: 160}
+SGR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+# ---- text ------------------------------------------------------------------------------------
+
+def width(text: str) -> int:
+    return len(SGR.sub("", text))
+
+
+def size(count: float) -> str:
+    return f"{count / 1e9:.1f} GB" if count >= 9.95e8 else f"{count / 1e6:.0f} MB"
+
+
+def drive_size(count: float) -> str:
+    return f"{count / 1e12:.1f} TB" if count >= 9.95e11 else f"{count / 1e9:.0f} GB"
+
+
+def duration(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes = round(seconds / 60)
+    return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60:02d} min"
+
+
+def short_path(path) -> str:
+    """The path as the user would type it here: relative to this folder, or with ~."""
+    path = Path(path)
+    for base, prefix in ((Path.cwd(), ""), (Path.home(), "~/")):
+        try:
+            return prefix + str(path.relative_to(base))
+        except ValueError:
+            pass
+    return str(path)
+
+
+def in_words(message: str) -> str:
+    """The common system errors, said the way a person would."""
+    message = re.sub(r"^(unexpected error: |install_drive: )", "", message)
+    found = re.search(r"\[Errno (\d+)\] ([^:]*)", message)
+    if not found:
+        return message
+    text = {errno.ENXIO: "The drive stopped answering. It may have been unplugged, or the cable, port or drive is bad",
+            errno.EBUSY: "Another program is using the drive. Close it, or unplug the drive and connect it again",
+            errno.EPERM: "This computer didn't let the installer open the drive",
+            errno.ENOSPC: "There's no space left"}
+    text[errno.EIO] = text[errno.ENODEV] = text[errno.ENXIO]
+    text[errno.EACCES] = text[errno.EPERM]
+    words = text.get(int(found.group(1)))
+    return f"{words} ({found.group(2).strip()})" if words else message
+
+
+class Paint:
+    def __init__(self, truecolor: bool) -> None:
+        self.truecolor = truecolor
+
+    def ink(self, rgb: tuple, layer: int = 38) -> str:
+        return f"{layer};2;{rgb[0]};{rgb[1]};{rgb[2]}" if self.truecolor else f"{layer};5;{NEAREST[rgb]}"
+
+    def bold(self, text: str) -> str:
+        return f"\x1b[1m{text}\x1b[0m"
+
+    def colour(self, text: str, rgb: tuple) -> str:
+        return f"\x1b[1;{self.ink(rgb)}m{text}\x1b[0m"
+
+    def logo(self, fill: float = 1.0, rest: dict | None = EMPTY) -> list:
+        """12 lines of 18 half blocks. The lowest fill (0 to 1) of the rows has its colours, the rest is grey, or
+        not there with rest=None."""
+        first = len(LOGO) - int(len(LOGO) * max(0.0, min(1.0, fill)) + 1e-9)
+        pixel = [[None if c == "." or (y < first and not rest) else (INK if y >= first else rest)[c]
+                  for c in row] for y, row in enumerate(LOGO)]
+        lines = []
+        for upper, lower in zip(pixel[::2], pixel[1::2]):
+            line, now = "", ""
+            for a, b in zip(upper, lower):
+                if a is None and b is None:
+                    code, char = "0", " "
+                elif b is None or a == b:
+                    code, char = f"0;{self.ink(a)}", "\u2580" if b is None else "\u2588"
+                elif a is None:
+                    code, char = f"0;{self.ink(b)}", "\u2584"
+                else:
+                    code, char = f"0;{self.ink(a)};{self.ink(b, 48)}", "\u2580"
+                line += ("" if code == now else f"\x1b[{code}m") + char
+                now = code
+            lines.append(line + "\x1b[0m")
+        return lines
+
+
+# ---- which output ------------------------------------------------------------------------------
+
+def voiceover() -> bool:
+    return sys.platform == "darwin" and \
+        subprocess.run(["/usr/bin/pgrep", "-x", "VoiceOver"], capture_output=True).returncode == 0
+
+
+def wanted(args, env=None) -> bool:
+    """The screens are for a person at a terminal. Everything else gets the plain text."""
+    env = os.environ if env is None else env
+    return args.command == "install" and not (
+        args.plain or args.json or args.non_interactive or args.dry_run or args.clean or args.list_drives) and \
+        "NO_COLOR" not in env and env.get("TERM", "dumb") != "dumb" and \
+        "utf" in (getattr(sys.stdout, "encoding", None) or "").lower() and \
+        all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr))
+
+
+# ---- steps -----------------------------------------------------------------------------------
+
+class Step:
+    """expect is the time it probably takes, in seconds; total the bytes it handles, if they can be counted."""
+
+    def __init__(self, key: str, title: str, expect: float, total: float = 0, cost: str = "") -> None:
+        self.key, self.title, self.expect, self.total, self.cost = key, title, expect, total, cost
+        self.state = "waiting"  # then active, done
+        self.parts, self.first = {}, {}
+        self.label = None
+        self.began = self.took = 0.0
+        self.note = ""
+
+    def count(self, label: str, done: float, now: float) -> None:
+        self.first.setdefault(label, (done, now))
+        self.parts[label], self.label = done, label
+
+    def left(self, now: float) -> float:
+        """Seconds still to go: from the measured speed as soon as there is one, before that from expect."""
+        elapsed = now - self.began
+        if self.label is not None and self.total:
+            later = 0
+            if self.key == "ipsw":  # the download, then reading it once more to check it
+                (start, since), done = self.first[self.label], self.parts[self.label]
+                later = CHECK_TIME if self.label.startswith("Downloading") else 0
+            else:
+                start, since, done = 0, self.began, sum(self.parts.values())
+            togo, moved, least = max(0.0, self.total - done), done - start, self.total / 200
+            measured = togo * (now - since) / max(moved, least) + later
+            if moved > least and now - since > 3:
+                return measured
+            return max((self.expect - later) * togo / self.total + later, measured)  # hardly anything came so far
+        return max(self.expect - elapsed, self.expect / 20)
+
+
+SAME_STEP = {"dtbs": "boot", "radio": "boot", "write.table": "write", "eject": "verify", "receipt": "verify"}
+# One true sentence about each step, shown while it runs.
+FACTS = {
+    "ipsw": "This is the macOS that Apple ships for its own Macs, straight from Apple.",
+    "metal": "With it, macOS draws its windows on the Pi's graphics chip.",
+    "kernel": "Malum translates the kernel for the Pi's processor and adds the Pi's drivers.",
+    "images": "macOS comes encrypted. Apple's own tool unpacks it here, on this Mac.",
+    "boot": "These are the first files the Pi reads when you switch it on.",
+    "build": "This puts macOS and your settings together, as on a Mac's own disk.",
+    "hash": "With the checksum, another computer can tell that its copy is the same.",
+    "base": "This makes sure that the image arrived undamaged.",
+    "compose": "Every drive gets an identity of its own, so two of them never get mixed up.",
+    "write": "Only the parts that hold something are written, so a big drive isn't slower.",
+    "verify": "Everything that was written is read again and compared.",
+}
+TROUBLE = {
+    "ipsw": ("macOS couldn't be downloaded", "The download continues where it stopped."),
+    "metal": ("The graphics driver couldn't be downloaded", "Check the internet connection first."),
+    "kernel": ("The kernel couldn't be built", "Finished downloads are kept."),
+    "images": ("macOS couldn't be unpacked", "Finished downloads are kept."),
+    "boot": ("The start files couldn't be prepared", "Finished downloads are kept."),
+    "build": ("The disk image couldn't be built", "Finished downloads are kept."),
+    "hash": ("The image couldn't be checked", "Finished downloads are kept."),
+    "base": ("The base image can't be used", ""),
+    "compose": ("The image for this drive couldn't be made", ""),
+    "write": ("The drive couldn't be written", "The finished image is kept, so only the writing starts again."),
+    "verify": ("The drive doesn't hold what was written to it",
+               "The finished image is kept. If it fails again, try another drive or port."),
+}
+
+
+def make_steps(args, p, mode: str) -> list:
+    """The steps of this run in their real order, with their bytes and a rough time."""
+    steps = []
+
+    def add(key: str, title: str, expect: float, total: float = 0, cost: str = "") -> None:
+        steps.append(Step(key, title, expect, total, cost))
+
+    if p.reuse:
+        add("build" if mode == "build" else "compose", "Use the image from last time", 1, 0, "ready")
+    elif mode == "build":
+        ipsw = Path(args.ipsw).expanduser() if args.ipsw else media.ipsw_path(args.cache)
+        part = ipsw.with_name(ipsw.name + ".part")
+        if media.stamped(ipsw, media.IPSW_DIGEST):
+            add("ipsw", f"Use the downloaded macOS {media.VERSION}", 1, 0, "ready")
+        elif args.ipsw or ipsw.exists():
+            add("ipsw", f"Check the downloaded macOS {media.VERSION}", CHECK_TIME, media.IPSW_BYTES, "about 1 min")
+        else:
+            left = media.IPSW_BYTES - (part.stat().st_size if part.exists() else 0)
+            seconds = left * 8 / 1e8
+            add("ipsw", f"Download macOS {media.VERSION} from Apple", seconds + CHECK_TIME, media.IPSW_BYTES,
+                f"{max(1, round(seconds / 60))} min at 100 Mbit/s")
+            steps[-1].shown = left
+        if p.fetch_plugin:
+            add("metal", "Get Malum's graphics driver", 5, metal_plugin.BYTES, "seconds")
+        if args.build_kernel:
+            add("kernel", "Build the kernel for the Pi", 30, 0, "under 1 min")
+        if all(media.stamped(args.cache / "images" / n, d) for n, d in media.IMAGES.values() if d):
+            add("images", "Unpack macOS", 1, 0, "ready")
+        else:
+            add("images", "Unpack macOS", 120, IMAGES_DATA, "2 to 5 min")
+        add("boot", "Prepare the start files", 5, 0, "seconds")
+        add("build", "Build the disk image", 100, IMAGE_DATA, "2 to 5 min")
+    else:
+        add("base", "Check the base image", 60, 0, "1 to 5 min")
+        if not args.boot_from_base:
+            add("boot", "Prepare the start files", 5, 0, "seconds")
+        add("compose", "Fit the image to the drive" if p.drive else "Make the image", 120, 0, "2 to 5 min")
+    if p.drive:
+        add("write", "Write the drive", 240, IMAGE_DATA, "2 to 15 min")
+        if not args.skip_verify:
+            add("verify", "Read it back and compare", 240, IMAGE_DATA, "2 to 15 min")
+    elif mode == "build" and not p.reuse:
+        add("hash", "Take the image's checksum", 45, p.size, "about 1 min")
+    return steps
+
+
+# ---- the reporter ------------------------------------------------------------------------------
+
+class Screen(events.Reporter):
+    pretty = True
+
+    def __init__(self, args, out=None, env=None, speak=None, clock=time.monotonic, size_of=None) -> None:
+        super().__init__(False)
+        env = os.environ if env is None else env
+        self.args, self.clock = args, clock
+        self.stream = out or sys.stdout
+        self.size_of = size_of or (lambda: shutil.get_terminal_size((WIDTH, HEIGHT)))
+        self.paint = Paint(env.get("COLORTERM", "").lower() in ("truecolor", "24bit"))
+        columns, rows = self.size_of()
+        self.art = columns >= WIDTH and rows >= HEIGHT and not (voiceover() if speak is None else speak)
+        self.live = self.art and not args.verbose
+        self.steps, self.current, self.drive, self.target = [], None, None, None
+        self.disk = "none"  # none, untouched, writing, unchecked, checked
+        self.guided = False
+        self.notes, self.trouble = [], None
+        self.log_text = io.StringIO()
+        self.log = events.Reporter(False, self.log_text, self.log_text)
+        self.log_path = self.saved = self.ticker = self.echo = self.watch = None
+        self.height, self.last_size, self.top, self.began = 0, None, 0.0, None
+        self.animate = self.art and not {"SSH_CONNECTION", "SSH_TTY"} & set(env)
+        self.said = {}
+        self.lock = threading.RLock()
+        self.stop = threading.Event()
+
+    # ---- printing --------------------------------------------------------------------------------
+    @property
+    def columns(self) -> int:
+        return max(40, self.size_of()[0])
+
+    def put(self, text: str = "") -> None:
+        self.stream.write(text + "\n")
+        self.stream.flush()
+
+    def wrap(self, text: str, indent: int = 2, room: int | None = None) -> list:
+        room = room or min(self.columns, 100) - 2
+        return textwrap.wrap(text, room, initial_indent=" " * indent, subsequent_indent=" " * indent,
+                             break_on_hyphens=False, break_long_words=False) or [""]
+
+    def para(self, text: str) -> None:
+        for line in self.wrap(text):
+            self.put(line)
+
+    def heading(self, text: str) -> None:
+        self.put()
+        self.put("  " + self.paint.bold(text))
+        self.put()
+
+    def beside_logo(self, lines: list, fill: float = 1.0) -> list:
+        if not self.art:
+            return ["  " + line for line in lines]
+        logo = self.paint.logo(fill)
+        lines = [""] * max(0, (len(logo) - len(lines)) // 2) + lines
+        lines += [""] * (len(logo) - len(lines))
+        return [("  " + (logo[i] if i < len(logo) else " " * 18) + "    " + line).rstrip()
+                for i, line in enumerate(lines)]
+
+    def rows(self, pairs: list) -> None:
+        """Labelled paragraphs: What happened, Your drive, Next."""
+        for label, text in pairs:
+            lines = self.wrap(text, 17) if text else []
+            for i, line in enumerate(lines):
+                self.put("  " + self.paint.bold(f"{label:<15}") + line[17:] if i == 0 else line)
+            self.put()
+
+    # ---- questions -------------------------------------------------------------------------------
+    def read(self, prompt: str) -> str:
+        try:
+            return input("  " + prompt)
+        except EOFError:
+            raise KeyboardInterrupt from None
+
+    @property
+    def trace(self):
+        return self.log.err
+
+    def ask(self, prompt: str, default: str | None = None) -> str:
+        try:
+            self.stream.write("  " + prompt + (f" [{default}]" if default else "") + ": ")
+            self.stream.flush()
+            line = sys.stdin.readline()
+        except UnicodeDecodeError:
+            return ""
+        if not line:
+            raise KeyboardInterrupt
+        return line.strip() or default or ""
+
+    def yes(self, prompt: str, default: bool = False) -> bool:
+        answer = self.ask(f"{prompt} {'[Y/n]' if default else '[y/N]'}").lower()
+        return answer in ("y", "yes") if answer else default
+
+    def welcome(self) -> None:
+        where = "a drive for your Raspberry Pi 5"
+        self.put()
+        for line in self.beside_logo([self.paint.bold("Welcome to Malum"), "", f"This makes {where}",
+                                      "that starts macOS.", "", "A few questions first. Then you see the whole",
+                                      "plan, and nothing happens until you agree.", "", "Ctrl-C stops at any time."]):
+            self.put(line)
+        if self.animate:
+            self.build_logo()
+
+    def build_logo(self) -> None:
+        """The logo that has just been printed grows once more from the feet to the leaf, in 0.6 s. A key skips it."""
+        self.keys(False, False)
+        self.stream.write("\x1b[?25l")
+        try:
+            for row in range(1, len(LOGO) + 1):
+                self.logo_over(self.paint.logo(row / len(LOGO), None))
+                if self.pressed(0.6 / len(LOGO)):
+                    break
+        finally:
+            self.logo_over(self.paint.logo())
+            self.stream.write("\x1b[?25h")
+            self.stream.flush()
+            self.keys(True)
+
+    def logo_over(self, logo: list) -> None:
+        self.stream.write(f"\r\x1b[{len(logo)}A" + "".join(f"  {line}\r\n" for line in logo))
+        self.stream.flush()
+
+    def pressed(self, seconds: float) -> bool:
+        """Waits, and ends early if a key was pressed. The key is taken away."""
+        if not select.select([sys.stdin], [], [], seconds)[0]:
+            return False
+        os.read(sys.stdin.fileno(), 100)
+        return True
+
+    def check_computer(self, run_doctor) -> None:
+        """run_doctor(reporter) is the ordinary doctor; here it gets a few plain sentences."""
+        self.heading("1 of 3   " + ("This Mac" if sys.platform == "darwin" else "This computer"))
+        quiet = Quiet()
+        run_doctor(quiet)
+        found = {c["name"]: c for c in quiet.data.get("checks", [])}
+        good = {"host": "This computer is supported", "tools": "Apple's command line tools are installed"
+                if sys.platform == "darwin" else "The tools for writing drives are installed",
+                "space": "There's enough free space", "network": "The download servers answer"}
+        bad = {"host": "This needs a Mac with Apple silicon, or Linux with an image that a Mac built",
+               "tools": "Some tools are missing. Run  xcode-select --install  and start again",
+               "space": "Space may run out", "network": "The internet connection doesn't work yet"}
+        for name, text in good.items():
+            check = found.get(name)
+            if not check or check["status"] == "skip":
+                continue
+            if check["status"] == "ok":
+                extra = f" ({check['data']['free'] / 1e9:.0f} GB)" if name == "space" else ""
+                self.put(f"  {self.tick()} {text}{extra}")
+                continue
+            self.put(f"  {self.paint.colour('!', RED)} {bad[name]}")
+            for line in self.wrap(check["message"], 4):
+                self.put(line)
+            if check["status"] == "fail" and name in ("host", "tools", "network"):
+                raise events.InstallError(check["message"], events.PREFLIGHT, bad[name])
+
+    def tick(self) -> str:
+        return self.paint.colour("\u2713", GREEN) if self.art else "OK:"
+
+    def choose_drive(self, protect: list) -> None:
+        """Sets args.disk or args.out. The rules for which drives are offered are install_drive's."""
+        while True:
+            try:
+                drives, refusals = install_drive.drives(protect)
+            except install_drive.DriveError as error:
+                raise events.InstallError(str(error), error.code) from None
+            if drives:
+                self.para("Which drive should Malum go on? Everything on it will be erased, but not before you have "
+                          "confirmed it.")
+                self.put()
+                for i, d in enumerate(drives, 1):
+                    self.put(f"  {self.paint.bold(str(i))}  {self.paint.bold(d.model)}, {drive_size(d.size)}, {d.bus} "
+                             f"({d.name})")
+                    self.put(f"     On it now: {', '.join(d.volumes) or 'nothing'}")
+            else:
+                self.para("Connect the drive for the Pi now: an SD card, a USB drive or an NVMe drive in a USB case, "
+                          "32 GB or more. Then press Return.")
+            if refusals:
+                self.put()
+                self.para(f"Not offered: {'; '.join(f'{n} ({why})' for n, why in refusals[:4])}"
+                          + (" and more" if len(refusals) > 4 else ""))
+            self.put()
+            self.para("Return looks again. F makes an image file instead of writing a drive.")
+            self.put()
+            answer = self.ask("Drive number" if drives else "Return or F").lower()
+            self.put()
+            if answer == "f":
+                name = self.ask("Save the image as", "malum.img")
+                self.args.out = Path(name).expanduser()
+                return
+            if answer.isdigit() and 1 <= int(answer) <= len(drives):
+                self.args.disk = drives[int(answer) - 1].name
+                return
+
+    def ask_password(self, name: str) -> str:
+        while True:
+            try:
+                first = getpass.getpass(f"  Password for {name} (you won't see it): ")
+                if first == getpass.getpass("  The same again: "):
+                    return macos_account.check_password(first)
+                self.para("Those two were different. Please try again.")
+            except ValueError as error:
+                self.para(f"That password doesn't work: {error}. Please try again.")
+            except EOFError:
+                raise KeyboardInterrupt from None
+
+    def ask_names(self) -> None:
+        a = self.args
+        self.heading("3 of 3   Your Malum computer")
+        while not a.hostname:
+            name = self.ask("Name of the computer", "malum")
+            if re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", name):
+                a.hostname = name
+            else:
+                self.para("Please use letters, digits and hyphens only.")
+        user = getpass.getuser().lower()
+        try:
+            macos_account.check_name(user)
+        except ValueError:
+            user = "malum"
+        while not a.account:
+            name = self.ask("Account name, the one you sign in with", user)
+            try:
+                macos_account.check_name(name)
+                a.account = name
+            except ValueError as error:
+                self.para(f"That name doesn't work: {error}")
+        a.password = self.ask_password(a.account)
+        self.put()
+        a.auto_login = self.yes("Sign in by itself when the Pi starts? Anyone with the drive could then get in.")
+        for key in ("id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"):
+            key = Path.home() / ".ssh" / key
+            if key.is_file():
+                if self.yes(f"Allow SSH with your key {short_path(key)}?"):
+                    a.ssh_key = key
+                break
+
+    def guide(self, run_doctor, protect) -> None:
+        """./malum-install without options: fills in the same options that the command line has."""
+        a, self.guided = self.args, True
+        self.welcome()
+        if install_drive.host() != "darwin":
+            self.put()
+            self.para("On Linux, Malum starts from an image that a Mac built. See docs/INSTALL.md, Quick start.")
+            self.put()
+            while not a.base_image:
+                a.base_image = self.ask("Path of the image")
+            a.boot_from_base = True
+        self.check_computer(run_doctor)
+        self.put()
+        self.ask("Press Return to choose the drive")
+        self.heading("2 of 3   The drive")
+        self.choose_drive(protect(a))
+        if a.out and not a.base_image:
+            a.size = "29g"  # the size that fits every drive
+        if not a.base_image:
+            self.ask_names()
+        self.log.say("The same run without questions: " + self.command())
+
+    def command(self) -> str:
+        """This run as a command line, without the password."""
+        a = self.args
+        words = ["./malum-install"]
+        for name in ("base_image", "disk", "out", "size", "hostname", "account", "ssh_key"):
+            value = getattr(a, name)
+            if value:
+                words += ["--" + name.replace("_", "-"), str(value)]
+        words += [f for f, on in (("--boot-from-base", a.boot_from_base), ("--auto-login", a.auto_login)) if on]
+        return " ".join(shlex.quote(w) for w in words)
+
+    # ---- the plan --------------------------------------------------------------------------------
+    def plan(self, args, p, mode: str) -> None:
+        self.steps, self.drive, self.target = make_steps(args, p, mode), p.drive, p.image
+        self.disk = "untouched" if p.drive else "none"
+        self.watch = p.image.with_name(p.image.name + ".malum-partial")
+        self.heading("The plan")
+        wide = self.columns >= WIDTH
+        for i, s in enumerate(self.steps, 1):
+            bytes_ = getattr(s, "shown", s.total)
+            amount = size(bytes_) if bytes_ else ""
+            if wide:
+                self.put(f"  {i:2}  {s.title:<37}{amount:>8}   {s.cost}")
+            else:
+                self.put(f"  {i:2}  {s.title}")
+                self.put("      " + ", ".join(x for x in (amount, s.cost) if x))
+        self.put()
+        facts = []
+        if any(s.key == "ipsw" and s.title.startswith("Download") for s in self.steps):
+            facts.append(f"macOS comes straight from Apple ({media.IPSW_URL.split('/')[2]}).")
+        if args.account:
+            facts.append(f"Computer: {args.hostname or 'default name'}. Account: {args.account}"
+                         f"{', signs in by itself' if args.auto_login else ''}. SSH: "
+                         f"{'on' if args.ssh_key or args.root_ssh_key else 'off'}.")
+        if not p.drive:
+            facts.append(f"The result is a file: {short_path(p.image)}. No drive is touched.")
+        for fact in facts:
+            self.para(fact)
+        if facts:
+            self.put()
+
+    def erase_box(self, drive) -> None:
+        lines = ["THIS DRIVE WILL BE ERASED", drive.model, f"{drive_size(drive.size)}, {drive.bus}, {drive.name}",
+                 f"On it now: {', '.join(drive.volumes) or 'nothing'}"]
+        if not self.art:
+            for line in lines:
+                self.para(line + ".")
+            return
+        room = self.columns - 8
+        lines = [x if len(x) <= room else x[:room - 3] + "..." for x in lines]
+        inner = max(44, *map(len, lines))
+        edge = lambda text: self.paint.colour(text, RED)  # noqa: E731
+        self.put("  " + edge("\u250f" + "\u2501" * (inner + 4) + "\u2513"))
+        for i, line in enumerate(lines):
+            body = line.ljust(inner)
+            self.put("  " + edge("\u2503") + "  " + (edge(body) if i == 0 else self.paint.bold(body) if i < 3 else body)
+                     + "  " + edge("\u2503"))
+        self.put("  " + edge("\u2517" + "\u2501" * (inner + 4) + "\u251b"))
+
+    # ---- while it runs ---------------------------------------------------------------------------
+    def begin(self) -> None:
+        """Opens the log. From here on, whatever a helper prints goes there and not into the picture."""
+        if self.began is not None:
+            return
+        self.began = self.clock()
+        self.log_path = self.args.cache / "logs" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-install.log")
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        f = self.log_path.open("w", encoding="utf-8", buffering=1)
+        f.write(self.log_text.getvalue())
+        self.log._out = self.log._err = f
+        if self.live:
+            self.go_live(f)
+        else:
+            self.put()
+            self.para(f"Starting. Details go to {short_path(self.log_path)}")
+
+    def go_live(self, log) -> None:
+        if self.stream is sys.stdout:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            self.saved = (os.dup(1), os.dup(2))
+            self.stream = os.fdopen(os.dup(1), "w", encoding="utf-8")
+            os.dup2(log.fileno(), 1)
+            os.dup2(log.fileno(), 2)
+            self.keys(False)
+            atexit.register(self.leave)
+        self.stream.write("\x1b[?25l")
+        self.ticker = threading.Thread(target=self.tick_tock, daemon=True)
+        self.ticker.start()
+
+    def keys(self, shown: bool, lines: bool = True) -> None:
+        """Keys pressed while it runs would land in the picture, so they aren't echoed. Ctrl-C still works.
+        Without lines every key counts at once, not only after Return."""
+        try:
+            import termios
+            fd = sys.stdin.fileno()
+            if shown and self.echo:
+                termios.tcsetattr(fd, termios.TCSADRAIN, self.echo)
+            elif not shown:
+                self.echo = termios.tcgetattr(fd)
+                quiet = termios.tcgetattr(fd)
+                quiet[3] &= ~(termios.ECHO if lines else termios.ECHO | termios.ICANON)
+                termios.tcsetattr(fd, termios.TCSADRAIN, quiet)
+        except (ImportError, OSError, ValueError, termios.error):
+            pass
+
+    def tick_tock(self) -> None:
+        while not self.stop.wait(1.0):
+            with self.lock:
+                if not self.stop.is_set():
+                    self.measure()
+                    self.draw()
+
+    def measure(self) -> None:
+        """The image build doesn't report bytes, so look at how much of the file is there."""
+        s = self.current
+        if s and s.key == "build" and s.state == "active" and self.watch:
+            try:
+                s.count("file", self.watch.stat().st_blocks * 512, self.clock())
+            except OSError:
+                pass
+
+    def erase(self) -> None:
+        if self.height:
+            self.stream.write(f"\r\x1b[{self.height}A\x1b[J")
+            self.height = 0
+
+    def leave(self) -> None:
+        """Stop drawing and give the terminal back as it was."""
+        self.stop.set()
+        with self.lock:
+            if self.ticker:
+                self.erase()
+                self.stream.write("\x1b[?25h")
+                self.stream.flush()
+                self.ticker = None
+            if self.saved:
+                sys.stdout.flush()
+                sys.stderr.flush()
+                for fd, old in zip((1, 2), self.saved):
+                    os.dup2(old, fd)
+                    os.close(old)
+                self.saved, self.stream = None, sys.stdout
+                self.keys(True)
+                atexit.unregister(self.leave)
+
+    def draw(self) -> None:
+        columns, rows = self.size_of()
+        if self.last_size not in (None, (columns, rows)):
+            self.stream.write("\x1b[2J\x1b[H")  # the old lines have wrapped somewhere else
+            self.height = 0
+        self.last_size = (columns, rows)
+        lines = self.frame(columns)[:max(1, rows - 1)]
+        up = f"\r\x1b[{self.height}A" if self.height else ""
+        self.stream.write(up + "".join(line + "\x1b[K\n" for line in lines) + "\x1b[J")
+        self.stream.flush()
+        self.height = len(lines)
+
+    def remaining(self) -> float:
+        now = self.clock()
+        return sum(s.left(now) if s.state == "active" else s.expect for s in self.steps if s.state != "done")
+
+    def overall(self) -> float:
+        """How much of the time has gone, 0 to 1. It never goes back, even if the drive gets slower."""
+        if self.steps and all(s.state == "done" for s in self.steps):
+            self.top = 1.0
+        elif self.began is not None:
+            now = self.clock()
+            spent = sum(s.took if s.state == "done" else now - s.began for s in self.steps if s.state != "waiting")
+            self.top = max(self.top, min(0.99, spent / max(spent + self.remaining(), 1)))
+        return self.top
+
+    def frame(self, columns: int) -> list:
+        """The whole progress screen as lines."""
+        art = columns >= WIDTH
+        right = ["Installing Malum", ""]
+        right[0] = self.paint.bold(right[0]) + (f" on {self.drive.model}, {drive_size(self.drive.size)}"
+                                               if self.drive and len(self.drive.model) < 28 else "")
+        for s in self.steps:
+            if s.state == "done":
+                right.append(f"{self.tick()} {s.title:<38}{s.note or duration(s.took):>10}")
+            elif s.state == "active":
+                right.append(self.paint.bold(f"\u203a {s.title:<38}") + f"{duration(self.clock() - s.began):>10}")
+            else:
+                right.append(f"\u00b7 {s.title}")
+        fill = self.overall()
+        left = self.remaining()
+        right += ["", self.paint.bold(f"{int(fill * 100)}% done") + f" after {duration(self.clock() - self.began)}, "
+                  + (f"about {duration(left)} to go" if left >= 60 else "less than a minute to go")]
+        lines = self.beside_logo(right, fill) if art else ["  " + r for r in right]
+        lines = [""] + lines + ["", "  " + self.now(), "  " + self.drive_line()]
+        fact = FACTS.get(self.current.key) if self.current else None
+        if fact and not (self.current.key == "compose" and self.args.keep_guids):
+            lines += ["", "  " + fact]
+        lines += [""] + self.wrap(f"Details: {short_path(self.log_path)}", 2, columns - 2)
+        return [line if width(line) <= columns - 1 else SGR.sub("", line)[:columns - 1] for line in lines]
+
+    def now(self) -> str:
+        s = self.current
+        if not s:
+            return ""
+        if s.key == "build":
+            return f"Building the image: {size(s.parts.get('file', 0))} of about {size(s.total)}"
+        label, done, total, rate = self.said.get(s.key) or (None, 0, 0, None)
+        if not label:
+            return f"{s.title}..."
+        text = f"{label}: {size(done)} of {size(total)}"
+        if rate and done < total:
+            text += f", {rate / 1e6:.0f} MB/s"
+        return text
+
+    def drive_line(self) -> str:
+        return {"none": "No drive is touched. Ctrl-C stops; finished parts are kept.",
+                "untouched": "The drive hasn't been touched yet. Ctrl-C stops; finished parts are kept.",
+                "writing": "The drive is being written. Please leave it connected.",
+                "unchecked": "The drive is written and is being checked. Please leave it connected.",
+                "checked": "The drive is written and checked."}[self.disk]
+
+    # ---- events ------------------------------------------------------------------------------------
+    def move_to(self, key: str) -> Step | None:
+        """Make this step the current one; the ones before it are done."""
+        key = SAME_STEP.get(key, key)
+        step = next((s for s in self.steps if s.key == key), None)
+        if not step or step is self.current or step.state == "done":
+            return step
+        for s in self.steps[:self.steps.index(step)]:
+            self.finish(s)
+        step.state, step.began, self.current = "active", self.clock(), step
+        if not self.live:
+            self.put()
+            self.para(f"Step {self.steps.index(step) + 1} of {len(self.steps)}: {step.title}.")
+        return step
+
+    def finish(self, step: Step, note: str = "") -> None:
+        if step.state == "done":
+            return
+        step.took = self.clock() - step.began if step.state == "active" else 0
+        step.state, step.note = "done", note
+        if step.key == "write":
+            for s in self.steps:
+                if s.key == "verify" and step.took:
+                    s.expect = step.took  # reading back takes about as long as writing did
+        if not self.live:
+            self.para(f"Done, {note or duration(step.took)}.")
+
+    def start(self, step: str, message: str) -> None:
+        with self.lock:
+            self.begin()
+            self.log.start(step, message)
+            self.move_to(step)
+            if self.live:
+                self.draw()
+
+    def done(self, step: str, message: str, **data) -> None:
+        with self.lock:
+            self.log.done(step, message)
+            found = next((s for s in self.steps if s.key == step), None)
+            if found:
+                self.finish(found)
+            if step == "write":
+                self.disk = "checked" if data.get("verified", True) else "unchecked"
+                for s in self.steps:
+                    self.finish(s)
+
+    def skipped(self, step: str, message: str, **data) -> None:
+        with self.lock:
+            self.begin()
+            self.log.skipped(step, message)
+            found = next((s for s in self.steps if s.key == step), None)
+            if found:
+                self.move_to(step)
+                self.finish(found, "ready")
+
+    def info(self, step: str, message: str, **data) -> None:
+        with self.lock:
+            self.log.info(step, message)
+            if step == "write" and message.startswith("Writing "):
+                self.move_to("write")
+                self.disk = "writing"
+            if step == "eject" and message.startswith("Could not eject"):
+                self.notes.append(message)
+            if self.args.verbose and self.began is not None:
+                self.para(message)
+
+    def warning(self, step: str, message: str) -> None:
+        with self.lock:
+            self.log.warning(step, message)
+            if self.live and self.ticker:
+                self.erase()
+            for line in self.wrap("Note: " + message):
+                self.put(line)
+            if self.live and self.ticker:
+                self.draw()
+
+    def failed(self, step: str, message: str) -> None:
+        self.log.info(step, message)
+        self.trouble = message
+
+    def planned(self, step: str, index: int, message: str) -> None:
+        self.log.planned(step, index, message)
+
+    def say(self, text: str = "") -> None:
+        self.log.say(text)
+
+    LABELS = {"Downloading": "Downloading macOS", "Checking IPSW": "Checking the download", "Writing": "Writing the drive",
+              "Verifying": "Reading the drive back", "Decrypting": "Unpacking macOS", "Extracting": "Unpacking macOS",
+              "MalumV3DMetal": "Getting the graphics driver", "Checking": "Checking", "Hashing": "Reading the image"}
+
+    def progress(self, step: str, done: int, total: int, label: str, rate: float | None = None) -> None:
+        with self.lock:
+            self.begin()
+            self.log.progress(step, done, total, label, rate)
+            if step in ("write", "write.table", "verify"):
+                self.disk = "writing" if step == "write" else "unchecked"
+            s = self.move_to(step)
+            if not s:
+                return
+            if step != "write.table":
+                s.count(label, done, self.clock())
+                if s.key in ("ipsw", "write", "verify", "hash"):
+                    s.total = max(total, 1)
+            if rate is None and self.clock() - s.began > 3:
+                rate = done / (self.clock() - s.began)
+            label = next((text for start, text in self.LABELS.items() if label.startswith(start)), label)
+            before = self.said.get(s.key)
+            self.said[s.key] = (label, done, total, rate)
+            if self.live:
+                return  # the clock draws, once a second
+            tenth = 10 * done // max(total, 1)
+            if total > 1e8 and tenth and not (before and before[0] == label and 10 * before[1] // max(total, 1) == tenth):
+                self.para(f"{label}: {tenth * 10} percent, {size(done)} of {size(total)}.")
+
+    def raw(self, line: str) -> None:
+        """An event of the helper that writes the drive (it runs with --json)."""
+        try:
+            event = events.json.loads(line)
+            step, status, message = event["step"], event["status"], event["message"]
+        except (ValueError, KeyError, TypeError):
+            self.log.say(line.rstrip("\n"))
+            return
+        if status == "progress":
+            self.progress(step, event["done"], event["total"], message)
+        elif status in ("info", "warning"):
+            getattr(self, status)(step, message)
+        else:
+            self.log.say(message)
+
+    def wait_for(self, proc) -> None:
+        """After Ctrl-C, which the helper got too: take its last events."""
+        try:
+            for line in proc.communicate(timeout=30)[0].splitlines():
+                self.raw(line)
+        except (subprocess.TimeoutExpired, ValueError):
+            pass
+
+    def before_sudo(self, why: str) -> None:
+        """Ask for the password at a quiet moment instead of in the middle of the picture."""
+        if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            return
+        with self.lock:  # the ticker waits for it, so nothing is drawn meanwhile
+            if self.ticker:
+                self.erase()
+                self.stream.write("\x1b[?25h")
+                self.keys(True)
+            self.para(why)
+            self.stream.flush()
+            out = self.stream.fileno() if self.saved else None
+            subprocess.run(["sudo", "-v", "-p", "  Password for this computer: "], stdout=out, stderr=out)
+            if self.ticker:
+                self.keys(False)
+                self.stream.write("\x1b[?25l")
+                self.draw()
+
+    # ---- the end -----------------------------------------------------------------------------------
+    def result(self, code: int, message: str, hint: str | None = None, **data) -> None:
+        self.log.result(code, message, hint)
+        self.leave()
+        if code == events.OK:
+            self.finished(message, data)
+        elif code == events.INTERRUPTED:
+            self.stopped()
+        else:
+            self.problem(code, message, hint)
+
+    def finished(self, message: str, data: dict) -> None:
+        took = f"It took {duration(self.clock() - self.began)}." if self.began is not None else ""
+        if self.drive:
+            checked = "written and checked" if self.disk == "checked" else "written, but not read back"
+            right = [self.paint.bold("Your Pi is ready"), "macOS is waiting for it on this drive.", "",
+                     f"The drive is {checked}.", took, "",
+                     "1  Put the card into the Raspberry Pi 5." if self.drive.bus in ("SD", "Secure Digital") else
+                     "1  Connect the drive to the Raspberry Pi 5.", "2  Connect a monitor, a keyboard and a mouse.",
+                     "3  Use the 27 W power supply. With a weaker", "   one the Pi runs slowly."]
+        else:
+            right = [self.paint.bold("Your image is ready"), "", *self.wrap(short_path(self.target), 0, 52), took, "",
+                     "Write it to a drive with", "malum-install --base-image, on this computer", "or on Linux."]
+        self.put()
+        for line in self.beside_logo(right):
+            self.put(line)
+        self.put()
+        if self.drive:
+            self.para("The first start: white text runs over the screen, then the desktop or the sign-in window "
+                      "appears. Allow about five minutes the first time.")
+        for note in self.notes:
+            self.para("Note: " + note)
+        if self.log_path:
+            self.para(f"Log: {short_path(self.log_path)}")
+        self.para(f"Tell us how it went: {HELP}")
+        self.put()
+
+    def drive_state(self, stopped: bool) -> str:
+        name = self.drive.model if self.drive else ""
+        if self.disk == "writing" or (self.disk == "unchecked" and not stopped):
+            return f"{name} is erased and not finished. The Pi can't start from it yet."
+        return {"none": "No drive was touched.", "untouched": f"{name} wasn't touched. Everything on it is still there.",
+                "unchecked": f"{name} is written, but it wasn't checked to the end. Write it again to be sure.",
+                "checked": f"{name} is written and checked."}[self.disk]
+
+    def again(self) -> str:
+        return f"Run  {self.command()}" if self.guided and (self.args.disk or self.args.out) else \
+            "Run the same command again."
+
+    def stopped(self) -> None:
+        self.put()
+        self.heading("Stopped")
+        self.rows([("Your drive", self.drive_state(True))] +
+                  ([("Next", f"{self.again()} Finished parts are kept.")] if self.began is not None else []))
+
+    def problem(self, code: int, message: str, hint: str | None) -> None:
+        step = self.current if self.began is not None else None
+        log = re.search(r"Last lines of (.+?):\n", message)
+        first = message.split(" Last lines of ")[0].split("\n")[0]
+        if message.startswith("cancelled"):
+            title, first, advice = "Cancelled", "You didn't confirm, so nothing was changed.", ""
+        elif code == events.ERROR:
+            title, advice = "The installer has a bug", f"Please report it with the log: {HELP}"
+        elif step:
+            title, more = TROUBLE.get(step.key, ("The installation stopped", ""))
+            advice = " ".join(x for x in ((hint[0].upper() + hint[1:] + "." if hint else ""), self.again(), more) if x)
+        else:
+            title = {events.USAGE: "One thing is missing or doesn't fit",
+                     events.REFUSED: "Stopped, to be safe"}.get(code, "This computer isn't ready yet")
+            advice = hint or ""
+        first = in_words(self.trouble or first)
+        first = first[:1].upper() + first[1:] + ("" if first.endswith((".", "!", "?")) else ".")
+        self.put()
+        rows = [("What happened", first), ("Your drive", self.drive_state(False)), ("Next", advice)]
+        paths = [x for x in (log and log.group(1), self.log_path) if x]
+        rows.append(("Details", ", ".join(short_path(x) for x in paths[:1])))
+        self.put("  " + self.paint.colour(title, RED))
+        if step:
+            self.put(f"  Step {self.steps.index(step) + 1} of {len(self.steps)}: {step.title}")
+        self.put()
+        if step and code != events.ERROR:
+            rows.append(("Help", HELP))
+        self.rows([r for r in rows if r[1]])
+
+
+class Quiet(events.Reporter):
+    """Runs doctor without printing and keeps its result."""
+
+    def __init__(self) -> None:
+        super().__init__(False)
+        self.data = {}
+
+    def _human(self, text: str, err: bool = False) -> None:
+        pass
+
+    def result(self, code: int, message: str, hint: str | None = None, **data) -> None:
+        self.data = data

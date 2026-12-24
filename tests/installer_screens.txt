@@ -1,0 +1,334 @@
+===== welcome =====
+
+          ▄████
+          ██▀▀          Welcome to Malum
+    ▄▄███▄▄▄▄███▄▄
+  ▄████████████████▄    This makes a drive for your Raspberry Pi 5
+  ██▀████████████▀██    that starts macOS.
+  █████▀██████▀█████
+  █████▀██████▀█████    A few questions first. Then you see the whole
+  ██████▀▀▀▀▀▀██████    plan, and nothing happens until you agree.
+  ▀█▀████████████▀█▀
+   ▀██████████▀▀██▀     Ctrl-C stops at any time.
+     ▀████▀▀████▀
+      █ █   █ █
+
+  1 of 3   This Mac
+
+  ✓ This computer is supported
+  ✓ Apple's command line tools are installed
+  ✓ There's enough free space (212 GB)
+  ✓ The download servers answer
+===== drive =====
+  Which drive should Malum go on? Everything on it will be erased, but not
+  before you have confirmed it.
+
+  1  Samsung T7 Shield, 500 GB, USB (disk4)
+     On it now: EFI, Holiday photos
+
+  Not offered: disk0 (internal disk)
+
+  Return looks again. F makes an image file instead of writing a drive.
+
+  Drive number:
+===== plan =====
+
+  The plan
+
+   1  Download macOS 27.2.1 from Apple      25.6 GB   34 min at 100 Mbit/s
+   2  Get Malum's graphics driver             20 MB   seconds
+   3  Build the kernel for the Pi                     under 1 min
+   4  Unpack macOS                          17.2 GB   2 to 5 min
+   5  Prepare the start files                         seconds
+   6  Build the disk image                  18.1 GB   2 to 5 min
+   7  Write the drive                       18.1 GB   2 to 15 min
+   8  Read it back and compare              18.1 GB   2 to 15 min
+
+  macOS comes straight from Apple (updates.cdn-apple.com).
+  Computer: malum. Account: cam. SSH: off.
+
+  ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+  ┃  THIS DRIVE WILL BE ERASED                     ┃
+  ┃  Samsung T7 Shield                             ┃
+  ┃  500 GB, USB, disk4                            ┃
+  ┃  On it now: EFI, Holiday photos                ┃
+  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+===== plan narrow =====
+
+  The plan
+
+   1  Download macOS 27.2.1 from Apple
+      25.6 GB, 34 min at 100 Mbit/s
+   2  Get Malum's graphics driver
+      20 MB, seconds
+   3  Build the kernel for the Pi
+      under 1 min
+   4  Unpack macOS
+      17.2 GB, 2 to 5 min
+   5  Prepare the start files
+      seconds
+   6  Build the disk image
+      18.1 GB, 2 to 5 min
+   7  Write the drive
+      18.1 GB, 2 to 15 min
+   8  Read it back and compare
+      18.1 GB, 2 to 15 min
+
+  macOS comes straight from Apple
+  (updates.cdn-apple.com).
+  Computer: malum. Account: cam. SSH: off.
+
+  THIS DRIVE WILL BE ERASED.
+  Samsung T7 Shield.
+  500 GB, USB, disk4.
+  On it now: EFI, Holiday photos.
+===== plan VoiceOver =====
+
+  The plan
+
+   1  Download macOS 27.2.1 from Apple      25.6 GB   34 min at 100 Mbit/s
+   2  Get Malum's graphics driver             20 MB   seconds
+   3  Build the kernel for the Pi                     under 1 min
+   4  Unpack macOS                          17.2 GB   2 to 5 min
+   5  Prepare the start files                         seconds
+   6  Build the disk image                  18.1 GB   2 to 5 min
+   7  Write the drive                       18.1 GB   2 to 15 min
+   8  Read it back and compare              18.1 GB   2 to 15 min
+
+  macOS comes straight from Apple (updates.cdn-apple.com).
+  Computer: malum. Account: cam. SSH: off.
+
+  THIS DRIVE WILL BE ERASED.
+  Samsung T7 Shield.
+  500 GB, USB, disk4.
+  On it now: EFI, Holiday photos.
+===== progress ipsw =====
+
+          ▄████         Installing Malum on Samsung T7 Shield, 500 GB
+          ██▀▀
+    ▄▄███▄▄▄▄███▄▄      › Download macOS 27.2.1 from Apple           1 min
+  ▄████████████████▄    · Get Malum's graphics driver
+  ██▀████████████▀██    · Build the kernel for the Pi
+  █████▀██████▀█████    · Unpack macOS
+  █████▀██████▀█████    · Prepare the start files
+  ██████▀▀▀▀▀▀██████    · Build the disk image
+  ▀█▀████████████▀█▀    · Write the drive
+   ▀██████████████▀     · Read it back and compare
+     ▀████▀▀████▀
+      █ █   █ █         2% done after 1 min, about 36 min to go
+
+  Downloading macOS: 8.5 GB of 25.6 GB, 75 MB/s
+  The drive hasn't been touched yet. Ctrl-C stops; finished parts are kept.
+
+  This is the macOS that Apple ships for its own Macs, straight from Apple.
+
+  Details: cache/logs/<time>-install.log
+===== progress build =====
+
+          ▄████         Installing Malum on Samsung T7 Shield, 500 GB
+          ██▀▀
+    ▄▄███▄▄▄▄███▄▄      ✓ Download macOS 27.2.1 from Apple           1 min
+  ▄████████████████▄    ✓ Get Malum's graphics driver                1 min
+  ██▀████████████▀██    ✓ Build the kernel for the Pi                1 min
+  █████▀██████▀█████    ✓ Unpack macOS                               1 min
+  █████▀██████▀█████    ✓ Prepare the start files                    1 min
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀    › Build the disk image                       1 min
+  ▀█▀████████████▀█▀    · Write the drive
+   ▀██████████▀▀██▀     · Read it back and compare
+     ▀████▀▀████▀
+      █ █   █ █         40% done after 6 min, about 9 min to go
+
+  Building the image: 0 MB of about 18.1 GB
+  The drive hasn't been touched yet. Ctrl-C stops; finished parts are kept.
+
+  This puts macOS and your settings together, as on a Mac's own disk.
+
+  Details: cache/logs/<time>-install.log
+===== progress write =====
+
+          ▄████         Installing Malum on Samsung T7 Shield, 500 GB
+          ██▀▀
+    ▄▄███▄▄▄▄███▄▄      ✓ Download macOS 27.2.1 from Apple           1 min
+  ▄████████████████▄    ✓ Get Malum's graphics driver                1 min
+  ██▀████████████▀██    ✓ Build the kernel for the Pi                1 min
+  █████▀██████▀█████    ✓ Unpack macOS                               1 min
+  █████▀██████▀█████    ✓ Prepare the start files                    1 min
+  ██████▀▀▀▀▀▀██████    ✓ Build the disk image                       1 min
+  ▀█▀████████████▀█▀    › Write the drive                            1 min
+   ▀██████████▀▀██▀     · Read it back and compare
+     ▀████▀▀████▀
+      █ █   █ █         53% done after 7 min, about 6 min to go
+
+  Writing the drive: 6.0 GB of 18.0 GB, 75 MB/s
+  The drive is being written. Please leave it connected.
+
+  Only the parts that hold something are written, so a big drive isn't slower.
+
+  Details: cache/logs/<time>-install.log
+===== progress verify =====
+
+          ▄████         Installing Malum on Samsung T7 Shield, 500 GB
+          ██▀▀
+    ▄▄███▄▄▄▄███▄▄      ✓ Download macOS 27.2.1 from Apple           1 min
+  ▄████████████████▄    ✓ Get Malum's graphics driver                1 min
+  ██▀████████████▀██    ✓ Build the kernel for the Pi                1 min
+  █████▀██████▀█████    ✓ Unpack macOS                               1 min
+  █████▀██████▀█████    ✓ Prepare the start files                    1 min
+  ██████▀▀▀▀▀▀██████    ✓ Build the disk image                       1 min
+  ▀█▀████████████▀█▀    ✓ Write the drive                            2 min
+   ▀██████████▀▀██▀     › Read it back and compare                     0 s
+     ▀████▀▀████▀
+      █ █   █ █         85% done after 8 min, about 1 min to go
+
+  Reading the drive back: 6.0 GB of 18.0 GB, 75 MB/s
+  The drive is written and is being checked. Please leave it connected.
+
+  Everything that was written is read again and compared.
+
+  Details: cache/logs/<time>-install.log
+===== progress narrow =====
+
+  The plan
+
+   1  Download macOS 27.2.1 from Apple
+      25.6 GB, 34 min at 100 Mbit/s
+   2  Get Malum's graphics driver
+      20 MB, seconds
+   3  Build the kernel for the Pi
+      under 1 min
+   4  Unpack macOS
+      17.2 GB, 2 to 5 min
+   5  Prepare the start files
+      seconds
+   6  Build the disk image
+      18.1 GB, 2 to 5 min
+   7  Write the drive
+      18.1 GB, 2 to 15 min
+   8  Read it back and compare
+      18.1 GB, 2 to 15 min
+
+  macOS comes straight from Apple (updates.cdn-apple.com).
+  Computer: malum. Account: cam. SSH: off.
+
+
+  Starting. Details go to
+  cache/logs/<time>-install.log
+
+  Step 1 of 8: Download macOS 27.2.1 from Apple.
+  Done, 1 min.
+
+  Step 2 of 8: Get Malum's graphics driver.
+  Done, 1 min.
+
+  Step 3 of 8: Build the kernel for the Pi.
+  Done, 1 min.
+
+  Step 4 of 8: Unpack macOS.
+  Done, 1 min.
+
+  Step 5 of 8: Prepare the start files.
+  Done, 1 min.
+
+  Step 6 of 8: Build the disk image.
+  Done, 1 min.
+
+  Step 7 of 8: Write the drive.
+  Writing the drive: 30 percent, 6.0 GB of 18.0 GB.
+===== whole run VoiceOver =====
+
+  The plan
+
+   1  Download macOS 27.2.1 from Apple      25.6 GB   34 min at 100 Mbit/s
+   2  Get Malum's graphics driver             20 MB   seconds
+   3  Build the kernel for the Pi                     under 1 min
+   4  Unpack macOS                          17.2 GB   2 to 5 min
+   5  Prepare the start files                         seconds
+   6  Build the disk image                  18.1 GB   2 to 5 min
+   7  Write the drive                       18.1 GB   2 to 15 min
+   8  Read it back and compare              18.1 GB   2 to 15 min
+
+  macOS comes straight from Apple (updates.cdn-apple.com).
+  Computer: malum. Account: cam. SSH: off.
+
+
+  Starting. Details go to cache/logs/<time>-install.log
+
+  Step 1 of 8: Download macOS 27.2.1 from Apple.
+  Done, 1 min.
+
+  Step 2 of 8: Get Malum's graphics driver.
+  Done, 1 min.
+
+  Step 3 of 8: Build the kernel for the Pi.
+  Done, 1 min.
+
+  Step 4 of 8: Unpack macOS.
+  Done, 1 min.
+
+  Step 5 of 8: Prepare the start files.
+  Done, 1 min.
+
+  Step 6 of 8: Build the disk image.
+  Done, 1 min.
+
+  Step 7 of 8: Write the drive.
+  Writing the drive: 100 percent, 18.0 GB of 18.0 GB.
+  Done, 2 min.
+
+  Step 8 of 8: Read it back and compare.
+  Reading the drive back: 30 percent, 6.0 GB of 18.0 GB.
+  Done, 0 s.
+
+  Your Pi is ready
+  macOS is waiting for it on this drive.
+
+  The drive is written and checked.
+  It took 8 min.
+
+  1  Connect the drive to the Raspberry Pi 5.
+  2  Connect a monitor, a keyboard and a mouse.
+  3  Use the 27 W power supply. With a weaker
+     one the Pi runs slowly.
+
+  The first start: white text runs over the screen, then the desktop or the
+  sign-in window appears. Allow about five minutes the first time.
+  Log: cache/logs/<time>-install.log
+  Tell us how it went: github.com/Cam396/ProjectMalum/issues
+
+===== finished =====
+
+          ▄████
+          ██▀▀          Your Pi is ready
+    ▄▄███▄▄▄▄███▄▄      macOS is waiting for it on this drive.
+  ▄████████████████▄
+  ██▀████████████▀██    The drive is written and checked.
+  █████▀██████▀█████    It took 8 min.
+  █████▀██████▀█████
+  ██████▀▀▀▀▀▀██████    1  Connect the drive to the Raspberry Pi 5.
+  ▀█▀████████████▀█▀    2  Connect a monitor, a keyboard and a mouse.
+   ▀██████████▀▀██▀     3  Use the 27 W power supply. With a weaker
+     ▀████▀▀████▀          one the Pi runs slowly.
+      █ █   █ █
+
+  The first start: white text runs over the screen, then the desktop or the
+  sign-in window appears. Allow about five minutes the first time.
+  Log: cache/logs/<time>-install.log
+  Tell us how it went: github.com/Cam396/ProjectMalum/issues
+
+===== finished image =====
+
+          ▄████
+          ██▀▀
+    ▄▄███▄▄▄▄███▄▄      Your image is ready
+  ▄████████████████▄
+  ██▀████████████▀██    malum.img
+  █████▀██████▀█████    It took 7 min.
+  █████▀██████▀█████
+  ██████▀▀▀▀▀▀██████    Write it to a drive with
+  ▀█▀████████████▀█▀    malum-install --base-image, on this computer
+   ▀██████████▀▀██▀     or on Linux.
+     ▀████▀▀████▀
+      █ █   █ █
+
+  Log: cache/logs/<time>-install.log
+  Tell us how it went: github.com/Cam396/ProjectMalum/issues
