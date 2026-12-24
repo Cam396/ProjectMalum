@@ -13,6 +13,7 @@ import argparse
 import os
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 VIRT_BASE = 0xfffffe0007004000
@@ -495,7 +496,8 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
 
 
 def load_symbols(kc_path: Path) -> tuple[dict[str, int], dict[int, list[str]]]:
-    out = subprocess.check_output(["llvm-nm", "-n", str(kc_path)], text=True)
+    nm = "nm" if sys.platform == "darwin" else "llvm-nm"  # the same tool; a Mac has llvm-nm outside PATH
+    out = subprocess.check_output([nm, "-n", str(kc_path)], text=True)
     syms: dict[str, int] = {}
     addr2sym: dict[int, list[str]] = {}
     for line in out.splitlines():
