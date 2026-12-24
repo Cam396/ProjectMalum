@@ -174,6 +174,7 @@ class TestInstallSh(unittest.TestCase):
         code, text = self.run_it()
         self.assertEqual(code, 0, text)
         self.assertIn("click Install", text)
+        self.assertIn("hidden behind this one", text)
         self.assertIn("are ready", text)
         self.assertEqual(self.log.read_text().count("xcode-select --install"), 1)
         self.assertIn("malum-install []", text)

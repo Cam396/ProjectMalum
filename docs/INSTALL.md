@@ -37,6 +37,10 @@ asks for the drive, a name and an account, shows the whole plan and starts only 
 - Read the script first: `curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | less`
 - Pass options to `malum-install`: put them after `bash -s --`, for example `... | bash -s -- --dry-run`.
 - Stop with Ctrl-C whenever you like, or lose the network. The same line goes on with what is finished.
+- If Apple's command line tools are missing, macOS opens a window to install them. It can be hidden behind the Terminal
+  window; its icon in the Dock is a white arrow on blue.
+- With a card or a USB drive connected, macOS asks whether Terminal may access files on a removable volume. That's Malum
+  looking at the drive, so click Allow.
 - Your Mac password is asked for once, right before the disk image is built. The question waits for you.
 - The Mac doesn't go to sleep by itself while the installer works. A closed lid still puts it to sleep.
 - Remove everything: `rm -rf ~/Malum`. That's the downloads and the finished image too, about 60 GB.

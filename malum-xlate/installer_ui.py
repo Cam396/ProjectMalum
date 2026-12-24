@@ -424,8 +424,14 @@ class Screen(events.Reporter):
         """run_doctor(reporter) is the ordinary doctor; here it gets a few plain sentences."""
         self.heading("1 of 3   " + ("This Mac" if sys.platform == "darwin" else "This computer"))
         quiet = Quiet()
+        note = []
+        if sys.platform == "darwin":  # looking at a card or USB drive makes macOS ask, before the first question of ours
+            note = [*self.wrap("If macOS asks about files on a removable volume, that's Malum looking at your drive: "
+                               "click Allow."), ""]
+        for line in note:
+            self.put(line)
         if self.above:
-            self.above += 3
+            self.above += 3 + len(note)
         self.watching(lambda: run_doctor(quiet))
         found = {c["name"]: c for c in quiet.data.get("checks", [])}
         good = {"host": "This computer is supported", "tools": "Apple's command line tools are installed"

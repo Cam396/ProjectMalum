@@ -15,6 +15,9 @@
 
   1 of 3   This Mac
 
+  If macOS asks about files on a removable volume, that's Malum looking at
+  your drive: click Allow.
+
   ✓ This computer is supported
   ✓ Apple's command line tools are installed
   ✓ There's enough free space (212 GB)
