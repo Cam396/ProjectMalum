@@ -22,6 +22,8 @@ import struct
 import subprocess
 from pathlib import Path
 
+import clang_tools
+
 SRC = Path(__file__).resolve().parent
 
 VIRT_BASE = 0xFFFFFE0007004000
@@ -157,9 +159,7 @@ SHIM_CFLAGS = (
 
 def compile_shim(work: Path) -> tuple[bytes, dict[str, int]]:
     work.mkdir(parents=True, exist_ok=True)
-    ld_script = work / "el1_shim.ld"
-    ld_script.write_text(
-        f"""
+    script = f"""
 ENTRY(malum_arm64e_el1_shim)
 SECTIONS {{
   . = {SHIM_VA:#x};
@@ -167,14 +167,29 @@ SECTIONS {{
   /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) }}
 }}
 """
-    )
+    sources = [SRC / "malum_el1_shim.c", SRC / "fcma_fp.S", SRC / "lse2_ops.S"]
+    if clang_tools.enabled():
+        linked = clang_tools.build(work, sources, list(SHIM_CFLAGS), script)
+        shim, syms = clang_tools.text_only(linked, "EL1 shim"), linked.symbols
+    else:
+        shim, syms = gnu_shim(work, sources, script)
+    tramp_end = ((SHIM_VA + len(shim) + 63) & ~63) + TRAMP_COUNT * TRAMP_STRIDE
+    if not shim or tramp_end > IMAGE4_GATE_VA:
+        raise RuntimeError(
+            f"shim ({len(shim)} B) plus trampolines does not fit below the AppleImage4 gate at {IMAGE4_GATE_VA:#x}"
+        )
+    return shim, syms
+
+
+def gnu_shim(work: Path, sources: list[Path], script: str) -> tuple[bytes, dict[str, int]]:
+    ld_script = work / "el1_shim.ld"
+    ld_script.write_text(script)
     elf = work / "malum_el1_shim.elf"
     subprocess.run(
         [
             "aarch64-linux-gnu-gcc", *SHIM_CFLAGS, "-static", "-no-pie",
             "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-Wl,-T," + str(ld_script),
-            str(SRC / "malum_el1_shim.c"), str(SRC / "fcma_fp.S"), str(SRC / "lse2_ops.S"),
-            "-o", str(elf),
+            *map(str, sources), "-o", str(elf),
         ],
         check=True,
     )
@@ -194,13 +209,7 @@ SECTIONS {{
             syms[parts[2]] = int(parts[0], 16)
     binf = work / "malum_el1_shim.bin"
     subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binf)], check=True)
-    shim = binf.read_bytes()
-    tramp_end = ((SHIM_VA + len(shim) + 63) & ~63) + TRAMP_COUNT * TRAMP_STRIDE
-    if not shim or tramp_end > IMAGE4_GATE_VA:
-        raise RuntimeError(
-            f"shim ({len(shim)} B) plus trampolines does not fit below the AppleImage4 gate at {IMAGE4_GATE_VA:#x}"
-        )
-    return shim, syms
+    return binf.read_bytes(), syms
 
 
 def hook_block(syms: dict[str, int]) -> list[int]:
@@ -575,18 +584,27 @@ HW_CRYPT_CALLS = {  # nop slot -> corecrypto AES-256 routine
 
 
 def assemble_hw_crypt(work: Path) -> bytes:
-    obj, binf = work / "hw_crypt.o", work / "hw_crypt.bin"
-    subprocess.run(["aarch64-linux-gnu-as", "-march=armv8.5-a", str(SRC / "hw_crypt.S"), "-o", str(obj)], check=True)
-    subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", str(obj), str(binf)], check=True)
-    syms = {p[2]: int(p[0], 16) for p in (line.split() for line in subprocess.run(
-        ["aarch64-linux-gnu-nm", str(obj)], capture_output=True, text=True, check=True).stdout.splitlines())
-        if len(p) == 3}
-    code = bytearray(binf.read_bytes())
+    src = SRC / "hw_crypt.S"
+    if clang_tools.enabled():
+        linked = clang_tools.build(work, [src], ["-march=armv8.5-a"], "SECTIONS { . = 0; .text : { *(.text*) } }")
+        code, syms = bytearray(clang_tools.text_only(linked, "hw_crypt.S")), linked.symbols
+    else:
+        code, syms = gnu_hw_crypt(work, src)
     if len(code) > HW_CRYPT_SIZE:
         raise RuntimeError(f"hw_crypt.S is {len(code)} B, max {HW_CRYPT_SIZE}")
     for sym, target in HW_CRYPT_CALLS.items():
         struct.pack_into("<I", code, syms[sym], enc_bl(HW_CRYPT_VA + syms[sym], target))
     return bytes(code) + b"\x1f\x20\x03\xd5" * ((HW_CRYPT_SIZE - len(code)) // 4)
+
+
+def gnu_hw_crypt(work: Path, src: Path) -> tuple[bytearray, dict[str, int]]:
+    obj, binf = work / "hw_crypt.o", work / "hw_crypt.bin"
+    subprocess.run(["aarch64-linux-gnu-as", "-march=armv8.5-a", str(src), "-o", str(obj)], check=True)
+    subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", str(obj), str(binf)], check=True)
+    syms = {p[2]: int(p[0], 16) for p in (line.split() for line in subprocess.run(
+        ["aarch64-linux-gnu-nm", str(obj)], capture_output=True, text=True, check=True).stdout.splitlines())
+        if len(p) == 3}
+    return bytearray(binf.read_bytes()), syms
 
 
 # Cortex-A76 cache maintenance (a76_cache.S). Each hook: (site VA, original words from the site on, the
@@ -639,9 +657,7 @@ CACHE_DEFSYMS: dict[str, int] = {
 def link_slot(work: Path, name: str, va: int, slot: int, defsyms: dict[str, int]) -> tuple[bytes, dict[str, int]]:
     """Assemble and link <name>.S at va (at most slot bytes); return its code and its global symbols."""
     work.mkdir(parents=True, exist_ok=True)
-    lds, obj, elf, binf = (work / f"{name}{ext}" for ext in (".ld", ".o", ".elf", ".bin"))
-    lds.write_text(
-        f"""
+    script = f"""
 MEMORY {{ slot (rx) : ORIGIN = {va:#x}, LENGTH = {slot:#x} }}
 SECTIONS {{
   .text : {{ *(.text*) }} > slot
@@ -650,7 +666,22 @@ SECTIONS {{
 }}
 ASSERT(SIZEOF(.extra) == 0, "{name}.S must be pure .text")
 """
-    )
+    if clang_tools.enabled():
+        linked = clang_tools.build(work, [SRC / f"{name}.S"], ["-march=armv8.2-a"], script, defsyms)
+        code = clang_tools.text_only(linked, f"{name}.S")
+        syms = {k: v for k, v in linked.globals.items() if k not in defsyms}
+    else:
+        code, syms = gnu_slot(work, name, script, defsyms)
+    if not code or len(code) > slot or len(code) % 4:
+        raise RuntimeError(f"{name}.S is {len(code)} B; the slot holds {slot:#x} B")
+    if any(not va <= v < va + len(code) for v in syms.values()):
+        raise RuntimeError(f"{name}.S symbol outside its linked code")
+    return code, syms
+
+
+def gnu_slot(work: Path, name: str, script: str, defsyms: dict[str, int]) -> tuple[bytes, dict[str, int]]:
+    lds, obj, elf, binf = (work / f"{name}{ext}" for ext in (".ld", ".o", ".elf", ".bin"))
+    lds.write_text(script)
     subprocess.run(["aarch64-linux-gnu-as", "-march=armv8.2-a", str(SRC / f"{name}.S"), "-o", str(obj)], check=True)
     subprocess.run(
         ["aarch64-linux-gnu-ld", "--build-id=none", "-T", str(lds),
@@ -662,12 +693,7 @@ ASSERT(SIZEOF(.extra) == 0, "{name}.S must be pure .text")
         ["aarch64-linux-gnu-nm", "--defined-only", str(elf)], capture_output=True, text=True, check=True
     ).stdout
     syms = {p[2]: int(p[0], 16) for p in (line.split() for line in nm_out.splitlines()) if len(p) == 3 and p[1] == "T"}
-    code = binf.read_bytes()
-    if not code or len(code) > slot or len(code) % 4:
-        raise RuntimeError(f"{name}.S is {len(code)} B; the slot holds {slot:#x} B")
-    if any(not va <= v < va + len(code) for v in syms.values()):
-        raise RuntimeError(f"{name}.S symbol outside its linked code")
-    return code, syms
+    return binf.read_bytes(), syms
 
 
 def link_cache_support(work: Path) -> tuple[bytes, dict[str, int]]:

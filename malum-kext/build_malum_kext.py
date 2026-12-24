@@ -34,6 +34,10 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-xlate"))
+import clang_tools  # noqa: E402
+import elflink  # noqa: E402
+
 VIRT_BASE = 0xfffffe0007004000
 KEXT_RO_VA = 0xfffffe0008d00000
 KEXT_RO_MAX = 0x40000
@@ -551,6 +555,70 @@ def inject_kext_regions(
         check_unused(kc, "RW2", KEXT_RW2_VA, KEXT_RW2_MAX)
 
 
+LINK_ROOTS = ("malum_hv_vmm_present_hook", "malum_halt_hook")  # called only through patched kernel code
+
+
+def lld_link(build: Path, ld_path: Path, objs: list[Path], args) -> tuple[bytes, bytes, bytes, bytes, dict[str, int]]:
+    """Link with ld.lld and return the RO, RX, RW and RX2 bytes and the symbols."""
+    elf_name = "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf" if args.synthetic_kpi else "pi5_kext.elf"
+    elf_path = build / elf_name
+    subprocess.run(
+        ["ld.lld", "-T", str(ld_path), "--gc-sections", "--icf=safe", "-z", "max-page-size=16384",
+         *(x for root in LINK_ROOTS for x in ("-u", root)), *[str(o) for o in objs], "-o", str(elf_path)],
+        check=True,
+    )
+
+    ro_bin = build / ("pi5_kext_ro.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_ro.bin")
+    rx_bin = build / ("pi5_kext_rx.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rx.bin")
+    rw_bin = build / ("pi5_kext_rw.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rw.bin")
+    if args.brk_test_ro:
+        ro_bin.unlink(missing_ok=True)
+        subprocess.run(
+            ["llvm-objcopy", "-O", "binary", "-j", ".text", "-j", ".rodata", str(elf_path), str(rx_bin)],
+            check=True,
+        )
+    else:
+        subprocess.run(
+            ["llvm-objcopy", "-O", "binary", "-j", ".rodata", str(elf_path), str(ro_bin)],
+            check=True,
+        )
+        subprocess.run(
+            ["llvm-objcopy", "-O", "binary", "-j", ".text", str(elf_path), str(rx_bin)],
+            check=True,
+        )
+    subprocess.run(
+        ["llvm-objcopy", "-O", "binary", "-j", ".data", str(elf_path), str(rw_bin)],
+        check=True,
+    )
+
+    rx2_bin = build / ("pi5_kext_rx2.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rx2.bin")
+    subprocess.run(
+        ["llvm-objcopy", "-O", "binary", "-j", ".text_far", str(elf_path), str(rx2_bin)],
+        check=True,
+    )
+
+    nm_out = subprocess.check_output(["llvm-nm", str(elf_path)], text=True)
+    syms: dict[str, int] = {}
+    for line in nm_out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            try:
+                syms[parts[2]] = int(parts[0], 16)
+            except ValueError:
+                pass
+
+    ro_bytes = b"" if args.brk_test_ro else ro_bin.read_bytes()
+    rx_bytes = rx_bin.read_bytes()
+    rw_bytes = rw_bin.read_bytes()
+    rx2_bytes = rx2_bin.read_bytes()
+    if args.synthetic_kpi:
+        ro_bin.unlink(missing_ok=True)
+        rx_bin.unlink(missing_ok=True)
+        rw_bin.unlink(missing_ok=True)
+        rx2_bin.unlink(missing_ok=True)
+    return ro_bytes, rx_bytes, rw_bytes, rx2_bytes, syms
+
+
 def main() -> None:
     here = Path(__file__).resolve().parent
     ap = argparse.ArgumentParser()
@@ -588,7 +656,9 @@ def main() -> None:
     if overlap_opt:
         raise SystemExit(f"ERROR: sources listed in both -O2 and -Oz sets: {overlap_opt}")
 
-    missing_tools = [t for t in ("clang++", "ld.lld", "llvm-objcopy", "llvm-nm") if shutil.which(t) is None]
+    own_linker = clang_tools.enabled()
+    needed_tools = ("clang++",) if own_linker else ("clang++", "ld.lld", "llvm-objcopy", "llvm-nm")
+    missing_tools = [t for t in needed_tools if shutil.which(t) is None]
     if missing_tools:
         raise SystemExit(
             f"ERROR: missing required toolchain binaries in PATH: {', '.join(missing_tools)}"
@@ -598,7 +668,7 @@ def main() -> None:
     build.mkdir(parents=True, exist_ok=True)
 
     # 1. Auto-generate KPI linker script and vtable slot header
-    kpi_cmd = ["python3", str(here / "gen_vma2_kpi.py"), "--out-dir", str(build)]
+    kpi_cmd = [sys.executable, str(here / "gen_vma2_kpi.py"), "--out-dir", str(build)]
     kpi_cmd += ["--synthetic"] if args.synthetic_kpi else ["--kc", str(args.kc_ref)]
     subprocess.run(kpi_cmd, check=True)
 
@@ -650,65 +720,14 @@ def main() -> None:
     ld_path = build / "pi5_kext.ld"
     ld_path.write_text(generate_linker_script(build / "vma2_kpi_addrs.ld", brk_test_ro=args.brk_test_ro))
 
-    elf_name = "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf" if args.synthetic_kpi else "pi5_kext.elf"
-    elf_path = build / elf_name
-    subprocess.run(
-        ["ld.lld", "-T", str(ld_path), "--gc-sections", "--icf=safe", "-z", "max-page-size=16384",
-         "-u", "malum_hv_vmm_present_hook",
-         "-u", "malum_halt_hook",
-         *[str(o) for o in objs], "-o", str(elf_path)],
-        check=True,
-    )
-
-    # 4. Extract RO, RX, and RW payloads and verify symbol & size invariants
-    ro_bin = build / ("pi5_kext_ro.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_ro.bin")
-    rx_bin = build / ("pi5_kext_rx.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rx.bin")
-    rw_bin = build / ("pi5_kext_rw.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rw.bin")
-    if args.brk_test_ro:
-        ro_bin.unlink(missing_ok=True)
-        subprocess.run(
-            ["llvm-objcopy", "-O", "binary", "-j", ".text", "-j", ".rodata", str(elf_path), str(rx_bin)],
-            check=True,
-        )
+    # 4. Get the RO, RX, and RW payloads and verify symbol & size invariants
+    if own_linker:
+        linked = elflink.link([(str(o), o.read_bytes()) for o in objs], ld_path.read_text(), keep=LINK_ROOTS, gc=True)
+        ro_bytes = b"" if args.brk_test_ro else linked.data(".rodata")
+        rx_bytes = linked.binary(".text", ".rodata") if args.brk_test_ro else linked.data(".text")
+        rw_bytes, rx2_bytes, syms = linked.data(".data"), linked.data(".text_far"), linked.symbols
     else:
-        subprocess.run(
-            ["llvm-objcopy", "-O", "binary", "-j", ".rodata", str(elf_path), str(ro_bin)],
-            check=True,
-        )
-        subprocess.run(
-            ["llvm-objcopy", "-O", "binary", "-j", ".text", str(elf_path), str(rx_bin)],
-            check=True,
-        )
-    subprocess.run(
-        ["llvm-objcopy", "-O", "binary", "-j", ".data", str(elf_path), str(rw_bin)],
-        check=True,
-    )
-
-    rx2_bin = build / ("pi5_kext_rx2.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rx2.bin")
-    subprocess.run(
-        ["llvm-objcopy", "-O", "binary", "-j", ".text_far", str(elf_path), str(rx2_bin)],
-        check=True,
-    )
-
-    nm_out = subprocess.check_output(["llvm-nm", str(elf_path)], text=True)
-    syms: dict[str, int] = {}
-    for line in nm_out.splitlines():
-        parts = line.split()
-        if len(parts) >= 3:
-            try:
-                syms[parts[2]] = int(parts[0], 16)
-            except ValueError:
-                pass
-
-    ro_bytes = b"" if args.brk_test_ro else ro_bin.read_bytes()
-    rx_bytes = rx_bin.read_bytes()
-    rw_bytes = rw_bin.read_bytes()
-    rx2_bytes = rx2_bin.read_bytes()
-    if args.synthetic_kpi:
-        ro_bin.unlink(missing_ok=True)
-        rx_bin.unlink(missing_ok=True)
-        rw_bin.unlink(missing_ok=True)
-        rx2_bin.unlink(missing_ok=True)
+        ro_bytes, rx_bytes, rw_bytes, rx2_bytes, syms = lld_link(build, ld_path, objs, args)
 
     ro_span = syms["_ro_end"] - KEXT_RO_VA
     rx_span = syms["_rx_end"] - KEXT_RX_VA

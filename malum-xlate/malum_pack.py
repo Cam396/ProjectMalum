@@ -20,6 +20,8 @@ from pathlib import Path
 
 if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
 from appledt import DeviceTree, Property
+import clang_tools
+import elflink
 import radio_firmware
 from build_armstub import NOTICES, STUB, verify_boot_files
 from nvram import NVRAMBootSpec, empty_bank
@@ -268,19 +270,28 @@ def build_stage1(asm: str, limit: int) -> bytes:
         elf_file = Path(td) / "stage1.elf"
         bin_file = Path(td) / "stage1.bin"
         s_file.write_text(asm)
+        script = ("ENTRY(_start) SECTIONS { . = 0x80000; .text : { *(.text.boot) *(.text*) *(.rodata*) } "
+                  "/DISCARD/ : { *(.comment) *(.eh_frame*) } }")
+        if clang_tools.enabled():
+            c_flags = ["-ffreestanding", *STAGE1_CFLAGS]
+            objects = clang_tools.compile_objects(Path(td), [s_file], ["-ffreestanding"])
+            objects += clang_tools.compile_objects(Path(td), [STAGE1_CONSOLE_C, STAGE1_RANDOM_C], c_flags)
+            return checked_stage1(clang_tools.text_only(elflink.link(objects, script), "stage 1"), limit)
         for src, obj in ((STAGE1_CONSOLE_C, c_obj), (STAGE1_RANDOM_C, r_obj)):
             subprocess.run(["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", *STAGE1_CFLAGS, "-c",
                             str(src), "-o", str(obj)], check=True)
         ld_s1 = Path(td) / "s1.ld"
-        ld_s1.write_text("ENTRY(_start) SECTIONS { . = 0x80000; .text : { *(.text.boot) *(.text*) *(.rodata*) } "
-                         "/DISCARD/ : { *(.comment) *(.eh_frame*) } }")
+        ld_s1.write_text(script)
         subprocess.run([
             "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib",
             "-Wl,-T," + str(ld_s1), str(s_file), str(c_obj), str(r_obj), "-o", str(elf_file)
         ], check=True)
         subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", str(elf_file), str(bin_file)],
                        check=True)
-        blob = bin_file.read_bytes()
+        return checked_stage1(bin_file.read_bytes(), limit)
+
+
+def checked_stage1(blob: bytes, limit: int) -> bytes:
     if len(blob) + STAGE1_STACK > limit:
         raise SystemExit(f"stage1 too large: {len(blob)} bytes + {STAGE1_STACK:#x} stack > {limit:#x}")
     return blob
@@ -332,20 +343,23 @@ def main():
 
     # 1. Compile vma2_el2_pi5.bin with -DTARGET_PI5 (RP1 UART0 @ 0x1c00030000 + Aff1 PSCI)
     ld_script = SRC / "malum_el2.ld"
-    subprocess.run([
-        "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror", "-mcpu=cortex-a76",
-        "-DTARGET_PI5", f"-DMALUM_UART_BASE={uart_pa:#x}ULL", "-Wl,-T," + str(ld_script),
+    el2_sources = [SRC / "malum_el2.S", SRC / "malum_el2.c"]
+    el2_flags = [
+        "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror", "-mcpu=cortex-a76",
+        "-DTARGET_PI5", f"-DMALUM_UART_BASE={uart_pa:#x}ULL",
         *(["-DMALUM_EL2_RAMDISK_CHECK"] if args.el2_ramdisk_check else []),
         # Rosetta 2's exec gate (docs/ROSETTA.md): on by default, MALUM_EL2_ROSETTA_AIDR=0 leaves it out.
         *(["-DMALUM_ROSETTA_AIDR"] if os.environ.get("MALUM_EL2_ROSETTA_AIDR", "1") != "0" else []),
-        str(SRC / "malum_el2.S"), str(SRC / "malum_el2.c"),
-        "-o", str(WORK / "vma2_el2_pi5.elf")
-    ], check=True)
-    subprocess.run([
-        "aarch64-linux-gnu-objcopy", "-O", "binary",
-        str(WORK / "vma2_el2_pi5.elf"), str(WORK / "vma2_el2_pi5.bin")
-    ], check=True)
-    el2_blob = (WORK / "vma2_el2_pi5.bin").read_bytes()
+    ]
+    el2_bin = WORK / "vma2_el2_pi5.bin"
+    if clang_tools.enabled():
+        el2_bin.write_bytes(clang_tools.build(WORK / "el2", el2_sources, el2_flags, ld_script.read_text()).binary())
+    else:
+        el2_elf = str(WORK / "vma2_el2_pi5.elf")
+        subprocess.run(["aarch64-linux-gnu-gcc", *el2_flags, "-Wl,-T," + str(ld_script), *map(str, el2_sources),
+                        "-o", el2_elf], check=True)
+        subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", el2_elf, str(el2_bin)], check=True)
+    el2_blob = el2_bin.read_bytes()
     print(f"[PI5-M27] Built vma2_el2_pi5.bin: {len(el2_blob)} bytes")
 
     # 2. Patch Apple DeviceTree.vma2macosap.bin for REAL Raspberry Pi 5 (BCM2712)
