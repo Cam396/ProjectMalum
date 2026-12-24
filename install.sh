@@ -20,7 +20,7 @@
 main() {
     set -eu
     # scripts/release_source.py writes these two when a release has been made.
-    local pinned=v0.3.0
+    local pinned=v0.3.1
     local sha256=
 
     local version=${MALUM_VERSION:-$pinned}
