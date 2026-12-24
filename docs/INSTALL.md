@@ -157,7 +157,10 @@ On the Mac:
 - The Xcode command line tools (`xcode-select --install`). The installer uses the system
   `/usr/bin/python3`, `aea`, `openssl`, `curl`, `hdiutil`, `diskutil`, `newfs_msdos` and `clang`, and
   stops if one is missing. It links the kernel's own parts with `malum-xlate/elflink.py`, because Apple's
-  linker can't write ELF. Nothing from Homebrew or pip. It has been run on macOS 27.4 beta only.
+  linker can't write ELF. Nothing from Homebrew or pip.
+- macOS 26.6.2 or 27.4 beta, to be on the safe side. The installer has run completely on 27.4 beta (a real Mac, onto a
+  disk image) and on 26.6.2 (a virtual Mac, onto a virtual USB drive, with every question answered in Terminal). Older
+  versions haven't been tried yet, and neither has a real SD card.
 - About 100 GB free: 25.6 GB for the IPSW, up to 40 GB while the images are decrypted (17 GB stay) and up to
   30 GB for the built disk.
 - Network access. Apple's key server provides the image keys even if you already have the IPSW.
@@ -493,9 +496,8 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 - Starting a Pi from a drive that a Mac alone built and wrote.
 - Starting from an installed SD card alone. In our tests the kernel came over the network and macOS from the card.
 - Starting from a USB stick or USB SSD, and from NVMe with the current driver ([what we know](STATUS.md#nvme)).
-- Writing a physical drive. The drive code ran against attached disk images (macOS) and file-backed
-  loop devices (Linux) only. Real USB, SD and NVMe-enclosure drives are covered by tests with fake
+- Writing a real SD card or drive. The drive code ran against attached disk images and a virtual USB drive in a virtual Mac
+  (macOS) and file-backed loop devices (Linux) only. Real USB, SD and NVMe-enclosure drives are covered by tests with fake
   `diskutil` and `lsblk` output.
 - Booting a composed or Linux-written drive on a Pi, and growing its APFS container there.
 - Setup Assistant on the Pi. Use `--account` or `--root-ssh-key` so there is a way to sign in.
-- The interactive prompts (target menu, password, `ERASE`, `Continue?`) in a terminal.
