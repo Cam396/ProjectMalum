@@ -88,13 +88,20 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | Spotify, Firefox | Spotify's Mac app plays your music once HDMI sound is on. Firefox plays Widevine video. |
 | Minecraft: Java Edition | Yes, really. In a small window and with mods, for now. We changed one of the mods for the Pi, and that version isn't published yet. |
 | Intel apps | Old Intel Mac apps run through Rosetta 2. Slowly. You add Apple's Rosetta yourself, by hand. [Details](docs/ROSETTA.md) |
-| Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. |
-| Storage | macOS starts from an SD card. NVMe worked in mid-December; the driver has changed since and needs a new test. |
+| Two displays | Each gets its own desktop. A faster way of drawing is in, but off until we've tested it with two monitors. |
+| TVs that cut off the edges | There's an Underscan slider in System Settings. |
+| HDMI sound | Off until you turn it on with `malum_hdmi_audio=1`. We'd like to hear from more TVs. |
+| Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. WPA3 is built in, but off until we've tested it. |
+| Bluetooth | It starts and shows up in macOS. Mice and headsets need more testing. |
+| Storage | macOS starts from an SD card. NVMe is in too: up to 63 commands at once, host memory buffer, and PCIe Gen 2, or Gen 3 with one line in `config.txt`. [Pectin](https://github.com/Cosmo/pectin) reads at over 500 MB/s with a similar driver. We don't have a drive to test Malum's with, so [tell us your number](https://github.com/Cam396/ProjectMalum/issues/new). |
+| Start over the network | macOS can come from another computer over Ethernet. One Pi 5 has reached the desktop that way, once. We're still testing it. |
 | USB | Keyboards, mice, hubs and drives. Plug them in and they work. |
+| 40-pin header | GPIO, I²C, SPI and serial. Off until you turn it on with `malum_header=1`. |
 | Fan, clock, power button | All there. Restart and shut down work too. |
+| Remote Login (SSH) | Give the installer your SSH key and it's on from the first start. |
+| Compute Module 5 | [SirBryan reports](https://github.com/Cam396/ProjectMalum/pull/51) that his reached the desktop. Ethernet doesn't work on it yet. His fix is in that pull request. |
 
-Off until you turn it on: HDMI sound (`malum_hdmi_audio=1`) and the 40-pin header (`malum_header=1`).
-Bluetooth starts, but mice and headsets need more testing. [The full list](docs/STATUS.md) has the details.
+[The full list](docs/STATUS.md) has the details.
 
 </details>
 
@@ -130,7 +137,7 @@ and reached the desktop, once. Nobody has started a Pi from a card it made yet, 
 
 No Linux machine, no Xcode, no Homebrew. macOS comes straight from Apple, and nothing from Apple is in this repo.
 
-You need an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. NVMe needs [a new test](docs/STATUS.md).
+You need an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too, but [we haven't tested starting from one](docs/STATUS.md#nvme).
 
 Want to look before you run it? [Read the script](install.sh), or [clone the repo and start it yourself](docs/INSTALL.md).
 

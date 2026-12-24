@@ -4,9 +4,9 @@
 Mac does all of it: it downloads macOS from Apple, builds the kernel and the disk, and writes the card. Linux can
 write a base image that a Mac built.
 
-**Use an SD card.** USB and NVMe drives aren't supported for now. The installer can write a USB drive or an NVMe drive in
-a USB enclosure, but NVMe needs a new test since its driver was reworked, and nobody has tried a USB stick or a USB SSD
-as the start drive. It says so before it erases one.
+**Use an SD card.** That's what we test with. The installer can also write a USB drive, or an NVMe drive in a USB
+enclosure. The [NVMe driver](STATUS.md#nvme) is in, but we have no drive to test it with, and nobody has tried a USB
+stick or a USB SSD as the start drive. The installer says so before it erases one.
 
 The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is used with its
 author's permission.
@@ -199,7 +199,8 @@ python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.tru
 on later, so an install on an SD card needs it packed in. `fips_mode=4` skips the self-test of Apple's crypto library in
 every program that starts. Add `malum_hdmi_audio=1` if you want HDMI sound.
 
-Add `pi5_pcie_gen=3` to `--extra-args` for an NVMe drive. For the graphics desktop, add the Metal
+An NVMe drive runs at PCIe Gen 2. For Gen 3, which Raspberry Pi doesn't certify, add `dtparam=pciex1_gen=3` to
+`config.txt` or `pi5_pcie_gen=3` to `--extra-args`. For the graphics desktop, add the Metal
 plug-in to the trust cache as described in step 4 there, and pass the bundle to the Mac build with
 `--metal-bundle`.
 
@@ -478,7 +479,7 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 
 - Starting a Pi from a drive that a Mac alone built and wrote.
 - Starting from an installed SD card alone. In our tests the kernel came over the network and macOS from the card.
-- Starting from a USB stick or USB SSD, and from NVMe with the current driver (try `--boot-args pi5_pcie_gen=3`).
+- Starting from a USB stick or USB SSD, and from NVMe with the current driver ([what we know](STATUS.md#nvme)).
 - Writing a physical drive. The drive code ran against attached disk images (macOS) and file-backed
   loop devices (Linux) only. Real USB, SD and NVMe-enclosure drives are covered by tests with fake
   `diskutil` and `lsblk` output.

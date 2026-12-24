@@ -12,7 +12,7 @@ power supply, which makes them low.
 | GPU blit (TFU) | 3.2 to 3.4 GB/s |
 | SkyLight shaders | 33 of 33 compile through `malum-air2v3d` |
 | SD card | 55 to 59 MiB/s reading files with the desktop running. The driver's own raw read test at startup gave 82 to 83 MiB/s. |
-| NVMe | 90 MB/s read, 40 MB/s write at Gen 3, in mid-December, before the driver was reworked. Not measured again on a Pi yet. |
+| NVMe | 90 MB/s read, 40 MB/s write at Gen 3, in mid-December, before the driver was reworked. Not measured again on a Pi yet: we have no drive, so [tell us your number](STATUS.md#nvme). |
 | Ethernet | 941 Mbit/s one way, about 910 Mbit/s each way at once |
 | Wi-Fi | 113 to 135 Mbit/s, WPA2 |
 | Instruction traps during boot | about 1.7 million, down from about 59 million, now that corecrypto's PAC instructions are rewritten instead of emulated on every call ([details](../malum-xlate/README.md#preserving-the-userspace-corecrypto-self-test-on-26b131)) |

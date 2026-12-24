@@ -1,7 +1,8 @@
 # What works, in detail
 
 Tested on an 8 GB Raspberry Pi 5 with macOS 27.2.1 (`26B131`). Speeds are from an overclocked board (3.1 GHz) unless
-the row says otherwise. "Works" means that we saw it work on a Pi with the code on `main`.
+the row says otherwise. "Works" means that we saw it work on a Pi with the code on `main`. "Built in" means that the
+code is there and passes its tests on a PC, but we haven't seen it work on a Pi.
 
 ## Desktop and apps
 
@@ -37,11 +38,25 @@ one of two test runs on 23 December WebKit reported a process as unresponsive, s
 | Feature | Status | Notes |
 |---|---|---|
 | Ethernet | Works | 941 Mbit/s one way, about 910 Mbit/s each way at once. |
-| Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. WPA3 is built but not tested yet. |
+| Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. WPA3 is built in, but off until we've tested it (`malum_wifi_wpa3=1`). |
 | Bluetooth | Partly | Starts and shows up in macOS. Mice and headsets need more testing. |
 | USB | Works | Keyboards, mice, hubs and drives. |
 | SD card | Works | As the system disk. 55 to 59 MiB/s sequential reads. |
-| NVMe | Needs a new test | Worked as the system disk in mid-December, at 90 MB/s read and 40 MB/s write. The driver was reworked on 21 December for more speed. That version has run on an Ampere Altra, but not on a Pi with a drive yet. |
+| NVMe | Built in, not measured | Up to 63 commands at once, host memory buffer, TRIM and drive health. [More below](#nvme) |
+| Start over the network | Experimental | macOS comes from a disk image on another computer over Ethernet (`malum_netdisk=2`). One Pi 5 has reached the desktop that way, once. |
+
+### NVMe
+
+An earlier version of the driver ran the system disk in mid-December, at 90 MB/s read and 40 MB/s write. We reworked it
+on 21 December for more speed. We have no drive to test the new version with, and no measurement from a Pi. Pectin's
+driver is similar. With it, Jeff Geerling [measured](https://github.com/Cosmo/pectin/pull/9) 590 MB/s on a Pi 5 with a
+PCIe HAT at Gen 3, and 363 MB/s at Gen 2.
+
+Malum starts the link at Gen 2. `dtparam=pciex1_gen=3` in `config.txt` allows Gen 3. Raspberry Pi doesn't certify the
+Pi 5 for it, and some adapters and cables don't work at that speed, so have a backup. If the firmware has already started
+the link, Malum keeps the firmware's speed.
+
+Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new) the model, Gen 2 or Gen 3, and how fast it reads.
 
 ## Raspberry Pi hardware
 
@@ -50,6 +65,7 @@ one of two test runs on 23 December WebKit reported a process as unresponsive, s
 | Fan, temperature, clock | Works | Fan speed follows the chip's temperature. |
 | Power button, restart, shut down | Works | Hold the button about 2.5 s for the dialog. |
 | 40-pin header | Opt-in | GPIO, I²C, SPI and serial with `malum_header=1`. |
+| Compute Module 5 | Reported by a contributor | [SirBryan's](https://github.com/Cam396/ProjectMalum/pull/51) reached the desktop. Ethernet doesn't work on it yet; the fix is in his pull request. We don't have one. |
 | Camera | Not yet | |
 | Sleep | Not yet | |
 
