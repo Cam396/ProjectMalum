@@ -29,6 +29,7 @@ from pathlib import Path
 
 import fetch_macos27_rootfs as wkms
 import install_events as events
+import metal_plugin  # noqa: E402
 import radio_firmware
 
 BUILD = "26B131"
@@ -465,6 +466,24 @@ def fetch_radio(directory: Path) -> Path:
             raise MediaError(f"could not fetch {name}: {error}") from None
         publish(part, out, "sha256:" + sha)
     return directory
+
+
+def fetch_plugin(directory: Path) -> Path:
+    """The Metal plug-in's release file, cached in directory, and the bundle unpacked from it."""
+    directory.mkdir(parents=True, exist_ok=True)
+    out = directory / metal_plugin.URL.rsplit("/", 1)[1]
+    part, digest = out.with_name(out.name + ".part"), "sha256:" + metal_plugin.SHA256
+    if not verified(out, digest, out.name):
+        part.unlink(missing_ok=True)
+        try:
+            fetch(metal_plugin.URL, part, metal_plugin.BYTES, out.name)
+            if not verified(part, digest, out.name):
+                raise MediaError("it doesn't match its pinned SHA-256")
+        except MediaError as error:
+            part.unlink(missing_ok=True)
+            raise MediaError(f"could not fetch the Metal plug-in from {metal_plugin.URL}: {error}") from None
+        publish(part, out, digest)
+    return metal_plugin.unpack(out, directory)
 
 
 def dtbs_cached(directory: Path) -> bool:

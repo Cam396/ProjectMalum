@@ -14,14 +14,68 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
 
 import malum_install as mi  # noqa: E402
+import metal_plugin  # noqa: E402
 
 
-def kernel(args: bytes = b"debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1", extra: bytes = b"") -> bytes:
+def kernel(args: bytes = b"debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1 malum_sdhci_rw=1", extra: bytes = b"") -> bytes:
     data = bytearray(0x10000)
     data[0x38:0x3C] = b"ARM\x64"
     data[0x4000:0x4000 + len(args) + 1] = args + b"\0"
     data[0x6000:0x6000 + len(extra)] = extra
     return bytes(data)
+
+
+class TestCard(unittest.TestCase):
+    """A kernel without malum_sdhci_rw=1 opens the microSD card read-only."""
+
+    def check(self, bus: str, words: str, **options) -> None:
+        args = mock.Mock(boot_from_base=False, build_kernel=False, **options)
+        mi.check_card(args, mock.Mock(drive=mock.Mock(bus=bus), kernel={"boot_args": words}, manifest=None))
+
+    def test_card(self):
+        for bus in ("Secure Digital", "SD"):
+            self.check(bus, "malum_pi5=1 malum_sdhci_rw=1")
+            with self.assertRaisesRegex(mi.InstallError, "is an SD card.*malum_sdhci_rw=1"):
+                self.check(bus, "malum_pi5=1 malum_sdhci_rw=0")
+        self.check("USB", "malum_pi5=1")
+
+    def test_kernel_warning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kernel"
+            path.write_bytes(kernel(b"debug=0x14e serial=3 malum_pi5=1"))
+            self.assertIn("read-only", mi.check_kernel(path)["warnings"][0])
+
+
+class TestMetalPlugin(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.bundle = self.dir / "in" / metal_plugin.NAME
+        for name in metal_plugin.FILES:
+            (self.bundle / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.bundle / name).write_text(name)
+
+    def test_fetch(self):
+        release = self.dir / "release.tar.gz"
+        release.write_bytes(metal_plugin.pack(self.bundle))
+        self.assertEqual(release.read_bytes(), metal_plugin.pack(self.bundle))
+        digest = hashlib.sha256(release.read_bytes()).hexdigest()
+        cache = self.dir / "cache"
+        with mock.patch.multiple(metal_plugin, URL=release.as_uri(), SHA256=digest, BYTES=release.stat().st_size):
+            for _ in range(2):
+                got = mi.media.fetch_plugin(cache)
+                for name, mode in metal_plugin.FILES.items():
+                    self.assertEqual((got / name).read_text(), name)
+                    self.assertEqual((got / name).stat().st_mode & 0o777, mode)
+        with mock.patch.multiple(metal_plugin, URL=release.as_uri(), SHA256="0" * 64, BYTES=release.stat().st_size):
+            with self.assertRaisesRegex(mi.media.MediaError, "pinned SHA-256"):
+                mi.media.fetch_plugin(cache)
+
+    def test_only_these_files(self):
+        (self.bundle / "Contents/more").write_text("")
+        with self.assertRaises(ValueError):
+            metal_plugin.pack(self.bundle)
 
 
 class TestBootArgs(unittest.TestCase):
@@ -45,7 +99,7 @@ class TestKernelCheck(unittest.TestCase):
     def test_reads_boot_args_and_hash(self) -> None:
         self.path.write_bytes(kernel())
         info = mi.check_kernel(self.path)
-        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1")
+        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1 malum_sdhci_rw=1")
         self.assertEqual(info["warnings"], [])
         self.assertEqual(len(info["sha256"]), 64)
 
@@ -75,7 +129,7 @@ class TestKernelCheck(unittest.TestCase):
         packed = gzip.compress(kernel(extra=b"<dict>" + mi.ROOT_MATCH_SYSTEM + b"</dict>"))
         self.path.write_bytes(packed)
         info = mi.check_kernel(self.path)
-        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1")
+        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1 malum_sdhci_rw=1")
         self.assertEqual(info["sha256"], hashlib.sha256(packed).hexdigest())
         self.assertEqual(len(info["warnings"]), 1)
 

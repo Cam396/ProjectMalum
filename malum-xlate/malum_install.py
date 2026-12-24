@@ -44,6 +44,7 @@ import install_drive  # noqa: E402
 import install_events as events  # noqa: E402
 import install_media as media  # noqa: E402
 import macos_account  # noqa: E402
+import metal_plugin  # noqa: E402
 import radio_firmware  # noqa: E402
 from install_events import InstallError, usage  # noqa: E402
 
@@ -64,8 +65,9 @@ SPACE_COMPOSE_MIN = 2e9
 MIN_OUT = 24 << 30
 COMMANDS = ("install", "doctor", "list-drives", "clean")
 # Options that change what goes inside APFS. Only a Mac build can apply them.
+CARD_WRITES = "malum_sdhci_rw=1"  # without this boot-arg the microSD driver is read-only
 BUILD_ONLY = ("ipsw", "account", "password_file", "auto_login", "ssh_key", "root_ssh_key", "hostname", "timezone",
-              "ip", "ntp_server", "no_ntp", "metal_bundle")
+              "ip", "ntp_server", "no_ntp", "metal_bundle", "no_metal_bundle")
 CODE_FILES = ("build_nvme_image.py", "macos_account.py", "apfs_xart.py", "gpt.py", "fat32.py", "install_compose.py")
 WKMS_HOST = "https://wkms-public.apple.com/"
 
@@ -159,7 +161,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ip", help="static en0 address, e.g. 10.0.2.250/24")
     s.add_argument("--ntp-server")
     s.add_argument("--no-ntp", action="store_true")
-    s.add_argument("--metal-bundle", type=Path, help="MalumV3DMetal.bundle; its CDHashes must be in the kernel")
+    s.add_argument("--metal-bundle", type=Path, help="use this MalumV3DMetal.bundle instead of the release's; a "
+                                                     "kernel given with --kernel must trust its CDHashes")
+    s.add_argument("--no-metal-bundle", action="store_true",
+                   help="leave the graphics driver out: macOS draws the desktop on the CPU")
     w = ap.add_argument_group("drive writes")
     w.add_argument("--skip-verify", action="store_true", help="skip reading the drive back after writing")
     w.add_argument("--keep-image", action="store_true", help="keep the work image after writing a drive")
@@ -198,6 +203,8 @@ def validate(args) -> None:
                         "when you build the base image on the Mac", "malum-install --out base.img --size 29g ...")
     if args.radio_firmware and args.no_radio_firmware:
         raise usage("pass --radio-firmware or --no-radio-firmware, not both")
+    if args.metal_bundle and args.no_metal_bundle:
+        raise usage("pass --metal-bundle or --no-metal-bundle, not both")
     if args.boot_from_base and (args.radio_firmware or args.no_radio_firmware):
         raise usage("--boot-from-base keeps the base image's kernel, with or without radio firmware as it was built")
     if not args.base_image and (args.keep_guids or args.boot_from_base or args.base_manifest):
@@ -292,8 +299,25 @@ def check_kernel(path: Path) -> dict:
         warnings.append("this kernel was packed with --root-dev system, so it ignores root=PARTUUID= in "
                         "cmdline.txt and mounts the first System volume it finds. Repack without --root-dev "
                         "to boot the drive named on BOOT")
+    if CARD_WRITES not in args.split():
+        warnings.append(f"this kernel opens microSD cards read-only, so it only starts macOS from USB or NVMe. For a "
+                        f"card, repack with {CARD_WRITES} in --extra-args")
     return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "boot_args": args,
             "warnings": warnings}
+
+
+def check_card(args, p) -> None:
+    """macOS can't start from an SD card that its kernel opens read-only."""
+    if not p.drive or p.drive.bus not in ("Secure Digital", "SD"):
+        return
+    if args.boot_from_base:
+        words = ((p.manifest or {}).get("receipt") or {}).get("kernel", {}).get("boot_args", CARD_WRITES)
+    else:
+        words = args.boot_args if args.build_kernel else p.kernel["boot_args"]
+    if CARD_WRITES not in words.split():
+        raise InstallError(f"{p.drive.name} is an SD card, and this kernel was packed without {CARD_WRITES}. It would "
+                           "open the card read-only, and macOS can't start from that. Pack the kernel again with "
+                           f"{CARD_WRITES} in --extra-args", events.PREFLIGHT, f"--extra-args \"malum_pi5=1 {CARD_WRITES}\"")
 
 
 def check_armstub(path: Path) -> None:
@@ -653,6 +677,10 @@ def save_receipt(args, receipt: dict) -> Path:
 
 # ---- install ---------------------------------------------------------------------------------
 
+NO_DRIVER = ("The drive gets no graphics driver: macOS draws the desktop on the CPU, and apps that need Metal "
+             "don't run")
+
+
 class Plan:
     """What a run will do, resolved before anything changes."""
 
@@ -665,6 +693,7 @@ class Plan:
         self.kernel = None
         self.kernel_source = None  # build_kernel.identity() when this run builds the kernel
         self.cdhashes = []
+        self.fetch_plugin = False  # take the Metal plug-in from the release
         self.inputs = None
         self.manifest = None
         self.base_local = None
@@ -690,9 +719,14 @@ def prepare(args, rep, mode: str) -> Plan:
         p.cdhashes = bundle_cdhashes(args.metal_bundle)
         if not args.build_kernel:
             check_trusts(args.kernel, p.cdhashes)
-    elif args.build_kernel:
-        rep.warning("metal", "no --metal-bundle, so this drive has no graphics driver: macOS draws the desktop on "
-                             "the CPU, and apps that need Metal don't run")
+    elif mode == "build" and not args.no_metal_bundle:
+        data = b"" if args.build_kernel else kernel_bytes(args.kernel)
+        if args.build_kernel or all(bytes.fromhex(h) in data for h in metal_plugin.CDHASHES):
+            p.fetch_plugin, p.cdhashes = True, list(metal_plugin.CDHASHES)
+        else:
+            rep.warning("metal", "this kernel doesn't trust the release's Metal plug-in. " + NO_DRIVER)
+    elif mode == "build":
+        rep.warning("metal", "--no-metal-bundle: " + NO_DRIVER)
     if args.build_kernel:
         p.kernel_source = build_kernel.identity(args.console, args.boot_args, p.cdhashes)
     if mode == "compose":
@@ -713,6 +747,7 @@ def prepare(args, rep, mode: str) -> Plan:
             raise InstallError("run as your own user; the installer asks for sudo to write the drive",
                                events.PREFLIGHT)
         p.drive = pick_drive(args, protect)
+        check_card(args, p)
         p.size = p.drive.size
         p.image = args.cache / "work" / f"{p.drive.name}.img"
     else:
@@ -786,6 +821,8 @@ def describe(args, p: Plan, mode: str) -> list:
                 *([("kernel", "Kernel: read the kernelcache, DeviceTree and trust caches from the IPSW, translate the "
                               f"kernelcache, build the shim and drivers from this checkout, pack {build_kernel.KERNEL} "
                               f"(console {args.console}, boot-args \"{args.boot_args}\")")] if args.build_kernel else []),
+                *([("metal", f"Metal: fetch {metal_plugin.URL} into {args.cache / 'metal'} and check its SHA-256")]
+                  if p.fetch_plugin else []),
                 ("images", f"Images: decrypt {', '.join(n for n, _ in media.IMAGES.values())} into "
                            f"{args.cache / 'images'} with /usr/bin/aea and check their pinned digests"),
                 ("dtbs", f"DTBs: fetch {len(media.DTBS)} pinned device trees into {args.cache / 'firmware'}"),
@@ -920,6 +957,13 @@ def build_flow(args, rep, p: Plan) -> tuple:
             ipsw = media.check_ipsw(Path(args.ipsw).expanduser().resolve()) if args.ipsw else \
                 media.download_ipsw(args.cache)
             rep.done("ipsw", f"IPSW verified: {ipsw}")
+            if p.fetch_plugin:
+                media.STEP = "metal"
+                rep.start("metal", "Checking the Metal plug-in")
+                args.metal_bundle = media.fetch_plugin(args.cache / "metal")
+                if bundle_cdhashes(args.metal_bundle) != p.cdhashes:
+                    raise InstallError(f"{args.metal_bundle} doesn't have the pinned CDHashes", events.MEDIA)
+                rep.done("metal", f"Metal plug-in verified: {args.metal_bundle}")
             if args.build_kernel:
                 make_kernel(args, rep, p, ipsw, work / "kernel")
             media.STEP = "images"
