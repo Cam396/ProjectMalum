@@ -26,7 +26,7 @@ inline constexpr uint64_t kV3dCore0Phys   = 0x1002008000ULL;
 inline constexpr uint64_t kV3dSmsPhys     = 0x1002030800ULL;
 
 /* Low-RAM V3D MMU arenas (below 0x08000000 initramfs and 0x40000000 XNU RAM) */
-inline constexpr uint64_t kV3dScratchPhys = 0x06001000ULL;  /* 4 KiB illegal-addr scratch */
+inline constexpr uint64_t kV3dScratchPhys = 0x06001000ULL;  /* 4 KiB illegal-addr scratch, guard page */
 inline constexpr uint64_t kV3dPtPhys      = 0x06400000ULL;  /* 4 MiB flat 1-level PT */
 inline constexpr uint32_t kV3dPtBytes     = 4u * 1024u * 1024u;
 inline constexpr uint32_t kV3dPtEntries   = kV3dPtBytes / 4u;  /* 1M x 4 KiB = 4 GiB VA */
@@ -909,9 +909,11 @@ template <class Runs> BoEntry *install_buffer_locked(BoKind kind, size_t bytes, 
     const int slot = alloc_bo_slot_locked();
     if (slot < 0) return bo_failed_locked(BoFailure::kSlots);
     const auto pages = static_cast<uint32_t>(1 + (bytes - 1) / PageTable::unit);
-    const auto range = g.pages.take(pages);
+    const auto range = g.pages.take(pages + 1); /* and the guard page */
     if (!range.first) return bo_failed_locked(BoFailure::kAddress);
-    const bool ready = PageTable{g.pt}.populate(range, bytes, runs);
+    const PageTable table{g.pt};
+    const bool ready = table.populate(range, bytes, runs);
+    if (ready) table.guard(range.first + pages, kV3dScratchPhys);
     publish_page_edits();
     if (!ready) {
         g.pages.give(range);
@@ -1074,7 +1076,7 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
 
     const uint32_t start_page = bo->gpu_va >> 12;
     g_released.add(handle, bo->gpu_va, static_cast<uint32_t>(bo->size_bytes));
-    PageTable{g.pt}.clear(start_page, bo->num_pages_4k);
+    PageTable{g.pt}.clear(start_page, bo->num_pages_4k + 1u); /* and the guard page */
     publish_page_edits();
     const PageRange reservation{start_page, start_page + bo->va_alloc_pages};
     g.addresses->retire(reservation);
@@ -1559,6 +1561,9 @@ bool init() noexcept {
     }
     g.pt = reinterpret_cast<volatile uint32_t *>(g.pt_map.raw());
     for (uint32_t i = 0; i < kV3dPtEntries; ++i) g.pt[i] = 0u;
+    /* The GPU reads this page behind every buffer. To a list reader zeros mean halt. */
+    for (uint32_t at = 0; at < 0x1000u; at += 4u)
+        g.scratch_map.wr32(at, 0u);
     __asm__ volatile("dsb sy" ::: "memory");
 
     if (!program_mmu_and_irqs()) return false;

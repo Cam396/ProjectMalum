@@ -1,4 +1,5 @@
-"""Memory of a destroyed GPU buffer is freed only after the GPU has forgotten its address."""
+"""A GPU buffer's pages: one more behind its end that can be read, and memory freed only after the GPU has
+forgotten its address."""
 
 import re
 import shutil
@@ -23,11 +24,14 @@ class TestLentMemory(unittest.TestCase):
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
         source = (KEXT / "v3d71_hw.cpp").read_text()
-        entry = cut(source, "struct BoEntry", "\n};\n")
+        entry = cut(source, "enum class BoFailure", "\n};\n") + cut(source, "struct BoEntry", "\n};\n")
         code = "".join(cut(source, f) for f in [
+            "void register_bo_slot_locked(",
             "BoEntry *find_bo_locked(",
             "int alloc_bo_slot_locked(",
             "void publish_page_edits(",
+            "BoEntry *bo_failed_locked(",
+            "template <class Runs> BoEntry *install_buffer_locked(",
             "void release_backing(",
             "bool any_lent(",
             "void return_lent(",

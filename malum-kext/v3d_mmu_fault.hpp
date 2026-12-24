@@ -14,7 +14,8 @@ namespace malum::v3d {
 // and its buffers stay pinned until it retires. A job that runs on may have read
 // scratch bytes where its data was missing; it still completes as Succeeded.
 // Write and cap violations, TFU and compute-only jobs, and pi5_v3d_mmu_fatal=1
-// keep failing at once.
+// keep failing at once. So does a write to the page behind a buffer: that page is
+// there for reads only (PageTable::guard).
 //
 // A job that faults on every tile must not turn into an interrupt storm: after
 // kSoftFaultWakes faults the job's waits stop waking for page-table faults, and

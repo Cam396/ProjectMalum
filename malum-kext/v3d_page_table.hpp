@@ -12,12 +12,20 @@ struct PhysicalRun {
 struct PageTable {
     static constexpr uint64_t unit = 4096;
     static constexpr uint64_t limit = uint64_t{1} << 36;
-    static constexpr uint32_t writable = (1u << 29) | (1u << 28);
+    static constexpr uint32_t valid = 1u << 28;
+    static constexpr uint32_t writable = (1u << 29) | valid;
     volatile uint32_t *entries;
 
     void clear(uint32_t first, uint32_t count) const noexcept {
         while (count)
             entries[first + --count] = 0;
+    }
+
+    // The page behind a buffer. The GPU reads past the end on its own: one word in a stream of
+    // constants, up to 64 bytes in the texture unit's copies. Such a read finds this page instead
+    // of a missing or foreign one. A write here is still a fault.
+    void guard(uint32_t page, uint64_t address) const noexcept {
+        entries[page] = valid | static_cast<uint32_t>(address / unit);
     }
 
     template <class Next> bool populate(PageRange reservation, uint64_t length, Next next) const noexcept {

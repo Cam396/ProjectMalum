@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-/* Host test for freeing GPU buffers. The driver's own functions (cut out of v3d71_hw.cpp by
+/* Host test for making and freeing GPU buffers. The driver's own functions (cut out of v3d71_hw.cpp by
  * test_v3d_lent_memory.py) run against a model GPU that keeps translations until it is flushed. Freeing memory
- * the model can still reach is the failure. */
+ * the model can still reach is a failure, and so is a read just past a buffer that finds no page or another
+ * buffer's. */
 
 #include <cstdint>
 #include <cstdio>
@@ -12,6 +13,7 @@
 
 #include "v3d_address_index.hpp"
 #include "v3d_failure.hpp"
+#include "v3d_page_table.hpp"
 #include "v3d_recovery.hpp"
 
 using namespace malum;
@@ -31,7 +33,9 @@ const char *g_case = "";
 
 constexpr uint32_t kMaxBos = 8u;
 constexpr uint32_t kIODirectionInOut = 3u;
-enum : uint8_t { kBoKindAlloc = 1, kBoKindPhys = 2, kBoKindIOSurface = 3 };
+constexpr uint32_t kV3dPtEntries = 1u << 20;
+constexpr uint64_t kV3dScratchPhys = 0x06001000ull;
+enum BoKind : uint8_t { kBoKindAlloc = 1, kBoKindPhys = 2, kBoKindIOSurface = 3 };
 struct OSObject {
     int refs;
     int wired;
@@ -47,13 +51,16 @@ struct IOLock {
 
 #include "v3d_entry.inc"
 
-using Pages = PageArena<16384u, kMaxBos>;
+using Pages = PageArena<kV3dPtEntries, kMaxBos>;
 using Index = AddressIndex<Pages, kMaxBos>;
 struct {
     IOLock *lock, *hw_lock;
     Recovery recovery;
     MappingChanges mappings;
     volatile uint32_t *pt;
+    bool online;
+    uint32_t next_handle;
+    BoFailure bo_failure;
     Pages pages;
     Index *addresses;
     BoEntry *bos;
@@ -116,29 +123,29 @@ void mem_zero(void *p, size_t n) {
 
 #include "v3d_lent.inc"
 
-uint32_t g_next_handle = 100u;
+/* Memory of buffer n: 256 MiB apart. */
+constexpr uint64_t memory_of(uint32_t n) {
+    return uint64_t{n} << 28;
+}
+BoEntry *install(uint8_t kind, size_t bytes) {
+    const uint64_t at = memory_of(g.next_handle);
+    return install_buffer_locked(static_cast<BoKind>(kind), bytes,
+                                 [=](uint64_t offset) { return PhysicalRun{at + offset, bytes - offset}; });
+}
+/* What the GPU finds at an address: a physical one, or 0 for a fault. */
+uint64_t reach(uint64_t va, uint32_t rights) {
+    const uint32_t entry = g.pt[va >> 12];
+    return (entry & rights) == rights ? (uint64_t{entry & 0xffffffu} << 12) + va % 4096u : 0u;
+}
 /* A buffer that the GPU has used: its translation is cached. */
 BoEntry *make(uint8_t kind, OSObject *memory, size_t bytes = 65536u) {
-    const int slot = alloc_bo_slot_locked();
-    if (slot < 0) return nullptr;
-    auto &bo = g.bos[slot];
-    CHECK(!bo.used && !bo.lent);
-    const auto range = g.pages.take(16u);
-    bo = {};
-    bo.used = bo.prepared = true;
-    bo.kind = kind;
-    bo.handle = g_next_handle++;
-    bo.gpu_va = range.first << 12;
-    bo.num_pages_4k = 16u;
-    bo.va_alloc_pages = range.count();
-    bo.size_bytes = bytes;
+    BoEntry *made = install(kind, bytes);
+    if (!made) return nullptr;
+    auto &bo = *made;
+    bo.prepared = true;
     *memory = {1, 1, bo.handle};
     if (kind == kBoKindAlloc) bo.mem = static_cast<IOBufferMemoryDescriptor *>(memory);
     if (kind != kBoKindAlloc) bo.ext_md = static_cast<IOMemoryDescriptor *>(memory);
-    g.addresses->assign(range, static_cast<uint32_t>(slot));
-    g.pt[range.first] = 1u;
-    ++g.live_bos;
-    g.bo_active_end = kMaxBos;
     g_cached.insert(memory->page);
     return &bo;
 }
@@ -157,7 +164,7 @@ bool job_begins() {
 }
 void start(const char *name) {
     static IOLock a, b, c;
-    static uint32_t pt[16384];
+    static uint32_t pt[kV3dPtEntries];
     static Index index;
     static BoEntry bos[kMaxBos];
     static int16_t hints[kMaxBos];
@@ -167,13 +174,61 @@ void start(const char *name) {
     q = {};
     std::memset(bos, 0, sizeof(bos));
     std::memset(hints, -1, sizeof(hints));
+    std::memset(pt, 0, sizeof(pt));
     g.lock = &a, g.hw_lock = &b, q.lock = &c;
     g.pt = pt, g.addresses = &index, g.bos = bos, g.handle_hint = hints;
     g.pages.reset(holes);
+    g.online = true, g.next_handle = 1u;
     q.worker_started = q.worker_sleeping = true;
     g_cached.clear();
     g_flush_works = true;
     g_flushes = g_wakeups = 0;
+}
+
+/* The bytes of a buffer are its own. Right behind its pages the GPU reads the scratch page and cannot write. */
+void check_ends(const BoEntry &bo) {
+    const uint64_t last = bo.gpu_va + bo.size_bytes - 1u, end = (last | 4095u) + 1u;
+    CHECK(reach(bo.gpu_va, PageTable::writable) == memory_of(bo.handle));
+    CHECK(reach(last, PageTable::writable) == memory_of(bo.handle) + bo.size_bytes - 1u);
+    for (const uint64_t past : {0u, 3u, 63u, 4095u}) {
+        CHECK(reach(end + past, PageTable::valid) == kV3dScratchPhys + past);
+        CHECK(!reach(end + past, PageTable::writable));
+    }
+}
+
+void page_behind_a_buffer() {
+    /* less than a page, less than a group of 64 KiB, exactly one or more groups, one byte more */
+    for (const size_t bytes : {1u, 4096u, 16384u, 61440u, 65535u, 65536u, 65537u, 131072u, 1u << 20}) {
+        start("the page behind a buffer");
+        BoEntry *bo[3];
+        for (auto &b : bo) {
+            b = install(kBoKindAlloc, bytes);
+            CHECK(b);
+            if (!b) return;
+        }
+        for (const auto *b : bo)
+            check_ends(*b);
+        const uint32_t va = bo[1]->gpu_va, pages = bo[1]->num_pages_4k;
+        CHECK(destroy(bo[1]));
+        for (uint32_t i = 0; i <= pages; ++i)
+            CHECK(!g.pt[(va >> 12) + i]);
+        check_ends(*bo[0]);
+        check_ends(*bo[2]);
+        /* the address is used again, by a smaller one */
+        const auto *next = install(kBoKindIOSurface, 1u);
+        CHECK(next && next->gpu_va == va);
+        if (next) check_ends(*next);
+        check_ends(*bo[0]);
+        check_ends(*bo[2]);
+    }
+
+    start("a buffer without memory leaves no page behind");
+    CHECK(!install_buffer_locked(kBoKindAlloc, 65536u, [](uint64_t offset) {
+        return PhysicalRun{offset ? 0u : memory_of(1u), 4096u};
+    }));
+    CHECK(g.bo_failure == BoFailure::kPages && !g.live_bos && g.pages.frontier == g.pages.base);
+    for (uint32_t i = 0; i < 64u; ++i)
+        CHECK(!g.pt[g.pages.base + i]);
 }
 
 IOBufferMemoryDescriptor g_a, g_b;
@@ -270,6 +325,8 @@ int main() {
     CHECK(g_md.refs == 1);
     reclaim_lent();
     CHECK(g_md.refs == 0 && g_md.wired == 1);
+
+    page_behind_a_buffer();
 
     if (g_failures) return 1;
     std::puts("v3d lent memory: ok");
