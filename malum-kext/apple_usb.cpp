@@ -88,7 +88,7 @@ struct Controller {
     bool msi;
     bool level; /* RP1 waits for its IACK between messages */
 };
-Controller g_hc[kFunctions];
+constinit Controller g_hc[kFunctions]{};
 MmioRegion g_gicd;
 
 enum InitState : uint32_t { kIdle, kStarting, kReady, kFailed };
