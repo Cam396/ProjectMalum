@@ -24,15 +24,23 @@ This is an experimental port. Use a spare drive and a Pi with nothing on it you 
 On an Apple silicon Mac, paste this line into Terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash -s -- --plain --account malum
 ```
+
+`malum` is the name you'll sign in with, so change it if you like. The animated version of the installer has a bug and
+comes back in v0.3.2.
+
+**Already started the animated version?** Its picture can stop, and the installer itself can stop with an error.
+- If only the picture stops, the installer keeps working. Wait until it says "is ready: put it in the Pi" before you take
+  the card out.
+- If it stops with an error, the card hasn't been touched yet. Run the line above. It uses the finished download.
 
 **The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
 and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
 It downloads the current release into `~/Malum`, checks its SHA-256 and starts `malum-install`. That checks the Mac,
-asks for the drive, a name and an account, shows the whole plan and starts only after you've confirmed it.
+asks for the drive, shows the whole plan, starts only after you've confirmed it and then asks for the account's password.
 
 - Read the script first: `curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | less`
 - Pass options to `malum-install`: put them after `bash -s --`, for example `... | bash -s -- --dry-run`.
@@ -77,9 +85,6 @@ gzip -1 -k ~/malum-base.img          # optional; the installer unpacks .gz and .
 `--boot-from-base` takes the kernel, armstub and `config.txt` that the Mac put on the base image. Without it
 Linux uses its own (section 1). `--base-image` also takes an `http://`, `https://` or `file://` URL. The manifest is looked up next
 to it (`<image>.json`, without the `.gz`/`.xz`), or pass `--base-manifest`.
-
-**Known problem:** the picture can stop while the card is being checked. The installer keeps working. Wait until it says
-"is ready: put it in the Pi" before you take the card out.
 
 In a terminal, `malum-install` shows its steps with a picture. `--plain` or `NO_COLOR` gives plain text, and scripts
 always get that. With VoiceOver on or in a small window there's no picture. Every run in a terminal also writes

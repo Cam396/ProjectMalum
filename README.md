@@ -125,14 +125,21 @@ Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
 1. Open Terminal on an Apple silicon Mac and paste this:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash -s -- --plain --account malum
    ```
 
-2. Answer a few questions and pick the SD card. The mascot does the rest.
-3. Put the card in the Pi and plug in the power.
+   `malum` is the name you'll sign in with, so change it if you like. The animated version of the installer has a bug and
+   comes back in v0.3.2.
 
-**Known problem:** the picture can stop while the card is being checked. The installer keeps working. Wait until it says
-"is ready: put it in the Pi" before you take the card out.
+2. Pick the SD card, confirm that it gets erased and choose a password. The installer does the rest.
+3. When it says "is ready: put it in the Pi", put the card in the Pi and plug in the power.
+
+It takes about 30 minutes on a fast connection, most of it Apple's 25.6 GB download, plus the time to write the card.
+
+**Already started the animated version?** Its picture can stop, and the installer itself can stop with an error.
+- If only the picture stops, the installer keeps working. Wait until it says "is ready: put it in the Pi" before you take
+  the card out.
+- If it stops with an error, the card hasn't been touched yet. Run the line above. It uses the finished download.
 
 **The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
 and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
