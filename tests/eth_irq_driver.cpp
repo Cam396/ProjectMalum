@@ -154,6 +154,7 @@ struct MmioRegion {
 struct DriverState {
     MmioRegion mmio;
     IOLock *tx_lock;
+    uint32_t phy_addr;
     ifnet_t ifp;
     GemDesc64 *rx_ring, *tx_ring;
     uint64_t rp1_bar1_pa;

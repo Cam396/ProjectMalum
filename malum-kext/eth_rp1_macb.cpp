@@ -32,7 +32,6 @@ namespace {
 
 inline constexpr uint64_t kPcie2Phys = 0x1000120000ULL;
 inline constexpr uint64_t kRp1GemPhys = 0x1f00100000ULL;
-inline constexpr uint32_t kPhyAddr = 1u;                     /* bcm2712-rpi-5-b.dts: ethernet-phy@1 */
 inline constexpr uint32_t kRxRingSize = 512u;                /* 512 * 16B = 8 KiB (uncached ml_io_map ring) */
 inline constexpr uint32_t kTxRingSize = eth_tx::kTxRingSize; /* 1024 * 16B = 16 KiB (full 16 KiB page) */
 inline constexpr uint32_t kRxBufSize = 2048u;
@@ -256,6 +255,7 @@ struct DriverState {
     MmioRegion mmio;
     IOLock *tx_lock;
     IOLock *mdio_lock;
+    uint32_t phy_addr; /* set by find_phy() */
     ifnet_t ifp;
 
     /* 64-bit physically contiguous descriptor rings (each 256 * 16B = 4 KiB) */
@@ -376,6 +376,21 @@ bool mdio_write(uint32_t phy, uint32_t reg, uint16_t val) noexcept {
     return ok;
 }
 
+/* The PHY answers at address 1 on the Pi 5 and Pi 500 (bcm2712-rpi-5-b.dts: ethernet-phy@1) and at 0 on the CM5
+ * (bcm2712-rpi-cm5-cm5io.dts: ethernet-phy@0). */
+bool find_phy(int &id1, int &id2) noexcept {
+    static constexpr uint32_t kAddrs[] = {1u, 0u};
+    for (const uint32_t addr : kAddrs) {
+        id1 = mdio_read(addr, 2u);
+        id2 = mdio_read(addr, 3u);
+        if (id1 >= 0 && id2 >= 0 && (id1 != 0xFFFF || id2 != 0xFFFF)) {
+            g_drv->phy_addr = addr;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool reset_phy_via_rp1_gpio() noexcept {
     MmioRegion gpio{};
     const uint64_t base = g_drv->rp1_bar1_pa + kRp1IoBank0;
@@ -437,11 +452,11 @@ void post_link_event(bool up) noexcept {
 
 bool poll_phy_link(bool log_changes) noexcept {
     /* Read BMSR twice (link-down bit is latch-low per IEEE 802.3) */
-    (void)mdio_read(kPhyAddr, 1u);
-    const int bmsr = mdio_read(kPhyAddr, 1u);
+    (void)mdio_read(g_drv->phy_addr, 1u);
+    const int bmsr = mdio_read(g_drv->phy_addr, 1u);
     int aux = -1;
     if (bmsr >= 0 && (bmsr & 0xFFFF) != 0xFFFF && (bmsr & 0x0004) != 0) {
-        aux = mdio_read(kPhyAddr, 0x19u);
+        aux = mdio_read(g_drv->phy_addr, 0x19u);
     }
     const link::State prev{g_drv->link_up, g_drv->speed_mbps, g_drv->full_duplex, g_drv->mdio_fault};
     const link::Step next = link::step(prev, bmsr, aux);
@@ -1318,7 +1333,7 @@ bool start_interrupt() noexcept {
             (void)g_drv->mmio.rd32(kRegIsr);
             if (!g_drv->isr_read_clears) g_drv->mmio.wr32(kRegIsr, 0xFFFFFFFFu);
             g_drv->mmio.wr32(kRegIer, kIntMdioDone);
-            (void)mdio_read(kPhyAddr, 1u);
+            (void)mdio_read(g_drv->phy_addr, 1u);
             for (uint32_t ms = 0; ms < 20u; ++ms) {
                 if (__atomic_load_n(&g_drv->irq_hits, __ATOMIC_ACQUIRE))
                     return true; /* keeps the reference */
@@ -1675,12 +1690,13 @@ bool register_ethernet() noexcept {
     g_drv->mmio.wr32(kRegUsrio, 1u); /* RGMII */
     g_drv->mmio.wr32(kRegNcfgr, kNcfgrClkDiv128);
 
-    const int phy_id1 = mdio_read(kPhyAddr, 2u);
-    const int phy_id2 = mdio_read(kPhyAddr, 3u);
+    int phy_id1 = -1;
+    int phy_id2 = -1;
+    const bool phy_found = find_phy(phy_id1, phy_id2);
     klog("[MALUM-ETH] BCM54213PE PHY@%u ID=%04x:%04x MAC=%02x:%02x:%02x:%02x:%02x:%02x dmaHi=0x%llx\n",
-         kPhyAddr, phy_id1 & 0xFFFF, phy_id2 & 0xFFFF, g_drv->mac[0], g_drv->mac[1], g_drv->mac[2],
+         g_drv->phy_addr, phy_id1 & 0xFFFF, phy_id2 & 0xFFFF, g_drv->mac[0], g_drv->mac[1], g_drv->mac[2],
          g_drv->mac[3], g_drv->mac[4], g_drv->mac[5], static_cast<unsigned long long>(g_drv->dma_hi_mask));
-    if (phy_id1 < 0 || phy_id2 < 0 || ((phy_id1 & 0xFFFF) == 0xFFFF && (phy_id2 & 0xFFFF) == 0xFFFF)) {
+    if (!phy_found) {
         klog("[MALUM-ETH] PHY not responding after GPIO32 reset (MDIO=0x%04x:0x%04x)\n", phy_id1 & 0xFFFF,
              phy_id2 & 0xFFFF);
         return false;
@@ -1689,9 +1705,9 @@ bool register_ethernet() noexcept {
     /* Advertise 10/100/1000 full+half duplex and restart auto-negotiation asynchronously.
      * Gigabit auto-negotiation takes >1.5 s after GPIO32 reset; blocking boot here always timed out
      * while napi_worker_thread polls link state at 200 ms intervals and brings en0 up in parallel. */
-    (void)mdio_write(kPhyAddr, 4u, 0x01E1u);
-    (void)mdio_write(kPhyAddr, 9u, 0x0300u);
-    (void)mdio_write(kPhyAddr, 0u, 0x1200u);
+    (void)mdio_write(g_drv->phy_addr, 4u, 0x01E1u);
+    (void)mdio_write(g_drv->phy_addr, 9u, 0x0300u);
+    (void)mdio_write(g_drv->phy_addr, 0u, 0x1200u);
 
     /* Allocate 64-bit DMA rings & pre-arm 256 zero-copy RX mbufs */
     if (!init_rings()) {
