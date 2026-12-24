@@ -1,9 +1,12 @@
 # Installing Malum
 
-`malum-install` puts macOS 27.2.1 (26B131) for a Raspberry Pi 5 on an image file or on a drive: an
-SD card, a USB drive or an NVMe drive in a USB enclosure. An Apple silicon Mac does all of it: it
-downloads macOS from Apple, builds the kernel and the disk, and writes the drive. Linux can write a
-base image that a Mac built.
+`malum-install` puts macOS 27.2.1 (26B131) for a Raspberry Pi 5 on an SD card or into an image file. An Apple silicon
+Mac does all of it: it downloads macOS from Apple, builds the kernel and the disk, and writes the card. Linux can
+write a base image that a Mac built.
+
+**Use an SD card.** It's the only kind of drive macOS has run from in our tests. The installer also writes USB drives
+and NVMe drives in a USB enclosure, but NVMe needs a new test since its driver was reworked, and nobody has tried a USB
+stick or a USB SSD as the start drive. It says so before it erases one.
 
 The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is used with its
 author's permission.
@@ -51,7 +54,7 @@ The answers can also be options:
 
 That's the whole install. The Mac needs only the Xcode command line tools, no other computer and nothing from
 Homebrew. The first run downloads 25.6 GB from Apple; building the kernel and the image took two minutes on
-an M1 with everything downloaded. For an NVMe drive add `--boot-args pi5_pcie_gen=3`.
+an M1 with everything downloaded.
 
 On Linux, build a base image on a Mac first, then copy it and its `.json` manifest over:
 
@@ -146,7 +149,7 @@ On the Mac:
   `/usr/bin/python3`, `aea`, `openssl`, `curl`, `hdiutil`, `diskutil`, `newfs_msdos` and `clang`, and
   stops if one is missing. It links the kernel's own parts with `malum-xlate/elflink.py`, because Apple's
   linker can't write ELF. Nothing from Homebrew or pip. It has been run on macOS 27.4 beta only.
-- About 96 GB free: 25.6 GB for the IPSW, up to 40 GB while the images are decrypted (17 GB stay) and up to
+- About 100 GB free: 25.6 GB for the IPSW, up to 40 GB while the images are decrypted (17 GB stay) and up to
   30 GB for the built disk.
 - Network access. Apple's key server provides the image keys even if you already have the IPSW.
 - `sudo`. The build mounts and edits disk images as root.
@@ -228,7 +231,7 @@ On the Mac without `--base-image`:
    into the staged kernel. See [Wi-Fi and Bluetooth](#wi-fi-and-bluetooth).
 7. Builds the disk image with `sudo` and `malum-xlate/build_nvme_image.py` (log in
    `<cache>/logs/`). This sets the xART volume role and the System+Data volume group on the Mac, so
-   the Pi needs no single-user pass. It formats the first partition as FAT32 `BOOT`, copies the
+   the Pi needs no single-user pass. It writes the first partition as FAT32 `BOOT` (`fat32.py`) with the
    staged files and writes `cmdline.txt` with `root=PARTUUID=` set to the new APFS partition.
 8. For `--out`, hashes the image and writes `<image>.json`, the manifest Linux needs.
 9. For a drive, writes the image, reads it back and ejects the drive.
@@ -464,6 +467,8 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 ## Not covered or not tried
 
 - Starting a Pi from a drive that a Mac alone built and wrote.
+- Starting from an installed SD card alone. In our tests the kernel came over the network and macOS from the card.
+- Starting from a USB stick or USB SSD, and from NVMe with the current driver (try `--boot-args pi5_pcie_gen=3`).
 - Writing a physical drive. The drive code ran against attached disk images (macOS) and file-backed
   loop devices (Linux) only. Real USB, SD and NVMe-enclosure drives are covered by tests with fake
   `diskutil` and `lsblk` output.

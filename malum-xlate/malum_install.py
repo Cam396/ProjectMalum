@@ -404,8 +404,15 @@ def choose_target(args, drives: list) -> None:
         raise usage("no target chosen. Nothing was changed", "--out FILE or --disk DISK")
 
 
+# What macOS has started from on a Pi. A Mac shows a card in a USB reader as a USB drive, so this is said for all of those.
+USB_START = ("so far macOS has only run from an SD card on the Pi. If this is a card in a USB reader, that's fine. Nobody "
+             "has tried a USB stick or a USB SSD as the start drive, and NVMe needs a new test: the Pi may not start from it")
+
+
 def confirm_erase(drive, args, rep) -> None:
     phrase = f"ERASE {drive.name}"
+    if drive.bus not in ("SD", "Secure Digital"):
+        rep.warning("drive", USB_START)
     if rep.pretty:
         rep.erase_box(drive)
     rep.say(f"\n{drive.label}\nPartitions now: {', '.join(drive.volumes) or 'none'}")
@@ -762,8 +769,12 @@ def prepare(args, rep, mode: str) -> Plan:
         else:
             p.manifest = compose.load_manifest(Path(msrc).expanduser())
     protect = protect_paths(args)
+    if args.dry_run and not args.out and not args.disk:
+        rep.info("target", "No drive or file given, so this is the plan for an image file. For a drive add --disk DISK "
+                 "(malum-install list-drives)")
+        args.out = args.cache / "malum.img"
     if not args.out and not args.disk:
-        if not args.interactive or args.dry_run:
+        if not args.interactive:
             raise usage("pick a target", "--out FILE or --disk DISK (see malum-install list-drives)")
         if events.CURRENT.pretty:
             events.CURRENT.choose_drive(protect)
@@ -1195,7 +1206,7 @@ def list_command(args, rep) -> int:
     for name, why in refusals:
         rep.say(f"{name}: not offered ({why})")
     message = f"{len(drives)} drive(s) can be written." if drives else \
-        "No drive can be written. Connect an SD card, USB or NVMe drive of 32 GB or more."
+        "No drive can be written. Connect an SD card of 32 GB or more."
     rep.result(events.OK, message, drives=[d.as_dict() for d in drives],
                refused=[{"name": n, "reason": r} for n, r in refusals])
     return events.OK

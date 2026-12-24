@@ -8,7 +8,7 @@
 # What it does:
 #   1. checks that this Mac can do it
 #   2. starts Apple's installer for the command line tools, if they're missing, and waits for it
-#   3. downloads one Malum release (about 8 MB) into ~/Malum and checks its SHA-256
+#   3. downloads one Malum release (about 10 MB) into ~/Malum and checks its SHA-256
 #   4. starts malum-install from it, which asks its questions and shows its plan before it does anything
 # It never uses sudo itself. malum-install does, for building the disk image and for writing the drive, and says so.
 #

@@ -307,6 +307,19 @@ class TestComposeRuns(Contract):
         image.write_bytes(b"other")
         self.assertIsNone(compose.reusable(image, {"a": 1}))
 
+    def test_a_dry_run_needs_no_target(self) -> None:
+        code, ev, err = run_cli(self.base_args("--dry-run"))
+        self.assertEqual(code, 0, err)
+        self.assertIn("the plan for an image file", json.dumps(ev))
+        self.assertFalse((self.cache / "malum.img").exists())
+
+    def test_what_a_pi_may_not_start_from(self) -> None:
+        for bus, said in (("USB", 1), ("SD", 0), ("Secure Digital", 0)):
+            drive = drv.Drive("disk4", 32 * 10 ** 9, "Card", bus, (), "f" * 16)
+            rep = mock.Mock(pretty=False)
+            mi.confirm_erase(drive, SimpleNamespace(confirm_erase="disk4", confirm=None, interactive=False), rep)
+            self.assertEqual(rep.warning.call_count, said, bus)
+
     def test_a_stopped_helper_tidies_up_first(self) -> None:
         """Ctrl-C reaches the image builder too. The installer waits until it has detached its disk images."""
         helper = self.dir / "helper.py"

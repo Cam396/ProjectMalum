@@ -470,8 +470,8 @@ class Screen(events.Reporter):
                              f"({d.name})")
                     self.put(f"     On it now: {', '.join(d.volumes) or 'nothing'}")
             else:
-                self.para("Connect the drive for the Pi now: an SD card, a USB drive or an NVMe drive in a USB case, "
-                          "32 GB or more. Then press Return.")
+                self.para("Connect the SD card for the Pi now, 32 GB or more, in the Mac's own slot or in a USB reader. "
+                          "Then press Return.")
             if refusals:
                 self.put()
                 self.para(f"Not offered: {'; '.join(f'{n} ({why})' for n, why in refusals[:4])}"
@@ -1069,7 +1069,7 @@ class Screen(events.Reporter):
         self.put()
         self.heading("Stopped")
         self.rows([("Your drive", self.drive_state(True))] +
-                  ([("Next", f"{self.again()} Finished parts are kept.")] if self.began is not None else []))
+                  ([("Next", f"Finished parts are kept. {self.again()}")] if self.began is not None else []))
 
     def problem(self, code: int, message: str, hint: str | None) -> None:
         step = self.current if self.began is not None else None

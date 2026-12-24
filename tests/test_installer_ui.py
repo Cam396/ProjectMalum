@@ -647,7 +647,7 @@ class TestTerminal(cli.Contract):
                                     interrupt=" MB of 100 MB")
         self.assertEqual(code, events.INTERRUPTED, text)
         self.assertIn("is erased and not finished", " ".join(ui.SGR.sub("", text).split()))
-        self.assertTrue(text.rstrip().endswith("kept."), text[-300:])  # and nothing is left running
+        self.assertTrue(text.rstrip().endswith("again."), text[-300:])  # and nothing is left running
         self.cursor_is_back(text)
 
     def test_the_terminal_works_after_a_kill(self) -> None:
