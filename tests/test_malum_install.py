@@ -137,6 +137,9 @@ class TestKernelCheck(unittest.TestCase):
 class TestOptions(unittest.TestCase):
     def test_sizes(self) -> None:
         self.assertEqual(mi.parse_size("64g"), 64 << 30)
+        # The size for a base image that fits any drive must be the smallest drive the installer takes.
+        self.assertEqual(mi.parse_size("28g"), mi.install_drive.MIN_BYTES)
+        self.assertLessEqual(mi.MIN_OUT, mi.install_drive.MIN_BYTES)
         self.assertEqual(mi.parse_size("1t"), 1 << 40)
         self.assertEqual(mi.parse_size("4096"), 4096)
         for bad in ("64 GB", "-1g", "g"):

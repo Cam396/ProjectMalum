@@ -61,7 +61,7 @@ On Linux, build a base image on a Mac first, then copy it and its `.json` manife
 
 ```bash
 # on the Mac
-./malum-install --out ~/malum-base.img --size 29g --account cam --ssh-key ~/.ssh/id_ed25519.pub --hostname malum
+./malum-install --out ~/malum-base.img --size 28g --account cam --ssh-key ~/.ssh/id_ed25519.pub --hostname malum
 gzip -1 -k ~/malum-base.img          # optional; the installer unpacks .gz and .xz
 
 # on Linux
@@ -138,8 +138,8 @@ your own machines.
 - reads it all back: GPT, BOOT contents, both containers and the xART role.
 
 The APFS container keeps the base image's size. On a bigger drive the rest is free space between it
-and the iSC container. Growing the container on the Pi hasn't been tried. A 29g base (31.1 GB)
-fits every drive the installer accepts and leaves about 12 GB free inside APFS. The base must be
+and the iSC container. Growing the container on the Pi hasn't been tried. A 28g base (30.1 GB)
+fits every drive the installer accepts and leaves about 10 GB free inside APFS. The base must be
 no bigger than the drive.
 
 ## What you need
@@ -167,7 +167,8 @@ On Linux:
 
 Both:
 
-- For a drive install, a drive of at least 32 GB with 512-byte sectors.
+- For a drive install, a drive sold as 32 GB or more, with 512-byte sectors. Such cards often hold a little less;
+  the exact limit is 28 GiB (30.1 GB).
 
 ## 1. Building the kernel by hand
 
@@ -281,7 +282,7 @@ for what they do and for the other changes the build makes to the system.
 ## Which drives can be written
 
 `list-drives` shows the drives the installer accepts and why it refuses the others. Every platform
-needs a whole disk that's writable, uses 512-byte sectors, holds at least 32 GB, and doesn't hold the
+needs a whole disk that's writable, uses 512-byte sectors, holds at least 28 GiB (sold as 32 GB), and doesn't hold the
 running system, the cache, the IPSW or the base image.
 
 On macOS it also has to be a physical disk, not a disk image or APFS container, and external or the

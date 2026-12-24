@@ -64,8 +64,8 @@ CAFFEINATE = "/usr/bin/caffeinate"
 SPACE_IMAGES = 40e9  # decrypted OS, SystemOS and AppOS images, with headroom
 SPACE_BUILD = 30e9  # allocated blocks of the built disk image
 SPACE_COMPOSE_MIN = 2e9
-# Smallest --out image: the build writes about 18 GB, so 24g leaves a little room. A 29g base (31.1 GB) fits
-# every drive the installer accepts (32 GB and up).
+# Smallest --out image: the build writes about 18 GB, so 24g leaves a little room. A 28g base (30.1 GB) fits
+# every drive the installer accepts (install_drive.MIN_BYTES).
 MIN_OUT = 24 << 30
 COMMANDS = ("install", "doctor", "list-drives", "clean")
 # Options that change what goes inside APFS. Only a Mac build can apply them.
@@ -103,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--out", type=Path, help="write a disk image file")
     t.add_argument("--disk", help="erase and write this drive: disk4 on macOS, sdb on Linux (see list-drives)")
     t.add_argument("--size", help="size of the --out image (default 64g on a Mac, the base image's size with "
-                                  "--base-image); at least 24g, 29g for a base image that fits any drive")
+                                  "--base-image); at least 24g, 28g for a base image that fits any drive")
     t.add_argument("--list-drives", action="store_true", help=argparse.SUPPRESS)
     c = ap.add_argument_group("prompts and output")
     c.add_argument("--confirm-erase", metavar="DISK", help="confirm erasing DISK; must match --disk")
@@ -206,7 +206,7 @@ def validate(args) -> None:
         given = [f"--{k.replace('_', '-')}" for k in BUILD_ONLY if getattr(args, k)]
         if given:
             raise usage(f"{', '.join(given)} change what's inside APFS, which only a Mac build can write. Pass them "
-                        "when you build the base image on the Mac", "malum-install --out base.img --size 29g ...")
+                        "when you build the base image on the Mac", "malum-install --out base.img --size 28g ...")
     if args.radio_firmware and args.no_radio_firmware:
         raise usage("pass --radio-firmware or --no-radio-firmware, not both")
     if args.metal_bundle and args.no_metal_bundle:
@@ -231,7 +231,7 @@ def validate(args) -> None:
     if args.size is not None:
         size = parse_size(args.size)
         if size < min(MIN_OUT, install_drive.MIN_BYTES):
-            raise usage("--size must be at least 24g", "--size 29g")
+            raise usage("--size must be at least 24g", "--size 28g")
     clean_only = args.clean and not (args.out or args.disk)
     if args.command == "install" and not args.base_image and not clean_only and install_drive.host() != "darwin":
         raise usage("this machine can't build the macOS volumes (that needs an Apple silicon Mac). Build a base "
@@ -801,7 +801,7 @@ def prepare(args, rep, mode: str) -> Plan:
     if mode == "compose" and p.manifest and p.size < p.manifest["image"]["size"]:
         raise InstallError(f"the target ({p.size / 1e9:.1f} GB) is smaller than the base image "
                            f"({p.manifest['image']['size'] / 1e9:.1f} GB)", events.REFUSED,
-                           "build a smaller base on the Mac: --size 29g")
+                           "build a smaller base on the Mac: --size 28g")
     if p.manifest or mode == "build":
         p.inputs = inputs_for(args, mode, p.kernel, p.size, p.manifest["image"]["sha256"] if p.manifest else None,
                               p.cdhashes, p.kernel_source)

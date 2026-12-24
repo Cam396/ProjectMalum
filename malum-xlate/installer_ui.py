@@ -550,7 +550,7 @@ class Screen(events.Reporter):
         self.heading("2 of 3   The drive")
         self.choose_drive(protect(a))
         if a.out and not a.base_image:
-            a.size = "29g"  # the size that fits every drive
+            a.size = "28g"  # install_drive.MIN_BYTES: fits every drive
         if not a.base_image:
             self.ask_names()
         self.log.say("The same run without questions: " + self.command())

@@ -70,7 +70,7 @@ class TestEligible(unittest.TestCase):
             "not a physical disk": info(VirtualOrPhysical="Virtual"),
             "read-only": info(WritableMedia=False),
             "4096-byte sectors (512 needed)": info(DeviceBlockSize=4096),
-            "smaller than 32 GB": info(TotalSize=31 * GB),
+            "smaller than 32 GB": info(TotalSize=drv.MIN_BYTES - drv.SECTOR),
             "not a whole disk": info(WholeDisk=False),
         }
         for reason, disk in cases.items():
@@ -81,6 +81,11 @@ class TestEligible(unittest.TestCase):
         # An internal SD reader whose card is the OS medium is still internal.
         sd_os = info(Internal=True, BusProtocol="Secure Digital", OSInternalMedia=True)
         self.assertEqual(drv.eligible(sd_os, "disk4", set()), "internal disk")
+
+    def test_cards_sold_as_32_gb_qualify(self) -> None:
+        for size in (31_914_983_424, 30_908_350_464, drv.MIN_BYTES):  # two real cards, and the limit itself
+            self.assertIsNone(drv.eligible(info(TotalSize=size), "disk4", set()), size)
+        self.assertEqual(drv.eligible(info(TotalSize=16 * GB), "disk4", set()), "smaller than 32 GB")
 
     def test_missing_internal_flag_counts_as_internal(self) -> None:
         # Fail closed if diskutil leaves Internal out. From Sven Guenther's PR #33 (1860236).

@@ -43,6 +43,13 @@ class TestLinuxRules(unittest.TestCase):
         self.assertEqual(refused["loop0"], "loop device, not a drive")
         self.assertNotIn("sr0", refused)  # optical drives aren't listed at all
 
+    def test_cards_sold_as_32_gb_are_offered(self) -> None:
+        for size, offered in ((31_914_983_424, True), (30_908_350_464, True), (drv.MIN_BYTES, True),
+                              (drv.MIN_BYTES - drv.SECTOR, False)):
+            tree = {"blockdevices": [fx.lsblk_dev("sdb", size=size)]}
+            names, refused = self.listing(tree)
+            self.assertEqual((names, refused), (["sdb"], {}) if offered else ([], {"sdb": "smaller than 32 GB"}), size)
+
     def test_wsl_virtual_disks_are_all_refused(self) -> None:
         names, refused = self.listing(fx.WSL_TREE)
         self.assertEqual(names, [])

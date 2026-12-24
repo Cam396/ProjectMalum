@@ -353,7 +353,7 @@ def target_layout(base: dict, size: int, keep_guids: bool = False) -> dict:
         raise ComposeError("the target size isn't a whole number of sectors", events.USAGE)
     if size < base["size"]:
         raise ComposeError(f"the target ({size / 1e9:.1f} GB) is smaller than the base image "
-                           f"({base['size'] / 1e9:.1f} GB). Build the base smaller, e.g. --size 29g", events.REFUSED)
+                           f"({base['size'] / 1e9:.1f} GB). Build the base smaller, e.g. --size 28g", events.REFUSED)
     sectors = size // gpt.SECTOR
     isc_len = base["isc"]["last_lba"] - base["isc"]["first_lba"] + 1
     isc_first = (sectors - 34 + 1 - isc_len) // ALIGN * ALIGN

@@ -5,8 +5,8 @@ The macOS selection rules and the privilege handling follow Pectin's drive write
 apfs.py, github.com/Cosmo/pectin, 093ac1c) by Cosmo; used with permission. The Linux rules (lsblk)
 are Malum's own and apply the same idea.
 
-Only whole disks with 512-byte sectors and at least 32 GB are offered, and never a disk that holds
-the running system or a protected path (the cache, the IPSW, the base image).
+Only whole disks with 512-byte sectors and at least 28 GiB (cards sold as 32 GB) are offered, and never
+a disk that holds the running system or a protected path (the cache, the IPSW, the base image).
 - macOS: physical and external, or a Mac's built-in SD reader.
 - Linux: on a USB bus (sticks, card readers, NVMe enclosures) or an SD card in a built-in reader,
   and with nothing on it mounted or in use by LVM, RAID or disk encryption.
@@ -35,7 +35,9 @@ import gpt
 import install_events as events
 
 DISKUTIL = "/usr/sbin/diskutil"
-MIN_BYTES = 32_000_000_000
+# Cards sold as 32 GB hold less than 32,000,000,000 bytes: 31,914,983,424 is common, 30,908,350,464 exists.
+# 28 GiB takes them all, and a base image made with --size 28g fits every drive that is accepted.
+MIN_BYTES = 28 << 30
 SECTOR = 512
 MIB = 1 << 20
 CHUNK = 4 * MIB
