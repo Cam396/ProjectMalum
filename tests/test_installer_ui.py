@@ -5,6 +5,7 @@ MALUM_UPDATE_SCREENS=1 rewrites installer_screens.txt, the expected screens. Loo
 """
 from __future__ import annotations
 
+import codecs
 import contextlib
 import hashlib
 import io
@@ -552,6 +553,7 @@ def in_terminal(run, answers: list = (), env: dict | None = None, interrupt: str
             os._exit(code)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
     text, answers, seen, end = "", list(answers), 0, time.monotonic() + 60
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")  # a read can end in the middle of a character
     while time.monotonic() < end:
         if not select.select([fd], [], [], 0.2)[0]:
             continue
@@ -561,7 +563,7 @@ def in_terminal(run, answers: list = (), env: dict | None = None, interrupt: str
             break
         if not data:
             break
-        text += data.decode("utf-8", "replace")
+        text += decoder.decode(data)
         plain = ui.SGR.sub("", text)
         if answers and answers[0][0] in plain[seen:]:
             seen = plain.index(answers[0][0], seen) + len(answers[0][0])
