@@ -121,7 +121,11 @@ command_line_tools() {
 
 fetch() {
     local url=$1 sha256=$2 dir=$3 source=$4 got
-    say "Downloading Malum ${source##*/} into ${dir/#$HOME/~}"
+    local shown=$dir
+    case $dir in
+        "$HOME"/*) shown="~${dir#"$HOME"}" ;;
+    esac
+    say "Downloading Malum ${source##*/} into $shown"
     rm -rf "$dir"/.new.*
     new=$(mktemp -d "$dir/.new.XXXXXX")
     trap 'rm -rf "$new"' EXIT

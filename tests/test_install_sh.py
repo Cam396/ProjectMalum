@@ -89,6 +89,7 @@ class TestInstallSh(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn("malum-install [--dry-run --out a b.img]", text)
         self.assertIn("no keyboard", text)
+        self.assertIn(f"Downloading Malum {VERSION} into ~/Malum", text)
         self.assertIn(f"/releases/download/{VERSION}/malum-{VERSION}.tar.gz", self.log.read_text())
         self.assertEqual(sorted(p.name for p in self.malum.iterdir()), [".malum", "cache", VERSION])
         self.assertEqual((self.malum / VERSION / "build/install").resolve(), self.malum / "cache")
