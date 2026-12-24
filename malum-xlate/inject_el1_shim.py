@@ -528,9 +528,9 @@ def ensure_pac_switch_inline(kc: bytearray, *, allow_already_patched: bool = Fal
     if got == new and allow_already_patched:
         return False
     if got != old:
-        at = [hex(va) for (va, *_), g, o in zip(PAC_SWITCH_BLOCKS, got, old, strict=True) if g != o]
+        at = [hex(va) for (va, *_), g, o in zip(PAC_SWITCH_BLOCKS, got, old) if g != o]
         raise RuntimeError(f"unexpected PAC key switch at {', '.join(at)}")
-    for (va, *_), block in zip(PAC_SWITCH_BLOCKS, new, strict=True):
+    for (va, *_), block in zip(PAC_SWITCH_BLOCKS, new):
         struct.pack_into("<40I", kc, off(va), *block)
     return True
 
