@@ -1,6 +1,8 @@
 """Pi 5 armstub input, firmware handoff and counter calibration contracts."""
 
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -49,6 +51,23 @@ class ArmstubTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "TF-A"):
                 stub.build(archive, output)
             self.assertEqual(previous.read_bytes(), b"old")
+
+    def test_prebuilt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            stub.write_prebuilt(output)
+            data = (output / stub.STUB).read_bytes()
+            stub.validate_stub(data)
+            self.assertEqual((output / stub.NOTICES).read_bytes(), stub.notices())
+            note = (stub.PLATFORM / "README.md").read_text()
+            for fact in (stub.PREBUILT_SHA256, stub.REVISION, stub.SHA256):
+                self.assertIn(fact, note)
+
+            archive = Path(os.environ.get("MALUM_TFA_ARCHIVE", stub.PROJECT / "build/downloads/tf-a-2.16.0.tar.gz"))
+            if not archive.is_file() or not shutil.which("aarch64-linux-gnu-gcc"):
+                self.skipTest("rebuilding it needs the TF-A archive and an aarch64-linux-gnu toolchain")
+            stub.build(archive, output / "again")
+            self.assertEqual((output / "again" / stub.STUB).read_bytes(), data)
 
     def test_firmware_handoff_page(self):
         blob = bytearray(0x2000)
