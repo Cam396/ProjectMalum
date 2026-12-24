@@ -42,7 +42,7 @@ IMAGES_DATA = 17.2e9  # the three decrypted images
 CHECK_TIME = 60  # seconds to read the download once
 WIDTH, HEIGHT = 80, 24
 
-TEXT_AT = 2 + mascot.STAGE + 3  # where the text next to the working mascot starts
+TEXT_AT = mascot.STAGE + 3  # where the text next to the working mascot starts
 TICK = 0.125  # seconds between two pictures of the mascot; the text changes once a second
 SGR = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -260,8 +260,9 @@ class Screen(events.Reporter):
         columns, rows = self.size_of()
         self.art = columns >= WIDTH and rows >= HEIGHT and not (voiceover() if speak is None else speak)
         self.live = self.art and not args.verbose
+        self.seed = int(time.time()) if out is None else 0
         self.moves = self.art and out is None and not reduced_motion()
-        self.worker, self.above = mascot.Worker(), None  # above: lines from the welcome's picture down to the cursor
+        self.worker, self.above = mascot.Worker(self.seed), None  # above: lines from the welcome's picture down to the cursor
         self.steps, self.current, self.drive, self.target = [], None, None, None
         self.disk = "none"  # none, untouched, writing, unchecked, checked
         self.guided = False
@@ -615,7 +616,7 @@ class Screen(events.Reporter):
         self.log_path = self.args.cache / "logs" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-install.log")
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         f = self.log_path.open("w", encoding="utf-8", buffering=1)
-        f.write(self.log_text.getvalue())
+        f.write(self.log_text.getvalue() + (f"Seed of the mascot's scenes: {self.seed}\n" if self.moves else ""))
         self.log._out = self.log._err = f
         if self.live:
             self.go_live(f)
@@ -708,14 +709,14 @@ class Screen(events.Reporter):
             self.measure()
             self.texts, self.texts_at = self.frame(columns), now
         art = self.paint.cells(self.working()) if columns >= WIDTH and self.steps else []
-        lines = [(art[i - 1] if 1 <= i <= len(art) else [], text) for i, text in enumerate(self.texts)][:max(1, rows - 1)]
+        lines = [(art[i] if i < len(art) else [], text) for i, text in enumerate(self.texts)][:max(1, rows - 1)]
         if len(lines) != len(self.shown):
             up = f"\r\x1b[{len(self.shown)}A" if self.shown else ""
-            text = up + "".join(("  " + self.paint.line(a) + "   " if a else "") + t + "\x1b[K\n" for a, t in lines) + "\x1b[J"
+            text = up + "".join((self.paint.line(a) + "   " if a else "") + t + "\x1b[K\n" for a, t in lines) + "\x1b[J"
         else:
             text = ""
             for i, ((a, t), (b, u)) in enumerate(zip(self.shown, lines)):
-                new = f"\r\x1b[2C{mascot.changes(self.paint, a, b)}" if a != b else ""
+                new = "\r" + mascot.changes(self.paint, a, b) if a != b else ""
                 if t != u:
                     new += (f"\r\x1b[{TEXT_AT}C" if b else "\r") + u + "\x1b[K"
                 if new:
@@ -729,13 +730,15 @@ class Screen(events.Reporter):
         """The mascot and its blocks at this moment."""
         s = self.current
         if not s:
-            return mascot.figure(wide=mascot.STAGE)
+            return self.worker.grid(time.monotonic(), None, None, 0, "other", self.moves)
         part, key = None, s.key
-        if s.total and s.parts and s.key != "metal":
-            part = min(1.0, (s.parts[s.label] if s.key == "ipsw" else sum(s.parts.values())) / s.total)
-            key += s.label if s.key == "ipsw" else ""
-        check = s.key in ("verify", "hash") or (s.key == "ipsw" and (s.label or "").startswith("Checking"))
-        return self.worker.grid(time.monotonic(), key, part, 2 + self.steps.index(s), s.key == "write", check, self.moves)
+        kind = {"ipsw": "download", "images": "unpack", "verify": "check", "hash": "check", "compose": "build"}.get(key, key)
+        if s.total and s.parts and key != "metal":
+            part = min(1.0, (s.parts[s.label] if key == "ipsw" else sum(s.parts.values())) / s.total)
+        if key == "ipsw" and (s.label or "").startswith("Checking"):
+            key, kind = "ipsw check", "check"
+        return self.worker.grid(time.monotonic(), key, part, 2 + self.steps.index(s),
+                                kind if kind in mascot.BETWEEN else "other", self.moves)
 
     def remaining(self) -> float:
         now = self.clock()

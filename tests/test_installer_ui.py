@@ -131,6 +131,8 @@ class TestMascot(unittest.TestCase):
         for look in looks:
             for eyes in mascot.EYES:
                 for mouth in mascot.MOUTH:
+                    if mouth == "yawn" and look[1] == 1:
+                        continue
                     for worried in (False, True) if look[1] == 0 else (False,):
                         grid = ["".join(row) for row in mascot.figure(look, eyes, mouth, worried=worried)]
                         self.assertEqual([row.replace("w", "d") for row in grid], plain, (look, eyes, mouth))
@@ -150,25 +152,93 @@ class TestMascot(unittest.TestCase):
         self.assertEqual(["".join(row) for row in mascot.drawing(1)], mascot.LOGO)
         self.assertFalse(before != sum(c != "." for row in mascot.LOGO for c in row))
 
+    @staticmethod
+    def pile(worker, grid: list) -> set:
+        """The places of the pile that are filled."""
+        found = set()
+        for i in range(mascot.PILE):
+            x, y = worker.place(i)
+            if all(grid[py][px] != "." for px in (x, x + 1) for py in (y, y + 1)):
+                found.add(i)
+        return found
+
+    def film(self, kind: str, seconds: float, seed: int = 1, moves: bool = True, start: float = 0.0) -> tuple:
+        """A step that takes this long, at eight pictures a second: (worker, [(part, grid)])."""
+        worker, seen = mascot.Worker(seed), []
+        for i in range(int(seconds * 8) + 1):
+            part = None if kind == "kernel" else start + (1 - start) * i / (seconds * 8)
+            grid = worker.grid(1000 + i / 8, kind, part, 8, kind, moves)
+            self.assertEqual((len(grid), {len(row) for row in grid}), (mascot.HIGH, {mascot.STAGE}))
+            self.assertLessEqual({c for row in grid for c in row}, set(".rgdwys"))
+            seen.append((part, grid))
+        return worker, seen
+
     def test_the_pile_is_the_progress(self) -> None:
-        for moves in (True, False):
-            for key, carry, check in (("ipsw", False, False), ("write", True, False)):
-                worker, now, seen = mascot.Worker(), 0.0, set()
-                for step in range(401):
-                    now += 0.125
-                    grid = worker.grid(now, key, step / 400, 8, carry, check, moves)
-                    self.assertEqual({len(row) for row in grid}, {mascot.STAGE})
-                    pile = sum(c != "." for row in grid[8:] for c in row[mascot.PILE_AT:]) / 4
-                    self.assertLessEqual(abs(pile - 16 * step / 400), 1.4, (key, step))
-                    seen.add(tuple(map(tuple, grid)))
-                for _ in range(20):
-                    now += 0.125
-                    grid = worker.grid(now, key, 1.0, 8, carry, check, moves)
-                self.assertEqual(sum(c != "." for row in grid for c in row[mascot.PILE_AT:]), 64)
-                self.assertGreater(len(seen), 60 if moves else 16)
-                if not moves:
-                    self.assertLessEqual(len(seen), 17)  # with Reduce Motion only the pile grows
-                self.assertFalse(any(c != "." for row in worker.grid(now, "next", None, 8) for c in row[18:]))
+        """Whatever it does with a block: the pile is what is done, apart from the one block on its way."""
+        for kind in mascot.ARRIVE:
+            for seed in range(4):
+                worker, seen = self.film(kind, 300, seed)
+                late = 0
+                for part, grid in seen:
+                    count = min(mascot.PILE, int(mascot.PILE * part + 1e-9))
+                    full = self.pile(worker, grid)
+                    self.assertLessEqual(len(full - set(range(count))), 1, (kind, part))  # one may fly past
+                    late = late + 1 if set(range(count)) - full else 0
+                    if not {"steady"} & {f for _, f in worker.played}:
+                        self.assertLessEqual(len(set(range(count)) - full), 1, (kind, part))
+                    self.assertLess(late, 10 * 8, (kind, part))
+                for i in range(80):
+                    grid = worker.grid(1301 + i / 8, kind, 1.0, 8, kind)
+                self.assertEqual(self.pile(worker, grid), set(range(mascot.PILE)))
+
+    def test_scenes_do_not_repeat(self) -> None:
+        worker, _ = self.film("write", 600, 3)
+        names = [name for _, name in worker.played]
+        arrive = [n for n in names if n in {f.__name__ for f in mascot.ARRIVE["write"]}]
+        between = [n for n in names if n in {f.__name__ for f in mascot.BETWEEN["write"]}]
+        self.assertEqual(set(arrive), {f.__name__ for f in mascot.ARRIVE["write"]})
+        self.assertEqual(set(between), {f.__name__ for f in mascot.BETWEEN["write"]})
+        for row in (arrive, between):
+            for i in range(len(row) - 3):
+                self.assertEqual(len(set(row[i:i + 4])), 4, row)
+        self.assertEqual(names.count("cheer"), 3)
+        gaps = [b - a for (a, _), (b, _) in zip(worker.played, worker.played[1:])]
+        self.assertGreater(sum(gaps) / len(gaps), 5)
+        self.assertLess(max(gaps), 15)
+
+    def test_the_same_seed_plays_the_same(self) -> None:
+        one, two, other = (self.film("download", 120, seed)[0].played for seed in (5, 5, 6))
+        self.assertEqual(one, two)
+        self.assertNotEqual(one, other)
+
+    def test_yawns_only_after_a_while(self) -> None:
+        times = [t for seed in range(3) for t, name in self.film("download", 1500, seed)[0].played if name == "yawn"]
+        self.assertTrue(times)
+        self.assertGreater(min(times), 1000 + mascot.TIRED)
+
+    def test_every_step_is_calm_without_motion(self) -> None:
+        """Reduce Motion: the face stands still, and only the pile grows."""
+        for kind in mascot.BETWEEN:
+            worker, seen = self.film(kind, 60, moves=False)
+            self.assertEqual(worker.played, [])
+            self.assertEqual(len({str([row[:18] for row in grid[6:]]) for _, grid in seen[:-1]}), 1, kind)
+            self.assertLessEqual(len({str(grid) for _, grid in seen}), mascot.PILE + 1, kind)
+
+    def test_what_was_read_back_is_green(self) -> None:
+        worker, seen = self.film("check", 60)
+        for part, grid in seen[8:]:
+            done = int(mascot.PILE * part)
+            for i in range(done - 4):
+                x, y = worker.place(i)
+                self.assertEqual(grid[y][x], "g", (part, i))
+
+    def test_a_step_that_starts_in_the_middle_or_jumps(self) -> None:
+        worker, seen = self.film("write", 60, start=0.7)
+        self.assertGreaterEqual(len(self.pile(worker, seen[0][1])), 16)
+        worker.grid(2000, "write", 0.1, 8, "write")
+        for i, part in enumerate((0.1, 0.9, 0.3, 1.0)):  # a drive that was fast, or a second try
+            grid = worker.grid(2010 + i * 20, "write", part, 8, "write")
+        self.assertEqual(len(self.pile(worker, grid)), mascot.PILE)
 
     def test_writes_only_what_differs(self) -> None:
         for truecolor in (True, False):

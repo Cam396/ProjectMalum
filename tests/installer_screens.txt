@@ -112,8 +112,8 @@
   ██████████████████        · Unpack macOS
   ████████▀████▀████        · Prepare the start files
   █████████▀▀▀▀█████        · Build the disk image
-  ▀█▀████████████▀█▀        · Write the drive
-   ▀██████████▀▀██▀  ██     · Read it back and compare
+  ▀█▀████████████▀█▀ ████   · Write the drive
+   ▀██████████▀▀██▀  ████   · Read it back and compare
      ▀████▀▀████▀    ████
       █ █   █ █      ████   2% done after 1 min, about 36 min to go
   ▀▀▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
@@ -156,8 +156,8 @@
   ██████████████████        ✓ Unpack macOS                               1 min
   ██████████████████        ✓ Prepare the start files                    1 min
   ████████▀████▀████        ✓ Build the disk image                       1 min
-  ▀█▀██████▀▀▀▀██▀█▀        › Write the drive                            1 min
-   ▀██████████▀▀██▀  ██     · Read it back and compare
+  ▀█▀██████▀▀▀▀██▀█▀ ████   › Write the drive                            1 min
+   ▀██████████▀▀██▀  ████   · Read it back and compare
      ▀████▀▀████▀    ████
       █ █   █ █      ████   53% done after 7 min, about 6 min to go
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
@@ -170,15 +170,15 @@
   Details: cache/logs/<time>-install.log
 ===== progress verify =====
 
-          ▄████             Installing Malum on Samsung T7 Shield, 500 GB
-          ██▀▀
-    ▄▄███▄▄▄▄███▄▄          ✓ Download macOS 27.2.1 from Apple           1 min
-  ▄████████████████▄        ✓ Get Malum's graphics driver                1 min
+          ▄████      ████   Installing Malum on Samsung T7 Shield, 500 GB
+          ██▀▀       ████
+    ▄▄███▄▄▄▄███▄▄   ████   ✓ Download macOS 27.2.1 from Apple           1 min
+  ▄████████████████▄ ████   ✓ Get Malum's graphics driver                1 min
   ██▀████████████▀██ ████   ✓ Build the kernel for the Pi                1 min
-  ███████▀██████▀███ ████   ✓ Unpack macOS                               1 min
-  ███████▀██████▀███ ████   ✓ Prepare the start files                    1 min
-  ████████▀▀▀▀▀▀████ ████   ✓ Build the disk image                       1 min
-  ▀█▀████████████▀█▀ ████   ✓ Write the drive                            2 min
+  ██████████████████ ████   ✓ Unpack macOS                               1 min
+  ██████████████████ ▀▀██   ✓ Prepare the start files                    1 min
+  ████████▀████▀█████████   ✓ Build the disk image                       1 min
+  ▀█▀██████▀▀▀▀██▀█▀ ▀▀██   ✓ Write the drive                            2 min
    ▀██████████▀▀██▀  ████   › Read it back and compare                     0 s
      ▀████▀▀████▀    ████
       █ █   █ █      ████   99% done after 8 min, less than a minute to go
