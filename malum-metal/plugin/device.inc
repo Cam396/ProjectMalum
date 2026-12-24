@@ -1992,6 +1992,31 @@ static void malum_warn_stub_library(void) {
     if (err) *err = rv_error_in_domain("MTLBinaryArchiveDomain", 4, "V3D does not implement binary archives");
     return nil;
 }
+/* The superclass has neither of these, so an app that asks without checking the GPU family first ended with an
+ * unrecognized selector. nil and an empty tile are what Metal has for "not here". */
+- (id)newIndirectCommandBufferWithDescriptor:(id)desc
+                             maxCommandCount:(NSUInteger)count
+                                     options:(NSUInteger)options {
+    (void)desc;
+    (void)count;
+    (void)options;
+    return nil;
+}
+- (MTLSize)sparseTileSizeWithTextureType:(NSUInteger)type
+                             pixelFormat:(NSUInteger)format
+                             sampleCount:(NSUInteger)samples {
+    (void)type;
+    (void)format;
+    (void)samples;
+    return (MTLSize){0, 0, 0};
+}
+- (MTLSize)sparseTileSizeWithTextureType:(NSUInteger)type
+                             pixelFormat:(NSUInteger)format
+                             sampleCount:(NSUInteger)samples
+                          sparsePageSize:(NSInteger)page {
+    (void)page;
+    return [self sparseTileSizeWithTextureType:type pixelFormat:format sampleCount:samples];
+}
 - (id)newPipelineLibraryWithFilePath:(NSString *)path error:(NSError **)err {
     (void)path;
     if (err) *err = rv_make_error(1, "V3D does not implement pipeline libraries");

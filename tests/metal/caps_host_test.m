@@ -85,6 +85,16 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   MTLTextureDescriptor *bc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBC1_RGBA width:64 height:64 mipmapped:NO];
   CHECK(([dev newTextureWithDescriptor:bc] == nil), "BC1 descriptor refused");
   CHECK(([dev newSharedTextureWithHandle:nil] == nil), "shared texture handle nil");
+  /* asked by apps that don't look at the GPU family first */
+  MTLIndirectCommandBufferDescriptor *icb = [MTLIndirectCommandBufferDescriptor new];
+  icb.commandTypes = MTLIndirectCommandTypeDraw;
+  CHECK([device newIndirectCommandBufferWithDescriptor:icb maxCommandCount:4 options:0] == nil,
+        "indirect command buffer refused");
+  MTLSize tile = [device sparseTileSizeWithTextureType:MTLTextureType2D pixelFormat:MTLPixelFormatRGBA8Unorm sampleCount:1];
+  MTLSize page = [device sparseTileSizeWithTextureType:MTLTextureType2D pixelFormat:MTLPixelFormatRGBA8Unorm
+                                           sampleCount:1 sparsePageSize:MTLSparsePageSize16];
+  CHECK(!tile.width && !tile.height && !tile.depth && !page.width, "no sparse texture tiles");
+  CHECK([device supportsVertexAmplificationCount:1] && ![device supportsVertexAmplificationCount:2], "one view");
   /* limits (G4) */
   CHECK([dev maxTextureWidth2D] == 7680 && [dev maxTextureHeight2D] == 7680 &&
         [dev maxTextureDimensionCube] == 4096, "2D/cube texture size %lu", (unsigned long)[dev maxTextureWidth2D]);
