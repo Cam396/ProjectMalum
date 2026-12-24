@@ -4,9 +4,9 @@
 Mac does all of it: it downloads macOS from Apple, builds the kernel and the disk, and writes the card. Linux can
 write a base image that a Mac built.
 
-**Use an SD card.** It's the only kind of drive macOS has run from in our tests. The installer also writes USB drives
-and NVMe drives in a USB enclosure, but NVMe needs a new test since its driver was reworked, and nobody has tried a USB
-stick or a USB SSD as the start drive. It says so before it erases one.
+**Use an SD card.** USB and NVMe drives aren't supported for now. The installer can write a USB drive or an NVMe drive in
+a USB enclosure, but NVMe needs a new test since its driver was reworked, and nobody has tried a USB stick or a USB SSD
+as the start drive. It says so before it erases one.
 
 The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is used with its
 author's permission.
@@ -188,8 +188,12 @@ Pi OS works). Follow
 
 ```bash
 python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
-  --extra-args "malum_pi5=1"
+  --extra-args "malum_pi5=1 malum_sdhci_rw=1 fips_mode=4"
 ```
+
+`malum_sdhci_rw=1` lets macOS write to an SD card. The SD driver is read-only without it, and `cmdline.txt` can't turn it
+on later, so an install on an SD card needs it packed in. `fips_mode=4` skips the self-test of Apple's crypto library in
+every program that starts. Add `malum_hdmi_audio=1` if you want HDMI sound.
 
 Add `pi5_pcie_gen=3` to `--extra-args` for an NVMe drive. For the graphics desktop, add the Metal
 plug-in to the trust cache as described in step 4 there, and pass the bundle to the Mac build with
