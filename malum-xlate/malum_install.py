@@ -134,8 +134,8 @@ def build_parser() -> argparse.ArgumentParser:
     b = ap.add_argument_group("boot files (a Mac build makes the kernel from this checkout and the IPSW)")
     b.add_argument("--console", choices=("rp1", "debug"),
                    help="Mac build: serial console on GPIO14/15 (rp1, the default) or the 3-pin debug connector")
-    b.add_argument("--boot-args", help=f"Mac build: extra XNU boot-args (default {build_kernel.DEFAULT_BOOT_ARGS}; "
-                                       "add pi5_pcie_gen=3 for an NVMe drive)")
+    b.add_argument("--boot-args", help=f"Mac build: more XNU boot-args, e.g. pi5_pcie_gen=3 for an NVMe drive; they "
+                                       f"are added to {build_kernel.DEFAULT_BOOT_ARGS}")
     b.add_argument("--kernel", type=Path, help="use this image from malum_pack.py instead of building one (with "
                                                "--base-image the default is build/work/kernel_2712_macos27.img)")
     b.add_argument("--armstub", type=Path, help=f"with --kernel or --base-image: {build_armstub.STUB}, with "
@@ -213,7 +213,7 @@ def validate(args) -> None:
     if "-s" in (args.boot_args or "").split():
         raise usage("--boot-args with -s boots single-user; the installer sets xART on the Mac, so leave it out")
     args.console = args.console or "rp1"
-    args.boot_args = args.boot_args or build_kernel.DEFAULT_BOOT_ARGS
+    args.boot_args = build_kernel.merged_boot_args(args.boot_args)
     args.kernel, args.armstub = args.kernel or DEFAULT_KERNEL, args.armstub or DEFAULT_ARMSTUB
     if args.size is not None:
         size = parse_size(args.size)

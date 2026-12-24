@@ -24,6 +24,16 @@ def kernel(args: bytes = b"debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1", extr
     return bytes(data)
 
 
+class TestBootArgs(unittest.TestCase):
+    def test_words_are_added_or_replaced(self):
+        merged = mi.build_kernel.merged_boot_args
+        default = mi.build_kernel.DEFAULT_BOOT_ARGS
+        self.assertIn("malum_sdhci_rw=1", default.split())  # a microSD card is read-only without it
+        self.assertEqual(merged(None), default)
+        self.assertEqual(merged("pi5_pcie_gen=3"), default + " pi5_pcie_gen=3")
+        self.assertEqual(merged("malum_hdmi_audio=0"), default.replace(" malum_hdmi_audio=1", "") + " malum_hdmi_audio=0")
+
+
 class TestKernelCheck(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
