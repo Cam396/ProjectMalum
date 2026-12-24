@@ -104,18 +104,19 @@
   On it now: EFI, Holiday photos.
 ===== progress ipsw =====
 
-          ▄████         Installing Malum on Samsung T7 Shield, 500 GB
+          ▄████             Installing Malum on Samsung T7 Shield, 500 GB
           ██▀▀
-    ▄▄███▄▄▄▄███▄▄      › Download macOS 27.2.1 from Apple           1 min
-  ▄████████████████▄    · Get Malum's graphics driver
-  ██▀████████████▀██    · Build the kernel for the Pi
-  █████▀██████▀█████    · Unpack macOS
-  █████▀██████▀█████    · Prepare the start files
-  ██████▀▀▀▀▀▀██████    · Build the disk image
-  ▀█▀████████████▀█▀    · Write the drive
-   ▀██████████████▀     · Read it back and compare
-     ▀████▀▀████▀
-      █ █   █ █         2% done after 1 min, about 36 min to go
+    ▄▄███▄▄▄▄███▄▄          › Download macOS 27.2.1 from Apple           1 min
+  ▄████████████████▄        · Get Malum's graphics driver
+  ██▀████████████▀██        · Build the kernel for the Pi
+  ██████████████████        · Unpack macOS
+  ████████▀████▀████        · Prepare the start files
+  █████████▀▀▀▀█████        · Build the disk image
+  ▀█▀████████████▀█▀        · Write the drive
+   ▀██████████▀▀██▀  ██     · Read it back and compare
+     ▀████▀▀████▀    ████
+      █ █   █ █      ████   2% done after 1 min, about 36 min to go
+  ▀▀▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
 
   Downloading macOS: 8.5 GB of 25.6 GB, 75 MB/s
   The drive hasn't been touched yet. Ctrl-C stops; finished parts are kept.
@@ -125,18 +126,19 @@
   Details: cache/logs/<time>-install.log
 ===== progress build =====
 
-          ▄████         Installing Malum on Samsung T7 Shield, 500 GB
+          ▄████             Installing Malum on Samsung T7 Shield, 500 GB
           ██▀▀
-    ▄▄███▄▄▄▄███▄▄      ✓ Download macOS 27.2.1 from Apple           1 min
-  ▄████████████████▄    ✓ Get Malum's graphics driver                1 min
-  ██▀████████████▀██    ✓ Build the kernel for the Pi                1 min
-  █████▀██████▀█████    ✓ Unpack macOS                               1 min
-  █████▀██████▀█████    ✓ Prepare the start files                    1 min
-  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀    › Build the disk image                       1 min
-  ▀█▀████████████▀█▀    · Write the drive
-   ▀██████████▀▀██▀     · Read it back and compare
+    ▄▄███▄▄▄▄███▄▄          ✓ Download macOS 27.2.1 from Apple           1 min
+  ▄████████████████▄        ✓ Get Malum's graphics driver                1 min
+  ██▀████████████▀██        ✓ Build the kernel for the Pi                1 min
+  ███████▀██████▀███        ✓ Unpack macOS                               1 min
+  ███████▀██████▀███        ✓ Prepare the start files                    1 min
+  ████████▀▀▀▀▀▀████        › Build the disk image                       1 min
+  ▀█▀████████████▀█▀        · Write the drive
+   ▀██████████▀▀██▀         · Read it back and compare
      ▀████▀▀████▀
-      █ █   █ █         40% done after 6 min, about 9 min to go
+      █ █   █ █             40% done after 6 min, about 9 min to go
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
 
   Building the image: 0 MB of about 18.1 GB
   The drive hasn't been touched yet. Ctrl-C stops; finished parts are kept.
@@ -146,18 +148,19 @@
   Details: cache/logs/<time>-install.log
 ===== progress write =====
 
-          ▄████         Installing Malum on Samsung T7 Shield, 500 GB
-          ██▀▀
-    ▄▄███▄▄▄▄███▄▄      ✓ Download macOS 27.2.1 from Apple           1 min
-  ▄████████████████▄    ✓ Get Malum's graphics driver                1 min
-  ██▀████████████▀██    ✓ Build the kernel for the Pi                1 min
-  █████▀██████▀█████    ✓ Unpack macOS                               1 min
-  █████▀██████▀█████    ✓ Prepare the start files                    1 min
-  ██████▀▀▀▀▀▀██████    ✓ Build the disk image                       1 min
-  ▀█▀████████████▀█▀    › Write the drive                            1 min
-   ▀██████████▀▀██▀     · Read it back and compare
-     ▀████▀▀████▀
-      █ █   █ █         53% done after 7 min, about 6 min to go
+          ▄████             Installing Malum on Samsung T7 Shield, 500 GB
+          ██▀▀ ██
+    ▄▄███▄▄▄▄███▄▄          ✓ Download macOS 27.2.1 from Apple           1 min
+  ▄████████████████▄        ✓ Get Malum's graphics driver                1 min
+  ██▀████████████▀██        ✓ Build the kernel for the Pi                1 min
+  ██████████████████        ✓ Unpack macOS                               1 min
+  ██████████████████        ✓ Prepare the start files                    1 min
+  ████████▀████▀████        ✓ Build the disk image                       1 min
+  ▀█▀██████▀▀▀▀██▀█▀        › Write the drive                            1 min
+   ▀██████████▀▀██▀  ██     · Read it back and compare
+     ▀████▀▀████▀    ████
+      █ █   █ █      ████   53% done after 7 min, about 6 min to go
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
 
   Writing the drive: 6.0 GB of 18.0 GB, 75 MB/s
   The drive is being written. Please leave it connected.
@@ -167,18 +170,19 @@
   Details: cache/logs/<time>-install.log
 ===== progress verify =====
 
-          ▄████         Installing Malum on Samsung T7 Shield, 500 GB
+          ▄████             Installing Malum on Samsung T7 Shield, 500 GB
           ██▀▀
-    ▄▄███▄▄▄▄███▄▄      ✓ Download macOS 27.2.1 from Apple           1 min
-  ▄████████████████▄    ✓ Get Malum's graphics driver                1 min
-  ██▀████████████▀██    ✓ Build the kernel for the Pi                1 min
-  █████▀██████▀█████    ✓ Unpack macOS                               1 min
-  █████▀██████▀█████    ✓ Prepare the start files                    1 min
-  ██████▀▀▀▀▀▀██████    ✓ Build the disk image                       1 min
-  ▀█▀████████████▀█▀    ✓ Write the drive                            2 min
-   ▀██████████▀▀██▀     › Read it back and compare                     0 s
-     ▀████▀▀████▀
-      █ █   █ █         85% done after 8 min, about 1 min to go
+    ▄▄███▄▄▄▄███▄▄          ✓ Download macOS 27.2.1 from Apple           1 min
+  ▄████████████████▄        ✓ Get Malum's graphics driver                1 min
+  ██▀████████████▀██ ████   ✓ Build the kernel for the Pi                1 min
+  ███████▀██████▀███ ████   ✓ Unpack macOS                               1 min
+  ███████▀██████▀███ ████   ✓ Prepare the start files                    1 min
+  ████████▀▀▀▀▀▀████ ████   ✓ Build the disk image                       1 min
+  ▀█▀████████████▀█▀ ████   ✓ Write the drive                            2 min
+   ▀██████████▀▀██▀  ████   › Read it back and compare                     0 s
+     ▀████▀▀████▀    ████
+      █ █   █ █      ████   99% done after 8 min, less than a minute to go
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▔
 
   Reading the drive back: 6.0 GB of 18.0 GB, 75 MB/s
   The drive is written and is being checked. Please leave it connected.
@@ -279,56 +283,57 @@
   Reading the drive back: 30 percent, 6.0 GB of 18.0 GB.
   Done, 0 s.
 
-  Your Pi is ready
-  macOS is waiting for it on this drive.
+  Your drive is ready
 
-  The drive is written and checked.
-  It took 8 min.
+  The drive is written and checked. It took 8 min.
 
-  1  Connect the drive to the Raspberry Pi 5.
-  2  Connect a monitor, a keyboard and a mouse.
-  3  Use the 27 W power supply. With a weaker
+  1  Connect the drive to the Raspberry Pi 5, and a
+     monitor, a keyboard and a mouse.
+  2  Plug in the 27 W power supply. With a weaker
      one the Pi runs slowly.
+  3  Wait. White text runs over the screen first, then
+     the desktop or the sign-in window appears.
 
-  The first start: white text runs over the screen, then the desktop or the
-  sign-in window appears. Allow about five minutes the first time.
   Log: cache/logs/<time>-install.log
-  Tell us how it went: github.com/Cam396/ProjectMalum/issues
+  Malum lives at github.com/Cam396/ProjectMalum
+  Tell us how it went, good or bad, under Issues there.
 
 ===== finished =====
 
-          ▄████
-          ██▀▀          Your Pi is ready
-    ▄▄███▄▄▄▄███▄▄      macOS is waiting for it on this drive.
-  ▄████████████████▄
-  ██▀████████████▀██    The drive is written and checked.
-  █████▀██████▀█████    It took 8 min.
-  █████▀██████▀█████
-  ██████▀▀▀▀▀▀██████    1  Connect the drive to the Raspberry Pi 5.
-  ▀█▀████████████▀█▀    2  Connect a monitor, a keyboard and a mouse.
-   ▀██████████▀▀██▀     3  Use the 27 W power supply. With a weaker
-     ▀████▀▀████▀          one the Pi runs slowly.
-      █ █   █ █
 
-  The first start: white text runs over the screen, then the desktop or the
-  sign-in window appears. Allow about five minutes the first time.
-  Log: cache/logs/<time>-install.log
-  Tell us how it went: github.com/Cam396/ProjectMalum/issues
-
-===== finished image =====
-
-          ▄████
+          ▄████         Your drive is ready
           ██▀▀
-    ▄▄███▄▄▄▄███▄▄      Your image is ready
+    ▄▄███▄▄▄▄███▄▄      The drive is written and checked. It took 8 min.
   ▄████████████████▄
-  ██▀████████████▀██    malum.img
-  █████▀██████▀█████    It took 7 min.
-  █████▀██████▀█████
-  ██████▀▀▀▀▀▀██████    Write it to a drive with
-  ▀█▀████████████▀█▀    malum-install --base-image, on this computer
-   ▀██████████▀▀██▀     or on Linux.
+  ██▀████████████▀██    1  Connect the drive to the Raspberry Pi 5, and a
+  █████▀██████▀█████       monitor, a keyboard and a mouse.
+  ████▀█▀████▀█▀████    2  Plug in the 27 W power supply. With a weaker
+  ██████▀████▀██████       one the Pi runs slowly.
+  ▀█▀████████████▀█▀    3  Wait. White text runs over the screen first, then
+   ▀██████████▀▀██▀        the desktop or the sign-in window appears.
      ▀████▀▀████▀
       █ █   █ █
 
   Log: cache/logs/<time>-install.log
-  Tell us how it went: github.com/Cam396/ProjectMalum/issues
+  Malum lives at github.com/Cam396/ProjectMalum
+  Tell us how it went, good or bad, under Issues there.
+
+===== finished image =====
+
+
+          ▄████         Your image is ready
+          ██▀▀
+    ▄▄███▄▄▄▄███▄▄      malum.img
+  ▄████████████████▄    It took 7 min.
+  ██▀████████████▀██
+  █████▀██████▀█████    1  Write it to a drive of 32 GB or more:
+  ████▀█▀████▀█▀████       ./malum-install --base-image, here or on Linux.
+  ██████▀████▀██████    2  Connect the drive to the Raspberry Pi 5 and
+  ▀█▀████████████▀█▀       plug in its 27 W power supply.
+   ▀██████████▀▀██▀     3  Wait until the white text ends and macOS appears.
+     ▀████▀▀████▀
+      █ █   █ █
+
+  Log: cache/logs/<time>-install.log
+  Malum lives at github.com/Cam396/ProjectMalum
+  Tell us how it went, good or bad, under Issues there.

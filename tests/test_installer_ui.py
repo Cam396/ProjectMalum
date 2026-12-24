@@ -32,6 +32,7 @@ import install_compose as compose  # noqa: E402
 import install_drive as drv  # noqa: E402
 import install_events as events  # noqa: E402
 import install_media as media  # noqa: E402
+import installer_mascot as mascot  # noqa: E402
 import installer_ui as ui  # noqa: E402
 import malum_install as mi  # noqa: E402
 
@@ -111,31 +112,79 @@ class Folder(unittest.TestCase):
         return run
 
 
-class TestLogo(unittest.TestCase):
+class TestMascot(unittest.TestCase):
     def test_is_the_logo_of_the_readme(self) -> None:
         svg = (HERE.parent / "docs/assets/logo/malum-icon.svg").read_text()
         grid = [["."] * 18 for _ in range(24)]
-        names = {"#%02X%02X%02X" % rgb: letter for letter, rgb in ui.INK.items()}
+        names = {"#%02X%02X%02X" % rgb: letter for letter, rgb in mascot.INK.items()}
         for x, y, w, h, fill in re.findall(r'<rect x="(\d+)" y="(\d+)" width="(\d+)" height="([\d.]+)" fill="(#\w+)"', svg):
             for row in range(round(float(h) / 10)):
                 for col in range(int(w) // 10):
                     grid[int(y) // 10 - 1 + row][int(x) // 10 - 4 + col] = names[fill]
-        self.assertEqual(ui.LOGO, ["".join(row) for row in grid])
+        self.assertEqual(mascot.LOGO, ["".join(row) for row in grid])
+        self.assertEqual(["".join(row) for row in mascot.figure()], mascot.LOGO)
 
-    def test_fills_from_the_feet(self) -> None:
+    def test_only_the_face_changes(self) -> None:
+        """In every pose the body is the logo's: outside the dark screen only leaf and feet may differ."""
+        plain = [row.replace("w", "d") for row in mascot.LOGO]
+        looks = [(x, y) for x in range(-2, 3) for y in (-1, 0, 1)]
+        for look in looks:
+            for eyes in mascot.EYES:
+                for mouth in mascot.MOUTH:
+                    for worried in (False, True) if look[1] == 0 else (False,):
+                        grid = ["".join(row) for row in mascot.figure(look, eyes, mouth, worried=worried)]
+                        self.assertEqual([row.replace("w", "d") for row in grid], plain, (look, eyes, mouth))
+        for grid in (mascot.figure(foot=1), mascot.figure(foot=2)):
+            self.assertEqual(["".join(row) for row in grid][:23], mascot.LOGO[:23])
+        for grid in (mascot.figure(leaf=1), mascot.figure(leaf=-1)):
+            self.assertEqual(["".join(row) for row in grid][2:], mascot.LOGO[2:])
+
+    def test_draws_itself_from_the_feet(self) -> None:
+        before = 0
+        for part in range(101):
+            blocks = {(x, y) for y, row in enumerate(mascot.drawing(part / 100)) for x, c in enumerate(row) if c != "."}
+            self.assertGreaterEqual(len(blocks), before)
+            before = len(blocks)
+            if 20 < part < 50:
+                self.assertTrue(all(y > 8 for _, y in blocks))
+        self.assertEqual(["".join(row) for row in mascot.drawing(1)], mascot.LOGO)
+        self.assertFalse(before != sum(c != "." for row in mascot.LOGO for c in row))
+
+    def test_the_pile_is_the_progress(self) -> None:
+        for moves in (True, False):
+            for key, carry, check in (("ipsw", False, False), ("write", True, False)):
+                worker, now, seen = mascot.Worker(), 0.0, set()
+                for step in range(401):
+                    now += 0.125
+                    grid = worker.grid(now, key, step / 400, 8, carry, check, moves)
+                    self.assertEqual({len(row) for row in grid}, {mascot.STAGE})
+                    pile = sum(c != "." for row in grid[8:] for c in row[mascot.PILE_AT:]) / 4
+                    self.assertLessEqual(abs(pile - 16 * step / 400), 1.4, (key, step))
+                    seen.add(tuple(map(tuple, grid)))
+                for _ in range(20):
+                    now += 0.125
+                    grid = worker.grid(now, key, 1.0, 8, carry, check, moves)
+                self.assertEqual(sum(c != "." for row in grid for c in row[mascot.PILE_AT:]), 64)
+                self.assertGreater(len(seen), 60 if moves else 16)
+                if not moves:
+                    self.assertLessEqual(len(seen), 17)  # with Reduce Motion only the pile grows
+                self.assertFalse(any(c != "." for row in worker.grid(now, "next", None, 8) for c in row[18:]))
+
+    def test_writes_only_what_differs(self) -> None:
         for truecolor in (True, False):
             paint = ui.Paint(truecolor)
-            empty, full = paint.logo(0), paint.logo(1)
-            self.assertEqual({ui.width(line) for line in empty + full}, {18})
-            before = 0
-            for part in range(101):
-                now = paint.logo(part / 100)
-                coloured = sum(a == b for a, b in zip(now, full))
-                self.assertGreaterEqual(coloured, before)
-                self.assertEqual(now[12 - coloured:], full[12 - coloured:])
-                before = coloured
-            self.assertEqual(before, 12)
-            self.assertNotIn(";2;" if not truecolor else ";5;", "".join(full))
+            for old, new in ((mascot.figure(), mascot.figure(eyes="closed")), (mascot.figure(), mascot.figure((2, 1))),
+                             (mascot.drawing(0.4), mascot.drawing(0.5))):
+                a, b = paint.cells(old), paint.cells(new)
+                for x, y in zip(a, b):
+                    t = Terminal()
+                    t.feed(ui.SGR.sub("", paint.line(x)) + "\r" + ui.SGR.sub("", mascot.changes(paint, x, y)))
+                    self.assertEqual(t.lines[0], "".join(char for _, char in y))
+                    self.assertEqual(mascot.changes(paint, y, y), "")
+            blink = [mascot.changes(paint, x, y) for x, y in zip(paint.cells(mascot.figure()),
+                                                                paint.cells(mascot.figure(eyes="closed")))]
+            self.assertLess(sum(map(len, blink)), 500)
+            self.assertNotIn(";2;" if not truecolor else ";5;", "".join(paint.picture(mascot.figure())))
 
 
 class TestWhenUsed(unittest.TestCase):
@@ -188,6 +237,7 @@ class TestScreens(Folder):
             run = self.run_of()
             run.to(step)
             run.take()
+            run.screen.shown = []  # so that all of it is written
             run.screen.draw()
             keep(f"progress {step}", run)
         run = self.run_of(size=(60, 20))
@@ -227,7 +277,7 @@ class TestScreens(Folder):
                 self.assertLessEqual(len(lines), 24, name)
             if "VoiceOver" in name or "narrow" in name:
                 self.assertFalse(set(BLOCKS) & set(body), name)
-            allowed = set(BLOCKS + "\u2713\u203a\u00b7\u250f\u2501\u2513\u2503\u2517\u251b")
+            allowed = set(BLOCKS + "\u2594\u2713\u203a\u00b7\u250f\u2501\u2513\u2503\u2517\u251b")
             self.assertFalse({c for c in body if ord(c) > 126} - allowed, name)
 
     def test_no_redraw_without_the_picture(self) -> None:
@@ -245,7 +295,7 @@ class TestScreens(Folder):
                 run.screen.result(events.BUILD, f"it broke (exit 1). Last lines of {log}:\nsecret detail\nmore", "fix it")
                 text = words(run.take())
                 self.assertIn(ui.TROUBLE[step][0], text)
-                self.assertIn("What happened  It broke (exit 1).", text)
+                self.assertRegex(text, r"\n +[\u2580\u2584\u2588 ]+    It broke \(exit 1\)\.\n")
                 self.assertNotIn("secret detail", text)
                 self.assertIn("cache/logs/x-build.log", text)
                 self.assertIn("Run the same command again.", text)
@@ -316,6 +366,46 @@ class TestScreens(Folder):
         for now, part in seen:
             self.assertAlmostEqual(part, now / end, delta=0.2, msg=f"after {now} s of {end}")
 
+    def test_the_time_to_go_does_not_jump_up(self) -> None:
+        """The steps go as expected, so it only counts down, also in the first seconds of a step."""
+        run = self.run_of()
+        run.show()
+        s, seen = run.screen, []
+
+        def step(key: str, seconds: int, label: str = "", total: int = 1) -> None:
+            if label != "Checking IPSW" and key != "verify":
+                s.start(key, "")
+            for second in range(seconds + 1):
+                if label:  # nothing for two seconds, then a slow start
+                    s.progress(key, int(total * max(0, second - 2) / (seconds - 2)), total, label)
+                seen.append(s.to_go())
+                run.time += 1
+
+        step("ipsw", 900, "Downloading the IPSW", media.IPSW_BYTES)
+        step("ipsw", 60, "Checking IPSW", media.IPSW_BYTES)
+        for key, seconds in (("metal", 5), ("kernel", 30)):
+            step(key, seconds)
+            s.done(key, "")
+        step("images", 120, "Decrypting", int(ui.IMAGES_DATA))
+        s.done("images", "")
+        step("boot", 5)
+        step("build", 100)
+        step("write", 240, "Writing", int(ui.IMAGE_DATA))
+        step("verify", 240, "Verifying", int(ui.IMAGE_DATA))
+        rises = [b - a for a, b in zip(seen, seen[1:]) if b > a]
+        self.assertLess(max(rises, default=0), 45)
+        self.assertLess(len(rises), 12)
+
+    def test_a_drive_that_gets_slow_shows_up(self) -> None:
+        run = self.run_of()
+        run.to("write")
+        before = run.screen.to_go()
+        for i in range(60):
+            run.time += 1
+            run.screen.progress("write", 6 * GB + i * 1000, 18 * GB, "Writing")
+            now = run.screen.to_go()
+        self.assertGreater(now, before + 30)
+
     def test_a_stalled_download_does_not_move_it(self) -> None:
         run = self.run_of()
         run.to("ipsw")
@@ -354,13 +444,19 @@ class Terminal:
             elif piece.startswith("\x1b["):
                 count = int(piece[2:-1]) if piece[2:-1].isdigit() else 0
                 if piece.endswith("A"):
-                    self.row -= count or 1
+                    self.row = max(0, self.row - (count or 1))
+                elif piece.endswith("B"):
+                    self.row += count or 1
+                elif piece.endswith("C"):
+                    self.col += count or 1
+                elif piece.endswith("H"):  # the installer scrolls a whole window first
+                    self.lines, self.row, self.col = [""], 0, 0
                 elif piece.endswith("K"):
                     self.lines[self.row] = self.lines[self.row][:self.col]
                 elif piece.endswith("J"):
                     self.lines[self.row] = self.lines[self.row][:self.col]
                     del self.lines[self.row + 1:]
-            else:
+            elif piece != "\a":
                 line = self.lines[self.row].ljust(self.col)
                 self.lines[self.row] = line[:self.col] + piece + line[self.col + len(piece):]
                 self.col += len(piece)
@@ -435,10 +531,14 @@ class TestTerminal(cli.Contract):
         (self.dir / "writer.py").write_text(WRITER)
         for p in (mock.patch.object(mi, "sudo_prefix", lambda args: [sys.executable, str(self.dir / "writer.py")]),
                   mock.patch.object(ui.Screen, "before_sudo", lambda self, why: None),
-                  mock.patch.object(ui, "voiceover", lambda: False)):
+                  mock.patch.object(ui, "voiceover", lambda: False),
+                  mock.patch.object(ui, "reduced_motion", lambda: False)):
             p.start()
             self.addCleanup(p.stop)
         self.log = lambda: next((self.cache / "logs").glob("*-install.log")).read_text()
+
+    def cursor_is_back(self, text: str) -> None:
+        self.assertGreater(text.rindex("\x1b[?25h"), text.rindex("\x1b[?25l"))
 
     def argv(self, *extra: str) -> list:
         return ["--base-image", str(self.base), "--boot-from-base", "--cache", str(self.cache), *extra]
@@ -448,16 +548,18 @@ class TestTerminal(cli.Contract):
                                        [("Type ERASE sdb", "ERASE sdb\n"), ("Continue? [y/N]", "y\n")])
         self.assertEqual((code, left), (0, []), text)
         self.assertIn("THIS DRIVE WILL BE ERASED", text)
-        self.assertIn("Writing the drive: 80 MB of 100 MB", ui.SGR.sub("", text))
+        self.assertRegex(ui.SGR.sub("", text), r"Writing the drive: \d+ MB of 100 MB")
         self.assertNotIn("noise from a helper", text)
         self.assertIn("noise from a helper", self.log())
         self.assertIn("Composing sdb.img", self.log())
-        self.assertTrue(text.count("\x1b[?25l") == text.count("\x1b[?25h") == 1)  # the cursor is back
+        self.cursor_is_back(text)
         t = Terminal()
         t.feed(ui.SGR.sub("", text))
         final = "\n".join(t.lines)
-        self.assertIn("Your Pi is ready", final)
+        self.assertIn("Your drive is ready", final)
         self.assertNotIn("Installing Malum", final)  # the progress is gone, nothing of it is left behind
+        self.assertNotIn("Type ERASE", final)
+        self.assertIn("to cancel: ERASE sdb", self.log())  # but the log has it
 
     def test_the_typed_confirmation_is_as_strict_as_before(self) -> None:
         with mock.patch.object(mi, "compose_flow", side_effect=AssertionError("went too far")):
@@ -472,11 +574,32 @@ class TestTerminal(cli.Contract):
     def test_ctrl_c_while_writing(self) -> None:
         code, text, _ = in_terminal(lambda: mi.main(self.argv("--disk", "sdb")),
                                     [("Type ERASE sdb", "ERASE sdb\n"), ("Continue? [y/N]", "y\n")],
-                                    interrupt="Writing the drive: 40 MB")
+                                    interrupt=" MB of 100 MB")
         self.assertEqual(code, events.INTERRUPTED, text)
         self.assertIn("is erased and not finished", " ".join(ui.SGR.sub("", text).split()))
         self.assertTrue(text.rstrip().endswith("kept."), text[-300:])  # and nothing is left running
-        self.assertIn("\x1b[?25h", text)
+        self.cursor_is_back(text)
+
+    def test_the_terminal_works_after_a_kill(self) -> None:
+        def killed() -> int:
+            import termios
+            parent = os.getpid()
+            child = os.fork()
+            if child == 0:
+                time.sleep(1.5)
+                os.kill(parent, signal.SIGTERM)
+                os._exit(0)
+            before = termios.tcgetattr(0)
+            try:
+                mi.main(self.argv("--disk", "sdb", "--confirm-erase", "sdb", "--yes"))
+            except SystemExit as end:
+                ui.atexit._run_exitfuncs()
+                return end.code if termios.tcgetattr(0) == before else 1
+            return 2
+
+        code, text, _ = in_terminal(killed)
+        self.assertEqual(code, 128 + signal.SIGTERM, text)
+        self.cursor_is_back(text)
 
     def test_a_bug_goes_to_the_log(self) -> None:
         with mock.patch.object(mi.compose, "compose", side_effect=ZeroDivisionError("boom")):
@@ -486,6 +609,7 @@ class TestTerminal(cli.Contract):
         self.assertIn("The installer has a bug", text)
         self.assertNotIn("Traceback", text)
         self.assertIn("ZeroDivisionError", self.log())
+        self.cursor_is_back(text)
 
     def test_guided(self) -> None:
         with mock.patch.object(mi, "DEFAULT_CACHE", self.cache), \
@@ -495,11 +619,11 @@ class TestTerminal(cli.Contract):
                 ("Drive number", "1\n"),
                 ("Type ERASE sdb", "ERASE sdb\n"), ("Continue? [y/N]", "y\n")])
         self.assertEqual((code, left), (0, []), text)
-        for part in ("Welcome to Malum", "This computer is supported", "The plan", "Your Pi is ready"):
+        for part in ("Welcome to Malum", "This computer is supported", "The plan", "Your drive is ready"):
             self.assertIn(part, text)
         self.assertIn("--boot-from-base", self.log().split("without questions:")[1].splitlines()[0])
 
-    def test_the_logo_builds_up_once(self) -> None:
+    def test_the_welcome_draws_itself(self) -> None:
         def welcome() -> int:
             args = mi.build_parser().parse_args([])
             began = time.monotonic()
@@ -507,25 +631,28 @@ class TestTerminal(cli.Contract):
             print(f"took {time.monotonic() - began:.2f}")
             return 0 if sys.stdin.readline() == "after\n" else 1
 
-        frames = {}
-        for name, answers, env in (("whole", [("took", "after\n")], {}),
-                                   ("skipped", [("Ctrl-C stops", " "), ("took", "after\n")], {}),
-                                   ("ssh", [("took", "after\n")], {"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22"})):
-            for old in ("SSH_CONNECTION", "SSH_TTY"):
-                os.environ.pop(old, None)
-            code, text, left = in_terminal(welcome, answers, env)
+        moved = {}
+        for name, answers, env, still in (("whole", [("took", "after\n")], {}, False),
+                                          ("ssh", [("took", "after\n")], {"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22"}, False),
+                                          ("skipped", [("Ctrl-C stops", " "), ("took", "after\n")], {}, False),
+                                          ("reduced", [("took", "after\n")], {}, True)):
+            with mock.patch.object(ui, "reduced_motion", lambda still=still: still):
+                code, text, left = in_terminal(welcome, answers, env)
             self.assertEqual((code, left), (0, []), text)
             t = Terminal()
             t.feed(ui.SGR.sub("", text))
             screen = "\n".join(t.lines)
-            for line in ui.Paint(True).logo():
-                self.assertIn(ui.SGR.sub("", line).rstrip(), screen)
+            for line in ui.Paint(True).picture(mascot.figure()):
+                self.assertIn(ui.SGR.sub("", line).rstrip(), screen, name)
             self.assertIn("Welcome to Malum", screen)
-            frames[name] = text.count("\x1b[12A")
+            moved[name] = len(re.findall(r"\x1b\[\d+A", text))
             seconds = float(re.search(r"took ([\d.]+)", text).group(1))
-            self.assertLess(seconds, 1.5 if name == "whole" else 0.5)
-        self.assertEqual((frames["whole"], frames["ssh"]), (25, 0))
-        self.assertLess(frames["skipped"], 20)
+            self.assertLess(seconds, 3 if name in ("whole", "ssh") else 0.6)
+            self.assertLess(len(text), 20000)
+        self.assertGreater(moved["whole"], 12)
+        self.assertGreater(moved["ssh"], 12)
+        self.assertLess(moved["skipped"], 26)
+        self.assertEqual(moved["reduced"], 0)
 
     def test_plain_text_when_asked(self) -> None:
         shown = []
@@ -629,20 +756,25 @@ class TestSudo(Folder):
     def test_asks_only_when_needed(self) -> None:
         log = self.dir / "calls"
         sudo = self.dir / "sudo"
-        for works, want in ((0, ["-n true"]), (1, ["-n true", "-v -p   Password for this computer: "])):
+        ask = "-v -p   Password for this computer: "
+        for works, want in ((0, ["-n true"]), (1, ["-n true", ask]), (2, ["-n true", ask, ask])):  # 2: too late once
             log.write_text("")
             sudo.write_text(textwrap.dedent(f"""\
                 #!/bin/sh
                 echo "$*" >> {log}
                 [ "$1" = -n ] && exit {works}
+                [ {works} = 2 ] && [ $(wc -l < {log}) = 2 ] && exit 1
                 exit 0
                 """))
             sudo.chmod(0o755)
             run = self.run_of()
-            with mock.patch.dict(os.environ, {"PATH": f"{self.dir}:{os.environ['PATH']}"}):
+            with mock.patch.dict(os.environ, {"PATH": f"{self.dir}:{os.environ['PATH']}"}), \
+                    mock.patch.object(sys, "stdin", io.StringIO("\n")):
                 run.screen.before_sudo("The next step needs it.")
             self.assertEqual(log.read_text().splitlines(), want)
-            self.assertEqual("The next step needs it." in run.take(), bool(works))
+            text = run.take()
+            self.assertEqual("The next step needs it." in text, bool(works))
+            self.assertEqual("Nothing is lost" in text, works == 2)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ in the same order with it and with the plain one, which is still used without a 
 --json, --non-interactive and --dry-run. The plain text of a run always goes to the log.
 
 With VoiceOver on, or in a window smaller than 80x24, there is no picture and nothing is redrawn: every step gets a
-line when it starts and one when it is done.
+line when it starts and one when it is done. With Reduce Motion on, the picture stands still.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import textwrap
@@ -28,49 +29,20 @@ from pathlib import Path
 import install_drive
 import install_events as events
 import install_media as media
+import installer_mascot as mascot
 import macos_account
 import metal_plugin
+from installer_mascot import GREEN, RED, Paint
 
-HELP = "github.com/Cam396/ProjectMalum/issues"
+HOME = "github.com/Cam396/ProjectMalum"
+HELP = HOME + "/issues"
 IMAGE_DATA = 18.1e9  # what a finished image holds; the build has no byte count of its own
 IMAGES_DATA = 17.2e9  # the three decrypted images
 CHECK_TIME = 60  # seconds to read the download once
 WIDTH, HEIGHT = 80, 24
 
-# The logo, 18x24: leaf, red body, dark screen with a face, yellow button and feet.
-LOGO = """
-.........gggg.....
-........ggggg.....
-........gggg......
-........gg........
-....rrr....rrr....
-..rrrrrrrrrrrrrr..
-.rrrrrrrrrrrrrrrr.
-rrrrrrrrrrrrrrrrrr
-rrrddddddddddddrrr
-rrddddddddddddddrr
-rrddddddddddddddrr
-rrdddwddddddwdddrr
-rrdddwddddddwdddrr
-rrddddddddddddddrr
-rrddddwddddwddddrr
-rrdddddwwwwdddddrr
-rrddddddddddddddrr
-.rrddddddddddddrr.
-.rrrrrrrrrrrrrrrr.
-..rrrrrrrrrryyrr..
-...rrrrrrrrrrrr...
-....rrrr..rrrr....
-....y.y...y.y.....
-....y.y...y.y.....
-""".split()
-INK = {"g": (63, 155, 79), "r": (211, 39, 62), "d": (74, 20, 32), "w": (255, 241, 208), "y": (229, 168, 35)}
-EMPTY = {"g": (128, 128, 128), "r": (128, 128, 128), "d": (88, 88, 88), "w": (168, 168, 168), "y": (128, 128, 128)}
-# Both have a contrast of about 4.5 on white and on black.
-GREEN, RED = (0, 136, 62), (222, 48, 60)
-# For terminals with 256 colours, picked by eye.
-NEAREST = {INK["g"]: 71, INK["r"]: 160, INK["d"]: 52, INK["w"]: 230, INK["y"]: 178, (128, 128, 128): 244,
-           (88, 88, 88): 240, (168, 168, 168): 248, GREEN: 28, RED: 160}
+TEXT_AT = 2 + mascot.STAGE + 3  # where the text next to the working mascot starts
+TICK = 0.125  # seconds between two pictures of the mascot; the text changes once a second
 SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -123,48 +95,19 @@ def in_words(message: str) -> str:
     return f"{words} ({found.group(2).strip()})" if words else message
 
 
-class Paint:
-    def __init__(self, truecolor: bool) -> None:
-        self.truecolor = truecolor
-
-    def ink(self, rgb: tuple, layer: int = 38) -> str:
-        return f"{layer};2;{rgb[0]};{rgb[1]};{rgb[2]}" if self.truecolor else f"{layer};5;{NEAREST[rgb]}"
-
-    def bold(self, text: str) -> str:
-        return f"\x1b[1m{text}\x1b[0m"
-
-    def colour(self, text: str, rgb: tuple) -> str:
-        return f"\x1b[1;{self.ink(rgb)}m{text}\x1b[0m"
-
-    def logo(self, fill: float = 1.0, rest: dict | None = EMPTY) -> list:
-        """12 lines of 18 half blocks. The lowest fill (0 to 1) of the rows has its colours, the rest is grey, or
-        not there with rest=None."""
-        first = len(LOGO) - int(len(LOGO) * max(0.0, min(1.0, fill)) + 1e-9)
-        pixel = [[None if c == "." or (y < first and not rest) else (INK if y >= first else rest)[c]
-                  for c in row] for y, row in enumerate(LOGO)]
-        lines = []
-        for upper, lower in zip(pixel[::2], pixel[1::2]):
-            line, now = "", ""
-            for a, b in zip(upper, lower):
-                if a is None and b is None:
-                    code, char = "0", " "
-                elif b is None or a == b:
-                    code, char = f"0;{self.ink(a)}", "\u2580" if b is None else "\u2588"
-                elif a is None:
-                    code, char = f"0;{self.ink(b)}", "\u2584"
-                else:
-                    code, char = f"0;{self.ink(a)};{self.ink(b, 48)}", "\u2580"
-                line += ("" if code == now else f"\x1b[{code}m") + char
-                now = code
-            lines.append(line + "\x1b[0m")
-        return lines
-
-
 # ---- which output ------------------------------------------------------------------------------
 
 def voiceover() -> bool:
     return sys.platform == "darwin" and \
         subprocess.run(["/usr/bin/pgrep", "-x", "VoiceOver"], capture_output=True).returncode == 0
+
+
+def reduced_motion() -> bool:
+    """System Settings > Accessibility > Display > Reduce motion."""
+    if sys.platform != "darwin":
+        return False
+    r = subprocess.run(["/usr/bin/defaults", "read", "com.apple.universalaccess", "reduceMotion"], capture_output=True)
+    return r.stdout.strip() == b"1"
 
 
 def wanted(args, env=None) -> bool:
@@ -196,20 +139,20 @@ class Step:
 
     def left(self, now: float) -> float:
         """Seconds still to go: from the measured speed as soon as there is one, before that from expect."""
-        elapsed = now - self.began
-        if self.label is not None and self.total:
-            later = 0
-            if self.key == "ipsw":  # the download, then reading it once more to check it
-                (start, since), done = self.first[self.label], self.parts[self.label]
-                later = CHECK_TIME if self.label.startswith("Downloading") else 0
-            else:
-                start, since, done = 0, self.began, sum(self.parts.values())
-            togo, moved, least = max(0.0, self.total - done), done - start, self.total / 200
-            measured = togo * (now - since) / max(moved, least) + later
-            if moved > least and now - since > 3:
-                return measured
-            return max((self.expect - later) * togo / self.total + later, measured)  # hardly anything came so far
-        return max(self.expect - elapsed, self.expect / 20)
+        if self.label is None or not self.total:
+            return max(self.expect - (now - self.began), self.expect / 20)
+        later = 0
+        if self.key == "ipsw":  # the download, then reading it once more to check it
+            (start, since), done = self.first[self.label], self.parts[self.label]
+            later = CHECK_TIME if self.label.startswith("Downloading") else 0
+        else:
+            start, since, done = 0, self.began, sum(self.parts.values())
+        togo, moved, took = max(0.0, self.total - done), done - start, now - since
+        usual = CHECK_TIME if self.label.startswith("Checking") else self.expect - later
+        # The first seconds say little about the speed, so it counts more and more up to 30 seconds or a tenth.
+        measured = togo * took / max(moved, self.total / 1000)
+        trust = min(1.0, max(moved / self.total * 10, took / 30))
+        return trust * measured + (1 - trust) * usual * togo / self.total + later
 
 
 SAME_STEP = {"dtbs": "boot", "radio": "boot", "write.table": "write", "eject": "verify", "receipt": "verify"}
@@ -304,6 +247,8 @@ class Screen(events.Reporter):
         columns, rows = self.size_of()
         self.art = columns >= WIDTH and rows >= HEIGHT and not (voiceover() if speak is None else speak)
         self.live = self.art and not args.verbose
+        self.moves = self.art and out is None and not reduced_motion()
+        self.worker, self.above = mascot.Worker(), None  # above: lines from the welcome's picture down to the cursor
         self.steps, self.current, self.drive, self.target = [], None, None, None
         self.disk = "none"  # none, untouched, writing, unchecked, checked
         self.guided = False
@@ -311,8 +256,9 @@ class Screen(events.Reporter):
         self.log_text = io.StringIO()
         self.log = events.Reporter(False, self.log_text, self.log_text)
         self.log_path = self.saved = self.ticker = self.echo = self.watch = None
-        self.height, self.last_size, self.top, self.began = 0, None, 0.0, None
-        self.animate = self.art and not {"SSH_CONNECTION", "SSH_TTY"} & set(env)
+        self.shown, self.last_size, self.top, self.began = [], None, 0.0, None
+        self.texts, self.texts_at = [], -1.0
+        self.eta = None  # when it was worked out, when it was last right, the seconds to go
         self.said = {}
         self.lock = threading.RLock()
         self.stop = threading.Event()
@@ -340,13 +286,13 @@ class Screen(events.Reporter):
         self.put("  " + self.paint.bold(text))
         self.put()
 
-    def beside_logo(self, lines: list, fill: float = 1.0) -> list:
+    def beside_logo(self, lines: list, grid: list | None = None) -> list:
         if not self.art:
             return ["  " + line for line in lines]
-        logo = self.paint.logo(fill)
+        logo = self.paint.picture(grid or mascot.figure())
         lines = [""] * max(0, (len(logo) - len(lines)) // 2) + lines
         lines += [""] * (len(logo) - len(lines))
-        return [("  " + (logo[i] if i < len(logo) else " " * 18) + "    " + line).rstrip()
+        return ["  " + (logo[i] if i < len(logo) else " " * mascot.WIDE) + "    " + line
                 for i, line in enumerate(lines)]
 
     def rows(self, pairs: list) -> None:
@@ -360,9 +306,11 @@ class Screen(events.Reporter):
     # ---- questions -------------------------------------------------------------------------------
     def read(self, prompt: str) -> str:
         try:
-            return input("  " + prompt)
+            answer = input("  " + prompt)
         except EOFError:
             raise KeyboardInterrupt from None
+        self.log.say(prompt + answer)
+        return answer
 
     @property
     def trace(self):
@@ -384,33 +332,68 @@ class Screen(events.Reporter):
         return answer in ("y", "yes") if answer else default
 
     def welcome(self) -> None:
-        where = "a drive for your Raspberry Pi 5"
         self.put()
-        for line in self.beside_logo([self.paint.bold("Welcome to Malum"), "", f"This makes {where}",
+        for line in self.beside_logo([self.paint.bold("Welcome to Malum"), "", "This makes a drive for your Raspberry Pi 5",
                                       "that starts macOS.", "", "A few questions first. Then you see the whole",
-                                      "plan, and nothing happens until you agree.", "", "Ctrl-C stops at any time."]):
+                                      "plan, and nothing happens until you agree.", "", "Ctrl-C stops at any time."],
+                                     mascot.drawing(0) if self.moves else None):
             self.put(line)
-        if self.animate:
-            self.build_logo()
+        self.above = 12
+        if self.moves:
+            self.play(lambda now: mascot.drawing(now / mascot.BUILD), mascot.BUILD, mascot.figure())
 
-    def build_logo(self) -> None:
-        """The logo that has just been printed grows once more from the feet to the leaf, in 0.6 s. A key skips it."""
+    def play(self, picture, seconds: float, end: list) -> None:
+        """A short animation in the picture that was printed last: picture(now) for some seconds, then end. A key
+        skips it."""
         self.keys(False, False)
         self.stream.write("\x1b[?25l")
+        began = time.monotonic()
+        cells = self.paint.cells(picture(0))
         try:
-            for row in range(1, len(LOGO) + 1):
-                self.logo_over(self.paint.logo(row / len(LOGO), None))
-                if self.pressed(0.6 / len(LOGO)):
+            while time.monotonic() - began < seconds:
+                cells = self.over(cells, picture(time.monotonic() - began))
+                if self.pressed(TICK):
                     break
         finally:
-            self.logo_over(self.paint.logo())
+            self.over(cells, end)
             self.stream.write("\x1b[?25h")
             self.stream.flush()
             self.keys(True)
 
-    def logo_over(self, logo: list) -> None:
-        self.stream.write(f"\r\x1b[{len(logo)}A" + "".join(f"  {line}\r\n" for line in logo))
+    def over(self, old: list, grid: list) -> list:
+        """Turns the picture that starts self.above lines higher into grid, writing only what differs."""
+        new = self.paint.cells(grid)
+        text = ""
+        for i, (a, b) in enumerate(zip(old, new)):
+            if a != b:
+                text += f"\x1b[{self.above - i}A\r\x1b[2C{mascot.changes(self.paint, a, b)}\r\x1b[{self.above - i}B"
+        self.stream.write(text)
         self.stream.flush()
+        return new
+
+    def watching(self, work) -> None:
+        """work() while the welcome's mascot looks down at what is being checked."""
+        done = threading.Event()
+
+        def look() -> None:
+            began, cells = time.monotonic(), self.paint.cells(mascot.figure())
+            while not done.wait(TICK):
+                now = time.monotonic() - began + 1  # the first blink comes soon
+                cells = self.over(cells, mascot.figure((1, 1), "closed" if mascot.blinking(now) else "open"))
+            self.over(cells, mascot.figure())
+
+        if not (self.moves and self.above and self.above < self.size_of()[1]):
+            return work()
+        eyes = threading.Thread(target=look, daemon=True)
+        self.stream.write("\x1b[?25l")
+        eyes.start()
+        try:
+            work()
+        finally:
+            done.set()
+            eyes.join()
+            self.stream.write("\x1b[?25h")
+            self.stream.flush()
 
     def pressed(self, seconds: float) -> bool:
         """Waits, and ends early if a key was pressed. The key is taken away."""
@@ -423,7 +406,9 @@ class Screen(events.Reporter):
         """run_doctor(reporter) is the ordinary doctor; here it gets a few plain sentences."""
         self.heading("1 of 3   " + ("This Mac" if sys.platform == "darwin" else "This computer"))
         quiet = Quiet()
-        run_doctor(quiet)
+        if self.above:
+            self.above += 3
+        self.watching(lambda: run_doctor(quiet))
         found = {c["name"]: c for c in quiet.data.get("checks", [])}
         good = {"host": "This computer is supported", "tools": "Apple's command line tools are installed"
                 if sys.platform == "darwin" else "The tools for writing drives are installed",
@@ -531,6 +516,7 @@ class Screen(events.Reporter):
         a, self.guided = self.args, True
         self.welcome()
         if install_drive.host() != "darwin":
+            self.above = None
             self.put()
             self.para("On Linux, Malum starts from an image that a Mac built. See docs/INSTALL.md, Quick start.")
             self.put()
@@ -634,7 +620,10 @@ class Screen(events.Reporter):
             os.dup2(log.fileno(), 2)
             self.keys(False)
             atexit.register(self.leave)
-        self.stream.write("\x1b[?25l")
+            for number in (signal.SIGTERM, signal.SIGHUP):
+                signal.signal(number, lambda which, _: sys.exit(128 + which))  # exits through leave
+        # The questions and the plan move up out of the window; they can still be scrolled to.
+        self.stream.write("\n" * self.size_of()[1] + "\x1b[H\x1b[?25l")
         self.ticker = threading.Thread(target=self.tick_tock, daemon=True)
         self.ticker.start()
 
@@ -655,11 +644,10 @@ class Screen(events.Reporter):
             pass
 
     def tick_tock(self) -> None:
-        while not self.stop.wait(1.0):
+        while not self.stop.wait(TICK if self.moves else 1.0):
             with self.lock:
                 if not self.stop.is_set():
-                    self.measure()
-                    self.draw()
+                    self.draw(False)
 
     def measure(self) -> None:
         """The image build doesn't report bytes, so look at how much of the file is there."""
@@ -671,9 +659,9 @@ class Screen(events.Reporter):
                 pass
 
     def erase(self) -> None:
-        if self.height:
-            self.stream.write(f"\r\x1b[{self.height}A\x1b[J")
-            self.height = 0
+        if self.shown:
+            self.stream.write(f"\r\x1b[{len(self.shown)}A\x1b[J")
+            self.shown = []
 
     def leave(self) -> None:
         """Stop drawing and give the terminal back as it was."""
@@ -694,21 +682,63 @@ class Screen(events.Reporter):
                 self.keys(True)
                 atexit.unregister(self.leave)
 
-    def draw(self) -> None:
+    def draw(self, fresh: bool = True) -> None:
+        """Brings the screen up to date and writes only what differs from the last time. Without fresh the text is only
+        looked at once a second; the mascot always is."""
         columns, rows = self.size_of()
+        now = self.clock()
         if self.last_size not in (None, (columns, rows)):
             self.stream.write("\x1b[2J\x1b[H")  # the old lines have wrapped somewhere else
-            self.height = 0
+            self.shown, fresh = [], True
         self.last_size = (columns, rows)
-        lines = self.frame(columns)[:max(1, rows - 1)]
-        up = f"\r\x1b[{self.height}A" if self.height else ""
-        self.stream.write(up + "".join(line + "\x1b[K\n" for line in lines) + "\x1b[J")
-        self.stream.flush()
-        self.height = len(lines)
+        if fresh or now - self.texts_at >= 1:
+            self.measure()
+            self.texts, self.texts_at = self.frame(columns), now
+        art = self.paint.cells(self.working()) if columns >= WIDTH and self.steps else []
+        lines = [(art[i - 1] if 1 <= i <= len(art) else [], text) for i, text in enumerate(self.texts)][:max(1, rows - 1)]
+        if len(lines) != len(self.shown):
+            up = f"\r\x1b[{len(self.shown)}A" if self.shown else ""
+            text = up + "".join(("  " + self.paint.line(a) + "   " if a else "") + t + "\x1b[K\n" for a, t in lines) + "\x1b[J"
+        else:
+            text = ""
+            for i, ((a, t), (b, u)) in enumerate(zip(self.shown, lines)):
+                new = f"\r\x1b[2C{mascot.changes(self.paint, a, b)}" if a != b else ""
+                if t != u:
+                    new += (f"\r\x1b[{TEXT_AT}C" if b else "\r") + u + "\x1b[K"
+                if new:
+                    text += f"\x1b[{len(lines) - i}A{new}\r\x1b[{len(lines) - i}B"
+        self.shown = lines
+        if text:
+            self.stream.write(text)
+            self.stream.flush()
+
+    def working(self) -> list:
+        """The mascot and its blocks at this moment."""
+        s = self.current
+        if not s:
+            return mascot.figure(wide=mascot.STAGE)
+        part, key = None, s.key
+        if s.total and s.parts and s.key != "metal":
+            part = min(1.0, (s.parts[s.label] if s.key == "ipsw" else sum(s.parts.values())) / s.total)
+            key += s.label if s.key == "ipsw" else ""
+        check = s.key in ("verify", "hash") or (s.key == "ipsw" and (s.label or "").startswith("Checking"))
+        return self.worker.grid(time.monotonic(), key, part, 2 + self.steps.index(s), s.key == "write", check, self.moves)
 
     def remaining(self) -> float:
         now = self.clock()
         return sum(s.left(now) if s.state == "active" else s.expect for s in self.steps if s.state != "done")
+
+    def to_go(self) -> float:
+        """remaining() for the screen: it counts down, and goes up only if it has been wrong for ten seconds."""
+        now, found = self.clock(), self.remaining()
+        if self.eta is None:
+            self.eta = (now, now, found)
+        then, right, shown = self.eta
+        shown = max(0.0, shown - (now - then))
+        if found <= shown or now - right > 10:
+            right, shown = now, found
+        self.eta = (now, right, shown)
+        return shown
 
     def overall(self) -> float:
         """How much of the time has gone, 0 to 1. It never goes back, even if the drive gets slower."""
@@ -717,15 +747,15 @@ class Screen(events.Reporter):
         elif self.began is not None:
             now = self.clock()
             spent = sum(s.took if s.state == "done" else now - s.began for s in self.steps if s.state != "waiting")
-            self.top = max(self.top, min(0.99, spent / max(spent + self.remaining(), 1)))
+            self.top = max(self.top, min(0.99, spent / max(spent + self.to_go(), 1)))
         return self.top
 
     def frame(self, columns: int) -> list:
-        """The whole progress screen as lines."""
+        """The text of the whole progress screen, line by line. The mascot stands left of lines 1 to 12."""
         art = columns >= WIDTH
-        right = ["Installing Malum", ""]
-        right[0] = self.paint.bold(right[0]) + (f" on {self.drive.model}, {drive_size(self.drive.size)}"
-                                               if self.drive and len(self.drive.model) < 28 else "")
+        right = [self.paint.bold("Installing Malum"), ""]
+        if self.drive and len(self.drive.model) < 23:
+            right[0] += f" on {self.drive.model}, {drive_size(self.drive.size)}"
         for s in self.steps:
             if s.state == "done":
                 right.append(f"{self.tick()} {s.title:<38}{s.note or duration(s.took):>10}")
@@ -733,17 +763,22 @@ class Screen(events.Reporter):
                 right.append(self.paint.bold(f"\u203a {s.title:<38}") + f"{duration(self.clock() - s.began):>10}")
             else:
                 right.append(f"\u00b7 {s.title}")
-        fill = self.overall()
-        left = self.remaining()
-        right += ["", self.paint.bold(f"{int(fill * 100)}% done") + f" after {duration(self.clock() - self.began)}, "
+        part = self.overall()
+        left = self.to_go()
+        right += ["", self.paint.bold(f"{int(part * 100)}% done") + f" after {duration(self.clock() - self.began)}, "
                   + (f"about {duration(left)} to go" if left >= 60 else "less than a minute to go")]
-        lines = self.beside_logo(right, fill) if art else ["  " + r for r in right]
-        lines = [""] + lines + ["", "  " + self.now(), "  " + self.drive_line()]
+        if art:
+            right = [""] * max(0, (12 - len(right)) // 2) + right
+            right += [""] * (12 - len(right))
+        lines = right if art else ["  " + r for r in right]
+        room = columns - (TEXT_AT if art else 0) - 1
+        lines = [x if width(x) <= room else SGR.sub("", x)[:room] for x in lines]
+        below = ["  " + self.paint.bar(part, min(columns, 100) - 4), "", "  " + self.now(), "  " + self.drive_line()]
         fact = FACTS.get(self.current.key) if self.current else None
         if fact and not (self.current.key == "compose" and self.args.keep_guids):
-            lines += ["", "  " + fact]
-        lines += [""] + self.wrap(f"Details: {short_path(self.log_path)}", 2, columns - 2)
-        return [line if width(line) <= columns - 1 else SGR.sub("", line)[:columns - 1] for line in lines]
+            below += ["", "  " + fact]
+        below += [""] + self.wrap(f"Details: {short_path(self.log_path)}", 2, columns - 2)
+        return [""] + lines + [x if width(x) <= columns - 1 else SGR.sub("", x)[:columns - 1] for x in below]
 
     def now(self) -> str:
         s = self.current
@@ -910,12 +945,17 @@ class Screen(events.Reporter):
         with self.lock:  # the ticker waits for it, so nothing is drawn meanwhile
             if self.ticker:
                 self.erase()
-                self.stream.write("\x1b[?25h")
+                self.stream.write("\x1b[?25h\a")
                 self.keys(True)
             self.para(why)
             self.stream.flush()
             out = self.stream.fileno() if self.saved else None
-            subprocess.run(["sudo", "-v", "-p", "  Password for this computer: "], stdout=out, stderr=out)
+            # sudo gives up after five minutes, and the person may be away for the length of the download.
+            while subprocess.run(["sudo", "-v", "-p", "  Password for this computer: "], stdout=out,
+                                 stderr=out).returncode:
+                self.put()
+                self.para("That took too long or wasn't the right password. Nothing is lost, the installer waits here.")
+                self.ask("Press Return to try again, or Ctrl-C to stop")
             if self.ticker:
                 self.keys(False)
                 self.stream.write("\x1b[?25l")
@@ -936,27 +976,40 @@ class Screen(events.Reporter):
         took = f"It took {duration(self.clock() - self.began)}." if self.began is not None else ""
         if self.drive:
             checked = "written and checked" if self.disk == "checked" else "written, but not read back"
-            right = [self.paint.bold("Your Pi is ready"), "macOS is waiting for it on this drive.", "",
-                     f"The drive is {checked}.", took, "",
-                     "1  Put the card into the Raspberry Pi 5." if self.drive.bus in ("SD", "Secure Digital") else
-                     "1  Connect the drive to the Raspberry Pi 5.", "2  Connect a monitor, a keyboard and a mouse.",
-                     "3  Use the 27 W power supply. With a weaker", "   one the Pi runs slowly."]
+            card = self.drive.bus in ("SD", "Secure Digital")
+            right = [self.paint.bold("Your drive is ready"), "", f"The drive is {checked}. {took}", "",
+                     "1  Put the card into the Raspberry Pi 5, with a" if card else
+                     "1  Connect the drive to the Raspberry Pi 5, and a",
+                     "   monitor, a keyboard and a mouse.",
+                     "2  Plug in the 27 W power supply. With a weaker",
+                     "   one the Pi runs slowly.",
+                     "3  Wait. White text runs over the screen first, then",
+                     "   the desktop or the sign-in window appears."]
         else:
             right = [self.paint.bold("Your image is ready"), "", *self.wrap(short_path(self.target), 0, 52), took, "",
-                     "Write it to a drive with", "malum-install --base-image, on this computer", "or on Linux."]
-        self.put()
-        for line in self.beside_logo(right):
-            self.put(line)
-        self.put()
-        if self.drive:
-            self.para("The first start: white text runs over the screen, then the desktop or the sign-in window "
-                      "appears. Allow about five minutes the first time.")
+                     "1  Write it to a drive of 32 GB or more:", "   ./malum-install --base-image, here or on Linux.",
+                     "2  Connect the drive to the Raspberry Pi 5 and", "   plug in its 27 W power supply.",
+                     "3  Wait until the white text ends and macOS appears."]
+        self.scene(right, mascot.happy, 3.0)
         for note in self.notes:
             self.para("Note: " + note)
         if self.log_path:
             self.para(f"Log: {short_path(self.log_path)}")
-        self.para(f"Tell us how it went: {HELP}")
+        self.para(f"Malum lives at {HOME}")
+        self.para("Tell us how it went, good or bad, under Issues there.")
         self.put()
+
+    def scene(self, text: list, picture, seconds: float) -> None:
+        """The last picture of a run: text next to the mascot, which moves for a moment and then stays as it is."""
+        self.put()
+        lines = self.beside_logo(text, picture(0 if self.moves else seconds))
+        for line in lines:
+            self.put(line)
+        self.put()
+        if self.moves:
+            self.above = len(lines) + 1
+            if self.above < self.size_of()[1]:
+                self.play(picture, seconds, picture(seconds))
 
     def drive_state(self, stopped: bool) -> str:
         name = self.drive.model if self.drive else ""
@@ -993,16 +1046,21 @@ class Screen(events.Reporter):
             advice = hint or ""
         first = in_words(self.trouble or first)
         first = first[:1].upper() + first[1:] + ("" if first.endswith((".", "!", "?")) else ".")
-        self.put()
-        rows = [("What happened", first), ("Your drive", self.drive_state(False)), ("Next", advice)]
         paths = [x for x in (log and log.group(1), self.log_path) if x]
-        rows.append(("Details", ", ".join(short_path(x) for x in paths[:1])))
-        self.put("  " + self.paint.colour(title, RED))
-        if step:
-            self.put(f"  Step {self.steps.index(step) + 1} of {len(self.steps)}: {step.title}")
-        self.put()
+        rows = [("Next", advice), ("Details", ", ".join(short_path(x) for x in paths[:1]))]
         if step and code != events.ERROR:
             rows.append(("Help", HELP))
+        where = f"Step {self.steps.index(step) + 1} of {len(self.steps)}: {step.title}" if step else ""
+        if self.art:
+            self.scene([self.paint.colour(title, RED), where, "", *self.wrap(first, 0, 52), "",
+                        *self.wrap(self.drive_state(False), 0, 52)], mascot.worry, 2.0)
+        else:
+            self.put()
+            self.para(title)
+            if where:
+                self.para(where)
+            self.put()
+            rows = [("What happened", first), ("Your drive", self.drive_state(False)), *rows]
         self.rows([r for r in rows if r[1]])
 
 
