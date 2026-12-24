@@ -342,14 +342,15 @@ static bool upload(struct mf_device *dev, struct mf_shader *sh, const uint64_t *
  * another process reads it stays readable to that process, and a missing
  * entry is simply compiled again.
  *
- * A thread of its own writes the files, one after the other, as soon as there
- * are any: each step of that can wait for the disk, and a thread that draws
- * must not. A program or a translation can be used before its file exists.
+ * A thread of its own creates the directory, when there is something to put
+ * into it, and writes the files, one after the other, as soon as there are
+ * any: each step of that can wait for the disk, and a thread that draws must
+ * not. A program or a translation can be used before its file exists.
  *
  * Opening a file that isn't there can wait as well, for the one that is being
- * written into the same directory. So the names in it are read once, when it
- * is chosen, and only an entry among them is looked for. What another process
- * adds later is compiled again.
+ * written into the same directory. So the same thread reads the names in it
+ * once, when it is chosen, and from then on only an entry among them is looked
+ * for. What another process adds later is compiled again.
  *
  * Compiles run on several threads at once (render pipelines are compiled in
  * the background from their creation): a program another thread is already
@@ -385,7 +386,8 @@ struct mf_shader_cache {
     pthread_cond_t done; /* a pending compile finished */
     struct mf_cache_entry *mem;
     struct mf_cache_pending *pending;
-    char *dir; /* NULL: memory only */
+    char *dir;   /* NULL: memory only */
+    bool unread; /* the writer hasn't looked at it yet */
     /* the entries in it, sorted; without have_names every entry is looked for */
     blake3_hash *names;
     size_t name_count, name_cap;
@@ -475,12 +477,12 @@ static void entry_free(struct mf_cache_entry *e) {
     free(e);
 }
 
-/* Waits until everything stored so far is on the disk. */
+/* Waits until the directory has been looked at and everything stored so far is on the disk. */
 void mf_shader_cache_flush(struct mf_device *dev) {
     struct mf_shader_cache *sc = __atomic_load_n(&dev->shader_cache, __ATOMIC_ACQUIRE);
     if (!sc) return;
     pthread_mutex_lock(&sc->lock);
-    while (sc->store_waiting)
+    while (sc->unread || sc->store_waiting)
         pthread_cond_wait(&sc->store_changed, &sc->lock);
     pthread_mutex_unlock(&sc->lock);
 }
@@ -578,30 +580,89 @@ static void name_add_locked(struct mf_shader_cache *sc, const char *dir, const b
     memcpy(sc->names[at], key, sizeof(blake3_hash));
 }
 
-bool mf_device_set_shader_cache_dir(struct mf_device *dev, const char *dir) {
-    struct mf_shader_cache *sc = shader_cache(dev);
-    if (!sc || !dir || !dir[0] || !sc->have_build_id) return false;
-    const bool made = mkdir(dir, 0700) == 0;
-    if (!made && errno != EEXIST) return false;
+/* ---- the directory -------------------------------------------------------- */
+
+enum dir_state { DIR_USABLE, DIR_MISSING, DIR_REFUSED };
+
+/* Only a directory of this user's that nobody else can read is used. */
+static enum dir_state dir_look(const char *dir) {
     struct stat st;
-    if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) ||
-        access(dir, W_OK | X_OK) != 0)
-        return false;
-    char *copy = strdup(dir);
-    if (!copy) return false;
+    if (lstat(dir, &st) != 0) return errno == ENOENT ? DIR_MISSING : DIR_REFUSED;
+    return S_ISDIR(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 077) ? DIR_USABLE : DIR_REFUSED;
+}
+
+/* Memory only from now on, unless another directory was chosen meanwhile; sc->lock held. */
+static void dir_give_up_locked(struct mf_shader_cache *sc, const char *dir) {
+    if (!sc->dir || strcmp(dir, sc->dir)) return;
+    free(sc->dir);
+    sc->dir = NULL;
+}
+
+/* The writer's first look at the directory: which entries are there? sc->lock held, but not while it looks. */
+static void dir_read_locked(struct mf_shader_cache *sc) {
+    char *dir = strdup(sc->dir);
     blake3_hash *names = NULL;
     size_t n = 0, cap = 0;
-    const bool have = made || names_read(dir, &names, &n, &cap);
-    pthread_mutex_lock(&sc->lock);
-    free(sc->dir);
+    bool have = false, usable = true;
+    if (dir) {
+        pthread_mutex_unlock(&sc->lock);
+        const enum dir_state state = dir_look(dir);
+        have = state == DIR_MISSING || (state == DIR_USABLE && names_read(dir, &names, &n, &cap));
+        usable = state == DIR_MISSING || (state == DIR_USABLE && access(dir, W_OK | X_OK) == 0);
+        pthread_mutex_lock(&sc->lock);
+        if (strcmp(dir, sc->dir)) { /* another one was chosen: look at that */
+            free(names);
+            free(dir);
+            return;
+        }
+    }
     free(sc->names);
-    sc->dir = copy;
     sc->names = names;
     sc->name_count = n;
     sc->name_cap = cap;
     sc->have_names = have;
+    sc->unread = false;
+    if (!usable) dir_give_up_locked(sc, dir);
+    free(dir);
+    pthread_cond_broadcast(&sc->store_changed);
+}
+
+/* The writer, before it stores something: is there a directory for it? A missing one is created. If that
+ * fails, nothing is stored any more. */
+static bool dir_ready(struct mf_shader_cache *sc, const char *dir) {
+    enum dir_state state = dir_look(dir);
+    if (state != DIR_MISSING) return state == DIR_USABLE;
+    /* another process may be faster */
+    if (mkdir(dir, 0700) == 0 || errno == EEXIST) state = dir_look(dir);
+    pthread_mutex_lock(&sc->lock);
+    if (state != DIR_USABLE)
+        dir_give_up_locked(sc, dir);
+    else if (sc->dir && !strcmp(dir, sc->dir))
+        sc->name_count = 0; /* what was in the one before is gone */
     pthread_mutex_unlock(&sc->lock);
-    return true;
+    return state == DIR_USABLE;
+}
+
+static bool start_writer_locked(struct mf_shader_cache *sc);
+
+/* Doesn't touch the disk: the writer looks at the directory, and until it has, entries are looked for one by one. */
+bool mf_device_set_shader_cache_dir(struct mf_device *dev, const char *dir) {
+    struct mf_shader_cache *sc = shader_cache(dev);
+    if (!sc || !dir || !dir[0] || !sc->have_build_id) return false;
+    char *copy = strdup(dir);
+    if (!copy) return false;
+    pthread_mutex_lock(&sc->lock);
+    const bool ok = start_writer_locked(sc);
+    if (ok) {
+        free(sc->dir);
+        sc->dir = copy;
+        sc->have_names = false;
+        sc->unread = true;
+        pthread_cond_broadcast(&sc->store_changed);
+    }
+    pthread_mutex_unlock(&sc->lock);
+    if (!ok) free(copy);
+    return ok;
 }
 
 /* Both live renderers use the same bounded store in this process's Darwin
@@ -774,9 +835,6 @@ out:
 /* Writes an entry; returns its size, 0 if that failed. */
 static uint64_t disk_store(struct mf_store_job *j) {
     static uint32_t counter;
-    struct stat st;
-    if (lstat(j->dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077))
-        return 0;
     struct mesa_blake3 bh;
     _mesa_blake3_init(&bh);
     _mesa_blake3_update(&bh, j->payload, j->len);
@@ -867,14 +925,19 @@ static void *store_writer(void *arg) {
     pthread_mutex_lock(&sc->lock);
     for (;;) {
         struct mf_store_job *j = sc->store_first;
+        if (!j && sc->stop_writer) break;
+        if (sc->unread) {
+            dir_read_locked(sc);
+            continue;
+        }
         if (!j) {
-            if (sc->stop_writer) break;
             pthread_cond_wait(&sc->store_changed, &sc->lock);
             continue;
         }
         sc->store_first = j->next;
+        const bool wanted = sc->dir; /* not if the directory turned out to be unusable */
         pthread_mutex_unlock(&sc->lock);
-        const uint64_t stored = disk_store(j);
+        const uint64_t stored = wanted && dir_ready(sc, j->dir) ? disk_store(j) : 0;
         if (stored && !memcmp(j->h.magic, MF_CACHE_MAGIC, 8)) mf_perf_record_store();
         /* Measure (and trim) the directory the first time this process writes to it, and again whenever it
          * has written another 1/8 of the limit since (other processes write to it too). */
@@ -956,9 +1019,7 @@ static bool air_path(struct mf_device *dev, const uint8_t digest[32], char path[
     pthread_mutex_lock(&sc->lock);
     char *dir = dir_with_locked(sc, key);
     pthread_mutex_unlock(&sc->lock);
-    struct stat st;
-    bool ok = dir && strlen(dir) + BLAKE3_HEX_LEN + 1 < 1024 && lstat(dir, &st) == 0 && S_ISDIR(st.st_mode) &&
-              st.st_uid == geteuid() && !(st.st_mode & 077);
+    bool ok = dir && strlen(dir) + BLAKE3_HEX_LEN + 1 < 1024 && dir_look(dir) == DIR_USABLE;
     if (ok) entry_path(dir, key, path, 1024);
     free(dir);
     return ok;
@@ -1064,8 +1125,10 @@ static bool cache_lookup(struct mf_shader_cache *sc, mesa_shader_stage stage, co
         *claimed = true;
     }
     char *dir = dir_with_locked(sc, key);
+    const bool unread = sc->unread;
     pthread_mutex_unlock(&sc->lock);
-    bool found = dir && disk_load(dir, stage, key, code, size, pd);
+    bool found =
+        dir && (!unread || dir_look(dir) == DIR_USABLE) && disk_load(dir, stage, key, code, size, pd);
     free(dir);
     return found;
 }

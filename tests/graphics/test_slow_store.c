@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-/* The shader store on a disk that doesn't answer. Here close() waits until the test lets it go on, as it does on a
- * slow disk. Compiling, dispatching, creating pipelines and storing more than may wait all have to go on meanwhile,
- * without the driver's lock being held and without looking for files that aren't there, and afterwards every file has
- * to be there and whole. A process killed during a write leaves no entry behind. */
+/* The shader store on a disk that doesn't answer. Here close(), mkdir() and reading the directory wait until the test
+ * lets them go on, as they do on a slow disk. Choosing the store, compiling, dispatching, creating pipelines and
+ * storing more than may wait all have to go on meanwhile, without the driver's lock being held and without looking
+ * for files that aren't there, and afterwards every file has to be there and whole. A process killed during a write
+ * leaves no entry behind. The directory may be missing, vanish, be created by two processes at once, or not be
+ * possible at all: shaders work in any case. */
 #include <dirent.h>
 #include <pthread.h>
 #include <signal.h>
@@ -44,8 +46,18 @@ static atomic_uint compiles;
 static pthread_mutex_t disk = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t disk_changed = PTHREAD_COND_INITIALIZER;
 static bool stuck;
-static unsigned closing; /* close() calls that wait */
+static unsigned closing; /* close(), mkdir() and opendir() calls that wait */
 static pthread_t test_thread;
+
+static void disk_wait(void)
+{
+   pthread_mutex_lock(&disk);
+   closing++;
+   pthread_cond_broadcast(&disk_changed);
+   while (stuck) pthread_cond_wait(&disk_changed, &disk);
+   closing--;
+   pthread_mutex_unlock(&disk);
+}
 
 static char dir[] = "/tmp/malum-slow-store-XXXXXX";
 static atomic_uint missed; /* files of the store that were looked for in vain */
@@ -68,14 +80,29 @@ int close(int fd)
    /* only files being written: the store's */
    if ((fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY && fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
       CHECK(!pthread_equal(pthread_self(), test_thread));
-      pthread_mutex_lock(&disk);
-      closing++;
-      pthread_cond_broadcast(&disk_changed);
-      while (stuck) pthread_cond_wait(&disk_changed, &disk);
-      closing--;
-      pthread_mutex_unlock(&disk);
+      disk_wait();
    }
    return real_close(fd);
+}
+
+static atomic_uint mkdirs;
+static int meet_out = -1, meet_in = -1; /* where the other process that creates the directory is met */
+int mkdir(const char *path, mode_t mode)
+{
+   CHECK(!pthread_equal(pthread_self(), test_thread));
+   mkdirs++;
+   disk_wait();
+   char c = 0;
+   if (meet_out >= 0) CHECK(write(meet_out, &c, 1) == 1 && read(meet_in, &c, 1) == 1);
+   return mkdirat(AT_FDCWD, path, mode);
+}
+
+/* the test itself may look at any time */
+DIR *opendir(const char *path)
+{
+   if (!pthread_equal(pthread_self(), test_thread)) disk_wait();
+   const int fd = real_open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+   return fd < 0 ? NULL : fdopendir(fd);
 }
 
 static void set_stuck(bool on)
@@ -125,10 +152,10 @@ static void *module;
 static size_t module_size;
 static struct mf_bo *out;
 
-static void count_files(unsigned *entries, unsigned *unfinished)
+static void count_in(const char *path, unsigned *entries, unsigned *unfinished)
 {
    *entries = *unfinished = 0;
-   DIR *d = opendir(dir);
+   DIR *d = opendir(path);
    CHECK(d);
    for (struct dirent *e; (e = readdir(d));) {
       if (e->d_name[0] == '.') continue;
@@ -136,6 +163,18 @@ static void count_files(unsigned *entries, unsigned *unfinished)
       else ++*entries;
    }
    closedir(d);
+}
+
+static void count_files(unsigned *entries, unsigned *unfinished) { count_in(dir, entries, unfinished); }
+
+static void remove_store(const char *path)
+{
+   DIR *d = opendir(path);
+   CHECK(d);
+   for (struct dirent *e; (e = readdir(d));)
+      if (e->d_name[0] != '.') CHECK(unlinkat(dirfd(d), e->d_name, 0) == 0);
+   closedir(d);
+   CHECK(rmdir(path) == 0);
 }
 
 static struct mf_perf_counters perf(void)
@@ -198,6 +237,109 @@ static void check_kill(const char *self)
    CHECK(!entries && unfinished == 1);
 }
 
+/* a fresh cache for the store at path */
+static void start_over(const char *path)
+{
+   mf_shader_cache_free(&g_dev);
+   perf();
+   mkdirs = missed = 0;
+   CHECK(mfcs_set_shader_cache_dir(path));
+}
+
+/* The directory isn't there at first. */
+static void check_missing(const char *path, unsigned built)
+{
+   unsigned entries, unfinished;
+   struct stat st;
+   start_over(path);
+   mf_shader_cache_flush(&g_dev);
+   CHECK(lstat(path, &st) != 0 && !mkdirs); /* only when there is something to store */
+   set_stuck(true);
+   dispatch_all();
+   wait_held(); /* in mkdir() */
+   dispatch_all();
+   struct mf_perf_counters c = perf();
+   CHECK(c.builds == built && !c.stored && mkdirs == 1 && lstat(path, &st) != 0);
+   set_stuck(false);
+   mf_shader_cache_flush(&g_dev);
+   count_in(path, &entries, &unfinished);
+   CHECK(entries == built && !unfinished && mkdirs == 1 && !missed && perf().stored == built);
+   CHECK(lstat(path, &st) == 0 && (st.st_mode & 0777) == 0700);
+}
+
+/* It vanishes while the store at path is in use, and is there again with the next entry. */
+static void check_removed(const char *path)
+{
+   unsigned entries, unfinished;
+   uint8_t before[32] = { 0, 2 }, after[32] = { 0, 3 };
+   size_t n = 0;
+   mf_air_cache_write(&g_dev, before, "before", 6);
+   mf_shader_cache_flush(&g_dev);
+   remove_store(path);
+   missed = mkdirs = 0;
+   CHECK(!mf_air_cache_read(&g_dev, before, &n));
+   dispatch_all();
+   mf_air_cache_write(&g_dev, after, "after", 5);
+   mf_shader_cache_flush(&g_dev);
+   count_in(path, &entries, &unfinished);
+   CHECK(entries == 1 && !unfinished && mkdirs == 1);
+   void *back = mf_air_cache_read(&g_dev, after, &n);
+   CHECK(back && n == 5 && !memcmp(back, "after", 5));
+   free(back);
+   CHECK(!mf_air_cache_read(&g_dev, before, &n) && !missed); /* it isn't looked for any more */
+   remove_store(path);
+}
+
+/* It can't be created, or it isn't private: shaders are built and used, nothing is stored and nothing tried again. */
+static void check_unusable(const char *path, unsigned tries, unsigned built)
+{
+   start_over(path);
+   dispatch_all();
+   mf_shader_cache_flush(&g_dev);
+   CHECK(mkdirs == tries);
+   uint8_t digest[32] = { 0, 4 };
+   size_t n = 0;
+   for (unsigned i = 0; i < 100; ++i) {
+      digest[2] = i;
+      mf_air_cache_write(&g_dev, digest, "no", 2);
+   }
+   mf_shader_cache_flush(&g_dev);
+   dispatch_all();
+   const struct mf_perf_counters c = perf();
+   CHECK(c.builds == built && !c.stored && !c.disk_hits && mkdirs == tries);
+   CHECK(!mf_air_cache_read(&g_dev, digest, &n));
+}
+
+/* Two processes find it missing, and only then does either create it. */
+static void check_two(const char *self, const char *path, unsigned built)
+{
+   int ready[2], go[2];
+   char in[16], out_[16], both[2];
+   pid_t child[2];
+   CHECK(pipe(ready) == 0 && pipe(go) == 0);
+   snprintf(out_, sizeof(out_), "%d", ready[1]);
+   snprintf(in, sizeof(in), "%d", go[0]);
+   for (unsigned i = 0; i < 2; ++i) {
+      child[i] = fork();
+      CHECK(child[i] >= 0);
+      if (!child[i]) {
+         execl(self, self, path, out_, in, (char *)NULL);
+         _exit(3);
+      }
+   }
+   for (unsigned i = 0; i < 2; ++i) CHECK(read(ready[0], &both[i], 1) == 1);
+   CHECK(write(go[1], both, 2) == 2);
+   for (unsigned i = 0; i < 2; ++i) {
+      int status = 0;
+      CHECK(waitpid(child[i], &status, 0) == child[i] && WIFEXITED(status) && !WEXITSTATUS(status));
+   }
+   unsigned entries, unfinished;
+   count_in(path, &entries, &unfinished);
+   CHECK(entries == built && !unfinished);
+   for (unsigned i = 0; i < 2; ++i) close(ready[i]), close(go[i]);
+   remove_store(path);
+}
+
 int main(int argc, char **argv)
 {
    alarm(120); /* whatever waits for the disk here would wait forever */
@@ -210,8 +352,19 @@ int main(int argc, char **argv)
    module_size = fread(module, 1, 1 << 16, f);
    fclose(f);
    out = mf_bo_create(&g_dev, 64 * 64 * 4 * 16, "out");
+   if (argc > 3) { /* one of the two that create the directory */
+      meet_out = atoi(argv[2]);
+      meet_in = atoi(argv[3]);
+      CHECK(mfcs_set_shader_cache_dir(argv[1]));
+      dispatch_all();
+      mf_shader_cache_flush(&g_dev);
+      const struct mf_perf_counters c = perf();
+      CHECK(c.builds && c.stored == c.builds && mkdirs == 1);
+      return 0;
+   }
    if (argc > 1) { /* the process that is killed */
       CHECK(mfcs_set_shader_cache_dir(argv[1]));
+      mf_shader_cache_flush(&g_dev); /* the directory has been read: what gets stuck is a file */
       set_stuck(true);
       dispatch_all();
       wait_held();
@@ -223,6 +376,7 @@ int main(int argc, char **argv)
    /* all of it while the first file is stuck, from two threads */
    unsigned entries, unfinished;
    CHECK(mfcs_set_shader_cache_dir(dir));
+   mf_shader_cache_flush(&g_dev);
    set_stuck(true);
    perf();
    dispatch_all();
@@ -256,12 +410,31 @@ int main(int argc, char **argv)
    free(again);
    digest[1] = 0;
 
-   /* a fresh cache finds everything there */
-   mf_shader_cache_free(&g_dev);
-   CHECK(mfcs_set_shader_cache_dir(dir));
+   /* a fresh cache finds everything there, even before the directory has been read */
+   set_stuck(true);
+   start_over(dir);
+   wait_held(); /* in opendir() */
    dispatch_all();
    c = perf();
    CHECK(!c.builds && c.disk_hits == built);
+   set_stuck(false);
+   start_over(dir);
+   mf_shader_cache_flush(&g_dev);
+   dispatch_all();
+   c = perf();
+   CHECK(!c.builds && c.disk_hits == built && !missed && !mkdirs);
+
+   char path[sizeof(dir) + 16];
+   snprintf(path, sizeof(path), "%s/store", dir);
+   check_missing(path, built);
+   check_removed(path);
+   check_two(argv[0], path, built);
+   snprintf(path, sizeof(path), "%s/none/store", dir);
+   check_unusable(path, 1, built);
+   CHECK(chmod(dir, 0755) == 0);
+   check_unusable(dir, 0, built);
+   CHECK(chmod(dir, 0700) == 0);
+   start_over(dir);
 
    /* more than may wait is dropped, not waited for: 16 MiB of 4 MiB each */
    const size_t big = 4u << 20;

@@ -279,7 +279,7 @@ static bool init_locked(uint32_t conn) {
         g_dead = true;
         return false;
     }
-    logf_("mfws: disk cache %s", mf_device_use_user_cache(&g_dev) ? "enabled" : "unavailable");
+    logf_("mfws: disk cache %s", mf_device_use_user_cache(&g_dev) ? "chosen" : "unavailable");
     if (!init_slots()) {
         logf_("mfws: BO allocation failed - GPU path off");
         g_dead = true;

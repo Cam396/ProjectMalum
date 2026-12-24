@@ -134,7 +134,7 @@ int mfcs_init(uint32_t conn) {
         g_ok = mf_iokit_attach(&g_kio, conn, g_log) && mf_device_init(&g_dev, &mf_iokit_ops, &g_kio) &&
                finish_init_locked();
         logf_("mfcs: init conn 0x%x -> %s", conn, g_ok ? "ready" : "failed");
-        if (g_ok) logf_("mfcs: disk cache %s", mf_device_use_user_cache(&g_dev) ? "enabled" : "unavailable");
+        if (g_ok) logf_("mfcs: disk cache %s", mf_device_use_user_cache(&g_dev) ? "chosen" : "unavailable");
     }
     int ok = g_ok;
     pthread_mutex_unlock(&g_lock);
