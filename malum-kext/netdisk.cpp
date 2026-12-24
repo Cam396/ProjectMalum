@@ -201,7 +201,7 @@ bool publish() noexcept {
     /* "Virtual Interface" means a disk image to macOS. For a startup disk that selects a boot which never
      * mounts Preboot, so dyld finds no shared cache. The startup disk names the bus the Ethernet
      * controller is on instead. */
-    storage_props::publish(blk, {"Malum", g->c.disk.name, "1", nullptr, nullptr,
+    storage_props::publish(blk, {"Malum", g->c.disk.name, "1", nullptr, "Solid State",
                                  g->root ? "PCI-Express" : "Virtual Interface",
                                  g->root ? "Internal" : "External"});
     kpi_IOService_start(blk, parent);
