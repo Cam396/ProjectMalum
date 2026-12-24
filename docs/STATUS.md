@@ -65,7 +65,7 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 | Fan, temperature, clock | Works | Fan speed follows the chip's temperature. |
 | Power button, restart, shut down | Works | Hold the button about 2.5 s for the dialog. |
 | 40-pin header | Opt-in | GPIO, I²C, SPI and serial with `malum_header=1`. |
-| Compute Module 5 | Reported by a contributor | [SirBryan's](https://github.com/Cam396/ProjectMalum/pull/51) reached the desktop. Ethernet doesn't work on it yet; the fix is in his pull request. We don't have one. |
+| Compute Module 5 | Reported by a contributor | [SirBryan](https://github.com/Cam396/ProjectMalum/pull/51) reports that Malum reached the desktop on one. Ethernet doesn't work on it yet, and a fix is in that pull request. We don't have one. |
 | Camera | Not yet | |
 | Sleep | Not yet | |
 
