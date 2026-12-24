@@ -192,6 +192,54 @@ static int check_values(void) {
     return 0;
 }
 
+/* What a configuration leaves can be a constant NaN, a texture that is not there for one. Clamped it is 0,
+ * as when the shader finds out only as it runs. */
+static int check_nan(void) {
+    for (unsigned bits = 16; bits <= 32; bits += 16) {
+        for (unsigned i = 0; i < 5; i++) {
+            nir_builder b =
+                nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, mf_nir_options(&g_dev), "nan");
+            nir_def *zero = nir_imm_floatN_t(&b, 0, bits), *one = nir_imm_floatN_t(&b, 1, bits);
+            nir_def *x = nir_u2fN(&b, nir_load_local_invocation_index(&b), bits);
+            nir_def *v = i < 4 ? nir_fadd(&b, x, nir_fmul(&b, x, nir_imm_floatN_t(&b, NAN, bits)))
+                               : nir_fmul(&b, x, x);
+            v = i == 1   ? nir_fsat(&b, v)
+                : i == 2 ? nir_fmin(&b, nir_fmax(&b, v, zero), one)
+                : i == 3 ? nir_fmax(&b, nir_fneg(&b, v), zero)
+                         : nir_fmax(&b, v, zero);
+            nir_store_ssbo(&b, v, nir_imm_int(&b, 0), nir_imm_int(&b, 0), .align_mul = 4);
+            bool progress = true;
+            while (progress) {
+                progress = false;
+                NIR_PASS(progress, b.shader, nir_opt_algebraic);
+                NIR_PASS(progress, b.shader, nir_opt_constant_folding);
+                NIR_PASS(progress, b.shader, nir_opt_copy_prop);
+                NIR_PASS(progress, b.shader, nir_opt_dce);
+            }
+            unsigned clamps = 0;
+            float stored = -1;
+            nir_foreach_block(block, nir_shader_get_entrypoint(b.shader)) {
+                nir_foreach_instr(instr, block) {
+                    if (instr->type == nir_instr_type_alu)
+                        clamps += nir_instr_as_alu(instr)->op == nir_op_fmax;
+                    if (instr->type != nir_instr_type_intrinsic) continue;
+                    nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+                    if (in->intrinsic != nir_intrinsic_store_ssbo) continue;
+                    const nir_scalar s = nir_scalar_resolved(in->src[0].ssa, 0);
+                    if (nir_scalar_is_const(s)) stored = nir_scalar_as_float(s);
+                }
+            }
+            ralloc_free(b.shader);
+            if (i < 4 ? stored != 0 : clamps)
+                fprintf(stderr, "nan %u, %u bits: %g, %u clamps\n", i, bits, stored, clamps);
+            /* the last one may be NaN for all the compiler knows: that clamp still goes */
+            CHECK(i < 4 ? stored == 0 : clamps == 0);
+        }
+    }
+    puts("PASS a constant NaN is 0 after a clamp");
+    return 0;
+}
+
 /* WindowServer's pipelines are translated on a compile thread. One with a configuration waits for its draw
  * to know it: the whole shader is never compiled, neither ahead of the draw nor by it. */
 static unsigned notes, waits;
@@ -279,6 +327,7 @@ int main(void) {
     fclose(file);
     mf_offline_init(&gpu);
     CHECK(size && size < sizeof(bytes) && mfcs_init_backend(&mf_offline_ops, &gpu));
+    if (check_nan()) return 1;
     struct mf_bo *rt = mf_bo_create(&g_dev, 64 * 1024, "colour"),
                  *vb = mf_bo_create(&g_dev, 4096, "vertices");
     CHECK(rt && vb);

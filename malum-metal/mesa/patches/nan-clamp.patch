@@ -1,0 +1,19 @@
+Keep the clamp of a value that is always NaN in Mesa 26.3.2.
+
+Without a promise to keep NaNs, a rule may drop max(x, 0) when x is
+positive or NaN. A constant NaN met that condition too: the clamp was
+gone and the NaN went into the picture, where the same shader gives 0
+when it finds out only as it runs.
+
+--- a/src/compiler/nir/nir_search_helpers.h
++++ b/src/compiler/nir/nir_search_helpers.h
+@@ -908,6 +908,9 @@
+          }                                                                                           \
+       }                                                                                              \
+       const fp_class_mask fp_class = nir_analyze_fp_class(state->range_ht, instr->src[src].src.ssa); \
++      /* What is never a number has no sign and no size: max(NaN, 0) is 0. */                        \
++      if (!(fp_class & ~(FP_CLASS_NAN | FP_CLASS_NON_INTEGRAL)))                                     \
++         return false;                                                                               \
+       return (fp_class & exclude) == 0;                                                              \
+    }
+ 
