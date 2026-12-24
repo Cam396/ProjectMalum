@@ -19,6 +19,11 @@ REVISION = "87cc230066271910096e025cf07376dba6c361d8"
 SHA256 = "70d19ea79f677ea87b432b8954a3bbff8316776da927487eacde5e559e009008"
 STUB = "malum-24mhz.bin"
 NOTICES = "malum-24mhz-notices.txt"
+# rpi5/malum-24mhz.bin is what build() makes from the archive above, for machines without an aarch64-linux-gnu
+# toolchain (a Mac). PREBUILT_FROM covers the files of ours that go into it; build it again when they change.
+PREBUILT = PLATFORM / STUB
+PREBUILT_SHA256 = "340592b0b53fdef8396d2f3708ed377b0362b25d48309d210d381880ed9aefa8"
+PREBUILT_FROM = "08df3d963d24c649a4b2c08e0fd1e72e7f430db32f572502508ee9b07c5a29dd"
 
 
 def validate_stub(data: bytes) -> None:
@@ -33,6 +38,21 @@ def notices() -> bytes:
     files = (PROJECT / "LICENSE", PROJECT / "licenses/pectin.txt", PLATFORM / "tf-a.txt",
              PLATFORM / "tf-a-runtime.txt", PROJECT / "licenses/llvm.txt")
     return b"\n\n".join(path.read_bytes() for path in files)
+
+
+def sources_digest() -> str:
+    parts = [REVISION.encode(), (PLATFORM / "syscnt.patch").read_bytes(), (PLATFORM / "rpi5_setup.c").read_bytes()]
+    return hashlib.sha256(b"\0".join(parts)).hexdigest()
+
+
+def write_prebuilt(output: Path) -> None:
+    """Put the armstub that comes with the checkout and its notices into output."""
+    data = PREBUILT.read_bytes()
+    if hashlib.sha256(data).hexdigest() != PREBUILT_SHA256 or sources_digest() != PREBUILT_FROM:
+        raise SystemExit(f"{PREBUILT} doesn't match its sources; build it again with build_armstub.py")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / STUB).write_bytes(data)
+    (output / NOTICES).write_bytes(notices())
 
 
 def verify_boot_files(directory: Path, work: Path, stub: Path | None = None) -> None:

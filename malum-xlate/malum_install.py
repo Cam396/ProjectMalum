@@ -37,6 +37,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 
 import build_armstub  # noqa: E402
+import build_kernel  # noqa: E402
 import fat32  # noqa: E402
 import install_compose as compose  # noqa: E402
 import install_drive  # noqa: E402
@@ -130,10 +131,15 @@ def build_parser() -> argparse.ArgumentParser:
     bi.add_argument("--boot-from-base", action="store_true",
                     help="reuse the base image's kernel, armstub, config.txt and device trees instead of "
                          "--kernel/--armstub/--config")
-    b = ap.add_argument_group("boot files (built with malum_pack.py and build_armstub.py)")
-    b.add_argument("--kernel", type=Path, default=DEFAULT_KERNEL)
-    b.add_argument("--armstub", type=Path, default=DEFAULT_ARMSTUB, help=f"{build_armstub.STUB}, with "
-                   f"{build_armstub.NOTICES} next to it")
+    b = ap.add_argument_group("boot files (a Mac build makes the kernel from this checkout and the IPSW)")
+    b.add_argument("--console", choices=("rp1", "debug"),
+                   help="Mac build: serial console on GPIO14/15 (rp1, the default) or the 3-pin debug connector")
+    b.add_argument("--boot-args", help=f"Mac build: extra XNU boot-args (default {build_kernel.DEFAULT_BOOT_ARGS}; "
+                                       "add pi5_pcie_gen=3 for an NVMe drive)")
+    b.add_argument("--kernel", type=Path, help="use this image from malum_pack.py instead of building one (with "
+                                               "--base-image the default is build/work/kernel_2712_macos27.img)")
+    b.add_argument("--armstub", type=Path, help=f"with --kernel or --base-image: {build_armstub.STUB}, with "
+                   f"{build_armstub.NOTICES} next to it (default: build/work)")
     b.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="config.txt for BOOT")
     b.add_argument("--radio-firmware", type=Path, metavar="DIR",
                    help="take the Wi-Fi and Bluetooth firmware (" + ", ".join(radio_firmware.SOURCES) + ") from DIR "
@@ -196,6 +202,19 @@ def validate(args) -> None:
         raise usage("--boot-from-base keeps the base image's kernel, with or without radio firmware as it was built")
     if not args.base_image and (args.keep_guids or args.boot_from_base or args.base_manifest):
         raise usage("--keep-guids, --boot-from-base and --base-manifest go with --base-image")
+    # A Mac build makes the kernel itself unless it is given one.
+    args.build_kernel = not args.base_image and args.kernel is None
+    if args.build_kernel and args.armstub:
+        raise usage("--armstub goes with --kernel or --base-image")
+    given = [f for f, v in (("--console", args.console), ("--boot-args", args.boot_args)) if v is not None]
+    if given and not args.build_kernel:
+        raise usage(f"{' and '.join(given)} only work when this run builds the kernel; a finished kernel has its "
+                    "console and boot-args packed in")
+    if "-s" in (args.boot_args or "").split():
+        raise usage("--boot-args with -s boots single-user; the installer sets xART on the Mac, so leave it out")
+    args.console = args.console or "rp1"
+    args.boot_args = args.boot_args or build_kernel.DEFAULT_BOOT_ARGS
+    args.kernel, args.armstub = args.kernel or DEFAULT_KERNEL, args.armstub or DEFAULT_ARMSTUB
     if args.size is not None:
         size = parse_size(args.size)
         if size < min(MIN_OUT, install_drive.MIN_BYTES):
@@ -303,6 +322,13 @@ def bundle_cdhashes(bundle: Path) -> list:
             raise InstallError(f"no {arch} code signature in {binary}", events.PREFLIGHT)
         found.append(m.group(1))
     return found
+
+
+def check_trusts(kernel: Path, cdhashes: list) -> None:
+    data = kernel_bytes(kernel)
+    if not all(bytes.fromhex(h) in data for h in cdhashes):
+        raise InstallError("the kernel's TrustCache lacks the Metal bundle's CDHashes. Repack with "
+                           "--extra-bins <bundle executable> (malum-xlate/README.md)", events.PREFLIGHT)
 
 
 def read_password(args) -> str:
@@ -487,14 +513,17 @@ def sha256_text(text: str | bytes) -> str:
 
 
 def inputs_for(args, mode: str, kernel: dict | None, size: int, base_digest: str | None = None,
-               cdhashes: list = ()) -> dict:
+               cdhashes: list = (), kernel_source: str | None = None) -> dict:
     """What a built image depends on. An image with equal inputs is reused instead of rebuilt."""
     files = {"code": sha256_text(b"".join((HERE / n).read_bytes() for n in CODE_FILES)),
              "cmdline_template": sha256_text((ROOT / "config/cmdline.txt").read_bytes())}
-    if kernel:
+    if kernel_source:
+        files.update(kernel_source=kernel_source)
+    elif kernel:
         files.update(kernel=kernel["sha256"], armstub=sha256_text(args.armstub.read_bytes()),
-                     notices=sha256_text(args.armstub.with_name(build_armstub.NOTICES).read_bytes()),
-                     config=sha256_text(args.config.read_bytes()), dtbs=media.DTBS,
+                     notices=sha256_text(args.armstub.with_name(build_armstub.NOTICES).read_bytes()))
+    if kernel_source or kernel:
+        files.update(config=sha256_text(args.config.read_bytes()), dtbs=media.DTBS,
                      radio="none" if args.no_radio_firmware else "pinned")
     if mode == "compose":
         return {"mode": mode, "size": size, "base": base_digest, "keep_guids": args.keep_guids,
@@ -541,16 +570,16 @@ def pick_drive(args, protect: list):
     return drive
 
 
-def run_logged(cmd: list, log: Path, rep, step: str, verbose: bool) -> int:
-    """Run a helper with its output in log; [NVME-IMG] lines become events."""
+def run_logged(cmd: list, log: Path, rep, step: str, verbose: bool, tag: str = "[NVME-IMG]") -> int:
+    """Run a helper with its output in log; lines that start with tag become events."""
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w") as lf:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         for line in proc.stdout:
             lf.write(line)
             lf.flush()
-            if line.startswith("[NVME-IMG]"):
-                rep.info(step, line[len("[NVME-IMG]"):].strip())
+            if line.startswith(tag):
+                rep.info(step, line[len(tag):].strip())
             elif verbose and not rep.json:
                 sys.stderr.write(line)
         return proc.wait()
@@ -634,6 +663,7 @@ class Plan:
         self.size = 0
         self.reuse = None
         self.kernel = None
+        self.kernel_source = None  # build_kernel.identity() when this run builds the kernel
         self.cdhashes = []
         self.inputs = None
         self.manifest = None
@@ -649,18 +679,22 @@ def prepare(args, rep, mode: str) -> Plan:
     elif install_drive.host() not in ("darwin", "linux"):
         raise InstallError(f"{sys.platform} isn't supported; use Linux or macOS", events.PREFLIGHT)
     if not args.boot_from_base:
-        p.kernel = check_kernel(args.kernel)
-        check_armstub(args.armstub)
+        if not args.build_kernel:
+            p.kernel = check_kernel(args.kernel)
+            check_armstub(args.armstub)
+            for w in p.kernel["warnings"]:
+                rep.warning("kernel", w)
         if not args.config.is_file():
             raise InstallError(f"no config.txt at {args.config}", events.PREFLIGHT, "--config PATH")
-        for w in p.kernel["warnings"]:
-            rep.warning("kernel", w)
     if args.metal_bundle:
         p.cdhashes = bundle_cdhashes(args.metal_bundle)
-        data = kernel_bytes(args.kernel)
-        if not all(bytes.fromhex(h) in data for h in p.cdhashes):
-            raise InstallError("the kernel's TrustCache lacks the Metal bundle's CDHashes. Repack with "
-                               "--extra-bins <bundle executable> (malum-xlate/README.md)", events.PREFLIGHT)
+        if not args.build_kernel:
+            check_trusts(args.kernel, p.cdhashes)
+    elif args.build_kernel:
+        rep.warning("metal", "no --metal-bundle, so this drive has no graphics driver: macOS draws the desktop on "
+                             "the CPU, and apps that need Metal don't run")
+    if args.build_kernel:
+        p.kernel_source = build_kernel.identity(args.console, args.boot_args, p.cdhashes)
     if mode == "compose":
         msrc = compose.manifest_source(args.base_image, args.base_manifest)
         if compose.is_url(msrc):
@@ -696,7 +730,7 @@ def prepare(args, rep, mode: str) -> Plan:
                            "build a smaller base on the Mac: --size 29g")
     if p.manifest or mode == "build":
         p.inputs = inputs_for(args, mode, p.kernel, p.size, p.manifest["image"]["sha256"] if p.manifest else None,
-                              p.cdhashes)
+                              p.cdhashes, p.kernel_source)
     if p.inputs and not args.rebuild:
         p.reuse = compose.reusable(p.image, p.inputs)
     if args.out and args.out.exists() and not p.reuse:
@@ -749,10 +783,14 @@ def describe(args, p: Plan, mode: str) -> list:
         else:
             steps += [
                 ("ipsw", f"IPSW: {get} ({media.IPSW_BYTES / 1e9:.1f} GB) and check its SHA-256 and BuildManifest"),
+                *([("kernel", "Kernel: read the kernelcache, DeviceTree and trust caches from the IPSW, translate the "
+                              f"kernelcache, build the shim and drivers from this checkout, pack {build_kernel.KERNEL} "
+                              f"(console {args.console}, boot-args \"{args.boot_args}\")")] if args.build_kernel else []),
                 ("images", f"Images: decrypt {', '.join(n for n, _ in media.IMAGES.values())} into "
                            f"{args.cache / 'images'} with /usr/bin/aea and check their pinned digests"),
                 ("dtbs", f"DTBs: fetch {len(media.DTBS)} pinned device trees into {args.cache / 'firmware'}"),
-                ("boot", f"BOOT: stage kernel ({p.kernel['sha256'][:16]}..., boot-args \"{p.kernel['boot_args']}\"), "
+                ("boot", ("BOOT: stage that kernel, " if args.build_kernel else
+                          f"BOOT: stage kernel ({p.kernel['sha256'][:16]}..., boot-args \"{p.kernel['boot_args']}\"), ") +
                          f"{build_armstub.STUB}, notices, config.txt from {args.config} and the DTBs"),
                 ("radio", radio_plan(args)),
                 ("account", "Account: " + (f"{args.account}{' with automatic login' if args.auto_login else ''}"
@@ -882,6 +920,8 @@ def build_flow(args, rep, p: Plan) -> tuple:
             ipsw = media.check_ipsw(Path(args.ipsw).expanduser().resolve()) if args.ipsw else \
                 media.download_ipsw(args.cache)
             rep.done("ipsw", f"IPSW verified: {ipsw}")
+            if args.build_kernel:
+                make_kernel(args, rep, p, ipsw, work / "kernel")
             media.STEP = "images"
             rep.start("images", "Checking the decrypted images")
             images = media.extract_images(ipsw, args.cache / "images")
@@ -923,6 +963,24 @@ def build_flow(args, rep, p: Plan) -> tuple:
         rep.done("build", f"Built {image}, root PARTUUID={receipt['layout']['root_partuuid']}")
         finish_manifest(rep, image, receipt, p)
     return receipt, image
+
+
+def make_kernel(args, rep, p: Plan, ipsw: Path, out: Path) -> None:
+    """Build the kernel from this checkout into out and point args.kernel and args.armstub at it."""
+    if not args.rebuild and build_kernel.finished(out, p.kernel_source):
+        rep.skipped("kernel", f"The kernel in {out} was already built from the same sources")
+    else:
+        log = args.cache / "logs" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-kernel.log")
+        rep.start("kernel", f"Building the kernel (about 2 minutes; log: {log})")
+        cmd = [sys.executable, str(HERE / "build_kernel.py"), str(ipsw), "--out-dir", str(out), "--console",
+               args.console, "--boot-args", args.boot_args, "--cdhashes", ",".join(p.cdhashes)]
+        if run_logged(cmd, log, rep, "kernel", args.verbose, "[KERNEL]"):
+            raise InstallError(f"the kernel build failed. Last lines of {log}:\n{tail(log)}", events.BUILD)
+    args.kernel, args.armstub = out / build_kernel.KERNEL, out / build_armstub.STUB
+    p.kernel = check_kernel(args.kernel)
+    check_armstub(args.armstub)
+    check_trusts(args.kernel, p.cdhashes)
+    rep.done("kernel", f"Kernel ready: sha256 {p.kernel['sha256'][:16]}..., boot-args \"{p.kernel['boot_args']}\"")
 
 
 def finish_manifest(rep, image: Path, receipt: dict, p: Plan, digest: str | None = None) -> None:
@@ -1159,6 +1217,8 @@ def doctor(args, rep) -> int:
           f"{len(state['work_images'])} work images", **state)
     if args.boot_from_base:
         check("boot", "skip", "BOOT files come from the base image (--boot-from-base)")
+    elif mode == "build" and args.build_kernel:
+        check("boot", "ok", "the run builds the kernel from this checkout and the IPSW; the armstub comes with it")
     else:
         try:
             kernel = check_kernel(args.kernel)
