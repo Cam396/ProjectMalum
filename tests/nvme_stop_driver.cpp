@@ -59,7 +59,7 @@ struct Region {
     bool allocated;
     uint64_t phys;
     alignas(16) uint8_t bytes[4096];
-    bool alloc(size_t, size_t) { return allocated = true; }
+    bool alloc_combined(size_t, size_t) { return allocated = true; }
     void release() { free_memory(allocated); }
     template <typename T> T *as() { return reinterpret_cast<T *>(bytes); }
 };

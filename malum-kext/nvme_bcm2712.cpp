@@ -240,8 +240,8 @@ void reset_queue_indices(QueuePair &q) noexcept {
 }
 
 bool init_queue_pair(QueuePair &q, uint16_t qid, uint32_t depth) noexcept {
-    if (!q.sq_dma.alloc(depth * sizeof(NvmeSqe), 4096u)) return false;
-    if (!q.cq_dma.alloc(depth * sizeof(NvmeCqe), 4096u)) {
+    if (!q.sq_dma.alloc_combined(depth * sizeof(NvmeSqe), 4096u)) return false;
+    if (!q.cq_dma.alloc_combined(depth * sizeof(NvmeCqe), 4096u)) {
         q.sq_dma.release();
         return false;
     }
@@ -444,7 +444,7 @@ bool setup_host_memory(NvmeDriver &d) noexcept {
         return true;
     }
     auto &h = d.hmb;
-    if (!h.list.alloc(hmb::kPageSize, hmb::kPageSize)) return true;
+    if (!h.list.alloc_combined(hmb::kPageSize, hmb::kPageSize)) return true;
     auto *entries = h.list.as<volatile hmb::Entry>();
     for (uint64_t chunk = plan.largest; chunk >= plan.smallest; chunk /= 2u) {
         while (h.bytes < plan.target && h.count < plan.entries) {
@@ -1480,14 +1480,16 @@ bool register_nvme() noexcept {
     drv->info.vendor_id = static_cast<uint16_t>(id & 0xFFFFu);
     drv->info.device_id = static_cast<uint16_t>(id >> 16);
 
-    if (!drv->lock || !drv->bar0.map(bar0_pa, kBar0Bytes) || !drv->scratch_dma.alloc(4096u, 4096u) ||
-        !drv->slot_pages.alloc(kIoSlots * kPrpPageSize, 4096u) ||
+    if (!drv->lock || !drv->bar0.map(bar0_pa, kBar0Bytes) || !drv->scratch_dma.alloc_combined(4096u, 4096u) ||
+        !drv->slot_pages.alloc_combined(kIoSlots * kPrpPageSize, 4096u) ||
         !init_queue_pair(drv->admin_q, 0u, kAdminQDepth) || !init_queue_pair(drv->io_q, 1u, kIoQDepth)) {
         klog("[PI5-NVME] Failed to map BAR0 @ 0x%llx or allocate DMA rings\n", bar0_pa);
         cleanup_driver(drv, DeviceDone::never_given());
         return false;
     }
 
+    klog("[PI5-NVME] queues in memory of type 0x%02x (0x44 is write-combined)\n",
+         memory_attribute(drv->io_q.sq_dma.as<const void>()));
     const uint64_t cap = static_cast<uint64_t>(drv->bar0.rd32(kRegCapLo)) |
                          (static_cast<uint64_t>(drv->bar0.rd32(kRegCapHi)) << 32);
     drv->info.nvme_version = drv->bar0.rd32(kRegVs);
