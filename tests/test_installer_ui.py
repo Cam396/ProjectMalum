@@ -845,6 +845,19 @@ class TestSudo(Folder):
             text = run.take()
             self.assertEqual("The next step needs it." in text, bool(works))
             self.assertEqual("Nothing is lost" in text, works == 2)
+            run.screen.stop.set()
+
+    def test_the_password_is_kept_until_the_end(self) -> None:
+        run, calls = self.run_of(), []
+
+        def sudo(argv, **_):
+            calls.append(argv)
+            return SimpleNamespace(returncode=0)
+        run.screen.stop = mock.Mock(wait=mock.Mock(side_effect=[False, False, True]))
+        with mock.patch.object(ui.subprocess, "run", sudo):
+            run.screen.keep_sudo()
+        self.assertEqual(calls, [["sudo", "-n", "-v"]] * 2)
+        self.assertEqual(run.screen.stop.wait.call_args.args, (60,))
 
 
 if __name__ == "__main__":

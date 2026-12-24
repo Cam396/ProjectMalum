@@ -18,14 +18,30 @@ This is an experimental port. Use a spare drive and a Pi with nothing on it you 
 
 ## Quick start
 
-On an Apple silicon Mac, from the repository root:
+On an Apple silicon Mac, paste this line into Terminal:
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
+```
+
+It downloads the current release into `~/Malum`, checks its SHA-256 and starts `malum-install`. That checks the Mac,
+asks for the drive, a name and an account, shows the whole plan and starts only after you've confirmed it.
+
+- Read the script first: `curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | less`
+- Pass options to `malum-install`: put them after `bash -s --`, for example `... | bash -s -- --dry-run`.
+- Stop with Ctrl-C whenever you like, or lose the network. The same line goes on with what is finished.
+- Your Mac password is asked for once, right before the disk image is built. The question waits for you.
+- The Mac doesn't go to sleep by itself while the installer works. A closed lid still puts it to sleep.
+- Remove everything: `rm -rf ~/Malum`. That's the downloads and the finished image too, about 60 GB.
+
+Or use a checkout, which builds from what you have there:
+
+```bash
+git clone https://github.com/Cam396/ProjectMalum.git && cd ProjectMalum
 ./malum-install
 ```
 
-It checks the Mac, asks for the drive, a name and an account, shows the whole plan and starts only after you've
-confirmed it. Or give the answers as options:
+The answers can also be options:
 
 ```bash
 ./malum-install doctor
@@ -124,8 +140,8 @@ On the Mac:
   `/usr/bin/python3`, `aea`, `openssl`, `curl`, `hdiutil`, `diskutil`, `newfs_msdos` and `clang`, and
   stops if one is missing. It links the kernel's own parts with `malum-xlate/elflink.py`, because Apple's
   linker can't write ELF. Nothing from Homebrew or pip. It has been run on macOS 27.4 beta only.
-- About 80 GB free: 25.6 GB for the IPSW, 17 GB for the decrypted images and up to 30 GB for the
-  built disk.
+- About 96 GB free: 25.6 GB for the IPSW, up to 40 GB while the images are decrypted (17 GB stay) and up to
+  30 GB for the built disk.
 - Network access. Apple's key server provides the image keys even if you already have the IPSW.
 - `sudo`. The build mounts and edits disk images as root.
 

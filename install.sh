@@ -102,7 +102,7 @@ have_tools() {
 command_line_tools() {
     if ! have_tools; then
         say "Malum needs Apple's command line tools. macOS opens a window for that now: click Install there."
-        say "This goes on by itself when they're ready, usually after 5 to 10 minutes. Ctrl-C stops."
+        say "This goes on by itself when they're ready. Ctrl-C stops."
         xcode-select --install >/dev/null 2>&1 || true
         local waited=0
         until have_tools; do

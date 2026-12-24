@@ -980,10 +980,17 @@ class Screen(events.Reporter):
                 self.put()
                 self.para("That took too long or wasn't the right password. Nothing is lost, the installer waits here.")
                 self.ask("Press Return to try again, or Ctrl-C to stop")
+            threading.Thread(target=self.keep_sudo, daemon=True).start()
             if self.ticker:
                 self.keys(False)
                 self.stream.write("\x1b[?25l")
                 self.draw()
+
+    def keep_sudo(self) -> None:
+        """sudo forgets the password after five minutes. Until this run ends it's asked for only once."""
+        while not self.stop.wait(60):
+            if subprocess.run(["sudo", "-n", "-v"], stdin=subprocess.DEVNULL, capture_output=True).returncode:
+                return
 
     # ---- the end -----------------------------------------------------------------------------------
     def result(self, code: int, message: str, hint: str | None = None, **data) -> None:
