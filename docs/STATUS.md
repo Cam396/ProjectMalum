@@ -1,0 +1,83 @@
+# What works, in detail
+
+Tested on an 8 GB Raspberry Pi 5 with macOS 27.2.1 (`26B131`). Speeds are from an overclocked board (3.1 GHz) unless
+the row says otherwise. "Works" means that we saw it work on a Pi with the code on `main`.
+
+## Desktop and apps
+
+| Feature | Status | Notes |
+|---|---|---|
+| macOS desktop | Works | 1080p at 60 Hz over HDMI, drawn by the GPU. Dragging windows can still stutter. |
+| Xcode | Works | Builds and runs SwiftUI apps. |
+| iOS Simulator | Works, slowly | iOS 27.3 with Liquid Glass. Many of the simulated phone's background services have to be off. |
+| Metal apps | Partly | SpriteKit, SceneKit and our own test scenes draw. Weather crashes. Other apps are hit and miss. |
+| Safari | Partly | Pages, JavaScript and video work. [Safari and the GPU](#safari-and-the-gpu) has the rest. |
+| Spotify | Works | Signed in and played music over HDMI with Spotify's own Mac app. Needs `malum_hdmi_audio=1` and a build from 22 December or later. |
+| Firefox | Works | Plays Widevine test audio and video. Same build or later. |
+| Minecraft: Java Edition | Experimental | 26.4.1 with performance mods, one of them changed by us and not published yet. [Speed](PERFORMANCE.md#minecraft-java-edition) |
+| Intel apps (Rosetta 2) | Experimental | You supply Apple's Rosetta. 8 to 80 times slower than native, and some calculations come out wrong unless you patch your copy of it. [Details](ROSETTA.md) |
+| Two displays | Partly | Each gets its own desktop. The faster drawing path is off until it's tested with two monitors. |
+| TVs that cut off the edges | Works | Underscan slider in System Settings. [Details](OVERSCAN.md) |
+| HDMI sound | Off by default | Turn it on with `malum_hdmi_audio=1`. Without a sound device, YouTube videos won't play. |
+| Hardware video decoding (HEVC) | Not yet | The processor decodes video. |
+| Apple Music streaming, FairPlay video | Doesn't work | See [the known problems](#known-problems). |
+| App Store, Apple ID | Untested | Probably won't work. |
+
+### Safari and the GPU
+
+Safari only loads our Metal plug-in from the System volume. New drives have it there. Drives set up before that need
+[`scripts/malum-plugin-install.sh`](../scripts/malum-plugin-install.sh). Without it, Safari draws without the GPU and
+leaves out some icons and button backgrounds, YouTube's player controls for example.
+
+With the plug-in in that place, our test page showed every icon correctly on a Pi, and WebGL, canvas and video ran. In
+one of two test runs on 23 December WebKit reported a process as unresponsive, so it isn't dependable yet.
+
+## Network and storage
+
+| Feature | Status | Notes |
+|---|---|---|
+| Ethernet | Works | 941 Mbit/s one way, about 910 Mbit/s each way at once. |
+| Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. WPA3 is built but not tested yet. |
+| Bluetooth | Partly | Starts and shows up in macOS. Mice and headsets need more testing. |
+| USB | Works | Keyboards, mice, hubs and drives. |
+| SD card | Works | As the system disk. 55 to 59 MiB/s sequential reads. |
+| NVMe | Needs a new test | Worked as the system disk in mid-December, at 90 MB/s read and 40 MB/s write. The driver was reworked on 21 December for more speed. That version has run on an Ampere Altra, but not on a Pi with a drive yet. |
+
+## Raspberry Pi hardware
+
+| Feature | Status | Notes |
+|---|---|---|
+| Fan, temperature, clock | Works | Fan speed follows the chip's temperature. |
+| Power button, restart, shut down | Works | Hold the button about 2.5 s for the dialog. |
+| 40-pin header | Opt-in | GPIO, I²C, SPI and serial with `malum_header=1`. |
+| Camera | Not yet | |
+| Sleep | Not yet | |
+
+## Known problems
+
+- Sound is off by default. HDMI audio is back as a clean-room rewrite, but it's opt-in (`malum_hdmi_audio=1`)
+  until it's been tested on more TVs. Without an output device, videos with sound in Safari (YouTube
+  included) won't play; the [null output device](../malum-audio/README.md#null-output-device) gives them one
+  that discards the audio.
+- The desktop can stop for up to about two and a half seconds and then carry on, mostly the first time something opens.
+  Versions before v0.3.0 could stop for up to half a minute.
+- An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
+- The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
+  much faster. `sudo mdutil -a -i off` helps.
+- On a system set up by hand, Setup Assistant can keep relaunching over a black screen.
+  [Issue #1](https://github.com/Cam396/ProjectMalum/issues/1) has the fix that worked; images built with an
+  account already include it.
+- Don't install macOS updates or Rapid Security Responses. They'd replace the kernel and system files Malum boots
+  with, so new images don't fetch them automatically; those fixes come with a new Malum image. XProtect and
+  Gatekeeper data still update by themselves.
+- Don't expect copy-protected (FairPlay) streaming video to play. The macOS service behind it, `lskdd`, quits
+  right after every start on a Pi, so new images turn it off.
+  [Details](DAEMON-DIET.md#lskdd-and-protected-video), and how to do the same on a running install.
+- Music shows an "unknown error (-42408)" when it first starts, and protected songs don't play. New images turn off
+  `fairplayd`, which Music would otherwise wait for forever without opening a window.
+  [Details](DAEMON-DIET.md#fairplayd-and-music), and the command for an existing drive.
+- While nobody is signed in, `audiomxd` and `configd` can keep more than one CPU core busy at the login window, and
+  the CPU at full clock. Sign in, then use **Apple menu → Lock Screen** (Control-Command-Q) instead of logging out.
+  After a restart, signing in (or an image built with `--auto-login`) ends it. Measured on Pectin, not yet on Malum
+  ([Pectin issue #21](https://github.com/Cosmo/pectin/issues/21), found by geerlingguy).
+- The App Store and Apple ID sign-in are untested and probably won't work.

@@ -1,220 +1,178 @@
 <h1 align="center">
-  <a href="docs/assets/logo/malum-light.svg#gh-light-mode-only"><img src="docs/assets/logo/malum-light.svg" alt="Malum" width="440"></a>
-  <a href="docs/assets/logo/malum-dark.svg#gh-dark-mode-only"><img src="docs/assets/logo/malum-dark.svg" alt="Malum" width="440"></a>
+  <a href="docs/assets/logo/malum-light.svg#gh-light-mode-only"><img src="docs/assets/logo/malum-light.svg" alt="Malum" width="350"></a>
+  <a href="docs/assets/logo/malum-dark.svg#gh-dark-mode-only"><img src="docs/assets/logo/malum-dark.svg" alt="Malum" width="350"></a>
 </h1>
 
-<p align="center"><strong>macOS running directly on a Raspberry Pi 5, with hardware-accelerated Metal graphics.</strong></p>
+![A Raspberry Pi 5 up close, with the words: This runs macOS.](docs/assets/hero.webp)
+
+<p align="center"><strong>On a Raspberry Pi 5. With hardware-accelerated Metal graphics.</strong><br>
+No virtual machine. No remote desktop. No Linux underneath.</p>
 
 <p align="center">
-  <a href="https://github.com/Cam396/ProjectMalum/actions"><img src="https://github.com/Cam396/ProjectMalum/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3F9B4F" alt="MIT license"></a>
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="#what-works">What works</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#security">Security</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="https://github.com/Cosmo/pectin">Pectin</a> (sister project) ·
+  <a href="https://github.com/sponsors/Cam396"><strong>♡ Sponsor</strong></a>
 </p>
 
-![Xcode and the iOS Simulator running an iPhone app, next to About This Mac showing a Raspberry Pi 5 with a BCM2712](docs/assets/malum-xcode-ios-sim.webp)
+![Xcode runs a small app, and the iPhone Simulator beside it draws the Malum logo](docs/assets/pi-xcode-simulator.webp)
 
-That's Xcode on a Pi, running a SwiftUI app on a simulated iPhone 18 Pro Max. The glass in the app is drawn by the
-Pi's own GPU through a Metal driver we wrote for it.
+The Pi built the app. It's running the iPhone Simulator, too.
 
-Malum takes the Apple silicon build of macOS 27.2.1 (`26B131`), translates its kernel for the Pi's processor and
-adds the drivers Apple never made: display, GPU, Ethernet, Wi-Fi, USB, storage, fan and clock. macOS then runs
-straight on the board.
+## It shouldn't work
 
-**[Install it](docs/INSTALL.md)** · [What works](#what-works) · [How it works](#how-it-works) · [Roadmap](ROADMAP.md) · [Sponsor](https://github.com/sponsors/Cam396) · [Pectin](https://github.com/Cosmo/pectin) (sister project)
+macOS expects Apple's chips at every level. The Pi has none of them.
+
+- On the way to the desktop, macOS asks for something the Pi's chip can't do about **1.7 million times**. Malum steps in every time.
+- The desktop is drawn by **a Metal driver Apple never wrote**, on a GPU Apple never used.
+- And **About This Mac** says *Raspberry Pi 5*.
+
+## Pick a rabbit hole
+
+<p align="center">
+  <a href="#see-it"><img src="docs/assets/tile-show.webp" alt="Show me: pictures and numbers" width="49%"></a>
+  <a href="docs/HOW-IT-WORKS.md"><img src="docs/assets/tile-how.webp" alt="How is that even possible? How it works" width="49%"></a>
+  <a href="#install"><img src="docs/assets/tile-want.webp" alt="I want one: install Malum" width="49%"></a>
+  <a href="#what-doesnt-work"><img src="docs/assets/tile-broken.webp" alt="What's broken? Known issues" width="49%"></a>
+  <a href="CONTRIBUTING.md"><img src="docs/assets/tile-hack.webp" alt="Let me hack on it: contribute" width="49%"></a>
+  <a href="https://github.com/sponsors/Cam396"><img src="docs/assets/tile-help.webp" alt="Fund the next fix: sponsor Malum" width="49%"></a>
+</p>
+
+## See it
+
+Every screen here was recorded on the Pi.
+
+![A walnut desk at night: a monitor with Xcode and the iPhone Simulator, a keyboard, a mouse, a steaming mug, and in the lamp light the small Raspberry Pi 5 the monitor is plugged into](docs/assets/whole-computer.webp)
+
+That little board is the whole computer.
+
+![Xcode, an iPhone home screen in the Simulator, and About This Mac saying Raspberry Pi 5 in front](docs/assets/xcode-iphone-about.webp)
+
+Xcode, an iPhone app, and About This Mac saying *Raspberry Pi 5*.
+
+![Two Terminal windows on the Pi. Left: fastfetch says macOS 27.2.1, a Broadcom BCM2712 processor and a VideoCore VII GPU. Right: the Malum mascot, and "hello from a Raspberry Pi 5"](docs/assets/pi-fastfetch.webp)
+
+Hello from the Terminal.
+
+![The Malum logo built from small cubes, with the mouse pointer pushing a hole into its corner](docs/assets/pi-metal-cubes.webp)
+
+7,680 cubes, live on the Pi's own GPU. You can poke holes in it.
+
+![Up to 2,100 in Geekbench 7 multi-core, up to 120 fps on the desktop, up to 1 Gbit/s over Ethernet](docs/assets/numbers.webp)
+
+Best results, overclocked. [All numbers, stock ones too](#numbers).
+
+**This week it was Intel apps and Minecraft.** Star the repo to see what starts working next.
+
+It's still an experiment, so give it a spare SD card and read [Security](#security) first.
 
 ## What works
 
-Measured on an 8 GB Raspberry Pi 5 with macOS 27.2.1. Speeds are from an overclocked board (3.1 GHz) unless the row
-says otherwise. Read [Security](#security) before you put anything you care about on it.
+![What runs on the Pi: Xcode, iPhone apps in the iOS 27.3 Simulator, Minecraft Java Edition, Metal graphics, old Intel apps through Rosetta 2, Safari, Firefox and Spotify, Gigabit Ethernet and Wi-Fi, USB, fan, clock and power button](docs/assets/what-runs.webp)
 
-### Desktop and apps
+Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 
-| Feature | Status | Notes |
-|---|---|---|
-| macOS desktop | Works | 1080p at 60 Hz over HDMI, drawn by the GPU. Dragging windows can still stutter. |
-| Xcode | Works | Builds and runs SwiftUI apps. |
-| iOS Simulator | Works, slowly | iOS 27.3 with Liquid Glass. Many of the simulated phone's background services have to be off. |
-| Metal apps | Partly | Our 3D benchmark runs at 116 FPS in 1080p. Other apps are hit and miss. |
-| Safari | Partly | Pages, JavaScript and video work. Some icons and button backgrounds are missing, because Safari can't load our GPU driver yet. |
-| Intel apps (Rosetta 2) | Experimental | You supply Apple's Rosetta. 8 to 80 times slower than native, and some calculations come out wrong. [Details](docs/ROSETTA.md) |
-| Two displays | Partly | Each gets its own desktop. The faster drawing path is off until it's tested with two monitors. |
-| TVs that cut off the edges | Works | Underscan slider in System Settings. [Details](docs/OVERSCAN.md) |
-| HDMI sound | Off by default | Turn it on with `malum_hdmi_audio=1`. Without a sound device, YouTube videos won't play. |
-| Hardware video decoding (HEVC) | Not yet | |
-| Protected streaming, Apple Music | Doesn't work | They need Apple's security chip. |
-| App Store, Apple ID | Untested | Probably won't work. |
+<details>
+<summary><b>The fine print, part by part</b></summary>
 
-### Network and storage
+| Part | On the Pi |
+|---|---|
+| Desktop | The full macOS desktop at 1080p, drawn by the Pi's GPU, up to 120 Hz if your monitor has it. Dragging windows can still stutter. |
+| Xcode | Write a SwiftUI app, press Run, and it runs. |
+| iPhone Simulator | Boots iOS 27.3 and runs apps. It takes its time, and many of its background services have to be off. |
+| Metal apps | SpriteKit and SceneKit draw. Other apps are hit and miss, and Weather still crashes. |
+| Safari | Pages, JavaScript and video. Not always stable with the GPU yet. |
+| Spotify, Firefox | Spotify's Mac app plays your music once HDMI sound is on. Firefox plays Widevine video. |
+| Minecraft: Java Edition | Yes, really. In a small window and with mods, for now. We changed one of the mods for the Pi, and that version isn't published yet. |
+| Intel apps | Old Intel Mac apps run through Rosetta 2. Slowly. You add Apple's Rosetta yourself, by hand. [Details](docs/ROSETTA.md) |
+| Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. |
+| Storage | macOS starts from an SD card. NVMe worked in mid-December; the driver has changed since and needs a new test. |
+| USB | Keyboards, mice, hubs and drives. Plug them in and they work. |
+| Fan, clock, power button | All there. Restart and shut down work too. |
 
-| Feature | Status | Notes |
-|---|---|---|
-| Ethernet | Works | 941 Mbit/s one way, about 910 Mbit/s each way at once. |
-| Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. WPA3 is built but not tested yet. |
-| Bluetooth | Partly | Starts and shows up in macOS. Mice and headsets need more testing. |
-| USB | Works | Keyboards, mice, hubs and drives. |
-| SD card | Works | As the system disk. 55 to 59 MiB/s sequential reads. |
-| NVMe | Works, slowly | As the system disk. 90 MB/s read and 40 MB/s write so far. |
+Off until you turn it on: HDMI sound (`malum_hdmi_audio=1`) and the 40-pin header (`malum_header=1`).
+Bluetooth starts, but mice and headsets need more testing. [The full list](docs/STATUS.md) has the details.
 
-### Raspberry Pi hardware
+</details>
 
-| Feature | Status | Notes |
-|---|---|---|
-| Fan, temperature, clock | Works | Fan speed follows the chip's temperature. |
-| Power button, restart, shut down | Works | Hold the button about 2.5 s for the dialog. |
-| 40-pin header | Opt-in | GPIO, I²C, SPI and serial with `malum_header=1`. |
-| Camera | Not yet | |
-| Sleep | Not yet | |
+## What doesn't work
 
-> [!IMPORTANT]
-> Use the official 27 W USB-C supply or better. On a weak one the firmware holds the processor at 1.0 GHz and
-> everything crawls.
+Not yet, anyway:
 
-## Support Malum
+- **Apple Music** and other FairPlay-protected music and video
+- **Sleep** and the **camera**
+- **Hardware video decoding.** Video plays, but the processor does the work.
+- **App Store and Apple ID.** Untested, and sign-in probably won't work.
+- **Short pauses.** The desktop can stop for up to about two and a half seconds, mostly the first time something opens.
 
-If your Pi boots with one NVMe adapter and hangs with another, I want both on my desk.
-[Sponsoring Malum](https://github.com/sponsors/Cam396) buys the hardware I need to reproduce bugs and test fixes.
+Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
+[the known problems](docs/STATUS.md#known-problems), with workarounds where we have one.
 
-Test reports help just as much. The most useful one right now is HDMI sound: turn it on, then
-[open an issue](https://github.com/Cam396/ProjectMalum/issues/new) with your TV or monitor model, the Malum commit, and
-whether the sound was clean, choppy or missing.
+## Install
 
-## Getting started
+**One command on a Mac. That's next.**
 
-You need an Apple silicon Mac to build the image, a Pi 5 with a proper power supply, and your own copy of the
-macOS 27.2.1 (`26B131`) IPSW. Nothing from Apple is in this repo. The
-[porting guide](docs/MACOS-27-PI5-PORTING-GUIDE.md) covers the build and the first boot.
+The new installer runs on an Apple silicon Mac. No Linux, no Xcode, no Homebrew. Next we try it on real cards, and it comes out as soon as a card it made has started a Pi.
 
-On the Mac, `./malum-install` downloads and checks the IPSW, builds the disk and writes it to an image file or
-a drive. It needs a kernel and armstub you built on Linux first. [docs/INSTALL.md](docs/INSTALL.md) walks
-through both.
+**[Watch the releases](https://github.com/Cam396/ProjectMalum/releases)** to get it first: Watch → Custom → Releases.
 
-To run the host checks on Linux (needs the [toolchain](CONTRIBUTING.md)):
+Can't wait? **[Build it by hand →](docs/INSTALL.md)** You need a Linux machine, an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with the official 27 W supply, a spare SD card of 32 GB or more, and some patience.
 
-```bash
-./scripts/check.sh
-```
+> [!WARNING]
+> Don't install macOS updates. They replace the kernel and system files Malum boots with. New images don't fetch them
+> by themselves.
 
-The Metal checks need a Mac ([malum-metal](malum-metal/README.md#verification)).
-
-## Known problems
-
-- Sound is off by default. HDMI audio is back as a clean-room rewrite, but it's opt-in (`malum_hdmi_audio=1`)
-  until it's been tested on more TVs. Without an output device, videos with sound in Safari (YouTube
-  included) won't play; the [null output device](malum-audio/README.md#null-output-device) gives them one
-  that discards the audio.
-- In Safari, some icons and button backgrounds are missing (YouTube's player controls, for example). macOS
-  doesn't let Safari's graphics process load our Metal plug-in from where it's installed, so pages draw without
-  the GPU.
-- An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
-- The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
-  much faster. `sudo mdutil -a -i off` helps.
-- On a system set up by hand, Setup Assistant can keep relaunching over a black screen.
-  [Issue #1](https://github.com/Cam396/ProjectMalum/issues/1) has the fix that worked; images built with an
-  account already include it.
-- Don't install macOS updates or Rapid Security Responses. They'd replace the kernel and system files Malum boots
-  with, so new images don't fetch them automatically; those fixes come with a new Malum image. XProtect and
-  Gatekeeper data still update by themselves.
-- Don't expect copy-protected (FairPlay) streaming video to play. The macOS service behind it, `lskdd`, quits
-  right after every start on a Pi, so new images turn it off.
-  [Details](docs/DAEMON-DIET.md#lskdd-and-protected-video), and how to do the same on a running install.
-- Music shows an "unknown error (-42408)" when it first starts, and protected songs don't play. New images turn off
-  `fairplayd`, which Music would otherwise wait for forever without opening a window.
-  [Details](docs/DAEMON-DIET.md#fairplayd-and-music), and the command for an existing drive.
-- While nobody is signed in, `audiomxd` and `configd` can keep more than one CPU core busy at the login window, and
-  the CPU at full clock. Sign in, then use **Apple menu → Lock Screen** (Control-Command-Q) instead of logging out.
-  After a restart, signing in (or an image built with `--auto-login`) ends it. Measured on Pectin, not yet on Malum
-  ([Pectin issue #21](https://github.com/Cosmo/pectin/issues/21), found by geerlingguy).
-- The App Store and Apple ID sign-in are untested and probably won't work.
+> [!TIP]
+> Everything crawls? Check the power supply. On a weak one, such as a PC's USB port, the Pi stays at 1.0 GHz.
 
 ## How it works
 
-The kernel expects Apple hardware: pointer authentication, the AIC interrupt controller, Apple's timers and a
-pile of custom system registers. The Cortex-A76 has none of that.
+macOS expects Apple hardware. The Pi has none of it, so three parts make up the difference:
 
-- `malum-xlate` rewrites the stock kernelcache ahead of time. PAC instructions become plain ones, and the
-  AIC/timer/UART code gets pointed at the Pi's GIC-400, ARM generic timers and PL011. A small EL2 stub
-  (about 8 KiB) handles PSCI calls and a few system registers. The kernel takes its interrupts from the GIC
-  itself; EL2 only passes them on if a core fails the delivery check at boot. Stage-2 stays off (`HCR_EL2.VM = 0`).
-- `malum-kext` is a kernel extension with drivers for the SD controller, NVMe, Ethernet, USB, HDMI, the
-  VideoCore mailbox, the clock, the fan and the GPU. It's freestanding C++20 built with `-Werror`.
-- `malum-metal` is a Metal driver plug-in for the V3D GPU, and `malum-air2v3d` compiles Apple's AIR shader
-  bitcode to V3D code through Mesa's NIR.
+![macOS 27 on top, the Raspberry Pi 5 below, and three parts in between: malum-xlate rewrites the kernel, malum-kext adds the drivers, malum-metal brings Metal to the Pi's GPU. There is no virtual machine.](docs/assets/three-parts.webp)
+
+[`malum-xlate`](malum-xlate/README.md) works ahead of time. A stub of about 8 KiB below the kernel answers the few calls
+that remain. [`malum-kext`](malum-kext/README.md) holds the drivers. [`malum-metal`](malum-metal/README.md) and
+[`malum-air2v3d`](malum-air2v3d/README.md) run Apple's shaders on the Pi through Mesa's compiler.
+
+**[Read the whole story →](docs/HOW-IT-WORKS.md)**
+
+<details>
+<summary><b>Why do some tools say <code>VirtualMac2,1</code>?</b></summary>
+
+Malum starts from the kernel Apple makes for virtual Macs, because it expects the least Apple hardware, and macOS keeps
+that name. Here it runs directly on the Pi, with nothing underneath but the boot code.
+
+</details>
 
 ## Numbers
 
-8 GB Pi 5. A few of the older rows were probably measured on a weak power supply, which makes them low.
+![Up to 2,100 multi-core and 940 single-core in Geekbench 7, 120 fps on the desktop, 1 Gbit/s over Ethernet, 140 Mbit/s over Wi-Fi, 90 MB/s from the SD card](docs/assets/best-numbers.webp)
 
-| What | Result |
-|---|---|
-| CPU | 2.4 GHz stock, 3.1 GHz sustained overclocked (`arm_freq=3100`, big cooler, fan driven by the kext) |
-| GPU compute | 246 GFLOPS FP32 at 1.0 GHz, 296 GFLOPS at 1.2 GHz (boot self-test) |
-| GPU blit (TFU) | 3.2 to 3.4 GB/s |
-| 3D benchmark | 226 FPS at 720p, 116 FPS at 1080p |
-| SkyLight shaders | 33 of 33 compile through `malum-air2v3d` |
-| SD card | 55 to 59 MiB/s reading files with the desktop running. The driver's own raw read test at startup gave 82 to 83 MiB/s. |
-| NVMe | 90 MB/s read, 40 MB/s write at Gen 3 (slow, being worked on) |
-| Ethernet | 941 Mbit/s one way, about 910 Mbit/s each way at once |
-| Instruction traps during boot | about 1.7 million, down from about 59 million, now that corecrypto's PAC instructions are rewritten instead of emulated on every call ([details](malum-xlate/README.md#preserving-the-userspace-corecrypto-self-test-on-26b131)) |
+Rounded up a little. Measured: [936 and 2,097 in Geekbench 7](https://browser.geekbench.com/v7/cpu/1140590), 941 Mbit/s over
+Ethernet, 135 Mbit/s over Wi-Fi, 87 MB/s from the SD card. That's an overclocked Pi with a big cooler: 3.4 GHz for
+Geekbench, 3.1 GHz for the rest. The 120 fps is the best case, seen on a 120 Hz monitor. Our own test screen stops at 60.
 
-![The Metal 3D benchmark running on the Pi's V3D GPU](docs/assets/malum-v3d-3d-hw.png)
-
-That's `malum_v3d_3d_game.m`. Every frame is deterministic, so you can reproduce this one exactly.
-
-### Desktop frame rate
-
-Frames per second that WindowServer put together at 1080p, before and after its render jobs on the desktop
-picture were merged. All of it is from one boot on 2026-12-21, overclocked (`malum_perf_sustain=3100/1250`), with a
-diagnostics build of the Metal plug-in that switches the change on and off. Each number is one run of 8 seconds,
-old and new in turn.
-
-| Workload | Before | After |
-|---|---|---|
-| 200 moving Core Animation layers | 45.0, 53.4 | 58.7, 58.7, 57.2 |
-| The same under a blurred view | 30.0, 29.6 | 42.6, 45.1 |
-| Scrolling a long page in Safari | 45.2 | 41.4, 53.4 |
-| A window redrawn with Core Graphics | 59.2, 57.6 | 55.1, 59.8 |
-| Dragging a window | 26.8, 24.2 | 29.6, 29.6, 27.7 |
-
-Core Graphics shows no gain, and scrolling varies too much between runs to say how much it gained. The first scroll
-run (9.7 before the change) is left out because Safari was still starting. Dragging a window is the slowest case and
-doesn't reach 60.
-
-## Repository
-
-| Directory | Contents |
-|---|---|
-| [`malum-xlate/`](malum-xlate/README.md) | Kernelcache translator, EL2 stub, trust cache and `kernel_2712.img` packer. Needs the [24 MHz firmware](malum-xlate/README.md#pi-5-system-counter). |
-| [`malum-kext/`](malum-kext/README.md) | Pi 5 kernel drivers and the boot arguments they take |
-| [`malum-metal/`](malum-metal/README.md) | Metal driver plug-in and the 3D benchmark |
-| [`malum-air2v3d/`](malum-air2v3d/README.md) | AIR to V3D shader compiler |
-| [`malum-audio/`](malum-audio/README.md) | Null CoreAudio output device for apps that need one |
-| [`malum-bmc/`](malum-bmc/README.md) | Pico-based power cycling, UART console and netboot rig for testing |
-| [`scripts/`](scripts/check.sh), [`tests/`](tests/) | Host checks and unit tests |
-| [`docs/`](docs/) | Install guide, porting guide, translation notes, research archive |
+A stock Pi scores [728 and 1,777](https://browser.geekbench.com/v7/cpu/1140693). **[All numbers, and how we measured them →](docs/PERFORMANCE.md)**
 
 ## Security
 
-Getting this kernel to run on hardware it wasn't built for means turning a lot of protections off:
+**Use a Pi with nothing on it that you need to protect.** To run here, macOS gives up a lot of its defenses:
 
-- No pointer authentication. The A76 doesn't have PAC, so every `PAC*`/`AUT*` is a `NOP` and `RETAA` and
-  friends are plain `RET`/`BR`/`BLR`.
-- We skip corecrypto's FIPS self-test and stub out FairPlayIOKit's start.
-- SIP is off (`csr_active_config` `0x1ff7`, details in [docs/SIP-MINIMAL.md](docs/SIP-MINIMAL.md)). So is the
-  sealed-system root hash check and the sealed-snapshot check, and we ignore the `cs_validate_page` taint
-  result.
-- AMFI still runs. Anything extra you want to run needs its CDHash in the boot trust cache.
-- Every GPU client shares one GPU address space. Only WindowServer and root diagnostics get direct scanout
-  mappings. More in [SECURITY.md](SECURITY.md).
+- **Off:** System Integrity Protection, the checks of the sealed system volume, FairPlay, and one self-test of Apple's
+  crypto library.
+- **Missing:** pointer authentication, which the Pi's processor doesn't have, and separate GPU memory for each program.
+  They all share one address space.
+- **Still on:** Apple's code signing check (AMFI).
 
-Run it on a Pi that has nothing on it you need to protect.
-
-## Legal
-
-The repo contains no Apple binaries, IPSWs, kernelcaches, frameworks or cryptexes. You supply your own
-macOS 27.2.1 IPSW. The drivers, Metal runtime, translator and shader compiler were written for this project.
-Mesa's V3D compiler and packet headers are used under their MIT license; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[SECURITY.md](SECURITY.md) and [docs/SIP-MINIMAL.md](docs/SIP-MINIMAL.md) say exactly what is off and why.
 
 ## Malum and Pectin
+
+![The words malum and pectin as big letters on a wooden desk. In front of them, the Malum mascot pushes a Raspberry Pi 5 into place](docs/assets/malum-pectin.webp)
 
 *Malum* is Latin for apple. Pectin is what you find inside one.
 
@@ -224,21 +182,82 @@ Three people, two projects, one goal: macOS running directly on a Raspberry Pi.
 
 We’ve been in touch almost from the start. We share code, ideas and test results, and what works in one project often ends up in the other.
 
-**Which one should I pick?** Both give you the real macOS desktop, and both aim to make it feel like Apple built it for the Pi. Malum gives you more options to tune it your way. Pectin keeps it simple, with defaults picked for you. Each runs from its own drive, so you can try both.
+<details>
+<summary><strong>Which one should I pick?</strong></summary>
 
-**Why not a single repo?** With two, we can try different ideas at the same time and keep what works best.
+Both give you the real macOS desktop, and both aim to make it feel like Apple built it for the Pi. Malum gives you more options to tune it your way. Pectin keeps it simple, with defaults picked for you. Each runs from its own drive, so you can try both.
 
-## Credits
+</details>
 
-Malum started as a ravynOS bring-up lab.
+<details>
+<summary><strong>Why not a single repo?</strong></summary>
+
+With two, we can try different ideas at the same time and keep what works best.
+
+</details>
+
+## Thanks
+
+![Two block figures finish a heart made of blocks in many colors: Thank you. For every PR, every test and every bug report.](docs/assets/thanks.webp)
 
 With Cosmo's permission, Bluetooth, the Wi-Fi menu, the 40-pin header, CM5 and Pi 500+ support and most of the sensor
 work came from [Pectin](https://github.com/Cosmo/pectin). Pectin
 [builds on Malum's work](https://github.com/Cosmo/pectin/blob/main/ACKNOWLEDGMENTS.md) in turn.
 
 Thanks to everyone who has sent PRs or tested on their own boards. The full list is on the
-[contributors page](https://github.com/Cam396/ProjectMalum/graphs/contributors).
+[contributors page](https://github.com/Cam396/ProjectMalum/graphs/contributors). Malum started as a ravynOS bring-up lab.
 
-## License
+## How the pictures are made
 
-See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+![The same desk three times: the bare 3D models, plain gray clay, and the finished picture](docs/assets/making.webp)
+
+**No AI images.** The desk and the cards are 3D scenes, modeled, lit and rendered in [Blender](https://www.blender.org).
+The board is Raspberry Pi's own CAD model. The macOS screens are real, recorded on a Raspberry Pi 5.
+
+The MacBook is ["MacBook Pro PROLED XDR 16 inch"](https://sketchfab.com/3d-models/macbook-pro-proled-xdr-16-inch-fdbe27ae59a4421983a8252ba9bb88e1) by Ranguel, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), modified. It's fan-made, not from Apple.
+
+<details>
+<summary><strong>What it takes to film a computer the size of a credit card</strong></summary>
+
+| Machine | What it does |
+| --- | --- |
+| **Raspberry Pi 5** | The star. Every macOS screen is recorded on it. |
+| Core i7-14700K, 64 GB, two RTX 4070 Ti | Builds the scenes, renders, cuts the film |
+| Core i7-13700K, 64 GB, RTX 3080 | Renders, overclocked, fans at 100% |
+| Core i7-14700KF, 64 GB, RTX 3080 | Renders, on a short leash because it likes to crash |
+| Core i9-11900K, 64 GB, RTX 3070 | Renders |
+| MacBook Pro, M1 Pro | Renders the still pictures |
+
+That's five graphics cards. The film's last shot alone is 440 frames. Random frames are rendered a second time on
+another machine and compared, so a bad card can't sneak in a wrong pixel.
+
+</details>
+
+## Help out
+
+<p align="center">
+  <a href="https://github.com/Cam396/ProjectMalum"><img src="docs/assets/help-star.webp" alt="Star the repo" width="49%"></a>
+  <a href="https://github.com/Cam396/ProjectMalum/issues/new?title=HDMI%20sound%20on%3A%20&body=TV%20or%20monitor%20model%3A%20%0AMalum%20commit%3A%20%0AHow%20did%20it%20sound%20%28clean%2C%20choppy%20or%20missing%29%3A%20%0A"><img src="docs/assets/help-sound.webp" alt="Test HDMI sound and tell us how it went" width="49%"></a>
+  <a href="CONTRIBUTING.md"><img src="docs/assets/help-code.webp" alt="Write code: how to contribute" width="49%"></a>
+  <a href="https://github.com/sponsors/Cam396"><img src="docs/assets/help-sponsor.webp" alt="Sponsor the hardware" width="49%"></a>
+</p>
+
+- **HDMI sound** is the most useful report right now. Turn it on, listen, and the card opens an issue that's already
+  filled in. Add your TV or monitor, the Malum commit, and whether it was clean, choppy or missing.
+- **Looking for something to build?** The [roadmap](ROADMAP.md) has the list.
+- **Sponsoring buys hardware** to reproduce bugs and test fixes. If your Pi boots with one NVMe adapter and hangs with
+  another, I want both on my desk.
+
+[![You read the whole thing. Star it so you find it again.](docs/assets/end.webp)](https://github.com/Cam396/ProjectMalum)
+
+## Legal and license
+
+The repo contains no Apple binaries, IPSWs, kernelcaches, frameworks or cryptexes. You supply your own macOS 27.2.1
+IPSW. The drivers, Metal runtime, translator and shader compiler were written for this project. Mesa's V3D compiler and
+packet headers are used under their MIT license. The board in the pictures is Raspberry Pi's own CAD
+model, (c) 2026 Raspberry Pi Ltd, MIT license, modified.
+
+Malum is under the [MIT license](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the rest.
+
+Malum is not affiliated with Apple or Raspberry Pi. Mac, macOS, Xcode and iPhone are trademarks of Apple Inc. Raspberry
+Pi is a trademark of Raspberry Pi Ltd.
