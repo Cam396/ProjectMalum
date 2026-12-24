@@ -22,7 +22,7 @@ static int gPresentLogFd = -1;
 static int gPresentLogLines = 0;
 #define MALUM_PRESENT_LOG(fmt, ...)                                                                          \
     do {                                                                                                     \
-        if (gIsWindowServer && gPresentLogLines < 200) {                                                     \
+        if (MALUM_GRAPHICS_DIAGNOSTICS && gIsWindowServer && gPresentLogLines < 200) {                       \
             if (gPresentLogFd < 0) gPresentLogFd = open("/private/tmp/malum_present.log", 0x0601, 0644);     \
             if (gPresentLogFd >= 0) {                                                                        \
                 char _plb[240];                                                                              \

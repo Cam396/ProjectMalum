@@ -35,6 +35,9 @@ static char *fake_getenv(const char *key) {
     assert(!strcmp(key, "MALUM_DESK_LOG"));
     return trace_requested ? "1" : NULL;
 }
+#ifndef MALUM_GRAPHICS_DIAGNOSTICS
+#define MALUM_GRAPHICS_DIAGNOSTICS 1
+#endif
 #define getenv fake_getenv
 #include "diagnostics.h"
 #undef getenv
@@ -64,6 +67,15 @@ int main(int argc, char **argv) {
         MALUM_FRAME_APPEND("frame %d", ++calls);
         assert(!frame_log.length && !calls && !opens && !writes);
         puts("PASS desktop frame diagnostics disabled by default");
+        return 0;
+    }
+    if (!MALUM_GRAPHICS_DIAGNOSTICS) {
+        program = "Dock";
+        MALUM_SHELL_LOG("test");
+        malum_record(&compositor_log, "test");
+        malum_record(&stub_log, "test");
+        assert(!opens && !writes);
+        puts("PASS a release build writes no log files");
         return 0;
     }
     trace_requested = true;

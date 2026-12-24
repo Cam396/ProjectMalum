@@ -6,7 +6,7 @@
 #include "switch_file.h"
 
 // Keep the existing paths, first-open modes and per-process limits used
-// by the graphics tools. No file is opened until it has a record to write.
+// by the graphics tools. No file is opened until it has a record to write, and none in a release build.
 typedef struct {
     const char *path;
     int fd, flags, permissions;
@@ -23,7 +23,7 @@ static MalumLog shell_log = {
 static MalumLog stub_log = {"/private/tmp/malum_stubs.log", -1, MALUM_LOG_APPEND, 0666, 120, 256, true, true};
 
 static inline void malum_record(MalumLog *log, const char *message) {
-    if (!log->remaining || !message) return;
+    if (!MALUM_GRAPHICS_DIAGNOSTICS || !log->remaining || !message) return;
     if (log->fd < 0) log->fd = open(log->path, log->flags, log->permissions);
     if (log->fd < 0) return;
     --log->remaining;

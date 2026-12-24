@@ -272,7 +272,7 @@ static bool init_slots(void) {
 static bool init_locked(uint32_t conn) {
     if (g_inited) return !g_dead;
     g_inited = true;
-    g_log = fopen("/private/tmp/mfws.log", "a");
+    g_log = MALUM_GRAPHICS_DIAGNOSTICS ? fopen("/private/tmp/mfws.log", "a") : NULL;
     logf_("mfws: init (conn 0x%x)", conn);
     if (!mf_iokit_attach(&g_kio, conn, g_log) || !mf_device_init(&g_dev, &mf_iokit_ops, &g_kio)) {
         logf_("mfws: device init failed - GPU path off");

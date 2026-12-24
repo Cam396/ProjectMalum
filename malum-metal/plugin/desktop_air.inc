@@ -214,10 +214,11 @@ static const void *rv_ws_fn_air(id f, const char *name, size_t *size, const char
     *from = b ? "SkyLight (by name: library origin not seen)" : "QuartzCore or SkyLight";
     return b;
 }
-/* ws-air log: /private/tmp/malum_ws_air.log (appended; mfws.log only exists once mfws has drawn) */
+/* ws-air log of diagnostic builds: /private/tmp/malum_ws_air.log (appended; mfws.log only exists once mfws has drawn) */
 extern int vsnprintf(char *str, size_t size, const char *fmt, __builtin_va_list ap);
 static void rv_ws_air_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void rv_ws_air_log(const char *fmt, ...) {
+    if (!MALUM_GRAPHICS_DIAGNOSTICS) return;
     static int fd = -2;
     if (fd == -2)
         fd = open("/private/tmp/malum_ws_air.log", 0x0209 /* O_WRONLY | O_CREAT | O_APPEND */, 0644);

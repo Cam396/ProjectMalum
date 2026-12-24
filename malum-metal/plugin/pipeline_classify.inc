@@ -157,7 +157,7 @@ static void rv_ws_pre_flush(void) {
 }
 static void rv_ws_wait_frame(void) {
     rv_ws_queue_depth();
-    mf_waitstat_frame("/private/tmp/malum_waits");
+    mf_waitstat_frame(MALUM_GRAPHICS_DIAGNOSTICS ? "/private/tmp/malum_waits" : NULL);
 }
 extern void mf_waitstat_set_extra(int (*fn)(char *buf, size_t cap, double seconds, uint64_t frames));
 /* The wait table's last lines (diagnostic builds): where the GPU's time goes, as the kernel measures
@@ -261,7 +261,7 @@ static int rv_trace_on(void) {
 }
 #define RV_LOG(fmt, ...)                                                                                     \
     do {                                                                                                     \
-        if (gIsWindowServer && gRvLogLines < 2500) {                                                         \
+        if (MALUM_GRAPHICS_DIAGNOSTICS && gIsWindowServer && gRvLogLines < 2500) {                           \
             if (gRvLogFd < 0) gRvLogFd = open("/private/tmp/malum_composite.log", 0x0601, 0644);             \
             if (gRvLogFd >= 0) {                                                                             \
                 char _rvb[640];                                                                              \
