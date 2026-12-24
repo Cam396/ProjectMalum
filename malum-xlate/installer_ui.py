@@ -24,6 +24,7 @@ import sys
 import textwrap
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import install_compose as compose
@@ -272,6 +273,7 @@ class Screen(events.Reporter):
         self.log = events.Reporter(False, self.log_text, self.log_text)
         self.log_path = self.saved = self.ticker = self.echo = self.watch = None
         self.shown, self.last_size, self.top, self.began = [], None, 0.0, None
+        self.plainly, self.plain_said = False, (None, 0.0)  # the picture had a mistake: only lines from then on
         self.texts, self.texts_at = [], -1.0
         self.eta = None  # when it was worked out, when it was last right, the seconds to go
         self.said = {}
@@ -704,8 +706,46 @@ class Screen(events.Reporter):
                 atexit.unregister(self.leave)
 
     def draw(self, fresh: bool = True) -> None:
-        """Brings the screen up to date and writes only what differs from the last time. Without fresh the text is only
-        looked at once a second; the mascot always is."""
+        """Brings the screen up to date. Whatever goes wrong in here, the installation never notices."""
+        try:
+            if not self.plainly:
+                return self.draw_picture(fresh)
+        except Exception:
+            self.give_up_the_picture()
+        try:
+            self.draw_plainly()
+        except Exception:
+            pass  # not even a line can be written: the work goes on, and the log has all of it
+
+    def give_up_the_picture(self) -> None:
+        self.plainly = True
+        try:
+            self.log.say("The picture stopped, the installation goes on:\n" + traceback.format_exc())
+        except Exception:
+            pass
+        try:
+            self.erase()
+            self.put("  The picture had a problem. The installation goes on without it.")
+        except Exception:
+            self.shown = []
+
+    def draw_plainly(self) -> None:
+        """A line when a step begins, and one every ten seconds."""
+        s, now = self.current, self.clock()
+        key, then = self.plain_said
+        step = (s.key if s else None, self.disk, self.ending)
+        if step == key and now - then < 10:
+            return
+        self.plain_said = (step, now)
+        if step != key and s:
+            self.put(f"  {s.title}")
+            self.put(f"  {self.drive_line()}")
+        self.measure()
+        self.put(f"  {self.now()}")
+
+    def draw_picture(self, fresh: bool) -> None:
+        """Writes only what differs from the last time. Without fresh the text is only looked at once a second; the
+        mascot always is."""
         columns, rows = self.size_of()
         now = self.clock()
         if self.last_size not in (None, (columns, rows)):
@@ -825,7 +865,7 @@ class Screen(events.Reporter):
         return {"none": "No drive is touched. Ctrl-C stops; finished parts are kept.",
                 "untouched": "The drive hasn't been touched yet. Ctrl-C stops; finished parts are kept.",
                 "writing": "The drive is being written. Please leave it connected.",
-                "unchecked": "The drive is written and is being checked. Please leave it connected.",
+                "unchecked": "Checking the card. Don't remove it yet.",
                 "checked": "The drive is written and checked."}[self.disk]
 
     # ---- events ------------------------------------------------------------------------------------
@@ -853,7 +893,13 @@ class Screen(events.Reporter):
                 if s.key == "verify" and step.took:
                     s.expect = step.took  # reading back takes about as long as writing did
         if not self.live:
-            self.para(f"Done, {note or duration(step.took)}.")
+            # "Done" is only for the end: whoever hears it here could take the card out before it's checked.
+            after = next((s.key for s in self.steps if s.state == "waiting"), None)
+            took = note or duration(step.took)
+            if step.key == "write" and after == "verify":
+                self.para(f"Written, {took}. Checking the card next, don't remove it yet.")
+            else:
+                self.para(f"Finished, {took}." + (" Checking the image next." if after == "hash" else ""))
 
     def start(self, step: str, message: str) -> None:
         with self.lock:
@@ -950,12 +996,16 @@ class Screen(events.Reporter):
         except (ValueError, KeyError, TypeError):
             self.log.say(line.rstrip("\n"))
             return
-        if status == "progress":
-            self.progress(step, event["done"], event["total"], message)
-        elif status in ("info", "warning"):
-            getattr(self, status)(step, message)
-        else:
-            self.log.say(message)
+        try:
+            if status == "progress":
+                self.progress(step, event["done"], event["total"], message)
+            elif status in ("info", "warning"):
+                getattr(self, status)(step, message)
+            else:
+                self.log.say(message)
+        except Exception:  # the helper is in the middle of a drive: keep reading what it says, or it can't go on
+            with self.lock:
+                self.give_up_the_picture()
 
     def stopping(self) -> None:
         with self.lock:

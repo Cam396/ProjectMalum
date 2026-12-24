@@ -417,6 +417,7 @@ class Worker:
             if self.key is not None:
                 self.waiting = [ticked]
             self.key, self.kind, self.count, self.began = key, kind, count, now
+            self.scene = None  # it belongs to the step that has ended: only that one knows where its block was going
             self.quarter, self.next = int((part or 0) * 4), now + 3
         elif count != self.count:
             if count == self.count + 1 and kind in ARRIVE and moves:

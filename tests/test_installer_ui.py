@@ -12,6 +12,7 @@ import io
 import json
 import os
 import pty
+import random
 import re
 import select
 import signal
@@ -206,6 +207,21 @@ class TestMascot(unittest.TestCase):
         gaps = [b - a for (a, _), (b, _) in zip(worker.played, worker.played[1:])]
         self.assertGreater(sum(gaps) / len(gaps), 5)
         self.assertLess(max(gaps), 15)
+
+    def test_a_step_may_end_in_the_middle_of_a_scene(self) -> None:
+        """v0.3.1: a block still on its way when the step ended, and the picture stopped for good."""
+        kinds = [*mascot.BETWEEN]
+        for seed in range(60):
+            chance = random.Random(seed)
+            worker, now = mascot.Worker(seed), 1000.0
+            for step in range(12):
+                kind = chance.choice(kinds)
+                start, seconds = now, chance.choice((0.3, 2, 12))
+                while now < start + seconds:
+                    part = chance.choice(((now - start) / seconds, 1.0)) if now > start + seconds - 1 else 0.9
+                    worker.grid(now, f"{kind}{step}", part, chance.randrange(12), kind)
+                    now += 0.125
+                worker.grid(now, f"{kind}{step}", 1.0, 5, kind)
 
     def test_the_same_seed_plays_the_same(self) -> None:
         one, two, other = (self.film("download", 120, seed)[0].played for seed in (5, 5, 6))
@@ -485,6 +501,67 @@ class TestScreens(Folder):
             run.time += 60
             run.screen.progress("ipsw", media.IPSW_BYTES // 3, media.IPSW_BYTES, "Downloading the IPSW")
         self.assertLess(run.screen.overall(), before + 0.05)
+
+    def test_a_mistake_in_the_picture_stops_nothing(self) -> None:
+        for broken in ((mascot.Worker, "grid"), (ui.Screen, "frame"), (ui.Screen, "working"), (ui.Screen, "now")):
+            run = self.run_of()
+            run.to("write")
+            run.take()
+            log = run.screen.log._out = io.StringIO()
+            with mock.patch.object(*broken, side_effect=TypeError("missing 1 required positional argument: 'y'")):
+                run.screen.draw(False)  # what the clock does
+                run.time += 1
+                run.screen.start("write", "Starting")  # what the work itself does
+                for done in range(1, 41):
+                    run.time += 1
+                    run.screen.progress("verify", done * GB, 40 * GB, "Verifying")
+                    run.screen.draw(False)
+            text = run.take()
+            self.assertEqual(text.count("The picture had a problem. The installation goes on without it."), 1, broken)
+            self.assertIn("Read it back and compare", text)
+            self.assertIn("Checking the card. Don't remove it yet.", text)
+            self.assertEqual(text.count("Reading the drive back: "), 0 if broken[1] == "now" else 4, broken)
+            self.assertIn("Traceback", log.getvalue())
+            run.screen.done("write", "Wrote it", verified=True)
+            run.screen.result(0, "Done")
+            self.assertIn("eady", run.take())
+
+    def test_only_the_end_says_done(self) -> None:
+        run = self.run_of(speak=True)
+        run.to("verify")
+        text = " ".join(run.take().split())
+        self.assertIn("Written, 2 min. Checking the card next, don't remove it yet. Step", text)
+        self.assertEqual(text.count("don't remove it yet"), 1)
+        run.screen.done("write", "Wrote it", verified=True)
+        text += run.take()
+        self.assertNotIn("Done", text)
+        run.screen.result(0, "Done")
+        self.assertRegex(" ".join(run.take().split()), "disk4|card|drive")
+        run = self.run_of(speak=True, drive=None)
+        run.to("hash")
+        run.screen.done("hash", "Hashed")
+        text = " ".join(run.take().split())
+        self.assertIn("Checking the image next. Step", text)
+        self.assertNotIn("Done", text)
+        self.assertNotIn("remove", text)
+
+    def test_a_terminal_that_is_gone_stops_nothing(self) -> None:
+        run = self.run_of()
+        run.to("write")
+        with mock.patch.object(run.screen.stream, "write", side_effect=OSError(5, "Input/output error"), create=True):
+            for done in range(1, 41):
+                run.time += 1
+                run.screen.progress("verify", done * GB, 40 * GB, "Verifying")
+                run.screen.draw()
+
+    def test_a_mistake_with_an_event_does_not_reach_the_writer(self) -> None:
+        run = self.run_of()
+        run.to("write")
+        for broken in ("progress", "warning"):
+            with mock.patch.object(run.screen, broken, side_effect=TypeError("a mistake")):
+                run.screen.raw(json.dumps({"step": "write", "status": broken, "message": "Writing", "done": 1, "total": 2}))
+        run.screen.raw('{"step": "write", "status": "progress", "message": "no numbers"}')
+        self.assertTrue(run.screen.plainly)
 
     def test_password_is_nowhere(self) -> None:
         run = self.run_of()

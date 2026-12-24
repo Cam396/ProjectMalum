@@ -185,7 +185,7 @@
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▔
 
   Reading the drive back: 6.0 GB of 18.0 GB, 75 MB/s
-  The drive is written and is being checked. Please leave it connected.
+  Checking the card. Don't remove it yet.
 
   Everything that was written is read again and compared.
 
@@ -219,22 +219,22 @@
   cache/logs/<time>-install.log
 
   Step 1 of 8: Download macOS 27.2.1 from Apple.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 2 of 8: Get Malum's graphics driver.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 3 of 8: Build the kernel for the Pi.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 4 of 8: Unpack macOS.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 5 of 8: Prepare the start files.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 6 of 8: Build the disk image.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 7 of 8: Write the drive.
   Writing the drive: 30 percent, 6.0 GB of 18.0 GB.
@@ -258,30 +258,30 @@
   Starting. Details go to cache/logs/<time>-install.log
 
   Step 1 of 8: Download macOS 27.2.1 from Apple.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 2 of 8: Get Malum's graphics driver.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 3 of 8: Build the kernel for the Pi.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 4 of 8: Unpack macOS.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 5 of 8: Prepare the start files.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 6 of 8: Build the disk image.
-  Done, 1 min.
+  Finished, 1 min.
 
   Step 7 of 8: Write the drive.
   Writing the drive: 100 percent, 18.0 GB of 18.0 GB.
-  Done, 2 min.
+  Written, 2 min. Checking the card next, don't remove it yet.
 
   Step 8 of 8: Read it back and compare.
   Reading the drive back: 30 percent, 6.0 GB of 18.0 GB.
-  Done, 0 s.
+  Finished, 0 s.
 
   Your drive is ready
 
