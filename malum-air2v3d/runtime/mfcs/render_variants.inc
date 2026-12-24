@@ -425,8 +425,31 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
 
 /* Compile v, which the caller has just moved to RP_V_COMPILING, and publish
  * the result. */
+static _Thread_local bool t_rp_background; /* a thread of rp_compile_worker */
+static void (*g_rp_note)(const char *line);
+
+void mfrp_set_compile_note(void (*note)(const char *line)) {
+    __atomic_store_n(&g_rp_note, note, __ATOMIC_RELEASE);
+}
+
 static void rp_run_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
+    const uint64_t t0 = rp_now_us();
     const bool ok = rp_compile_variant(p, v);
+    void (*const note)(const char *) = __atomic_load_n(&g_rp_note, __ATOMIC_ACQUIRE);
+    if (note) {
+        const time_t now = time(NULL);
+        struct tm t;
+        char at[16] = "", line[sizeof(p->name) + 2 * RP_MAX_CONFIG + 140];
+        if (localtime_r(&now, &t)) strftime(at, sizeof(at), "%H:%M:%S", &t);
+        int n =
+            snprintf(line, sizeof(line), "%s %s v%u: %u instructions in %llu ms %s", at, p->name, v->serial,
+                     ok ? v->rp.fs.qpu_count : 0, (unsigned long long)((rp_now_us() - t0) / 1000),
+                     t_rp_background ? "in the background" : "while a draw waited");
+        if (v->key.config_size) n += snprintf(line + n, sizeof(line) - (size_t)n, ", configuration ");
+        for (uint32_t i = 0; i < v->key.config_size; i++)
+            n += snprintf(line + n, sizeof(line) - (size_t)n, "%02x", v->key.config[i]);
+        note(line);
+    }
     pthread_mutex_lock(&p->lock);
     v->ok = ok;
     v->state = RP_V_DONE;
@@ -443,7 +466,17 @@ static struct rp_variant *rp_new_variant_locked(struct mfrp_pipeline *p, const s
     v->next = p->variants;
     p->variants = v;
     v->serial = ++p->nvariants;
+    p->nconfigs += key->config_size != 0;
     return v;
+}
+
+/* A new configuration when there are too many: the whole shader draws it. */
+static void rp_limit_configs_locked(const struct mfrp_pipeline *p, struct rp_key *key) {
+    if (!key->config_size || p->nconfigs < RP_MAX_CONFIGS) return;
+    for (const struct rp_variant *v = p->variants; v; v = v->next)
+        if (!memcmp(&v->key, key, sizeof(*key))) return;
+    key->config_size = 0;
+    memset(key->config, 0, sizeof(key->config));
 }
 
 /* The variant for 'key': compiled now on this thread if nobody has started

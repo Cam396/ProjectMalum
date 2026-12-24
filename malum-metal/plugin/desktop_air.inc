@@ -363,6 +363,10 @@ static id rv_ws_air_cs_make(MalumV3DMTLDevice *dev, MalumV3DFunction *fn) {
 static void rv_ws_air_decline(MalumV3DRenderPipelineState *pso, const char *why);
 /* The mfrp pipeline of a prepared pass (state 1 -> 2, or -1 with the reason logged). mfrp starts
  * compiling the likely variant in the background, so this runs at pipeline creation. */
+/* every shader compile of the desktop, with its time of day: what a frame waited for is seen afterwards */
+static void rv_ws_compile_note(const char *line) {
+    rv_ws_air_log("compiled %s", line);
+}
 /* airfold: the display's jobs and the AIR passes on the same target become one job (mfws_fold) */
 static void rv_ws_fold_setup(void) {
     static uint32_t done;
@@ -370,6 +374,7 @@ static void rv_ws_fold_setup(void) {
     static const struct mfrp_fold_ops ops = {mfws_flush_air, mfws_fold, mfws_fold_finish,
                                              mfws_flush_before_pass};
     mfrp_set_fold(&ops);
+    mfrp_set_compile_note(rv_ws_compile_note);
 }
 static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
     RvWsAir *w = (RvWsAir *)pso->_rvAir;
@@ -1406,7 +1411,8 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
     }
     st.cull_mode = e->_cullBack ? 2 : 0; /* MTLCullModeBack, Metal's default (clockwise) winding */
     st.depth_compare = 7;                /* no depth attachment */
-    /* "values" in malum_off: large shaders read every value from their buffers again */
+    /* "values" in malum_off: large shaders read every value from their buffers again, and QuartzCore's
+     * generic one its configuration: all of it is compiled, half a minute on this thread */
     st.fs_values = !rv_off_word("values");
     struct mfrp_draw dr;
     memset(&dr, 0, sizeof(dr));

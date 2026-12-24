@@ -311,6 +311,9 @@ void mfrp_pipeline_destroy(struct mfrp_pipeline *p);
  * not stopped: set it before the first pipeline. Each compile also uses up to two helper threads
  * (coordinate and vertex shader) at the compile thread's QoS. */
 void mfrp_set_compile_threads(unsigned n);
+/* Called after every compile of a render pipeline's shaders, on the thread that did it: when, what, how large,
+ * how long, whether a draw waited for it, and the configuration in hex digits. NULL: no more. */
+void mfrp_set_compile_note(void (*note)(const char *line));
 /* drop every translation and compile still waiting in the background queue (not those
  * already running: at most one per compile thread finishes). Their pipelines stay usable: a later
  * mfrp_draw_ready queues them again, mfrp_draw translates / compiles on the spot. Returns how many
@@ -419,7 +422,8 @@ struct mfrp_draw_state {
     uint32_t config_size;
     /* 1: a large fragment function may use a version of itself with the values that are 0 or 1 in this
      * draw's buffers compiled in. It draws the same. Until that version is ready the draw uses the
-     * general one. Deferred pipelines only. */
+     * general one. Deferred pipelines only. A configuration (mfrp_pipeline_config) that 'config' does not
+     * give is then taken from the buffer at its binding, if the CPU can read it. */
     uint8_t fs_values;
     /* 1: the buffers and textures in the pipeline's argument buffers are bound (mfrp_pipeline_indirect,
      * mfrp_pipeline_indirect_texture) */

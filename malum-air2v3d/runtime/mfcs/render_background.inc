@@ -30,6 +30,7 @@ static void rp_run_translate(struct mfrp_pipeline *p);
 
 static void *rp_compile_worker(void *arg) {
     (void)arg;
+    t_rp_background = true;
     pthread_mutex_lock(&g_rpq_lock);
     for (;;) {
         while (!g_rpq_head) {
@@ -226,6 +227,9 @@ static void rp_run_translate(struct mfrp_pipeline *p) {
     pthread_cond_broadcast(&p->cond);
     pthread_mutex_unlock(&p->lock);
     if (!ok) return;
+    /* a configuration is known at the draw only, and without one the whole shader would be compiled:
+     * half a minute on a Pi, which the draw then waits for */
+    if (mfrp_pipeline_config(p, NULL) >= 0) return;
     struct rp_key pk;
     if (!rp_predict_key(p, &pk)) return;
     pthread_mutex_lock(&p->lock);
@@ -547,7 +551,9 @@ int mfrp_draw_ready(const struct mfrp_draw_state *st, char *err, size_t err_size
         return -1;
     rp_predict_prim(p, &key);
     rp_canonical_key(p, &key);
+    rp_config_key(p, st, &key);
     pthread_mutex_lock(&p->lock);
+    rp_limit_configs_locked(p, &key);
     struct rp_variant *v = p->variants;
     while (v && memcmp(&v->key, &key, sizeof(key)))
         v = v->next;

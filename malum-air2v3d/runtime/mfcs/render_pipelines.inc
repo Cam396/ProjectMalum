@@ -51,6 +51,10 @@ struct mfrp_pipeline {
      * values without a version */
     struct rp_field field[RP_MAX_FIELDS];
     uint32_t nfields, nvalue_variants;
+    /* the bytes of its configuration that the fragment function reads (set with the translation), and
+     * under lock how many versions were made for configurations */
+    bool config_read[RP_MAX_CONFIG];
+    uint32_t nconfigs;
     struct {
         uint8_t values[RP_MAX_FIELDS / 4];
         uint32_t draws;
@@ -655,6 +659,31 @@ static void rp_find_fields(struct mfrp_pipeline *p) {
     ralloc_free(s);
 }
 
+/* Notes which bytes of its configuration the fragment function reads: the others, padding for one, hold
+ * anything and must not make another version. */
+static void rp_find_config_reads(struct mfrp_pipeline *p) {
+    if (!p->fs.info.config_buffer) return;
+    const unsigned slot = p->fs.info.config_buffer - 1u;
+    nir_foreach_function_impl(impl, p->fs.tmpl) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                const nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+                if (in->intrinsic != nir_intrinsic_load_ubo) continue;
+                const bool known = nir_src_is_const(in->src[0]);
+                if (known && nir_src_as_uint(in->src[0]) != slot) continue;
+                uint64_t at = 0, end = RP_MAX_CONFIG;
+                if (known && nir_src_is_const(in->src[1])) {
+                    at = nir_src_as_uint(in->src[1]);
+                    end = at + (uint64_t)in->def.num_components * (in->def.bit_size / 8);
+                }
+                for (; at < end && at < RP_MAX_CONFIG; at++)
+                    p->config_read[at] = true;
+            }
+        }
+    }
+}
+
 static unsigned rp_count_instrs(nir_shader *s) {
     unsigned n = 0;
     nir_foreach_function_impl(impl, s) {
@@ -846,12 +875,14 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
         (getenv("MFCS_LOG_NIR") || access("/private/tmp/mfcs_log_nir", F_OK) == 0))
         nir_print_shader(p->fs.tmpl, g_log);
     if (hit) {
+        rp_find_config_reads(p);
         ralloc_free(p->vs.tmpl);
         ralloc_free(p->fs.tmpl);
         p->vs.tmpl = p->fs.tmpl = NULL;
         return true;
     }
     if (p->fs.info.config_buffer) rp_fold(p->fs.tmpl, NULL, NULL);
+    rp_find_config_reads(p);
     if (!rp_pack_template(&p->vs) || !rp_pack_template(&p->fs)) {
         snprintf(err, err_size, "out of memory storing translated shader");
         return false;
@@ -1036,4 +1067,26 @@ int mfrp_pipeline_config(const struct mfrp_pipeline *p, uint32_t *size) {
     if (!n || n > RP_MAX_CONFIG) return -1;
     if (size) *size = n;
     return (int)slot - 1;
+}
+
+/* The draw's configuration goes into its key: the bytes the caller gives, or with fs_values the ones it
+ * lets the CPU read at the configuration's binding. Neither: the shader reads the buffer itself, with
+ * everything it can do compiled in. */
+static void rp_config_key(const struct mfrp_pipeline *p, const struct mfrp_draw_state *st,
+                          struct rp_key *key) {
+    uint32_t size = 0;
+    const int slot = mfrp_pipeline_config(p, &size);
+    if (slot < 0) return;
+    const struct mfcs_buffer *b = &st->fs.buffers[slot];
+    const void *config = NULL;
+    if (st->config)
+        config = st->config_size >= size ? st->config : NULL;
+    else if (st->fs_values && b->bytes)
+        config = b->bytes_len >= size ? b->bytes : NULL;
+    else if (st->fs_values && b->contents)
+        config = b->size >= size ? b->contents : NULL;
+    if (!config) return;
+    key->config_size = size;
+    for (uint32_t i = 0; i < size; i++)
+        key->config[i] = p->config_read[i] ? ((const uint8_t *)config)[i] : 0;
 }

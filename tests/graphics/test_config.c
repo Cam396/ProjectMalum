@@ -1,6 +1,7 @@
 /* A fragment function that is told by a configuration buffer what to draw: each draw's configuration
  * is compiled in, and the program is the one its code would give without the choice. */
 #define RP_LARGE_VALUES 0
+#define RP_MAX_CONFIGS 6
 #include "mfcs.c"
 #include "mfv3d_offline.h"
 #include "broadcom/compiler/v3d_compiler.h"
@@ -53,8 +54,11 @@ static struct rp_variant *draw(struct mfrp_pipeline *p, const void *config, uint
         fprintf(stderr, "%s: draw failed: %s\n", p->name, err);
         return NULL;
     }
+    struct rp_key key = {0};
+    rp_config_key(p, &st, &key);
+    if (key.config_size != config_size) return NULL;
     struct rp_variant *v = p->variants;
-    while (v && (v->key.config_size != config_size || memcmp(v->key.config, config, config_size)))
+    while (v && (v->key.config_size != config_size || memcmp(v->key.config, key.config, sizeof(key.config))))
         v = v->next;
     return v;
 }
@@ -188,6 +192,86 @@ static int check_values(void) {
     return 0;
 }
 
+/* WindowServer's pipelines are translated on a compile thread. One with a configuration waits for its draw
+ * to know it: the whole shader is never compiled, neither ahead of the draw nor by it. */
+static unsigned notes, waits;
+static void note(const char *line) {
+    if (strstr(line, "config_fragment") && strstr(line, "configuration 01000000")) notes++;
+    if (strstr(line, "while a draw waited")) waits++;
+}
+
+static int check_deferred(struct mf_bo *rt, struct mf_bo *vb, unsigned folded) {
+    const struct mfrp_pipeline_desc d = {.vs_bitcode = bytes,
+                                         .vs_size = size,
+                                         .vs_name = "config_vertex",
+                                         .fs_bitcode = bytes,
+                                         .fs_size = size,
+                                         .fs_name = "config_fragment",
+                                         .color[0] = {.pixel_format = 81, .write_mask = 15},
+                                         .rasterization_enabled = 1,
+                                         .sample_count = 1,
+                                         .has_vertex_desc = 1,
+                                         .layout[0] = {.stride = 16, .step_function = 1, .step_rate = 1},
+                                         .attr[0] = {.format = 31},
+                                         .defer_translation = 1};
+    mfrp_set_compile_note(note);
+    struct mfrp_pipeline *p = mfrp_pipeline_create(&d, err, sizeof(err));
+    CHECK(p);
+    static uint8_t single[4096] = {1}, constant[4096] = {0, 9, 9, 9, 255, 0, 51, 255};
+    struct mfrp_draw_state st = {.pipeline = p, .fs_values = 1};
+    for (unsigned i = 0; i < 2; i++)
+        st.fs.buffers[i] = (struct mfcs_buffer){.handle = vb->handle, .va = vb->offset, .size = 4096};
+    st.fs.buffers[0].contents = single;
+    /* asked for ahead of the draw: translated, then this configuration's version, on the compile thread */
+    int ready = 0;
+    for (unsigned i = 0; i < 5000 && !ready; i++) {
+        ready = mfrp_draw_ready(&st, err, sizeof(err));
+        if (!ready) usleep(1000);
+    }
+    CHECK(ready == 1 && wait_done(p) && p->nvariants == 1);
+    CHECK(notes == 1 && !waits);
+    CHECK(p->variants->key.config_size == 16 && p->variants->rp.fs.qpu_count == folded);
+
+    /* the draw takes that one, and another configuration gets its own */
+    struct mfrp_pass_desc pd = {.width = 64, .height = 64};
+    pd.color[0] = (struct mfrp_attachment){.pixel_format = 81,
+                                           .handle = rt->handle,
+                                           .va = rt->offset,
+                                           .width = 64,
+                                           .height = 64,
+                                           .pitch = 256,
+                                           .load = 2,
+                                           .store = 1};
+    st.vs.buffers[0] = (struct mfcs_buffer){.handle = vb->handle, .va = vb->offset, .size = 48};
+    st.viewport[2] = st.viewport[3] = 64;
+    st.viewport[5] = 1;
+    const struct mfrp_draw dr = {.primitive = 3, .vertex_count = 3, .instance_count = 1};
+    const struct {
+        const void *contents;
+        uint32_t size;
+        uint8_t values;
+        uint32_t variants;
+    } draws[] = {
+        {single, 4096, 1, 1}, {constant, 4096, 1, 2},
+        {single, 8, 1, 3},    /* the buffer ends within the configuration: the shader reads it */
+        {NULL, 4096, 1, 3},   /* the CPU cannot see it: the same */
+        {single, 4096, 0, 3}, /* not wanted: the same */
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(draws); i++) {
+        st.fs.buffers[0].contents = draws[i].contents;
+        st.fs.buffers[0].size = draws[i].size;
+        st.fs_values = draws[i].values;
+        struct mfrp_pass *ps = mfrp_pass_begin(&pd, err, sizeof(err));
+        CHECK(ps && mfrp_draw(ps, &st, &dr, err, sizeof(err)) && mfrp_pass_end(ps, NULL, err, sizeof(err)));
+        CHECK(p->nvariants == draws[i].variants);
+    }
+    CHECK(wait_done(p) && notes == 1 && waits == 2);
+    mfrp_set_compile_note(NULL);
+    mfrp_pipeline_destroy(p);
+    puts("PASS a deferred pipeline is compiled for its draws' configurations, never as a whole");
+    return 0;
+}
+
 int main(void) {
     FILE *file = fopen("config.bc", "rb");
     if (!file) return 1;
@@ -216,11 +300,24 @@ int main(void) {
     CHECK(vc && vb2 && vs && vl);
     CHECK(vc != vb2 && vc != vs && vs != vl && p->nvariants == 4);
     CHECK(draw(p, again, 16, rt, vb) == vc && p->nvariants == 4);
+    /* bytes that the function never reads make no version of their own */
+    again[1] = 77;
+    again[15] = 1;
+    CHECK(draw(p, again, 16, rt, vb) == vc && p->nvariants == 4);
 
     /* without a configuration the CPU can see (or a short one) the shader reads the buffer */
     struct rp_variant *full = draw(p, NULL, 0, rt, vb);
     CHECK(full && full->rp.fs.qpu_count > vl->rp.fs.qpu_count && p->nvariants == 5);
     CHECK(!draw(p, single, 8, rt, vb) && p->nvariants == 5);
+
+    /* the versions of a pipeline are limited: later configurations are drawn by the whole shader */
+    CHECK(p->nconfigs == 4);
+    for (uint8_t i = 0; i < 40; i++) {
+        const uint8_t many[16] = {0, 0, 0, 0, i, 1, 2, 3};
+        struct rp_variant *w = draw(p, many, 16, rt, vb);
+        CHECK((i < 2) == (w != NULL) && p->nconfigs <= 6 && p->nvariants <= 7);
+    }
+    CHECK(draw(p, single, 16, rt, vb) == vs && p->nvariants == 7);
 
     /* what the choice leaves: exactly the function that makes no choice */
     struct rp_variant *vd = draw(direct, NULL, 0, rt, vb);
@@ -237,6 +334,7 @@ int main(void) {
     CHECK(draw(other, NULL, 0, rt, vb) && !draw(other, single, 16, rt, vb) && other->nvariants == 1);
 
     CHECK(!check_values());
+    CHECK(!check_deferred(rt, vb, vs->rp.fs.qpu_count));
 
     /* the same pipeline out of the AIR disk cache */
     char dir[] = "/tmp/malum-config-XXXXXX";

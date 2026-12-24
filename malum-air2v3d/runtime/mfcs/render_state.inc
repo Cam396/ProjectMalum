@@ -18,7 +18,7 @@
 #define RP_NUM_UBOS 96
 #define RP_PARAM_BYTES (PARAM_TEX + 16 * 2 * MFCS_MAX_TEXTURES)
 _Static_assert(RP_PARAM_BYTES <= RP_MIP_TABLE, "render mip table overlaps the parameter slots");
-#define RP_PARAM_BASE_VERTEX PARAM_GRID /* render stages have no grid: int baseVertex of the draw */
+#define RP_PARAM_BASE_VERTEX PARAM_GRID       /* render stages have no grid: int baseVertex of the draw */
 #define RP_PARAM_STENCIL_BIT (PARAM_GRID + 4) /* the stencil bit this draw writes (rp_lower_stencil) */
 
 /* V3D has no base-vertex system value: read the draw's baseVertex from the parameter block */
@@ -585,6 +585,11 @@ struct vertex_bindings {
 #define RP_MAX_CONFIG 64
 /* NIR instructions from which an application's fragment shader is compiled at pipeline creation */
 #define RP_LARGE_FS 8000
+/* a pipeline's versions for configurations are kept as long as it is: with this many, further
+ * configurations share the whole shader */
+#ifndef RP_MAX_CONFIGS
+#define RP_MAX_CONFIGS 512
+#endif
 /* LLVM instructions from which a fragment function gets versions for its buffers' values */
 #ifndef RP_LARGE_VALUES
 #define RP_LARGE_VALUES 250
