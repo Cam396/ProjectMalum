@@ -123,7 +123,7 @@ static void cursor_plane() {
     record[0x150 / 4] = mask;
     assert(!Update::read(record).surface);
 
-    uint32_t raw[12] = {99, 0, 0, 0x80665544, 0xff446688, 0, 99, 0, 4, 5, 6, 0};
+    uint32_t raw[12] = {99, 0, 0, 0x80665544, 0xff446688, 0, 99, 0, 4, 5, 0xff000006, 0};
     Image src{reinterpret_cast<uint8_t *>(raw), 5, 2, 24, sizeof(raw)};
     constexpr uint32_t bgra = 0x42475241;
     assert(frame.accepts(src, bgra) && !frame.accepts(src, 0));
@@ -136,11 +136,11 @@ static void cursor_plane() {
     move.destination.x += 8;
     assert(cache.refresh(move, src) == Snapshot::geometry);
     cache.upload(pixels);
-    assert(!pixels[0] && !pixels[1] && pixels[2] == 0x80665544 && pixels[16+3] == 6);
-    raw[3] = 7; // same surface, new frame
+    assert(!pixels[0] && !pixels[1] && pixels[2] == 0x80332b22 && pixels[16+3] == 0xff000006);
+    raw[3] = 0xff000007; // same surface, new frame
     assert(cache.refresh(move, src) == Snapshot::bitmap);
     cache.upload(pixels);
-    assert(pixels[2] == 7);
+    assert(pixels[2] == 0xff000007);
     src.bytes = 43;
     assert(!frame.accepts(src, bgra));
     src.bytes = sizeof(raw);

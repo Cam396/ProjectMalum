@@ -347,6 +347,16 @@ void test_scanout_and_cursor() {
     snap.upload(bank.data());
     CHECK(bank[0] == 0xff112233u && bank[63u * dst_row_words + 63u] == 0xff112233u);
 
+    // Straight alpha in, premultiplied out: the arrow's white outline at 90 of 255, and pixels that stay
+    static_assert(cursor::premultiply(0x5af1f1f1u) == 0x5a555555u && cursor::premultiply(0x00ffffffu) == 0u);
+    static_assert(cursor::premultiply(0xff3377aau) == 0xff3377aau &&
+                  cursor::premultiply(0x80000000u) == 0x80000000u);
+    const uint32_t kept = snap_buf[0];
+    snap_buf[0] = 0x80665544u;
+    snap.upload(bank.data());
+    CHECK(bank[0] == 0x80332b22u && bank[1] == 0xff112233u);
+    snap_buf[0] = kept;
+
     // Geometry-only update and unchanged update
     cursor::Update moved = upd;
     moved.destination.x = 150;
@@ -364,8 +374,8 @@ void test_scanout_and_cursor() {
 // (Regression: the check compared the plane with buffer 0 only, so the second acquire after the
 // first flip turned the scanout off and left the screen on that first frame.)
 void test_scanout_front_plane() {
-    constexpr uint64_t fb0 = 0x54730000ULL;  // KMS DRAM framebuffer (buffer 0)
-    constexpr uint64_t fb1 = 0x5ab60000ULL;  // second scanout buffer (buffer 1)
+    constexpr uint64_t fb0 = 0x54730000ULL;   // KMS DRAM framebuffer (buffer 0)
+    constexpr uint64_t fb1 = 0x5ab60000ULL;   // second scanout buffer (buffer 1)
     constexpr uint64_t high = 0x100000000ULL; // the plane word holds address bits 31:0 only
     const auto lo = [](uint64_t a) { return static_cast<uint32_t>(a & 0xffffffffu); };
 

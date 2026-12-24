@@ -175,6 +175,17 @@ constexpr unsigned row_bytes(unsigned width) noexcept {
 static_assert(row_bytes(source_side) * source_side <= bank_bytes);
 static_assert(hvs::desktop_lines + source_side * 4 * 4 / 128 <= hvs::port_lines);
 
+/* QuartzCore stores the pointer with straight alpha. The HVS gets premultiplied pixels, so that half
+ * transparent edges are not too bright and scaling does not mix in the colour of transparent pixels.
+ * From Pectin (github.com/Cosmo/pectin, 243848a1) by Cosmo, MIT. */
+constexpr uint32_t premultiply(uint32_t bgra) noexcept {
+    const uint32_t alpha = bgra >> 24;
+    const auto scale = [=](unsigned shift) {
+        return ((((bgra >> shift) & 255u) * alpha + 127u) / 255u) << shift;
+    };
+    return (alpha << 24) | scale(16) | scale(8) | scale(0);
+}
+
 struct Update {
     uint32_t surface;
     scanout::Rect source;
@@ -243,7 +254,7 @@ struct Snapshot {
         const unsigned stride = row_bytes(static_cast<unsigned>(width)) / sizeof(uint32_t);
         for (int y = 0; y < height; ++y, dst += stride)
             for (int x = 0; x < width; ++x)
-                dst[x] = pixels[y * source_side + x];
+                dst[x] = premultiply(pixels[y * source_side + x]);
     }
 };
 
