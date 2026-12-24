@@ -353,6 +353,8 @@ def main():
     ]
     el2_bin = WORK / "vma2_el2_pi5.bin"
     if clang_tools.enabled():
+        # EL2 doesn't save the kernel's FP registers, and with its MMU off an unaligned access faults.
+        el2_flags += ["-mgeneral-regs-only", "-mstrict-align"]
         el2_bin.write_bytes(clang_tools.build(WORK / "el2", el2_sources, el2_flags, ld_script.read_text()).binary())
     else:
         el2_elf = str(WORK / "vma2_el2_pi5.elf")
