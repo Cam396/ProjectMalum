@@ -435,6 +435,22 @@ def confirm_erase(drive, args, rep) -> None:
         raise InstallError("cancelled. Nothing was changed", events.REFUSED)
 
 
+def ask_account(args, rep) -> None:
+    """Nobody can sign in on a drive without an account, so a person at a terminal is asked for a name. The screens with
+    the logo have done that already."""
+    if args.account or args.root_ssh_key:
+        return
+    if args.dry_run or args.yes or not args.interactive:
+        rep.warning("account", "no --account NAME, so nobody will be able to sign in on this drive")
+        return
+    while not args.account:
+        name = rep.read("Account name, the one you sign in with [malum]: ").strip() or "malum"
+        try:
+            args.account = macos_account.check_name(name)
+        except ValueError as error:
+            rep.warning("account", f"That name doesn't work: {error}")
+
+
 def ask_continue(args) -> None:
     if args.yes or not args.interactive:
         return
@@ -803,6 +819,8 @@ def prepare(args, rep, mode: str) -> Plan:
         raise InstallError(f"the target ({p.size / 1e9:.1f} GB) is smaller than the base image "
                            f"({p.manifest['image']['size'] / 1e9:.1f} GB)", events.REFUSED,
                            "build a smaller base on the Mac: --size 28g")
+    if mode == "build":
+        ask_account(args, rep)
     if p.manifest or mode == "build":
         p.inputs = inputs_for(args, mode, p.kernel, p.size, p.manifest["image"]["sha256"] if p.manifest else None,
                               p.cdhashes, p.kernel_source)

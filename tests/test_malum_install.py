@@ -199,5 +199,39 @@ class TestOptions(unittest.TestCase):
         self.assertEqual(cmd[:3], ["/usr/bin/sudo", "-n", "--"])
 
 
+class TestAccountQuestion(unittest.TestCase):
+    def ask(self, argv, answers=(), interactive=True):
+        """The account after ask_account(), and what it said."""
+        args = mi.build_parser().parse_args(argv)
+        args.interactive = interactive
+        out = io.StringIO()
+        with mock.patch("builtins.input", side_effect=list(answers)) as question:
+            mi.ask_account(args, mi.events.Reporter(False, out, out))
+        self.assertEqual(question.call_count, len(answers))
+        return args.account, out.getvalue()
+
+    def test_a_person_is_asked(self) -> None:
+        self.assertEqual(self.ask(["--plain"], ["cam"])[0], "cam")
+        self.assertEqual(self.ask(["--disk", "disk4"], [""])[0], "malum")
+        account, said = self.ask(["--plain"], ["Cam P", "root", "cam"])
+        self.assertEqual((account, said.count("doesn't work")), ("cam", 2))
+
+    def test_nobody_is_asked_twice(self) -> None:
+        self.assertEqual(self.ask(["--account", "cam"]), ("cam", ""))
+        self.assertEqual(self.ask(["--root-ssh-key", "key.pub"]), (None, ""))
+
+    def test_scripts_get_a_warning(self) -> None:
+        for argv, interactive in ((["--dry-run"], True), (["--yes"], True), (["--non-interactive"], False)):
+            account, said = self.ask(argv, interactive=interactive)
+            self.assertIsNone(account)
+            self.assertIn("nobody will be able to sign in", said)
+
+    def test_it_comes_before_the_image_is_chosen(self) -> None:
+        """An image with another account isn't the same image."""
+        source = Path(mi.__file__).read_text(encoding="utf-8")
+        body = source[source.index("def prepare("):]
+        self.assertLess(body.index("ask_account(args, rep)"), body.index("p.inputs = inputs_for("))
+
+
 if __name__ == "__main__":
     unittest.main()
