@@ -1482,7 +1482,9 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     const struct v3d_vs_prog_data *vsd = (const void *)p->vs.prog_data;
     const struct v3d_fs_prog_data *fsd = (const void *)p->fs.prog_data;
     const bool cs_uses_builtins = csd->uses_iid || csd->uses_biid || csd->uses_vid;
-    bool cs_loaded_any = false;
+    bool cs_loaded_any = false, vs_reads_any = false;
+    for (uint32_t i = 0; i < p->num_vattrs; i++)
+        vs_reads_any |= vsd->vattr_sizes[i] != 0;
     uint32_t num_attrs = 0;
     for (uint32_t i = 0; i < p->num_vattrs; i++) {
         const uint8_t vbslot = draw->attr_vb[i];
@@ -1549,6 +1551,9 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             attr.maximum_index = 0xffffff;
             attr.number_of_values_read_by_coordinate_shader = csd->vattr_sizes[i];
             attr.number_of_values_read_by_vertex_shader = vsd->vattr_sizes[i];
+            /* GFXH-930 for the vertex shader. GL never lists an attribute that it doesn't read, Metal does, and
+             * the render job hangs if it reads none. Attribute 0, because of the built-ins (GFXH-1602). */
+            if (i == 0 && !vs_reads_any) attr.number_of_values_read_by_vertex_shader = 1;
             /* GFXH-930 / GFXH-1602 workarounds, as in v3dx_draw.c */
             if (csd->vattr_sizes[i]) cs_loaded_any = true;
             if (i == 0 && cs_uses_builtins && !cs_loaded_any) {

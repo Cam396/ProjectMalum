@@ -19,11 +19,13 @@
 
 #include "broadcom/common/v3d_device_info.h"
 #include "broadcom/common/v3d_tiling.h"
+#include "broadcom/compiler/v3d_compiler.h"
 #include "pipe/p_state.h"
 #include "compiler/glsl_types.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
 #include "texel_fetch.h"
+#include "attr_records.h"
 
 static int failures;
 #define CHECK(cond, ...)                                                    \
@@ -95,6 +97,39 @@ make_vs_psiz(struct mf_device *dev, bool layer)
    out_ps->data.location = VARYING_SLOT_PSIZ;
    nir_store_var(&b, out_ps, nir_imm_float(&b, 7.0f), 0x1);
    return s;
+}
+
+/* VS with four float2 attributes that reads only those in 'read'. The position is the first of them, plus the
+ * built-ins asked for; the others go into the varying. */
+static nir_shader *
+make_vs_reads(struct mf_device *dev, unsigned read, bool vid, bool iid)
+{
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, mf_nir_options(dev), "reads_vs");
+   nir_def *pos = nir_imm_vec2(&b, 0.25f, 0.25f), *sum = nir_imm_vec2(&b, 0.5f, 0.5f);
+   bool first = true;
+   for (unsigned i = 0; i < 4; i++) {
+      nir_variable *in = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec_type(2), "in");
+      in->data.location = VERT_ATTRIB_GENERIC0 + i;
+      if (!(read & (1u << i)))
+         continue;
+      if (first)
+         pos = nir_load_var(&b, in);
+      else
+         sum = nir_fadd(&b, sum, nir_load_var(&b, in));
+      first = false;
+   }
+   nir_def *x = nir_channel(&b, pos, 0), *y = nir_channel(&b, pos, 1);
+   if (vid)
+      x = nir_fadd(&b, x, nir_u2f32(&b, nir_load_vertex_id(&b)));
+   if (iid)
+      y = nir_fadd(&b, y, nir_u2f32(&b, nir_load_instance_id(&b)));
+   nir_variable *out_pos = nir_variable_create(b.shader, nir_var_shader_out, glsl_vec4_type(), "position");
+   out_pos->data.location = VARYING_SLOT_POS;
+   nir_variable *out_uv = nir_variable_create(b.shader, nir_var_shader_out, glsl_vec_type(2), "v_uv");
+   out_uv->data.location = VARYING_SLOT_VAR0;
+   nir_store_var(&b, out_pos, nir_vec4(&b, x, y, nir_imm_float(&b, 0.0f), nir_imm_float(&b, 1.0f)), 0xf);
+   nir_store_var(&b, out_uv, sum, 0x3);
+   return b.shader;
 }
 
 /* FS: return tex.sample(samp, v_uv) */
@@ -683,6 +718,66 @@ main(int argc, char **argv)
              "%u validation error(s)\n", gst.sampler_min_lod, gst.sampler_max_lod, gst.sampler_aniso ? "on" : "off",
              gst.sampler_max_aniso, eg);
       mf_job_destroy(&jg);
+   }
+   /* ---------------- job H: attributes that are declared, but not read ---------------- */
+   {
+      /* Every record keeps the sizes its two shaders were compiled for. Where a shader reads no attribute at
+       * all, one of them is read for it (GFXH-930): attribute 0 for the vertex shader, which may have built-ins.
+       * With those, attribute 0 is read by the coordinate shader too (GFXH-1602, counted in nir_to_vir.c). */
+      const uint8_t four[4] = { 2, 2, 2, 2 };
+      const uint32_t divisor[4] = { 0, 1, 0, 2 };
+      FILE *ha = open_out(outdir, "attributes.clif");
+      for (unsigned c = 0; c < 64; c++) {
+         const unsigned read = c & 15;
+         const bool vid = c & 16, iid = c & 32;
+         struct mf_render_pipeline hp;
+         CHECK(mf_pipeline_compile(&dev, make_vs_reads(&dev, read, vid, iid), make_fs(&dev), 4, four, false, false, &hp,
+                                   NULL), "job H %u compile", c);
+         const struct v3d_vs_prog_data *bin = (const void *)hp.cs.prog_data, *render = (const void *)hp.vs.prog_data;
+         struct mf_job jh;
+         CHECK(mf_job_begin(&dev, &jh, &fb, MF_LOAD_CLEAR, clear), "job H begin");
+         struct mf_draw dh = d;
+         dh.pipeline = &hp;
+         dh.instance_count = 3;
+         for (unsigned i = 0; i < 4; i++) {
+            dh.attr_offsets[i] = 4 * i;
+            dh.attr_divisor[i] = divisor[i];
+         }
+         CHECK(mf_job_draw(&jh, &dh), "job H draw");
+         struct mf_submit_cl sh;
+         CHECK(mf_job_end(&jh, &sh), "job H end");
+         fprintf(vlog, "== job H (reads %x, vertex id %d, instance id %d) ==\n", read, vid, iid);
+         const uint32_t eh = mf_validate_submit(&dev, &sh, jh.bos, jh.bo_count, &st, vlog);
+         CHECK(eh == 0, "job H, reads %x: %u validation errors (see validate.txt)", read, eh);
+         uint32_t bin_sum = 0, render_sum = 0, bin_more = 0, render_more = 0;
+         CHECK(attr_records.count == 4, "job H: %u attribute records", attr_records.count);
+         for (unsigned i = 0; i < 4; i++) {
+            CHECK(render->vattr_sizes[i] == ((read >> i) & 1 ? 2 : 0), "job H, reads %x: attribute %u has size %u",
+                  read, i, render->vattr_sizes[i]);
+            bin_sum += bin->vattr_sizes[i];
+            render_sum += render->vattr_sizes[i];
+            bin_more += attr_records.bin[i] - bin->vattr_sizes[i];
+            render_more += attr_records.render[i] - render->vattr_sizes[i];
+            CHECK(attr_records.bin[i] == bin->vattr_sizes[i] || (attr_records.bin[i] == 1 && !bin->vattr_sizes[i]),
+                  "job H, reads %x: attribute %u, coordinate shader reads %u", read, i, attr_records.bin[i]);
+            CHECK(attr_records.render[i] == render->vattr_sizes[i] || (attr_records.render[i] == 1 && !render_sum),
+                  "job H, reads %x: attribute %u, vertex shader reads %u", read, i, attr_records.render[i]);
+            CHECK(attr_records.address[i] == attr_records.address[0] + 4 * i && attr_records.stride[i] == 16 &&
+                     attr_records.divisor[i] == divisor[i], "job H, reads %x: attribute %u moved", read, i);
+         }
+         const bool builtin_first = (vid || iid) && !bin->vattr_sizes[0];
+         CHECK(bin_more == (builtin_first || !bin_sum), "job H, reads %x: coordinate shader reads %u more", read,
+               bin_more);
+         CHECK(!builtin_first || attr_records.bin[0] == 1, "job H, reads %x: attribute 0 and a built-in", read);
+         CHECK(render_more == !render_sum, "job H, reads %x: vertex shader reads %u more", read, render_more);
+         CHECK(render_sum || attr_records.render[0] == 1, "job H, reads %x: not attribute 0", read);
+         fprintf(ha, "\n== reads %x, vertex id %d, instance id %d ==\n", read, vid, iid);
+         mf_clif_dump(&dev, &sh, jh.bos, jh.bo_count, ha, true);
+         mf_job_destroy(&jh);
+         mf_pipeline_destroy(&dev, &hp);
+      }
+      fclose(ha);
+      printf("job H: 64 shaders with attributes they don't read\n");
    }
    fclose(vlog);
    FILE *cb = open_out(outdir, "quad.clif");

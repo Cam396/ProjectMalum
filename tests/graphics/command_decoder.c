@@ -13,6 +13,7 @@
 #include "broadcom/common/v3d_device_info.h"
 #include "broadcom/clif/clif_dump.h"
 #include "clif_output.h"
+#include "attr_records.h"
 #include "broadcom/cle/v3d_decoder.h"
 #include "broadcom/qpu/qpu_instr.h"
 #include "drm-uapi/v3d_drm.h"
@@ -226,6 +227,9 @@ check_shader(struct vctx *v, uint32_t addr, uint32_t unif, const char *what)
       ERR(v, "%s at 0x%08x (%u instructions) has no thread end", what, addr, n);
 }
 
+/* the attribute records of the last shader record, for test_v3d71_cl.c */
+struct attr_records attr_records;
+
 static void
 check_shader_record(struct vctx *v, uint32_t rec, uint32_t num_attrs, bool after_gs)
 {
@@ -251,13 +255,27 @@ check_shader_record(struct vctx *v, uint32_t rec, uint32_t num_attrs, bool after
        !lookup(v, r.vertex_shader_uniforms_address, 4) ||
        !lookup(v, r.fragment_shader_uniforms_address, 4))
       ERR(v, "shader record 0x%08x: uniform stream outside the job BOs", rec);
+   uint32_t bin = 0, render = 0;
+   attr_records.count = num_attrs;
    for (uint32_t i = 0; i < num_attrs; i++) {
       struct V3D71_GL_SHADER_STATE_ATTRIBUTE_RECORD a;
       V3D71_GL_SHADER_STATE_ATTRIBUTE_RECORD_unpack(
          p + V3D71_GL_SHADER_STATE_RECORD_length + i * V3D71_GL_SHADER_STATE_ATTRIBUTE_RECORD_length, &a);
       if (!lookup(v, a.address, 4))
          ERR(v, "attribute %u address 0x%08x outside the job BOs", i, a.address);
+      bin += a.number_of_values_read_by_coordinate_shader;
+      render += a.number_of_values_read_by_vertex_shader;
+      if (i < 16) {
+         attr_records.bin[i] = a.number_of_values_read_by_coordinate_shader;
+         attr_records.render[i] = a.number_of_values_read_by_vertex_shader;
+         attr_records.address[i] = a.address;
+         attr_records.stride[i] = a.stride;
+         attr_records.divisor[i] = a.instance_divisor;
+      }
    }
+   /* GFXH-930. A render shader that reads nothing hangs the GPU. */
+   if (!bin || !render)
+      ERR(v, "shader record 0x%08x: no attribute is read by the %s shader", rec, bin ? "vertex" : "coordinate");
 }
 
 /* GL Shader State including GS: the geometry shader record, the tessellation / geometry common
