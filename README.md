@@ -99,7 +99,7 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | 40-pin header | GPIO, I²C, SPI and serial. Off until you turn it on with `malum_header=1`. |
 | Fan, clock, power button | All there. Restart and shut down work too. |
 | Remote Login (SSH) | Give the installer your SSH key and it's on from the first start. |
-| Compute Module 5 | [SirBryan reports](https://github.com/Cam396/ProjectMalum/pull/51) that Malum reached the desktop on one. Ethernet doesn't work on it yet, and a fix is in that pull request. |
+| Compute Module 5 | [SirBryan reports](https://github.com/Cam396/ProjectMalum/pull/51) that Malum reached the desktop on one. Ethernet on the CM5 should work now, with SirBryan's fix. It hasn't been tested on a CM5 yet. |
 
 [The full list](docs/STATUS.md) has the details.
 
