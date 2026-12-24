@@ -1144,6 +1144,10 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
     /* Without a mapping there is no cache maintenance: a write would store stale memory, and a read would be
      * overwritten by dirty lines later. */
     if (nblks != 0u && !mapping.va) return kIOReturnNoMemory;
+    /* If other data shares a cache line with the buffer, writing that data brings the line back into the cache
+     * and later into RAM, over what the drive put there. Every length is a multiple of 512 bytes, so only the
+     * start matters. */
+    if (!is_write && (mapping.va & 63u) != 0u) return kIOReturnNoMemory;
     mapping.sync(0u, nblks * sb);
 
     int win_slot[kWindow];
@@ -1203,7 +1207,8 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
     return good_until == nblks ? kIOReturnSuccess : kIOReturnIOError;
 }
 
-/* The same through a buffer of our own, for a request whose memory the drive can't be pointed at. */
+/* The same through a buffer of our own, for a request whose memory the drive can't be pointed at, or can't read
+ * into without risk to the data. */
 IOReturn bounced_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks, bool is_write,
                     uint64_t &moved) noexcept {
     const uint64_t sb = d.info.sector_bytes;
