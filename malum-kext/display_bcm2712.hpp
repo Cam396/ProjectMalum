@@ -153,7 +153,8 @@ IOMemoryDescriptor *retain_scanout_memory(uint32_t display, uint32_t index, bool
                                           size_t bytes = 0) noexcept;
 
 /* For add-ons (addon_slot.h), the first display only. The newest picture and the cursor on it, also without a monitor;
- * false when there is none to describe. */
+ * false when there is none to describe. While an add-on asks at least every 30 s, macOS keeps the display and draws it
+ * without a monitor too. */
 bool addon_view(addon_scanout &out) noexcept;
 /* The hidden one of buffers 0 and 1, shown with addon_flip() and given up with scanout_release(). Never waits for
  * the display. kUnavailable: no monitor; kBadState: the last flip is still pending; kBusy: there is no second buffer,

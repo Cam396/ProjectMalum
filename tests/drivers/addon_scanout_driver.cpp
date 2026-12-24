@@ -81,7 +81,8 @@ struct DisplayState {
 };
 
 DisplayState g_primary;
-uint64_t g_desktop_swap = 0ULL;
+uint64_t g_desktop_swap = 0ULL, g_addon_seen_us = 0ULL;
+bool g_addon_holds = false;
 Lock g_lock, g_dual_lock_memory;
 Lock *g_dual_lock = &g_dual_lock_memory;
 using task_t = void *;
