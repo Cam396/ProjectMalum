@@ -2,8 +2,8 @@
  * that merely compiles can get wrong.
  *
  * Usage: test_air_values AIRDIR
- *   AIRDIR holds values.bc and odd_vectors.bc, assembled from the .ll of the same name in
- *   tests/graphics/air-unit.
+ *   AIRDIR holds values.bc, odd_vectors.bc and varyings.bc, assembled from the .ll of the same name
+ *   in tests/graphics/air-unit.
  *
  * Each kernel is translated and optimised with the V3D options while its input is still unknown, as
  * in the driver. The input loads are then replaced by constants and NIR's constant folding evaluates
@@ -257,6 +257,117 @@ static void check_odd_vectors(const void *bc, size_t bc_size) {
     }
 }
 
+/* A value on its way from a vertex to a fragment function: the vertex stage's constant result goes in
+ * where the fragment stage loads it. */
+static const struct {
+    const char *name;
+    unsigned lanes, bits; /* what comes back is the input cut to 'bits' */
+    char kind;            /* bool, signed, unsigned, float */
+} varyings[] = {{"bool1", 1, 1, 'b'},  {"bool3", 3, 1, 'b'},   {"char1", 1, 8, 's'},    {"uchar1", 1, 8, 'u'},
+                {"uchar4", 4, 8, 'u'}, {"short2", 2, 16, 's'}, {"ushort1", 1, 16, 'u'}, {"int1", 1, 32, 's'},
+                {"uint3", 3, 32, 'u'}, {"half2", 2, 16, 'f'},  {"float4", 4, 32, 'f'}};
+
+static nir_intrinsic_instr *variable_access(nir_instr *instr, nir_intrinsic_op op, nir_variable_mode mode,
+                                            int location) {
+    if (instr->type != nir_instr_type_intrinsic) return NULL;
+    nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
+    if (i->intrinsic != op) return NULL;
+    const nir_variable *var = nir_intrinsic_get_var(i, 0);
+    return var && var->data.mode == mode && var->data.location == location ? i : NULL;
+}
+
+/* The constant a shader stores in one of its outputs; false if there is none. */
+static bool stored_value(nir_shader *s, int location, nir_const_value *v, unsigned *n) {
+    bool found = false;
+    nir_foreach_function_impl(impl, s) nir_foreach_block(block, impl) nir_foreach_instr(instr, block) {
+        nir_intrinsic_instr *st =
+            variable_access(instr, nir_intrinsic_store_deref, nir_var_shader_out, location);
+        if (!st) continue;
+        if (found || !nir_src_is_const(st->src[1]) || nir_src_bit_size(st->src[1]) != 32) return false;
+        *n = nir_src_num_components(st->src[1]);
+        for (unsigned i = 0; i < *n; i++)
+            v[i] = nir_src_as_const_value(st->src[1])[i];
+        found = true;
+    }
+    return found;
+}
+
+static bool pass_value(const void *bc, size_t bc_size, const char *type, const int32_t in[4],
+                       int32_t out[4]) {
+    struct mf_air_varyings shared = {0};
+    struct mf_air_info info;
+    char err[256], name[64];
+    nir_const_value v[NIR_MAX_VEC_COMPONENTS] = {0};
+    unsigned n = 0;
+    bool ok = false;
+    snprintf(name, sizeof(name), "%s_vertex", type);
+    nir_shader *vs = mf_air_to_nir(NULL, bc, bc_size, name, NULL, &shared, &info, err, sizeof(err));
+    snprintf(name, sizeof(name), "%s_fragment", type);
+    nir_shader *fs =
+        vs ? mf_air_to_nir(NULL, bc, bc_size, name, NULL, &shared, &info, err, sizeof(err)) : NULL;
+    if (!fs) {
+        fprintf(stderr, "FAIL varying %s: %s\n", type, err);
+        goto done;
+    }
+    optimise(vs);
+    set_input(vs, (const uint8_t *)in, 16);
+    optimise(vs);
+    optimise(fs);
+    if (!stored_value(vs, VARYING_SLOT_VAR0, v, &n)) {
+        fprintf(stderr, "FAIL varying %s: the vertex stage stores no 32-bit constant\n", type);
+        goto done;
+    }
+    nir_foreach_function_impl(impl, fs) nir_foreach_block(block, impl) nir_foreach_instr_safe(instr, block) {
+        nir_intrinsic_instr *load =
+            variable_access(instr, nir_intrinsic_load_deref, nir_var_shader_in, VARYING_SLOT_VAR0);
+        if (!load || load->def.num_components != n) continue;
+        nir_builder b = nir_builder_at(nir_before_instr(instr));
+        nir_def_replace(&load->def, nir_build_imm(&b, n, 32, v));
+    }
+    optimise(fs);
+    ok = stored_value(fs, FRAG_RESULT_DATA0, v, &n) && n == 4;
+    if (!ok) fprintf(stderr, "FAIL varying %s: the fragment stage's result is no constant\n", type);
+    for (unsigned i = 0; ok && i < 4; i++)
+        out[i] = v[i].i32;
+done:
+    ralloc_free(vs);
+    ralloc_free(fs);
+    return ok;
+}
+
+static void check_varyings(const void *bc, size_t bc_size) {
+    static const int32_t values[] = {0, 1, -1, 2, 127, 128, 200, 255, 256, -128, 32767, 1000, -2000, 2048};
+    const unsigned count = sizeof(values) / sizeof(values[0]);
+    for (unsigned k = 0; k < sizeof(varyings) / sizeof(varyings[0]); k++) {
+        unsigned bad = 0;
+        for (unsigned j = 0; j < count; j++) {
+            int32_t in[4], out[4] = {0};
+            for (unsigned i = 0; i < 4; i++)
+                in[i] = values[(j + i) % count];
+            if (varyings[k].kind == 'f') /* half holds whole numbers up to 2048 */
+                for (unsigned i = 0; i < 4; i++)
+                    if (in[i] > 2048) in[i] = 5;
+            if (!pass_value(bc, bc_size, varyings[k].name, in, out)) {
+                bad = 1;
+                break;
+            }
+            for (unsigned i = 0; i < 4; i++) {
+                const unsigned cut = 32 - varyings[k].bits;
+                const int32_t x = i < varyings[k].lanes ? in[i] : 0;
+                const int32_t want = varyings[k].kind == 'b'   ? x != 0
+                                     : varyings[k].kind == 'f' ? x
+                                     : varyings[k].kind == 's' ? (int32_t)((uint32_t)x << cut) >> cut
+                                                               : (int32_t)((uint32_t)x << cut >> cut);
+                if (out[i] == want) continue;
+                fprintf(stderr, "FAIL varying %s[%u] of %d: %d, expected %d\n", varyings[k].name, i, in[i],
+                        out[i], want);
+                bad++;
+            }
+        }
+        failures += bad != 0;
+    }
+}
+
 static size_t read_module(const char *dir, const char *name, uint8_t *bc, size_t max) {
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s.bc", dir, name);
@@ -293,6 +404,8 @@ int main(int argc, char **argv) {
     check_round(bc, size, "round_v4f16", 2, 4, round16, n16);
     size = read_module(argv[1], "odd_vectors", bc, sizeof(bc));
     check_odd_vectors(bc, size);
+    size = read_module(argv[1], "varyings", bc, sizeof(bc));
+    check_varyings(bc, size);
 
     glsl_type_singleton_decref();
     if (failures)

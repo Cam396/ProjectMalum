@@ -55,6 +55,7 @@ done
 # The values some intrinsics give, evaluated by NIR's constant folding.
 "$("$llvm" --bindir)/llvm-as" "$unit/values.ll" -o values.bc
 "$("$llvm" --bindir)/llvm-as" "$unit/odd_vectors.ll" -o odd_vectors.bc
+"$("$llvm" --bindir)/llvm-as" "$unit/varyings.ll" -o varyings.bc
 ./air_values .
 xcrun clang -fobjc-arc -framework Foundation -framework Metal -framework CoreImage \
     "$fixtures/air_stitch/stitch_oracle.m" -o stitch_oracle

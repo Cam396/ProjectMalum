@@ -729,11 +729,24 @@ static const struct glsl_type *glsl_io_for(LLVMTypeRef t) {
     return glsl_vector_type(f ? GLSL_TYPE_FLOAT : GLSL_TYPE_INT, n);
 }
 
+/* A value from the vertex to the fragment function can be a bool or an 8-bit integer too. Only what
+ * io_load narrows it to again is read, so the sign of the 32-bit value doesn't matter. */
+static const struct glsl_type *glsl_varying_for(LLVMTypeRef t) {
+    unsigned n, bits;
+    bool f;
+    if (type_shape(t, &n, &bits, &f) && !f && (bits == 1 || bits == 8) && n <= 4)
+        return glsl_vector_type(GLSL_TYPE_INT, n);
+    return glsl_io_for(t);
+}
+
 static nir_def *io_load(struct ctx *c, nir_variable *var, LLVMTypeRef t) {
     nir_def *d = nir_load_var(&c->b, var);
     unsigned n, bits;
     bool f;
-    if (type_shape(t, &n, &bits, &f) && bits == 16) d = f ? nir_f2f16(&c->b, d) : nir_i2i16(&c->b, d);
+    if (!type_shape(t, &n, &bits, &f)) return d;
+    if (bits == 1) return nir_ine_imm(&c->b, d, 0);
+    if (bits == 8) return nir_i2i8(&c->b, d);
+    if (bits == 16) return f ? nir_f2f16(&c->b, d) : nir_i2i16(&c->b, d);
     return d;
 }
 
@@ -741,6 +754,8 @@ static void io_store(struct ctx *c, nir_variable *var, nir_def *d) {
     if (!var || !d) return;
     if (d->bit_size == 16)
         d = glsl_get_base_type(var->type) == GLSL_TYPE_FLOAT ? nir_f2f32(&c->b, d) : nir_i2i32(&c->b, d);
+    else if (d->bit_size == 8)
+        d = nir_i2i32(&c->b, d);
     else if (d->bit_size == 1)
         d = nir_b2i32(&c->b, d);
     if (var->data.compact) {
@@ -966,7 +981,7 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             c->info->sampler_mask |= 1u << loc;
         } else if (!strcmp(kind, "air.fragment_input")) {
             const char *vname = md_str(ops[2]);
-            const struct glsl_type *gt = glsl_io_for(ty);
+            const struct glsl_type *gt = glsl_varying_for(ty);
             if (!vname || !gt) {
                 fail(c, "unsupported fragment input");
                 return;
@@ -1262,7 +1277,8 @@ static void make_outputs(struct ctx *c, LLVMTypeRef ret, LLVMValueRef outs_md, s
             o->var[o->n++] = clip;
             continue;
         }
-        const struct glsl_type *gt = glsl_io_for(ty);
+        const struct glsl_type *gt =
+            kind && !strcmp(kind, "air.vertex_output") ? glsl_varying_for(ty) : glsl_io_for(ty);
         if (!kind || !gt) {
             fail(c, "unsupported output");
             return;
