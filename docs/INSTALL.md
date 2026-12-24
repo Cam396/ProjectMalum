@@ -1,12 +1,7 @@
 # Installing Malum
 
-> [!NOTE]
-> This is the by-hand way, for people who like to tinker. We haven't confirmed yet that a card written by `malum-install`
-> starts a Pi. If you try it, please [open an issue](https://github.com/Cam396/ProjectMalum/issues/new) and tell us how it
-> goes, good or bad. A tested installer that needs one command on a Mac is on the way.
-
-`malum-install` puts macOS 27.2.1 (26B131) for a Raspberry Pi 5 on an image file or on an SD card. USB
-and NVMe drives aren't supported for now. An Apple silicon Mac builds the disk. Linux
+`malum-install` puts macOS 27.2.1 (26B131) for a Raspberry Pi 5 on an image file or on a drive: an
+SD card, a USB drive or an NVMe drive in a USB enclosure. An Apple silicon Mac builds the disk. Linux
 writes a base image a Mac built, with its own boot files on it.
 
 The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is used with its
@@ -27,11 +22,8 @@ On an Apple silicon Mac, from the repository root:
 ```bash
 ./malum-install doctor
 ./malum-install list-drives
-./malum-install --disk disk4 --account cam --ssh-key ~/.ssh/id_ed25519.pub --hostname malum \
-  --metal-bundle MalumV3DMetal.bundle
+./malum-install --disk disk4 --account cam --ssh-key ~/.ssh/id_ed25519.pub --hostname malum
 ```
-
-`--metal-bundle` is for the graphics desktop. Section 1 says where the bundle comes from.
 
 On Linux, build a base image on a Mac first, then copy it and its `.json` manifest over:
 
@@ -113,8 +105,8 @@ On the Mac:
 - The Xcode command line tools (`xcode-select --install`). The installer uses the system
   `/usr/bin/python3`, `aea`, `openssl`, `curl`, `hdiutil`, `diskutil`, `newfs_msdos` and `clang`, and
   stops if one is missing. Nothing from Homebrew or pip. It has been run on macOS 27.4 beta only.
-- About 100 GB free: 25.6 GB for the IPSW, up to 40 GB while the images are decrypted (17 GB stay)
-  and up to 30 GB for the built disk.
+- About 80 GB free: 25.6 GB for the IPSW, 17 GB for the decrypted images and up to 30 GB for the
+  built disk.
 - Network access. Apple's key server provides the image keys even if you already have the IPSW.
 - `sudo`. The build mounts and edits disk images as root.
 
@@ -141,22 +133,12 @@ they are built on Linux (a Raspberry Pi running Raspberry Pi OS works). Follow
 
 ```bash
 python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
-  --extra-args "malum_pi5=1 malum_sdhci_rw=1 fips_mode=4"
+  --extra-args "malum_pi5=1 malum_sdhci_rw=1 malum_hdmi_audio=1 fips_mode=4"
 ```
-
-`malum_sdhci_rw=1` lets macOS write to an SD card. The SD driver is read-only without it, and `cmdline.txt` can't turn it
-on later, so an install on an SD card needs it packed in. `fips_mode=4` skips the self-test of Apple's crypto library in
-every program that starts. Add `malum_hdmi_audio=1` if you want HDMI sound.
 
 Add `pi5_pcie_gen=3` to `--extra-args` for an NVMe drive. For the graphics desktop, add the Metal
 plug-in to the trust cache as described in step 4 there, and pass the bundle to the Mac build with
-`--metal-bundle`. You don't have to build it: [the v0.3.0 release](https://github.com/Cam396/ProjectMalum/releases/tag/v0.3.0) has it
-ready made. Use the same bundle on both computers:
-
-```bash
-curl -fLO https://github.com/Cam396/ProjectMalum/releases/download/v0.3.0/MalumV3DMetal.bundle.tar.gz
-tar -xzf MalumV3DMetal.bundle.tar.gz
-```
+`--metal-bundle`.
 
 The kernel finds its root volume from `root=PARTUUID=` in `cmdline.txt` on the BOOT partition. A
 kernel packed with `--root-dev system` ignores that line and picks the first System volume it sees.

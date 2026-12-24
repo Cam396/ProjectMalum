@@ -27,7 +27,9 @@ import build_armstub  # noqa: E402
 
 KERNEL = "kernel_2712.img"
 RESULT = "kernel.json"
-DEFAULT_BOOT_ARGS = "malum_pi5=1"
+# malum_sdhci_rw: without it a microSD card is read-only. fips_mode=4: the installer replaces cc_fips_test, so skip
+# corecrypto's self-test and let the shim rewrite its pages.
+DEFAULT_BOOT_ARGS = "malum_pi5=1 malum_sdhci_rw=1 malum_hdmi_audio=1 fips_mode=4"
 SOURCES = ("malum-xlate", "malum-kext")
 
 
