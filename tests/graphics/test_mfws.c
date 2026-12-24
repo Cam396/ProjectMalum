@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "mfv3d.h"
 #include "mfv3d_iokit.h"
@@ -3217,6 +3218,12 @@ main(int argc, char **argv)
       if (argc == 3) {
          struct mf_perf_counters c;
          mf_perf_take_reset(&c);
+         for (int i = 0; i < 1000 && c.stored < c.builds; i++) { /* a thread writes the files */
+            struct mf_perf_counters more;
+            usleep(10000);
+            mf_perf_take_reset(&more);
+            c.stored += more.stored;
+         }
          printf("compositor shaders built %u, stored %u, read from disk %u\n", c.builds, c.stored, c.disk_hits);
          if (!strcmp(argv[1], "--cold")) {
             if (!c.builds || c.builds != c.stored || c.disk_hits) g_fail++;

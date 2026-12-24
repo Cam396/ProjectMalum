@@ -132,7 +132,7 @@ void mf_perf_record_setup(uint64_t air_ns, uint64_t variant_ns) {
 }
 
 void mf_perf_record_compile(uint64_t compiler_ns, uint64_t total_ns, bool cached, bool disk_hit,
-                            bool disk_attempt, bool stored) {
+                            bool disk_attempt) {
     pthread_mutex_lock(&g_perf_lock);
     g_perf.compiler_ns += compiler_ns;
     g_perf.cache_ns += total_ns - compiler_ns;
@@ -140,7 +140,12 @@ void mf_perf_record_compile(uint64_t compiler_ns, uint64_t total_ns, bool cached
     g_perf.disk_hits += disk_hit;
     g_perf.builds += !cached;
     g_perf.disk_attempts += disk_attempt;
-    g_perf.stored += stored;
+    pthread_mutex_unlock(&g_perf_lock);
+}
+
+void mf_perf_record_store(void) {
+    pthread_mutex_lock(&g_perf_lock);
+    g_perf.stored++;
     pthread_mutex_unlock(&g_perf_lock);
 }
 

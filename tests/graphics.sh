@@ -127,6 +127,13 @@ xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_
     libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
     "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
 ./kernel_values
+for sanitizer in address,undefined thread; do
+    xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+        -fsanitize="$sanitizer" -fno-sanitize-recover=all "$root/tests/graphics/test_slow_store.c" -o slow_store \
+        "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" libdiagnostics.a "$out/lib/libmalum_mesa.a" \
+        "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+    ./slow_store
+done
 "$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/partial_groups.ll" -o partial_groups.bc
 xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
     "$root/tests/graphics/test_partial_groups.c" -o partial_groups "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \

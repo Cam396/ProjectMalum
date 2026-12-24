@@ -152,6 +152,7 @@ bool mf_device_use_user_cache(struct mf_device *dev);
 bool mf_device_set_shader_cache_dir(struct mf_device *dev, const char *dir);
 void *mf_air_cache_read(struct mf_device *dev, const uint8_t digest[32], size_t *n);
 void mf_air_cache_write(struct mf_device *dev, const uint8_t digest[32], const void *data, size_t n);
+void mf_shader_cache_flush(struct mf_device *dev);
 void mf_shader_cache_free(struct mf_device *dev);
 
 struct mf_bo *mf_bo_create(struct mf_device *dev, uint32_t size, const char *name);
@@ -1046,7 +1047,8 @@ void mf_perf_record_flush(uintptr_t caller, uint64_t ns, bool had_work);
 uint64_t mf_perf_now_ns(void);
 void mf_perf_record_setup(uint64_t air_ns, uint64_t variant_ns);
 void mf_perf_record_compile(uint64_t compiler_ns, uint64_t total_ns, bool cached, bool disk_hit,
-                            bool disk_attempt, bool stored);
+                            bool disk_attempt);
+void mf_perf_record_store(void);
 void mf_perf_record_csd(uint64_t ns, const char *name);
 void mf_perf_record_shadow_tfu(uint64_t ns);
 void mf_perf_record_shadow_hit(void);

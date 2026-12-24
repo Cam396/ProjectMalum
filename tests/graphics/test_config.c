@@ -394,6 +394,7 @@ int main(void) {
         struct rp_variant *w = draw(q, single, 16, rt, vb);
         CHECK(w && w->rp.fs.qpu_count == vs->rp.fs.qpu_count);
         mfrp_pipeline_destroy(q);
+        mf_shader_cache_flush(&g_dev);
     }
     puts("PASS other buffers are left alone, and the AIR disk cache keeps the configuration argument");
 

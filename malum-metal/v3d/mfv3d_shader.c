@@ -19,6 +19,7 @@
 #include <mach-o/loader.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -341,6 +342,11 @@ static bool upload(struct mf_device *dev, struct mf_shader *sh, const uint64_t *
  * another process reads it stays readable to that process, and a missing
  * entry is simply compiled again.
  *
+ * A thread of its own writes the files, one after the other, as soon as there
+ * are any. close() waits for the disk, and macOS slows the writes of a process
+ * in the background down, so a thread that draws must not wait for them. A
+ * program or a translation can be used before its file exists.
+ *
  * Compiles run on several threads at once (render pipelines are compiled in
  * the background from their creation): a program another thread is already
  * compiling is waited for rather than compiled twice.
@@ -352,6 +358,8 @@ static bool upload(struct mf_device *dev, struct mf_shader *sh, const uint64_t *
 #define MF_CACHE_DEFAULT_MAX (64ull << 20)
 /* leftovers of writers that died between create and rename */
 #define MF_CACHE_TMP_MAX_AGE 600
+/* what may wait for the disk: beyond it, entries are not stored */
+#define MF_CACHE_MAX_WAITING (16u << 20)
 
 struct mf_cache_entry {
     struct mf_cache_entry *next;
@@ -378,9 +386,13 @@ struct mf_shader_cache {
     /* disk size limit (bytes, 0 = none) and what this process wrote since it
     * last measured the directory */
     uint64_t max_bytes;
-    uint64_t written_since_trim;
-    bool trimmed;
-    bool trimming;
+    uint64_t written_since_trim; /* the writer's */
+    bool trimmed;                /* the writer's */
+    pthread_t writer;
+    pthread_cond_t store_changed; /* there is something to write, or something was written */
+    struct mf_store_job *store_first, *store_last;
+    size_t store_waiting; /* bytes, with the ones being written */
+    bool has_writer, stop_writer;
 };
 
 struct mf_cache_header {
@@ -388,6 +400,15 @@ struct mf_cache_header {
     blake3_hash key;
     uint32_t stage, code_size, pd_size, uniform_count;
     blake3_hash sum; /* of everything after the header */
+};
+
+/* an entry on its way to the disk */
+struct mf_store_job {
+    struct mf_store_job *next;
+    struct mf_cache_header h; /* the writer adds the sum */
+    void *payload;
+    size_t len;
+    char dir[];
 };
 
 static bool image_uuid(uint8_t out[16]) {
@@ -428,6 +449,7 @@ static struct mf_shader_cache *shader_cache(struct mf_device *dev) {
         if (sc) {
             pthread_mutex_init(&sc->lock, NULL);
             pthread_cond_init(&sc->done, NULL);
+            pthread_cond_init(&sc->store_changed, NULL);
             sc->have_build_id = image_uuid(sc->build_id);
             sc->max_bytes = cache_max_bytes();
             __atomic_store_n(&dev->shader_cache, sc, __ATOMIC_RELEASE);
@@ -444,13 +466,31 @@ static void entry_free(struct mf_cache_entry *e) {
     free(e);
 }
 
+/* Waits until everything stored so far is on the disk. */
+void mf_shader_cache_flush(struct mf_device *dev) {
+    struct mf_shader_cache *sc = __atomic_load_n(&dev->shader_cache, __ATOMIC_ACQUIRE);
+    if (!sc) return;
+    pthread_mutex_lock(&sc->lock);
+    while (sc->store_waiting)
+        pthread_cond_wait(&sc->store_changed, &sc->lock);
+    pthread_mutex_unlock(&sc->lock);
+}
+
 void mf_shader_cache_free(struct mf_device *dev) {
     struct mf_shader_cache *sc = dev->shader_cache;
     if (!sc) return;
+    if (sc->has_writer) { /* it writes what is waiting first */
+        pthread_mutex_lock(&sc->lock);
+        sc->stop_writer = true;
+        pthread_cond_broadcast(&sc->store_changed);
+        pthread_mutex_unlock(&sc->lock);
+        pthread_join(sc->writer, NULL);
+    }
     for (struct mf_cache_entry *e = sc->mem, *n; e; e = n) {
         n = e->next;
         entry_free(e);
     }
+    pthread_cond_destroy(&sc->store_changed);
     pthread_cond_destroy(&sc->done);
     pthread_mutex_destroy(&sc->lock);
     free(sc->dir);
@@ -638,42 +678,30 @@ out:
     return ok;
 }
 
-static uint64_t disk_store(const char *dir, mesa_shader_stage stage, const blake3_hash key,
-                           const uint64_t *code, uint32_t size, const struct v3d_prog_data *pd) {
+/* Writes an entry; returns its size, 0 if that failed. */
+static uint64_t disk_store(struct mf_store_job *j) {
     static uint32_t counter;
-    size_t len;
-    uint64_t stored = 0;
-    uint8_t *payload = payload_build(stage, code, size, pd, &len);
-    if (!payload) return 0;
-    struct mf_cache_header h;
-    memset(&h, 0, sizeof(h));
-    memcpy(h.magic, MF_CACHE_MAGIC, 8);
-    memcpy(h.key, key, sizeof(blake3_hash));
-    h.stage = stage;
-    h.code_size = size;
-    h.pd_size = v3d_prog_data_size(stage);
-    h.uniform_count = pd->uniforms.count;
+    struct stat st;
+    if (lstat(j->dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077))
+        return 0;
     struct mesa_blake3 bh;
     _mesa_blake3_init(&bh);
-    _mesa_blake3_update(&bh, payload, len);
-    _mesa_blake3_final(&bh, h.sum);
+    _mesa_blake3_update(&bh, j->payload, j->len);
+    _mesa_blake3_final(&bh, j->h.sum);
 
     char path[1024], tmp[1100];
-    entry_path(dir, key, path, sizeof(path));
+    entry_path(j->dir, j->h.key, path, sizeof(path));
     snprintf(tmp, sizeof(tmp), "%s.%d.%u.tmp", path, (int)getpid(),
              __atomic_fetch_add(&counter, 1, __ATOMIC_RELAXED));
     int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd >= 0) {
-        const bool ok =
-            write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) && write(fd, payload, len) == (ssize_t)len;
-        close(fd);
-        if (!ok || rename(tmp, path) != 0)
-            unlink(tmp);
-        else
-            stored = sizeof(h) + len;
+    if (fd < 0) return 0;
+    const bool ok = write(fd, &j->h, sizeof(j->h)) == (ssize_t)sizeof(j->h) &&
+                    write(fd, j->payload, j->len) == (ssize_t)j->len;
+    if (close(fd) || !ok || rename(tmp, path)) {
+        unlink(tmp);
+        return 0;
     }
-    free(payload);
-    return stored;
+    return sizeof(j->h) + j->len;
 }
 
 /* ---- disk size limit ------------------------------------------------------ */
@@ -704,10 +732,10 @@ static bool is_tmp_name(const char *n) {
 }
 
 /* Measures the directory and deletes least recently used entries until they
- * fit in 3/4 of the limit. Returns the bytes kept. */
-static uint64_t disk_trim(const char *dir, uint64_t max_bytes, FILE *log) {
+ * fit in 3/4 of the limit. */
+static void disk_trim(const char *dir, uint64_t max_bytes) {
     DIR *d = opendir(dir);
-    if (!d) return 0;
+    if (!d) return;
     struct trim_file *f = NULL;
     size_t n = 0, cap = 0;
     uint64_t total = 0;
@@ -738,53 +766,92 @@ static uint64_t disk_trim(const char *dir, uint64_t max_bytes, FILE *log) {
     if (max_bytes && total > max_bytes) {
         qsort(f, n, sizeof(*f), trim_older_first);
         const uint64_t target = max_bytes / 4 * 3;
-        size_t removed = 0;
-        for (size_t i = 0; i < n && total > target; i++) {
-            if (unlinkat(dirfd(d), f[i].name, 0) == 0 || errno == ENOENT) {
-                total -= f[i].size;
-                removed++;
-            }
-        }
-        if (log)
-            fprintf(
-                log,
-                "shader cache %s: over %llu KiB, removed %zu least recently used entries, %llu KiB kept\n",
-                dir, (unsigned long long)(max_bytes >> 10), removed, (unsigned long long)(total >> 10));
+        for (size_t i = 0; i < n && total > target; i++)
+            if (unlinkat(dirfd(d), f[i].name, 0) == 0 || errno == ENOENT) total -= f[i].size;
     }
     closedir(d);
     free(f);
-    return total;
 }
 
-/* After a store: measure (and trim) the directory the first time this
- * process writes to it, and again whenever it has written another 1/8 of the
- * limit since (other processes write to it too). */
-static void cache_note_store(struct mf_shader_cache *sc, uint64_t bytes, FILE *log) {
-    if (!bytes) return;
+/* ---- the writer ----------------------------------------------------------- */
+
+static void *store_writer(void *arg) {
+    struct mf_shader_cache *sc = arg;
+    pthread_setname_np("com.malum.shader-store");
     pthread_mutex_lock(&sc->lock);
-    sc->written_since_trim += bytes;
-    const bool due = sc->dir && sc->max_bytes && !sc->trimming &&
-                     (!sc->trimmed || sc->written_since_trim > sc->max_bytes / 8);
-    char *dir = due ? strdup(sc->dir) : NULL;
-    if (dir) {
-        sc->trimming = true;
-        sc->written_since_trim = 0;
+    for (;;) {
+        struct mf_store_job *j = sc->store_first;
+        if (!j) {
+            if (sc->stop_writer) break;
+            pthread_cond_wait(&sc->store_changed, &sc->lock);
+            continue;
+        }
+        sc->store_first = j->next;
+        pthread_mutex_unlock(&sc->lock);
+        const uint64_t stored = disk_store(j);
+        if (stored && !memcmp(j->h.magic, MF_CACHE_MAGIC, 8)) mf_perf_record_store();
+        /* Measure (and trim) the directory the first time this process writes to it, and again whenever it
+         * has written another 1/8 of the limit since (other processes write to it too). */
+        sc->written_since_trim += stored;
+        if (stored && sc->max_bytes && (!sc->trimmed || sc->written_since_trim > sc->max_bytes / 8)) {
+            sc->written_since_trim = 0;
+            sc->trimmed = true;
+            disk_trim(j->dir, sc->max_bytes);
+        }
+        const size_t len = j->len;
+        free(j->payload);
+        free(j);
+        pthread_mutex_lock(&sc->lock);
+        sc->store_waiting -= len;
+        pthread_cond_broadcast(&sc->store_changed);
     }
-    const uint64_t max = sc->max_bytes;
     pthread_mutex_unlock(&sc->lock);
-    if (!dir) return;
-    disk_trim(dir, max, log);
-    free(dir);
+    return NULL;
+}
+
+static bool start_writer_locked(struct mf_shader_cache *sc) {
+    if (sc->has_writer) return true;
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) return false;
+    /* not the class of the thread that happens to be first, which may be a background compile */
+    pthread_attr_set_qos_class_np(&attr, QOS_CLASS_DEFAULT, 0);
+    sc->has_writer = pthread_create(&sc->writer, &attr, store_writer, sc) == 0;
+    pthread_attr_destroy(&attr);
+    return sc->has_writer;
+}
+
+/* Hands an entry to the writer, which frees the payload. Never waits for the disk: with too much waiting for
+ * it already, the entry is dropped, and a later process compiles it again. */
+static void store_later(struct mf_shader_cache *sc, const struct mf_cache_header *h, void *payload,
+                        size_t len) {
+    if (!payload || !len) return free(payload);
     pthread_mutex_lock(&sc->lock);
-    sc->trimming = false;
-    sc->trimmed = true;
+    struct mf_store_job *j = NULL;
+    if (sc->dir && (!sc->store_waiting || sc->store_waiting + len <= MF_CACHE_MAX_WAITING) &&
+        start_writer_locked(sc)) {
+        const size_t dir_size = strlen(sc->dir) + 1;
+        j = calloc(1, sizeof(*j) + dir_size);
+        if (j) {
+            memcpy(j->dir, sc->dir, dir_size);
+            j->h = *h;
+            j->payload = payload;
+            j->len = len;
+            if (sc->store_first)
+                sc->store_last->next = j;
+            else
+                sc->store_first = j;
+            sc->store_last = j;
+            sc->store_waiting += len;
+            pthread_cond_broadcast(&sc->store_changed);
+        }
+    }
     pthread_mutex_unlock(&sc->lock);
+    if (!j) free(payload);
 }
 
 /* Private shader cache with a separate digest domain for serialized AIR
  * translations. The image UUID versions the entire internal representation. */
-static struct mf_shader_cache *air_path(struct mf_device *dev, const uint8_t digest[32], char path[1024],
-                                        blake3_hash key) {
+static struct mf_shader_cache *air_key(struct mf_device *dev, const uint8_t digest[32], blake3_hash key) {
     struct mf_shader_cache *sc = shader_cache(dev);
     if (!sc || !sc->have_build_id) return NULL;
     struct mesa_blake3 h;
@@ -794,6 +861,12 @@ static struct mf_shader_cache *air_path(struct mf_device *dev, const uint8_t dig
     _mesa_blake3_update(&h, dev->devinfo, sizeof(*dev->devinfo));
     _mesa_blake3_update(&h, digest, 32);
     _mesa_blake3_final(&h, key);
+    return sc;
+}
+
+static bool air_path(struct mf_device *dev, const uint8_t digest[32], char path[1024], blake3_hash key) {
+    struct mf_shader_cache *sc = air_key(dev, digest, key);
+    if (!sc) return false;
     pthread_mutex_lock(&sc->lock);
     char *dir = sc->dir ? strdup(sc->dir) : NULL;
     pthread_mutex_unlock(&sc->lock);
@@ -802,7 +875,7 @@ static struct mf_shader_cache *air_path(struct mf_device *dev, const uint8_t dig
               st.st_uid == geteuid() && !(st.st_mode & 077);
     if (ok) entry_path(dir, key, path, 1024);
     free(dir);
-    return ok ? sc : NULL;
+    return ok;
 }
 
 void *mf_air_cache_read(struct mf_device *dev, const uint8_t digest[32], size_t *n) {
@@ -840,26 +913,14 @@ out:
 }
 
 void mf_air_cache_write(struct mf_device *dev, const uint8_t digest[32], const void *data, size_t n) {
-    char path[1024], tmp[1100];
     struct mf_cache_header h = {0};
-    struct mf_shader_cache *sc = air_path(dev, digest, path, h.key);
+    struct mf_shader_cache *sc = air_key(dev, digest, h.key);
     if (!sc || !n || n > (9u << 20)) return;
     memcpy(h.magic, "WS-NIR-1", 8);
     h.code_size = n;
-    struct mesa_blake3 b;
-    _mesa_blake3_init(&b);
-    _mesa_blake3_update(&b, data, n);
-    _mesa_blake3_final(&b, h.sum);
-    static uint32_t seq;
-    snprintf(tmp, sizeof(tmp), "%s.%d.%u.tmp", path, (int)getpid(),
-             __atomic_fetch_add(&seq, 1, __ATOMIC_RELAXED));
-    int fd = open(tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
-    if (fd < 0) return;
-    bool ok = write(fd, &h, sizeof(h)) == sizeof(h) && write(fd, data, n) == (ssize_t)n;
-    if (close(fd) || !ok || rename(tmp, path))
-        unlink(tmp);
-    else
-        cache_note_store(sc, n + sizeof(h), NULL);
+    void *copy = malloc(n);
+    if (copy) memcpy(copy, data, n);
+    store_later(sc, &h, copy, n);
 }
 
 /* A compiled program for (nir, key), from memory or disk. The caller owns the
@@ -936,11 +997,9 @@ static void cache_finish(struct mf_shader_cache *sc, const blake3_hash key) {
     pthread_mutex_unlock(&sc->lock);
 }
 
-enum persistence { NO_DIRECTORY, WRITE_FAILED, STORED };
-
-static enum persistence cache_insert(struct mf_shader_cache *sc, mesa_shader_stage stage,
-                                     const blake3_hash key, const uint64_t *code, uint32_t size,
-                                     const struct v3d_prog_data *pd, bool to_disk, FILE *log) {
+/* Keeps a program in memory and, with to_disk, has it written. Returns whether there is a directory for it. */
+static bool cache_insert(struct mf_shader_cache *sc, mesa_shader_stage stage, const blake3_hash key,
+                         const uint64_t *code, uint32_t size, const struct v3d_prog_data *pd, bool to_disk) {
     struct mf_cache_entry *e = calloc(1, sizeof(*e));
     if (e) {
         memcpy(e->key, key, sizeof(blake3_hash));
@@ -959,15 +1018,20 @@ static enum persistence cache_insert(struct mf_shader_cache *sc, mesa_shader_sta
         e->next = sc->mem;
         sc->mem = e;
     }
-    char *dir = to_disk && sc->dir ? strdup(sc->dir) : NULL;
+    to_disk = to_disk && sc->dir;
     pthread_mutex_unlock(&sc->lock);
-    if (dir) {
-        const uint64_t stored = disk_store(dir, stage, key, code, size, pd);
-        free(dir);
-        cache_note_store(sc, stored, log);
-        return stored ? STORED : WRITE_FAILED;
+    if (to_disk) {
+        struct mf_cache_header h = {.stage = stage,
+                                    .code_size = size,
+                                    .pd_size = v3d_prog_data_size(stage),
+                                    .uniform_count = pd->uniforms.count};
+        memcpy(h.magic, MF_CACHE_MAGIC, 8);
+        memcpy(h.key, key, sizeof(blake3_hash));
+        size_t len = 0;
+        void *payload = payload_build(stage, code, size, pd, &len);
+        store_later(sc, &h, payload, len);
     }
-    return NO_DIRECTORY;
+    return to_disk;
 }
 
 static bool compile_one(struct mf_device *dev, nir_shader *nir, struct v3d_key *key, struct mf_shader *out,
@@ -982,7 +1046,7 @@ static bool compile_one(struct mf_device *dev, nir_shader *nir, struct v3d_key *
     struct mf_shader_cache *sc = shader_cache(dev);
     const uint64_t started = mf_perf_now_ns();
     uint64_t compiler_ns = 0;
-    enum persistence persistence = NO_DIRECTORY;
+    bool to_disk = false;
     blake3_hash ckey;
     const bool keyed = sc && cache_key(dev, sc, nir, key, program_id, debug, ckey);
     uint64_t *code = NULL;
@@ -990,17 +1054,15 @@ static bool compile_one(struct mf_device *dev, nir_shader *nir, struct v3d_key *
     bool cached = keyed && cache_lookup(sc, nir->info.stage, ckey, &code, &size, &pd, &claimed);
     if (cached && claimed) {
         /* from disk: keep it in memory too */
-        cache_insert(sc, nir->info.stage, ckey, code, size, pd, false, log);
+        cache_insert(sc, nir->info.stage, ckey, code, size, pd, false);
     } else if (!cached) {
         const uint64_t before = mf_perf_now_ns();
         code = v3d_compile(dev->compiler, key, &pd, nir, debug_output, log, program_id, 0, &size);
         compiler_ns = mf_perf_now_ns() - before;
-        if (keyed && code && pd)
-            persistence = cache_insert(sc, nir->info.stage, ckey, code, size, pd, true, log);
+        if (keyed && code && pd) to_disk = cache_insert(sc, nir->info.stage, ckey, code, size, pd, true);
     }
     if (claimed) cache_finish(sc, ckey);
-    mf_perf_record_compile(compiler_ns, mf_perf_now_ns() - started, cached, cached && claimed,
-                           persistence != NO_DIRECTORY, persistence == STORED);
+    mf_perf_record_compile(compiler_ns, mf_perf_now_ns() - started, cached, cached && claimed, to_disk);
     if (log && cached) fprintf(log, "[%s] from the shader cache\n", name);
     if (!code || !pd) {
         if (log) fprintf(log, "v3d_compile failed for %s\n", name);

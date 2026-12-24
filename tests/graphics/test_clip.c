@@ -160,6 +160,7 @@ int main(void)
             fprintf(stderr, "depth-only shape %u round %u failed: %s\n", s, round, err);
             return 1;
          }
+         mf_shader_cache_flush(&g_dev);
          if (round == 0) entry = rp_disk_key(&e, digest) ? mf_air_cache_read(&g_dev, digest, &stored) : NULL;
          for (unsigned k = 0; k < 3; k++) {
             struct rp_key vk = { .points = k == 1, .raster_fragment_mask = k == 2 };
