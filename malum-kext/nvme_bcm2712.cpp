@@ -1149,8 +1149,9 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
     if (nblks != 0u && !mapping.va) return kIOReturnNoMemory;
     /* If other data shares a cache line with the buffer, writing that data brings the line back into the cache
      * and later into RAM, over what the drive put there. Every length is a multiple of 512 bytes, so only the
-     * start matters. */
-    if (!is_write && (mapping.va & 63u) != 0u) return kIOReturnNoMemory;
+     * start matters. The drive wants every address on a 4-byte boundary, and may ignore the lowest bits of one
+     * that isn't. */
+    if ((mapping.va & (is_write ? 3u : 63u)) != 0u) return kIOReturnNoMemory;
 
     int win_slot[kWindow];
     uint64_t win_blk[kWindow], win_cnt[kWindow];

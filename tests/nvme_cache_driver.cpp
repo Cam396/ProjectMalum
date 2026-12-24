@@ -177,6 +177,7 @@ bool aborted(NvmeDriver &d, int i) {
 }
 bool issue_io(NvmeDriver &d, int i, NvmeSqe cmd) {
     Command &c = d.slot[i];
+    CHECK(cmd.prp1 % 4u == 0u); /* a drive may ignore the lowest two bits */
     c.issued = true;
     c.write = cmd.opc == kIoWrite;
     c.pieces.clear();
@@ -333,12 +334,12 @@ IOByteCount kpi_IOMemoryDescriptor_writeBytes(IOMemoryDescriptor *self, IOByteCo
 int main() {
     unsigned reads = 0u, writes = 0u, edges = 0u;
     for (int round = 0; round < 3000 && !g_failures; ++round) {
-        static const uint64_t kStarts[] = {0u, 0u, 64u, 512u, 4u, 60u, 100u, 2052u, 4092u};
+        static const uint64_t kStarts[] = {0u, 0u, 64u, 512u, 4u, 60u, 100u, 2052u, 4092u, 2050u, 7u};
         static const uint64_t kSectors[] = {1u, 7u, 8u, 16u, 17u, 100u, 256u};
         const bool write = below(2u);
         Buffer b{vtable(),
                  write ? kIODirectionOut : kIODirectionIn,
-                 kStarts[below(9u)],
+                 kStarts[below(11u)],
                  kSectors[below(7u)] * 512u,
                  {}};
         std::vector<uint32_t> pages(64u);
