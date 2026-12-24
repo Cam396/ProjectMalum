@@ -94,6 +94,7 @@ struct DisplayState {
     bool fb_is_firmware = false;
     bool fb_dram = false;
     bool kms_active = false;
+    IOLock *mode_lock = nullptr; /* one change of monitor or mode at a time, see ModeGuard */
     mbox::EdidTiming active_kms_timing{};
     uint32_t active_refresh_mhz = 60000u;
     uint32_t fb_phys_gen = 1u;               /* bumped whenever g_primary.fb moves or changes size */
@@ -915,6 +916,22 @@ bool prepare_boot_frame(const DisplayState &d, scanout::Canvas target) noexcept 
     return copied;
 }
 
+/* macOS can choose a mode while the monitor watch is switching the same display. Each then waits for
+ * the other. A mode ID of the old monitor is not found any more afterwards. Taken after a client's
+ * st->lock or g_dual_lock and before present_lock, fb_lock and g_notify_lock.
+ * The fault is one that Pectin (github.com/Cosmo/pectin, d5d3d779) by Cosmo guards against. */
+struct ModeGuard {
+    IOLock *lock;
+    explicit ModeGuard(DisplayState &d) noexcept : lock(d.mode_lock) {
+        if (lock) kpi_IOLockLock(lock);
+    }
+    ~ModeGuard() {
+        if (lock) kpi_IOLockUnlock(lock);
+    }
+    ModeGuard(const ModeGuard &) = delete;
+    ModeGuard &operator=(const ModeGuard &) = delete;
+};
+
 enum class ModeChange { Runtime, Boot, AdoptStage1 };
 
 // A reused framebuffer is blanked once the new mode is accepted, right before the old output stops: a
@@ -1144,6 +1161,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
 /* IOMobileFramebufferSetDigitalOutMode (sel=23) passes (color_id, timing_id).
  * Also accept (timing_id, color_id) if a caller swaps the argument order. */
 IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) noexcept {
+    ModeGuard guard(d);
     uint32_t color_id = arg0;
     uint32_t timing_id = arg1;
     const DisplayModeEntry *chosen = nullptr;
@@ -2310,6 +2328,8 @@ void register_mobile_framebuffer(IOService *prov) noexcept {
     set_vslot(g_mfb_vptr, kpi::kSlotMfbGetFramebufferId, mfb_get_framebuffer_id);
 
     g_dual_lock = kpi_IOLockAlloc();
+    g_primary.mode_lock = kpi_IOLockAlloc();
+    g_secondary.mode_lock = kpi_IOLockAlloc();
     if (create_mobile_framebuffer(g_primary, prov)) {
         kpi_IOService_registerService(static_cast<IOService *>(g_primary.mfb_instance), 0u);
     }
@@ -4451,6 +4471,7 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
     const auto id = present ? hotplug::edid_id_from(head, d.port) : hotplug::EdidId{};
     const auto event = monitor.on_probe(present, id, interval);
     if (event == hotplug::Event::kNone) return;
+    ModeGuard mode_guard(d);
     auto *service = static_cast<IOService *>(d.mfb_instance);
     if (event == hotplug::Event::kDisconnect || event == hotplug::Event::kChanged) {
         __atomic_store_n(&d.digital_out_state, 0u, __ATOMIC_RELEASE);
@@ -4614,6 +4635,7 @@ void hp_thread(void *) noexcept {
             klog("[malum:hotplug] event %s\n", hotplug::event_name(ev));
         }
         hotplug::EdidId id{};
+        ModeGuard mode_guard(g_primary);
         switch (ev) {
         case hotplug::Event::kConnect:
         case hotplug::Event::kRetry:
