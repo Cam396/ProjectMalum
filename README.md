@@ -214,8 +214,6 @@ Thanks to everyone who has sent PRs or tested on their own boards. The full list
 **No AI images.** The desk and the cards are 3D scenes, modeled, lit and rendered in [Blender](https://www.blender.org).
 The board is Raspberry Pi's own CAD model. The macOS screens are real, recorded on a Raspberry Pi 5.
 
-The MacBook is ["MacBook Pro PROLED XDR 16 inch"](https://sketchfab.com/3d-models/macbook-pro-proled-xdr-16-inch-fdbe27ae59a4421983a8252ba9bb88e1) by Ranguel, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), modified. It's fan-made, not from Apple.
-
 <details>
 <summary><strong>What it takes to film a computer the size of a credit card</strong></summary>
 

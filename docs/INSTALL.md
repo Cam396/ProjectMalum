@@ -5,8 +5,8 @@
 > starts a Pi. If you try it, please [open an issue](https://github.com/Cam396/ProjectMalum/issues/new) and tell us how it
 > goes, good or bad. A tested installer that needs one command on a Mac is on the way.
 
-`malum-install` puts macOS 27.2.1 (26B131) for a Raspberry Pi 5 on an image file or on a drive: an
-SD card, a USB drive or an NVMe drive in a USB enclosure. An Apple silicon Mac builds the disk. Linux
+`malum-install` puts macOS 27.2.1 (26B131) for a Raspberry Pi 5 on an image file or on an SD card. USB
+and NVMe drives aren't supported for now. An Apple silicon Mac builds the disk. Linux
 writes a base image a Mac built, with its own boot files on it.
 
 The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is used with its
