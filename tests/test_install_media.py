@@ -175,6 +175,75 @@ class TestIpswChecks(unittest.TestCase):
         self.assertEqual(stamp["size"], 1)
 
 
+class TestCurl(unittest.TestCase):
+    """The download on a Mac: curl is started again until the file is whole or the network stays away."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.part = Path(self.tmp.name) / "x.part"
+        self.now, self.waits = 0.0, []
+        for patch in (mock.patch.object(media.sys, "platform", "darwin"), mock.patch.object(media, "CURL", __file__),
+                      mock.patch.object(media.time, "sleep", self.sleep),
+                      mock.patch.object(media.time, "monotonic", lambda: self.now),
+                      mock.patch.object(media.events, "CURRENT", mock.Mock())):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
+
+    def fetch(self, *tries) -> int:
+        """tries: (new bytes, exit code, HTTP status) of each start of curl; the last one repeats."""
+        left, count = list(tries), 0
+
+        def curl(url, part, total, label):
+            nonlocal count
+            count += 1
+            new, code, status = left.pop(0) if len(left) > 1 else left[0]
+            with part.open("ab") as f:
+                f.write(b"x" * new)
+            return code, status
+        with mock.patch.object(media, "_curl", curl):
+            media.fetch("https://example.invalid/x", self.part, 100, "Downloading")
+        return count
+
+    def test_goes_on_after_the_network_was_gone(self) -> None:
+        self.assertEqual(self.fetch((40, 56, "206"), (0, 6, "000"), (0, 7, "000"), (30, 28, "206"), (30, 0, "206")), 5)
+        self.assertEqual(self.part.stat().st_size, 100)
+        self.assertEqual(self.waits, [1, 2, 4, 1])  # new bytes start the waits from the beginning
+
+    def test_a_whole_file_needs_no_network(self) -> None:
+        self.part.write_bytes(b"x" * 100)
+        self.assertEqual(self.fetch((0, 6, "000")), 0)
+
+    def test_gives_up_after_a_while(self) -> None:
+        with self.assertRaisesRegex(media.MediaError, "no connection for 15 min.*Run the same command to resume"):
+            self.fetch((40, 56, "206"), (0, 6, "000"))
+        self.assertEqual(max(self.waits), 30)
+        self.assertEqual(self.part.stat().st_size, 40)
+
+    def test_an_answer_of_the_server_is_final(self) -> None:
+        with self.assertRaisesRegex(media.MediaError, "HTTP 404"):
+            self.fetch((0, 22, "404"))
+        with self.assertRaisesRegex(media.MediaError, "curl exit 23"):  # the disk is full
+            self.fetch((10, 23, "206"))
+        self.assertEqual(self.waits, [])
+        self.assertEqual(self.fetch((0, 22, "503"), (90, 0, "206")), 2)
+
+    def test_what_is_left_of_the_ipsw(self) -> None:
+        cache = Path(self.tmp.name)
+        self.assertEqual(media.ipsw_left(cache), media.IPSW_BYTES)
+        final = media.ipsw_path(cache)
+        final.parent.mkdir()
+        part = final.with_name(final.name + ".part")
+        part.write_bytes(b"x" * 1000)
+        self.assertEqual(media.ipsw_left(cache), media.IPSW_BYTES - 1000)
+        part.rename(final)
+        self.assertEqual(media.ipsw_left(cache), 0)
+
+
 class TestPins(unittest.TestCase):
     def test_pins_are_well_formed(self) -> None:
         for _, digest in media.IMAGES.values():

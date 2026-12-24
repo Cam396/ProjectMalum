@@ -59,6 +59,7 @@ ROOT_MATCH_SYSTEM = b"<key>Role</key><array><string>System</string></array>"
 HOST_TOOLS = ("/usr/bin/aea", "/usr/bin/openssl", "/usr/bin/curl", "/usr/bin/hdiutil", "/usr/sbin/diskutil",
               "/usr/bin/codesign", "/usr/bin/clang", "/sbin/newfs_msdos", "/usr/bin/sudo")
 SUDO = "/usr/bin/sudo"
+CAFFEINATE = "/usr/bin/caffeinate"
 SPACE_IMAGES = 40e9  # decrypted OS, SystemOS and AppOS images, with headroom
 SPACE_BUILD = 30e9  # allocated blocks of the built disk image
 SPACE_COMPOSE_MIN = 2e9
@@ -796,10 +797,8 @@ def prepare(args, rep, mode: str) -> Plan:
     # Free space: the cache needs the downloads, the image's directory the image's allocated blocks.
     need_cache = 0
     if mode == "build" and not p.reuse:
-        ipsw = Path(args.ipsw).expanduser() if args.ipsw else media.ipsw_path(args.cache)
-        if not args.ipsw and not ipsw.exists():
-            part = ipsw.with_name(ipsw.name + ".part")
-            need_cache += media.IPSW_BYTES - (part.stat().st_size if part.exists() else 0)
+        if not args.ipsw:
+            need_cache += media.ipsw_left(args.cache)
         if not all((args.cache / "images" / n).is_file() for n, _ in media.IMAGES.values()):
             need_cache += SPACE_IMAGES
     need_image = 0 if p.reuse else (SPACE_BUILD if mode == "build" else SPACE_COMPOSE_MIN)
@@ -819,6 +818,12 @@ def radio_plan(args) -> str:
         return "Radio: no firmware, so Wi-Fi and Bluetooth stay off"
     source = args.radio_firmware or f"Raspberry Pi's repositories (cached in {args.cache / 'firmware' / 'radio'})"
     return f"Radio: put the Wi-Fi and Bluetooth firmware from {source} into the staged kernel"
+
+
+def stay_awake() -> None:
+    """A Mac left alone would go to sleep in the middle of the download. The display may still turn off."""
+    if Path(CAFFEINATE).exists():
+        subprocess.Popen([CAFFEINATE, "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL)
 
 
 def describe(args, p: Plan, mode: str) -> list:
@@ -928,6 +933,7 @@ def install(args, rep) -> int:
     if p.drive:
         confirm_erase(p.drive, args, rep)
     ask_continue(args)
+    stay_awake()
     if mode == "build":
         receipt, image = build_flow(args, rep, p)
     else:
@@ -957,6 +963,8 @@ def build_flow(args, rep, p: Plan) -> tuple:
         rep.skipped("build", f"{image} was already built from the same inputs; reusing it"
                     + (" (its account password is the one given when it was built; --rebuild to change it)"
                        if args.account else ""))
+        if compose.unhashed(p.reuse) and not p.drive:  # stopped while its checksum was taken
+            finish_manifest(rep, image, p.reuse["receipt"], p)
         return p.reuse["receipt"], image
     secret = read_password(args) if args.account else None
     with media.Lock(args.cache):
@@ -1055,9 +1063,10 @@ def finish_manifest(rep, image: Path, receipt: dict, p: Plan, digest: str | None
     """--out images get a SHA-256 (they may travel to another machine as a base), unless digest already is it;
     drive work images only a stamp, since hashing a whole drive's worth of holes takes minutes."""
     media.STEP = "hash"
-    if p.drive:
+    if p.drive or not digest:  # also before hashing, so that the next run finds the image if this one is stopped
         compose.write_manifest(image, receipt, p.inputs, "unhashed:" + sha256_text(json.dumps(p.inputs,
                                                                                               sort_keys=True)))
+    if p.drive:
         return
     rep.start("hash", f"Writing the manifest of {image.name}" if digest else f"Hashing {image.name}")
     m = compose.write_manifest(image, receipt, p.inputs, digest)
@@ -1248,8 +1257,7 @@ def doctor(args, rep) -> int:
     free = shutil.disk_usage(existing).free
     need = 0
     if mode == "build":
-        if state["ipsw"] != "verified":
-            need += media.IPSW_BYTES
+        need += media.ipsw_left(args.cache)
         if any(v == "missing" for v in state["images"].values()):
             need += SPACE_IMAGES
         need += SPACE_BUILD

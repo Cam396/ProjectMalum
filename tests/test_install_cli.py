@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -287,6 +288,33 @@ class TestComposeRuns(Contract):
         self.assertEqual(code, events.MEDIA)
         self.assertIn("SHA-256", self.check_stream(ev, code)["message"])
         self.assertEqual(list(self.dir.glob("bad.img*")), [])  # nothing left of it
+
+    def test_a_failed_write_keeps_the_image(self) -> None:
+        """The image for a drive has no checksum, only a stamp. The next run has to take it all the same."""
+        plan = mi.Plan()
+        plan.inputs, plan.drive = {"a": 1}, object()
+        image = self.dir / "disk4.img"
+        image.write_bytes(b"image")
+        mi.finish_manifest(mock.Mock(), image, {"layout": 1}, plan)
+        self.assertEqual(compose.reusable(image, {"a": 1})["receipt"], {"layout": 1})
+        self.assertIsNone(compose.reusable(image, {"a": 2}))
+        with self.assertRaises(compose.ComposeError):  # but it's no base for other computers
+            compose.load_manifest(compose.manifest_path(image))
+        image.write_bytes(b"other")
+        self.assertIsNone(compose.reusable(image, {"a": 1}))
+
+    def test_a_stopped_checksum_keeps_the_image(self) -> None:
+        plan = mi.Plan()
+        plan.inputs = {"a": 1}
+        image = self.dir / "mac.img"
+        image.write_bytes(b"image")
+        with mock.patch.object(compose, "sha256_file", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            mi.finish_manifest(mock.Mock(), image, {"layout": 1}, plan)
+        plan.reuse, plan.image = compose.reusable(image, {"a": 1}), image
+        self.assertTrue(compose.unhashed(plan.reuse))
+        self.assertEqual(mi.build_flow(SimpleNamespace(cache=self.dir, account=None), mock.Mock(), plan), ({"layout": 1}, image))
+        self.assertEqual(compose.reusable(image, {"a": 1})["image"]["sha256"],
+                         "sha256:" + hashlib.sha256(b"image").hexdigest())
 
     def test_missing_kernel_is_a_preflight_failure(self) -> None:
         argv = ["--base-image", str(self.base), "--cache", str(self.cache), "--json", "--out",

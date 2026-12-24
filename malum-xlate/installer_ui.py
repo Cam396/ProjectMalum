@@ -26,6 +26,7 @@ import threading
 import time
 from pathlib import Path
 
+import install_compose as compose
 import install_drive
 import install_events as events
 import install_media as media
@@ -240,7 +241,7 @@ def make_steps(args, p, mode: str) -> list:
         add("write", "Write the drive", 240, IMAGE_DATA, "2 to 15 min")
         if not args.skip_verify:
             add("verify", "Read it back and compare", 240, IMAGE_DATA, "2 to 15 min")
-    elif mode == "build" and not p.reuse:
+    elif mode == "build" and (not p.reuse or compose.unhashed(p.reuse)):
         add("hash", "Take the image's checksum", 45, p.size, "about 1 min")
     return steps
 
@@ -438,11 +439,16 @@ class Screen(events.Reporter):
                 extra = f" ({check['data']['free'] / 1e9:.0f} GB)" if name == "space" else ""
                 self.put(f"  {self.tick()} {text}{extra}")
                 continue
+            message, hint = check["message"], bad[name]
+            if name == "space":
+                message = (f"{check['data']['free'] / 1e9:.0f} GB are free, and Malum needs about "
+                           f"{check['data']['need'] / 1e9:.0f} GB on this disk while it builds")
+                hint = "Free up some space, then run the same command again"
             self.put(f"  {self.paint.colour('!', RED)} {bad[name]}")
-            for line in self.wrap(check["message"], 4):
+            for line in self.wrap(message, 4):
                 self.put(line)
             if check["status"] == "fail":
-                raise events.InstallError(check["message"], events.PREFLIGHT, bad[name])
+                raise events.InstallError(message, events.PREFLIGHT, hint)
 
     def tick(self) -> str:
         return self.paint.colour("\u2713", GREEN) if self.art else "OK:"
@@ -808,6 +814,8 @@ class Screen(events.Reporter):
         text = f"{label}: {size(done)} of {size(total)}"
         if rate and done < total:
             text += f", {rate / 1e6:.0f} MB/s"
+        elif rate == 0 and label.startswith("Downloading"):
+            text += ". No connection, trying again"
         return text
 
     def drive_line(self) -> str:
