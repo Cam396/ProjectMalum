@@ -36,7 +36,7 @@
   The plan
 
    1  Download macOS 27.2.1 from Apple      25.6 GB   34 min at 100 Mbit/s
-   2  Get Malum's graphics driver             20 MB   seconds
+   2  Get Malum's graphics driver             19 MB   seconds
    3  Build the kernel for the Pi                     under 1 min
    4  Unpack macOS                          17.2 GB   2 to 5 min
    5  Prepare the start files                         seconds
@@ -60,7 +60,7 @@
    1  Download macOS 27.2.1 from Apple
       25.6 GB, 34 min at 100 Mbit/s
    2  Get Malum's graphics driver
-      20 MB, seconds
+      19 MB, seconds
    3  Build the kernel for the Pi
       under 1 min
    4  Unpack macOS
@@ -87,7 +87,7 @@
   The plan
 
    1  Download macOS 27.2.1 from Apple      25.6 GB   34 min at 100 Mbit/s
-   2  Get Malum's graphics driver             20 MB   seconds
+   2  Get Malum's graphics driver             19 MB   seconds
    3  Build the kernel for the Pi                     under 1 min
    4  Unpack macOS                          17.2 GB   2 to 5 min
    5  Prepare the start files                         seconds
@@ -197,7 +197,7 @@
    1  Download macOS 27.2.1 from Apple
       25.6 GB, 34 min at 100 Mbit/s
    2  Get Malum's graphics driver
-      20 MB, seconds
+      19 MB, seconds
    3  Build the kernel for the Pi
       under 1 min
    4  Unpack macOS
@@ -243,7 +243,7 @@
   The plan
 
    1  Download macOS 27.2.1 from Apple      25.6 GB   34 min at 100 Mbit/s
-   2  Get Malum's graphics driver             20 MB   seconds
+   2  Get Malum's graphics driver             19 MB   seconds
    3  Build the kernel for the Pi                     under 1 min
    4  Unpack macOS                          17.2 GB   2 to 5 min
    5  Prepare the start files                         seconds
@@ -295,6 +295,7 @@
      the desktop or the sign-in window appears.
 
   Log: cache/logs/<time>-install.log
+  Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md
   Malum lives at github.com/Cam396/ProjectMalum
   Tell us how it went, good or bad, under Issues there.
 
@@ -315,6 +316,7 @@
       █ █   █ █
 
   Log: cache/logs/<time>-install.log
+  Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md
   Malum lives at github.com/Cam396/ProjectMalum
   Tell us how it went, good or bad, under Issues there.
 
@@ -335,5 +337,6 @@
       █ █   █ █
 
   Log: cache/logs/<time>-install.log
+  Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md
   Malum lives at github.com/Cam396/ProjectMalum
   Tell us how it went, good or bad, under Issues there.

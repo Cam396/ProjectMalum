@@ -1036,6 +1036,7 @@ class Screen(events.Reporter):
             self.para("Note: " + note)
         if self.log_path:
             self.para(f"Log: {short_path(self.log_path)}")
+        self.para("Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md")
         self.para(f"Malum lives at {HOME}")
         self.para("Tell us how it went, good or bad, under Issues there.")
         self.put()

@@ -76,6 +76,12 @@ everything to `<cache>/logs/<time>-install.log`.
 
 Add `--dry-run` to any command to see every step and every disk it would touch.
 
+**Old Intel (x86_64) apps don't run after the install.** The kernel is ready for Apple's Rosetta 2, but the installer
+doesn't add Apple's Rosetta files yet. By hand you copy the Rosetta runtime from your own Mac and the Intel system
+libraries out of the macOS download onto the Pi. For correct floating-point results you also patch the translator,
+start a kernel that trusts it and translate the system libraries again on a Mac. [ROSETTA.md](ROSETTA.md) has the
+steps, what has been tested and how slow it is. Apps for Apple silicon don't need any of this.
+
 ## What runs where
 
 | Step | Apple silicon Mac | Linux |
