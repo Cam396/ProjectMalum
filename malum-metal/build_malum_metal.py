@@ -259,6 +259,9 @@ size_t strlen(const char *s);
     subprocess.run([
         LD64_LLD, "-arch", "arm64", "-platform_version", "macos", "15.0", "15.0",
         "-fixup_chains", "-bundle", "-adhoc_codesign",
+        # Nothing else is looked up in the bundle. With its C++ symbols exported, dyld merges the weak ones
+        # with the application's, and an application with an LLVM of its own (Blender) mixes the two.
+        "-exported_symbol", "_OBJC_CLASS_$_MalumV3DMTLDevice",
         str(obj),
         *link_libs, "-framework", "CoreFoundation",
         "-o", str(arm64_bin),
