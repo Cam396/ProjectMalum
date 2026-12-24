@@ -263,6 +263,7 @@ size_t strlen(const char *s);
         # Nothing else is looked up in the bundle. With its C++ symbols exported, dyld merges the weak ones
         # with the application's, and an application with an LLVM of its own (Blender) mixes the two.
         "-exported_symbol", "_OBJC_CLASS_$_MalumV3DMTLDevice",
+        "-map", str(WORK / "link.map"),
         str(obj),
         *link_libs, "-framework", "CoreFoundation",
         "-o", str(arm64_bin),

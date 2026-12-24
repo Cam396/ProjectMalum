@@ -2,7 +2,7 @@
 """The Metal plug-in as a release file: pack it, or fetch the pinned one.
 
     metal_plugin.py fetch [DIR]          download it (default build/downloads), check it, print the bundle's path
-    metal_plugin.py pack BUNDLE OUT      make the release file from a bundle of build_malum_metal.py, print its pins
+    metal_plugin.py pack BUNDLE OUT      make the release file from a bundle (release_plugin.py does)
 
 Building MalumV3DMetal.bundle needs Homebrew's LLVM and about 1 GB, so malum-install uses this file instead. The
 kernel has to trust the plug-in's two CDHashes; they are pinned here with the file, so an install can pack the
@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 NAME = "MalumV3DMetal.bundle"
-# Changing these four: pack prints them. The bundle is built from the malum-metal/ of the tag in the URL.
+# malum-metal/release_plugin.py builds the bundle and writes the three pins. Set the tag in the URL by hand.
 URL = "https://github.com/Cam396/ProjectMalum/releases/download/v0.3.0/MalumV3DMetal.bundle.tar.gz"
 BYTES = 19856642
 SHA256 = "6652f9c20c941c3522e8e16039180adcbe87a4d6ae49df7657c9bfb548637de9"
@@ -79,7 +79,7 @@ def main() -> None:
     elif len(sys.argv) == 4 and sys.argv[1] == "pack":
         data = pack(Path(sys.argv[2]))
         Path(sys.argv[3]).write_bytes(data)
-        print(f"BYTES = {len(data)}\nSHA256 = \"{hashlib.sha256(data).hexdigest()}\"")
+        print(f"{len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}")
     else:
         sys.exit(__doc__)
 
