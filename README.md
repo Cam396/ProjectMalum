@@ -131,8 +131,8 @@ Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
 2. Answer a few questions and pick the SD card. The mascot does the rest.
 3. Put the card in the Pi and plug in the power.
 
-**Known problem:** the picture can stop while the card is being checked. The installer keeps working. Wait for "Done"
-before you take the card out.
+**Known problem:** the picture can stop while the card is being checked. The installer keeps working. Wait until it says
+"is ready: put it in the Pi" before you take the card out.
 
 **The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
 and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
