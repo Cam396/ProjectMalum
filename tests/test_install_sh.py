@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""install.sh, the one line for a Mac: with made-up system commands, so it runs anywhere and changes nothing."""
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "scripts")]
+
+import release_source  # noqa: E402
+import test_installer_ui as terminal  # noqa: E402
+
+SCRIPT = HERE.parent / "install.sh"
+VERSION = "v9.8.7"
+# What the real Mac commands answer; each call is written down first.
+FAKES = {
+    "uname": 'case "$1" in -s) echo ${FAKE_OS:-Darwin};; -m) echo ${FAKE_CPU:-arm64};; esac',
+    "sysctl": "echo ${FAKE_ARM:-1}",
+    "id": "echo ${FAKE_UID:-501}",
+    "df": 'echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/disk3s5 1 1 ${FAKE_FREE:-200000000}"',
+    "xcode-select": 'if [ "$1" = -p ]; then [ -d "$FAKE_TOOLS/usr" ] && echo "$FAKE_TOOLS"; else exit 0; fi',
+    "xcrun": "exit ${FAKE_XCRUN:-0}",
+    "sleep": 'n=$(grep -c "^sleep" "$FAKE_LOG"); [ "$n" -lt 3 ] || cp -R "$FAKE_TOOLS.later/usr" "$FAKE_TOOLS/"',
+    "curl": 'while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done; head -c ${FAKE_CUT:-100000000} "$FAKE_ARCHIVE" > "$out"; '
+            "exit ${FAKE_CURL:-0}",
+    "sudo": "exit 1",
+}
+PROGRAM = """\
+#!/bin/sh
+echo "malum-install [$*]"
+[ -t 0 ] && { printf 'Your name? '; read name; echo "hello $name"; } || echo "no keyboard"
+exit ${FAKE_EXIT:-0}
+"""
+
+
+class TestInstallSh(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name).resolve()
+        self.home, bin_, tools = self.dir / "home", self.dir / "bin", self.dir / "tools"
+        self.log = self.dir / "calls"
+        self.log.write_text("")
+        for folder in (self.home, bin_, tools / "usr/bin"):
+            folder.mkdir(parents=True)
+        for name in ("python3", "git"):
+            (tools / "usr/bin" / name).write_text("")
+            (tools / "usr/bin" / name).chmod(0o755)
+        for name, body in FAKES.items():
+            (bin_ / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "$FAKE_LOG"\n{body}\n')
+            (bin_ / name).chmod(0o755)
+        if not shutil.which("shasum"):
+            (bin_ / "shasum").write_text('#!/bin/bash\nshift 2\nexec sha256sum "$@"\n')
+            (bin_ / "shasum").chmod(0o755)
+        self.archive = self.dir / release_source.name(VERSION)
+        with tarfile.open(self.archive, "w:gz") as tar:
+            entry = tarfile.TarInfo(f"malum-{VERSION}/malum-install")
+            entry.size, entry.mode = len(PROGRAM), 0o755
+            tar.addfile(entry, io.BytesIO(PROGRAM.encode()))
+        self.script = self.dir / "install.sh"
+        shutil.copy(SCRIPT, self.script)
+        self.sha = release_source.pin(VERSION, self.archive, self.script)
+        self.env = {"PATH": f"{bin_}:{os.environ['PATH']}", "HOME": str(self.home), "FAKE_LOG": str(self.log),
+                    "FAKE_TOOLS": str(tools), "FAKE_ARCHIVE": str(self.archive)}
+        self.malum = self.home / "Malum"
+
+    def run_it(self, *options: str, script: bytes | None = None, **env: str) -> tuple:
+        """As curl | bash, without a terminal."""
+        r = subprocess.run(["bash", "-s", "--", *options], input=script or self.script.read_bytes(), capture_output=True,
+                           env={**self.env, **env}, start_new_session=True, timeout=60)
+        return r.returncode, r.stdout.decode() + r.stderr.decode()
+
+    def nothing_happened(self) -> None:
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertNotRegex(self.log.read_text(), "(?m)^(curl|sudo|xcode-select --install)")
+
+    def test_installs_and_passes_options_on(self) -> None:
+        code, text = self.run_it("--dry-run", "--out", "a b.img")
+        self.assertEqual(code, 0, text)
+        self.assertIn("malum-install [--dry-run --out a b.img]", text)
+        self.assertIn("no keyboard", text)
+        self.assertIn(f"/releases/download/{VERSION}/malum-{VERSION}.tar.gz", self.log.read_text())
+        self.assertEqual(sorted(p.name for p in self.malum.iterdir()), [".malum", "cache", VERSION])
+        self.assertEqual((self.malum / VERSION / "build/install").resolve(), self.malum / "cache")
+        self.assertNotIn("sudo", self.log.read_text())
+
+    def test_the_second_run_downloads_nothing(self) -> None:
+        self.run_it()
+        (self.malum / "cache/ipsw").mkdir()
+        self.log.write_text("")
+        code, text = self.run_it(FAKE_CURL="6", FAKE_FREE="20000000")  # 20 GB: enough to go on
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("curl", self.log.read_text())
+        self.assertNotIn("Downloading", text)
+
+    def test_a_new_release_keeps_the_downloads(self) -> None:
+        self.run_it()
+        (self.malum / "cache/big").write_text("26 GB")
+        code, text = self.run_it(MALUM_VERSION="v9.9.0", MALUM_SHA256=self.sha)
+        self.assertEqual(code, 0, text)
+        self.assertEqual((self.malum / "v9.9.0/build/install/big").read_text(), "26 GB")
+
+    def test_the_keyboard_works_and_the_exit_code_comes_back(self) -> None:
+        def run() -> int:
+            os.environ.update(self.env)
+            return subprocess.run(f"cat '{self.script}' | bash -s -- --plain", shell=True).returncode
+
+        for code in (0, 7):
+            self.env["FAKE_EXIT"] = str(code)
+            got, text, left = terminal.in_terminal(run, [("Your name?", "Ada\n")])
+            self.assertEqual((got, left), (code, []), text)
+            self.assertIn("malum-install [--plain]", text)
+            self.assertIn("hello Ada", text)
+
+    def test_half_a_script_does_nothing(self) -> None:
+        whole = self.script.read_bytes()
+        end = len(whole.rstrip())
+        for cut in [*range(0, end - 60, 211), *range(end - 60, end)]:
+            self.run_it(script=whole[:cut] or b"\n")
+            self.assertEqual(self.log.read_text(), "", cut)
+            self.nothing_happened()
+
+    def test_refuses_with_a_plain_sentence(self) -> None:
+        for env, words in (({"FAKE_OS": "Linux"}, "isn't a Mac"), ({"FAKE_ARM": "0"}, "Intel processor"),
+                           ({"FAKE_UID": "0"}, "without sudo"), ({"FAKE_FREE": "50000000"}, "this Mac has 51 GB"),
+                           ({"FAKE_XCRUN": "69"}, "accept its licence"), ({"MALUM_DIR": "here"}, "full path"),
+                           ({"MALUM_VERSION": "v1.0.0"}, "needs its checksum")):
+            code, text = self.run_it(**env)
+            self.assertEqual(code, 3, text)
+            self.assertIn(words, text)
+            self.assertNotIn("line ", text)
+            self.nothing_happened()
+
+    def test_before_the_release(self) -> None:
+        text = release_source.PINS.sub(lambda m: f"{m.group(1)}{VERSION}\n{m.group(3)}", self.script.read_text())
+        code, said = self.run_it(script=text.encode())
+        self.assertEqual(code, 3)
+        self.assertIn("isn't released yet", said)
+        self.nothing_happened()
+
+    def test_leaves_a_folder_of_someone_else_alone(self) -> None:
+        self.malum.mkdir()
+        (self.malum / "photos").write_text("mine")
+        code, text = self.run_it()
+        self.assertEqual(code, 3)
+        self.assertIn("isn't from this installer", text)
+        self.assertEqual([p.name for p in self.malum.iterdir()], ["photos"])
+
+    def test_a_bad_download_leaves_nothing_behind(self) -> None:
+        for env, words in (({"FAKE_CURL": "18", "FAKE_CUT": "50"}, "didn't work"), ({"FAKE_CUT": "50"}, "isn't the file"),
+                           ({"MALUM_VERSION": VERSION, "MALUM_SHA256": "0" * 64}, "isn't the file")):
+            code, text = self.run_it(**env)
+            self.assertEqual(code, 3, text)
+            self.assertIn(words, text)
+            self.assertNotIn("malum-install [", text)
+            self.assertEqual(sorted(p.name for p in self.malum.iterdir()), [".malum", "cache"])
+        self.assertEqual(self.run_it()[0], 0)
+
+    def test_waits_for_the_command_line_tools(self) -> None:
+        tools = Path(self.env["FAKE_TOOLS"])
+        tools.rename(f"{tools}.later")
+        tools.mkdir()
+        code, text = self.run_it()
+        self.assertEqual(code, 0, text)
+        self.assertIn("click Install", text)
+        self.assertIn("are ready", text)
+        self.assertEqual(self.log.read_text().count("xcode-select --install"), 1)
+        self.assertIn("malum-install []", text)
+
+
+class TestReleaseSource(unittest.TestCase):
+    def test_pins(self) -> None:
+        version, sha = release_source.pinned(SCRIPT.read_text())
+        self.assertRegex(version, r"^v\d+\.\d+\.\d+$")
+        self.assertRegex(sha, r"^([0-9a-f]{64})?$")
+        with tempfile.TemporaryDirectory() as tmp:
+            archive, script = Path(tmp) / "malum-v1.2.3.tar.gz", Path(tmp) / "install.sh"
+            archive.write_bytes(b"x")
+            script.write_text(SCRIPT.read_text())
+            release_source.pin("v1.2.3", archive, script)
+            self.assertEqual(release_source.pinned(script.read_text()), ("v1.2.3", hashlib.sha256(b"x").hexdigest()))
+            self.assertEqual(len(script.read_text().splitlines()), len(SCRIPT.read_text().splitlines()))
+            with self.assertRaises(SystemExit):
+                release_source.pin("v1.2.4", archive, script)
+
+    def test_the_archive_is_repeatable_and_knows_its_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            for name in release_source.NEEDED:
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text("$Format:%H$\n")
+            (repo / ".gitattributes").write_text("malum-xlate/COMMIT export-subst\n")
+            git = ["git", "-C", str(repo), "-c", "user.name=a", "-c", "user.email=a@b"]
+            subprocess.run(textwrap.dedent("""\
+                git init -q .; git add -A; git -c user.name=a -c user.email=a@b commit -q -m x; git tag v1.0.0
+                """), shell=True, cwd=repo, check=True)
+            commit = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            old, release_source.ROOT = release_source.ROOT, repo
+            self.addCleanup(setattr, release_source, "ROOT", old)
+            one = release_source.make("v1.0.0", Path(tmp) / "one").read_bytes()
+            two = release_source.make("v1.0.0", Path(tmp) / "two").read_bytes()
+            self.assertEqual(one, two)
+            with tarfile.open(fileobj=io.BytesIO(one)) as tar:
+                self.assertEqual(tar.extractfile("malum-v1.0.0/malum-xlate/COMMIT").read().decode().strip(), commit)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -34,6 +34,7 @@ import macos_account
 import metal_plugin
 from installer_mascot import GREEN, RED, Paint
 
+ROOT = Path(__file__).resolve().parent.parent
 HOME = "github.com/Cam396/ProjectMalum"
 HELP = HOME + "/issues"
 IMAGE_DATA = 18.1e9  # what a finished image holds; the build has no byte count of its own
@@ -77,6 +78,18 @@ def short_path(path) -> str:
         except ValueError:
             pass
     return str(path)
+
+
+def installer() -> str:
+    """How to start this malum-install again: from this folder, or from anywhere."""
+    path = ROOT / "malum-install"
+    if Path.cwd() == ROOT:
+        return "./malum-install"
+    try:
+        here = "~/" + str(path.relative_to(Path.home()))
+    except ValueError:
+        here = str(path)
+    return here if re.fullmatch(r"[\w./~-]+", here) else shlex.quote(str(path))
 
 
 def in_words(message: str) -> str:
@@ -415,7 +428,7 @@ class Screen(events.Reporter):
                 "space": "There's enough free space", "network": "The download servers answer"}
         bad = {"host": "This needs a Mac with Apple silicon, or Linux with an image that a Mac built",
                "tools": "Some tools are missing. Run  xcode-select --install  and start again",
-               "space": "Space may run out", "network": "The internet connection doesn't work yet"}
+               "space": "There isn't enough free space", "network": "The internet connection doesn't work yet"}
         for name, text in good.items():
             check = found.get(name)
             if not check or check["status"] == "skip":
@@ -427,7 +440,7 @@ class Screen(events.Reporter):
             self.put(f"  {self.paint.colour('!', RED)} {bad[name]}")
             for line in self.wrap(check["message"], 4):
                 self.put(line)
-            if check["status"] == "fail" and name in ("host", "tools", "network"):
+            if check["status"] == "fail":
                 raise events.InstallError(check["message"], events.PREFLIGHT, bad[name])
 
     def tick(self) -> str:
@@ -537,13 +550,13 @@ class Screen(events.Reporter):
     def command(self) -> str:
         """This run as a command line, without the password."""
         a = self.args
-        words = ["./malum-install"]
+        words = []
         for name in ("base_image", "disk", "out", "size", "hostname", "account", "ssh_key"):
             value = getattr(a, name)
             if value:
                 words += ["--" + name.replace("_", "-"), str(value)]
         words += [f for f, on in (("--boot-from-base", a.boot_from_base), ("--auto-login", a.auto_login)) if on]
-        return " ".join(shlex.quote(w) for w in words)
+        return " ".join([installer(), *map(shlex.quote, words)])
 
     # ---- the plan --------------------------------------------------------------------------------
     def plan(self, args, p, mode: str) -> None:
@@ -987,7 +1000,7 @@ class Screen(events.Reporter):
                      "   the desktop or the sign-in window appears."]
         else:
             right = [self.paint.bold("Your image is ready"), "", *self.wrap(short_path(self.target), 0, 52), took, "",
-                     "1  Write it to a drive of 32 GB or more:", "   ./malum-install --base-image, here or on Linux.",
+                     "1  Write it to a drive of 32 GB or more:", "   malum-install --base-image, here or on Linux.",
                      "2  Connect the drive to the Raspberry Pi 5 and", "   plug in its 27 W power supply.",
                      "3  Wait until the white text ends and macOS appears."]
         self.scene(right, mascot.happy, 3.0)

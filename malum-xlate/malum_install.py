@@ -536,6 +536,9 @@ def stage_radio(kernel: Path, args) -> str:
 
 
 def git_commit() -> str | None:
+    archived = (HERE / "COMMIT").read_text().strip()  # filled in by git archive
+    if re.fullmatch(r"[0-9a-f]{40}", archived):
+        return archived
     r = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else None
 
