@@ -186,6 +186,7 @@ struct Drive {
     bool silent = false; /* never sends its message */
     bool silent_after_reset = false;
     bool hung = false; /* leaves I/O commands unanswered */
+    bool dead = false; /* never gets ready again */
     unsigned delay_us = 300;
     std::atomic<unsigned> messages{0}, resets{0};
     struct Pending {
@@ -302,7 +303,7 @@ void Drive::wr32(uint32_t off, uint32_t v) {
             admin_tail = admin_cq = io_head = io_tail = io_cq = 0u;
             admin_phase = io_phase = 1u;
         }
-        ready = (v & 1u) != 0u;
+        ready = (v & 1u) != 0u && !dead;
     } else if (off == kRegAsqLo) {
         asq = (asq & ~0xFFFFFFFFull) | v;
     } else if (off == kRegAsqHi) {
@@ -504,6 +505,28 @@ void test_stale_answer() {
     CHECK(r.read(4u) == 1 && r.drive.resets == 1u && !r.d.needs_reset && g_irq.enabled());
 }
 
+/* A request that got its slot before the drive went offline doesn't reset it once more. */
+void test_offline(bool fails) {
+    Rig r(fails ? "offline after a failed reset" : "offline for the shutdown", false);
+    const int i = acquire_slot(r.d);
+    CHECK(i >= 0);
+    r.d.timeout_ms = 20u;
+    r.d.needs_reset = true;
+    if (fails) {
+        r.drive.dead = true;
+        platform::ScopedIoLock guard(r.d.lock);
+        CHECK(!nvme_recover_controller_locked(r.d) && !r.d.online);
+    } else {
+        r.d.online = false;
+    }
+    const uint32_t before = r.d.resets;
+    CHECK(before == (fails ? 1u : 0u) && r.d.needs_reset);
+    CHECK(!issue_io(r.d, i, NvmeSqe{}) && r.d.resets == before && r.d.io.in_flight() == 0u);
+    CHECK(r.drive.resets == before);
+    release_slot(r.d, i);
+    CHECK(r.read(2u) == 0 && r.d.resets == before);
+}
+
 struct Config {
     uint32_t w[64]{};
     uint32_t read(uint32_t off) const { return w[off / 4u]; }
@@ -581,6 +604,8 @@ int main() {
     test_reset(true);
     test_reset(false);
     test_stale_answer();
+    test_offline(true);
+    test_offline(false);
     if (g_failures) return 1;
     std::puts("nvme interrupt: OK");
     return 0;

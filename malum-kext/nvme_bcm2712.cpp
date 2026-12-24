@@ -604,8 +604,9 @@ inline uint64_t slot_page_dma(const NvmeDriver &d, int i) noexcept {
 
 bool issue_io(NvmeDriver &d, int i, NvmeSqe cmd) noexcept {
     platform::ScopedIoLock guard(d.lock);
-    if (d.needs_reset) (void)nvme_recover_controller_locked(d);
-    if (!d.online) return false;
+    /* The drive can have gone offline since the caller got its slot, with needs_reset still set. Another reset
+     * would only keep every other request waiting, or undo the shutdown notification. */
+    if (!d.online || (d.needs_reset && !nvme_recover_controller_locked(d))) return false;
     QueuePair &q = d.io_q;
     if (d.io.in_flight() == 0u) __atomic_store_n(&d.io_progress_us, now_usec(), __ATOMIC_RELAXED);
     cmd.cid = d.io.issue(i);
