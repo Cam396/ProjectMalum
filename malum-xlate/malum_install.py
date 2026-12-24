@@ -12,6 +12,7 @@ used with permission.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import getpass
 import gzip
@@ -611,13 +612,19 @@ def run_logged(cmd: list, log: Path, rep, step: str, verbose: bool, tag: str = "
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w") as lf:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-        for line in proc.stdout:
-            lf.write(line)
-            lf.flush()
-            if line.startswith(tag):
-                rep.info(step, line[len(tag):].strip())
-            elif verbose and not rep.json:
-                sys.stderr.write(line)
+        try:
+            for line in proc.stdout:
+                lf.write(line)
+                lf.flush()
+                if line.startswith(tag):
+                    rep.info(step, line[len(tag):].strip())
+                elif verbose and not rep.json:
+                    sys.stderr.write(line)
+        except KeyboardInterrupt:  # the helper got it too, and still has to detach its disk images
+            rep.stopping()
+            with contextlib.suppress(subprocess.TimeoutExpired, ValueError, KeyboardInterrupt):
+                lf.write(proc.communicate(timeout=60)[0] or "")
+            raise
         return proc.wait()
 
 
@@ -1032,6 +1039,9 @@ def build_flow(args, rep, p: Plan) -> tuple:
                                    events.BUILD, "fix the cause in the log, then run the same command; finished "
                                    "downloads are reused")
             partial.replace(image)
+        except KeyboardInterrupt:
+            partial.unlink(missing_ok=True)
+            raise
         finally:
             if private:
                 shutil.rmtree(private, ignore_errors=True)

@@ -275,6 +275,7 @@ class Screen(events.Reporter):
         self.texts, self.texts_at = [], -1.0
         self.eta = None  # when it was worked out, when it was last right, the seconds to go
         self.said = {}
+        self.ending = False  # Ctrl-C was pressed and a helper still tidies up
         self.lock = threading.RLock()
         self.stop = threading.Event()
 
@@ -804,6 +805,8 @@ class Screen(events.Reporter):
 
     def now(self) -> str:
         s = self.current
+        if self.ending:
+            return "Stopping. This takes a few seconds, everything is put away first."
         if not s:
             return ""
         if s.key == "build":
@@ -954,8 +957,15 @@ class Screen(events.Reporter):
         else:
             self.log.say(message)
 
+    def stopping(self) -> None:
+        with self.lock:
+            self.ending = True
+            if self.ticker:
+                self.draw()
+
     def wait_for(self, proc) -> None:
         """After Ctrl-C, which the helper got too: take its last events."""
+        self.stopping()
         try:
             for line in proc.communicate(timeout=30)[0].splitlines():
                 self.raw(line)

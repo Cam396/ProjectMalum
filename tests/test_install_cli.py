@@ -12,9 +12,13 @@ import hashlib
 import io
 import json
 import os
+import signal
 import struct
+import subprocess
 import sys
 import tempfile
+import textwrap
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -302,6 +306,57 @@ class TestComposeRuns(Contract):
             compose.load_manifest(compose.manifest_path(image))
         image.write_bytes(b"other")
         self.assertIsNone(compose.reusable(image, {"a": 1}))
+
+    def test_a_stopped_helper_tidies_up_first(self) -> None:
+        """Ctrl-C reaches the image builder too. The installer waits until it has detached its disk images."""
+        helper = self.dir / "helper.py"
+        helper.write_text(textwrap.dedent(f"""\
+            import os, signal, sys, time
+            sys.path.insert(0, {str(Path(mi.__file__).parent)!r})
+            import build_nvme_image as b
+            for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(n, b.stop_once)
+            print("[NVME-IMG] ready", flush=True)
+            try:
+                time.sleep(30)
+            finally:
+                time.sleep(0.5)
+                b.run("touch", sys.argv[1])
+            """))
+        for closed in (False, True):  # and also if nobody reads its output any more
+            done = self.dir / f"detached{closed}"
+            proc = subprocess.Popen([sys.executable, str(helper), str(done)], stdout=subprocess.PIPE, text=True)
+            self.assertIn("ready", proc.stdout.readline())
+            if closed:
+                proc.stdout.close()
+            proc.send_signal(signal.SIGHUP if closed else signal.SIGINT)
+            time.sleep(0.2)
+            proc.send_signal(signal.SIGINT)  # impatience changes nothing
+            self.assertEqual(proc.wait(20), 128 + (signal.SIGHUP if closed else signal.SIGINT))
+            if not closed:
+                proc.stdout.close()
+            self.assertTrue(done.exists())
+
+        done, pids = self.dir / "waited", []
+
+        class Rep(mock.Mock):
+            json = False
+
+            def info(self, *_):
+                raise KeyboardInterrupt
+
+            def stopping(self):
+                os.kill(pids[0], signal.SIGINT)
+        popen = subprocess.Popen
+
+        def start(*args, **options):
+            proc = popen(*args, **options)
+            pids.append(proc.pid)
+            return proc
+        with mock.patch.object(mi.subprocess, "Popen", start), self.assertRaises(KeyboardInterrupt):
+            mi.run_logged([sys.executable, str(helper), str(done)], self.dir / "x.log", Rep(), "build", False)
+        self.assertTrue(done.exists())
+        self.assertIn("+ touch", (self.dir / "x.log").read_text())
 
     def test_a_stopped_checksum_keeps_the_image(self) -> None:
         plan = mi.Plan()

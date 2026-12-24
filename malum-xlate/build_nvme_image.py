@@ -18,6 +18,7 @@ import json
 import os
 import plistlib
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -95,8 +96,18 @@ SOFTWARE_UPDATE = {"AutomaticDownload": False, "AutomaticallyInstallMacOSUpdates
                    "ConfigDataInstall": True, "DisableSoftwareUpdateBadging": True}
 
 
+def stop_once(number: int, _frame) -> None:
+    """Ctrl-C, or a closed window: the disk images are detached on the way out, and nothing interrupts that."""
+    for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(n, signal.SIG_IGN)
+    sys.exit(128 + number)
+
+
 def run(*cmd: str) -> str:
-    print("+", " ".join(cmd), flush=True)
+    try:
+        print("+", " ".join(cmd), flush=True)
+    except OSError:  # whoever read this has gone; the images still have to be detached
+        sys.stdout = open(os.devnull, "w")
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"{cmd[0]} failed ({r.returncode}):\n{r.stdout}{r.stderr}")
@@ -409,6 +420,8 @@ def main() -> None:
     args = ap.parse_args()
     if sys.platform != "darwin" or os.geteuid() != 0:
         sys.exit("run on macOS with sudo")
+    for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(n, stop_once)
     ssh_key = read_public_key(args.root_ssh_key) if args.root_ssh_key else None
     user_key = read_public_key(args.user_ssh_key) if args.user_ssh_key else None
     if (args.kcpassword or user_key) and not args.account:

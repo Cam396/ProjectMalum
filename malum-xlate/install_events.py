@@ -181,6 +181,10 @@ class Reporter:
     def before_sudo(self, why: str) -> None:
         """sudo asks by itself."""
 
+    def stopping(self) -> None:
+        """After Ctrl-C, while a helper tidies up."""
+        self._human("Stopping...", err=True)
+
     @property
     def trace(self):
         return sys.stderr
