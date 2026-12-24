@@ -643,6 +643,11 @@ struct rv_cb_signal {
     uint64_t value;
 };
 enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
+struct rv_drawable {
+    id drawable; /* retained */
+    double time;
+    int mode; /* 0 present, 1 at time, 2 after minimum duration */
+};
 @class MalumV3DCommandBuffer;
 @interface MalumV3DCommandBuffer : NSObject {
   @public
@@ -653,6 +658,9 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
     double _gpuDurationSec;
     NSString *_label;
     struct rv_handlers _scheduled, _completed;
+    /* Swift's await (rv_cb_await), under gRvAwaitLock: [0] scheduled, [1] completed */
+    struct rv_handlers _rvAwait[2];
+    BOOL _rvAwaitOver[2];
     /* encodeSignalEvent: values become visible when the command buffer completes, not at encode */
     struct rv_cb_signal *_sig;
     int _sigCount, _sigCap;
@@ -673,11 +681,8 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
     char _rvErr[256];          /* first GPU work failure: status Error, -error describes it */
     double _gpuStart, _gpuEnd; /* host seconds (mach_absolute_time base) */
     /* presentDrawable: (applications): presented when the command buffer is scheduled */
-#define RV_CB_MAX_DRAWABLES 8
-    id _rvDrawable[RV_CB_MAX_DRAWABLES];
-    double _rvDrawableTime[RV_CB_MAX_DRAWABLES];
-    uint8_t _rvDrawableMode[RV_CB_MAX_DRAWABLES]; /* 0 present, 1 at time, 2 after minimum duration */
-    int _rvDrawableCount;
+    struct rv_drawable *_rvDrawables;
+    int _rvDrawableCount, _rvDrawableCap;
     /* deferred execution (applications): from an encodeWaitForEvent: whose value has not been
      * reached on, the command buffer records its work (rv_cb_op) and runs it after -commit, in
      * queue order, once the waits are satisfied (rv_q_run) */

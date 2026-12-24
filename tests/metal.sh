@@ -18,6 +18,7 @@ cd "$ROOT/build/tests/metal"
 for t in bundle_host_test texture_bindings inline_data layer_caps_test ycc2p_ivars deferred_test ws_fn_test mip_host_test cs_honest_test fill_host_test copy_host_test tile_host_test ws_air_host_test swz_host_test tt_host_test caps_host_test surfuse_host_test ms_host_test lay_host_test stitch_refl_test blitall_host_test smp_host_test vis_host_test vst_host_test par_host_test bar_host_test p3_host_test p4_host_test reflection_host_test sim_host_test surface_size_test lifetime_host_test; do
   xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -I"$ROOT/malum-air2v3d/runtime" -I"$ROOT/malum-metal/v3d" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface -framework CoreVideo -framework QuartzCore "$ROOT/tests/metal/$t.m" -o "$t"
 done
+xcrun swiftc -swift-version 5 -O "$ROOT/tests/metal/await_test.swift" -o await_test
 mkdir -p surfuse; cp surfuse_host_test surfuse/WindowServer
 # WebKit's ANGLE on the plug-in: the library half stands in for the accelerator, so it must be there at launch
 webgl=(-I"$ROOT/malum-kext" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface -framework IOKit "$ROOT/tests/metal/webgl_host_test.m")
@@ -86,6 +87,7 @@ run() {
     fi
 }
 for t in bundle_host_test texture_bindings inline_data layer_caps_test ycc2p_ivars deferred_test ws_fn_test mip_host_test cs_honest_test fill_host_test copy_host_test tile_host_test ws_air_host_test swz_host_test tt_host_test ms_host_test lay_host_test blitall_host_test smp_host_test vis_host_test vst_host_test par_host_test bar_host_test p3_host_test p4_host_test sim_host_test surface_size_test lifetime_host_test; do run $t ./$t "$B"; done
+run await ./await_test "$B" "$principal"
 run surfuse_app ./surfuse_host_test "$B" app
 run surfuse_ws ./surfuse/WindowServer "$B" ws
 run surface_size_ws ./surface/WindowServer "$B"

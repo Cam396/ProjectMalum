@@ -114,6 +114,36 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   FakeDrawable *d3 = [FakeDrawable new];
   [(id<MTLCommandBuffer>)cb presentDrawable:(id)d3];
   CHECK(d3->presents == 1, "presentDrawable after scheduling presents at once");
+  // Weather presents one drawable for every card. At once on commit, and later for work that waits for an event
+  for (int later = 0; later < 2; ++later) @autoreleasepool {
+    id<MTLSharedEvent> gate = [dev newSharedEvent];
+    id<MTLCommandBuffer> many = later ? [[dev newCommandQueue] commandBuffer] : [CbC new];
+    if (later) [many encodeWaitForEvent:gate value:1];
+    __weak FakeDrawable *kept = nil;
+    FakeDrawable *cards[40];
+    @autoreleasepool {
+      FakeDrawable *last = [FakeDrawable new];
+      for (int i = 0; i < 40; ++i) {
+        cards[i] = [FakeDrawable new];
+        if (i % 3 == 1) [many presentDrawable:(id)cards[i] atTime:i];
+        else if (i % 3 == 2) [many presentDrawable:(id)cards[i] afterMinimumDuration:i];
+        else [many presentDrawable:(id)cards[i]];
+      }
+      [many presentDrawable:(id)last];
+      kept = last;
+    }
+    CHECK(kept != nil, "the command buffer keeps its drawables");
+    [many commit];
+    gate.signaledValue = 1;
+    [many waitUntilCompleted];
+    int right = 0;
+    for (int i = 0; i < 40; ++i) {
+      const FakeDrawable *c = cards[i];
+      right += c->presents == (i % 3 == 0) && c->atTimes == (i % 3 == 1) && c->afterMins == (i % 3 == 2) && c->lastT == (i % 3 ? i : 0);
+    }
+    CHECK(right == 40, "each of 40 drawables on one command buffer is presented once, with its time (%s: %d)", later ? "waits for an event" : "at commit", right);
+    CHECK(kept == nil, "and is given back");
+  }
   id cb2 = [CbC new];
   [(id<MTLCommandBuffer>)cb2 encodeSignalEvent:e value:150];
   [(id<MTLCommandBuffer>)cb2 commit];

@@ -91,6 +91,8 @@ MALUM_COMMAND_ERRORS("command buffer")
     rv_handlers_free(_scheduled);
     rv_handlers_free(_completed);
     rv_handlers_free(_committed);
+    rv_handlers_free(_rvAwait[0]);
+    rv_handlers_free(_rvAwait[1]);
     for (int i = 0; i < _sigCount; ++i)
         [_sig[i].ev release];
     free(_sig);
@@ -98,7 +100,8 @@ MALUM_COMMAND_ERRORS("command buffer")
     if (_presentTex) { [_presentTex release]; _presentTex = nil; }
     if (_userDict) { [_userDict release]; _userDict = nil; }
     for (int i = 0; i < _rvDrawableCount; ++i)
-        if (_rvDrawable[i]) [_rvDrawable[i] release];
+        [_rvDrawables[i].drawable release];
+    free(_rvDrawables);
     for (int i = 0; i < _rvNops; ++i)
         if (_rvOps[i].obj) [_rvOps[i].obj release];
     free(_rvOps);
@@ -397,6 +400,27 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
     }
     _status = 1;
 }
+/* What Swift's await has to call once the command buffer is scheduled (0) or completed (1). In Apple's command
+ * buffer these blocks run after every handler, also one that was added later, and at once, before the method
+ * returns, when all handlers have run (measured on an M1, macOS 27.4). An await may start on any thread while
+ * another one commits, so the end is noted under the lock that the lists have: no block is lost in between.
+ * The two methods are from Pectin (github.com/Cosmo/pectin, 5584d00a) by Jeff Geerling, MIT. */
+static rv_lock_t gRvAwaitLock;
+static void rv_cb_await(MalumV3DCommandBuffer *cb, id block, int completed) {
+    if (!block) return;
+    os_unfair_lock_lock(&gRvAwaitLock);
+    const BOOL over = cb->_rvAwaitOver[completed];
+    if (!over) rv_handlers_add(&cb->_rvAwait[completed], block);
+    os_unfair_lock_unlock(&gRvAwaitLock);
+    if (over) malum_invoke_block1(block, cb);
+}
+static void rv_cb_await_over(MalumV3DCommandBuffer *cb, int completed) { /* its handlers have run */
+    os_unfair_lock_lock(&gRvAwaitLock);
+    cb->_rvAwaitOver[completed] = YES;
+    const struct rv_handlers waiting = rv_handlers_take(&cb->_rvAwait[completed]);
+    os_unfair_lock_unlock(&gRvAwaitLock);
+    rv_handlers_run(waiting, cb, malum_invoke_block1);
+}
 - (void)addScheduledHandler:(void (^)(id))block {
     MALUM_TRACE("cb addSched blk=%p st=%lu", block, (unsigned long)_status);
     if (!block) return;
@@ -533,19 +557,24 @@ static void rv_cb_add_drawable(MalumV3DCommandBuffer *cb, id d, int mode, double
         rv_present_drawable(d, mode, t);
         return;
     } /* already scheduled */
-    if (cb->_rvDrawableCount >= RV_CB_MAX_DRAWABLES) {
-        static int sLogs = 0;
-        if (sLogs < 8) {
-            ++sLogs;
-            malum_public_log("presentDrawable: more than 8 drawables on one command buffer: the extra ones "
-                             "are not presented");
-        }
-        return;
+    if (cb->_rvDrawableCount == cb->_rvDrawableCap) {
+        cb->_rvDrawableCap = cb->_rvDrawableCap ? 2 * cb->_rvDrawableCap : 4;
+        cb->_rvDrawables = realloc(cb->_rvDrawables, (size_t)cb->_rvDrawableCap * sizeof(*cb->_rvDrawables));
+        if (!cb->_rvDrawables) __builtin_trap();
     }
-    const int i = cb->_rvDrawableCount++;
-    cb->_rvDrawable[i] = [d retain];
-    cb->_rvDrawableMode[i] = (uint8_t)mode;
-    cb->_rvDrawableTime[i] = t;
+    cb->_rvDrawables[cb->_rvDrawableCount++] = (struct rv_drawable){[d retain], t, mode};
+}
+/* The command buffer is scheduled and its work has run. The drawables are presented even when that failed
+ * (status Error), as Apple's command buffer presents at scheduling time, before it knows. */
+static int rv_cb_present(MalumV3DCommandBuffer *cb) {
+    const int n = cb->_rvDrawableCount;
+    cb->_rvDrawableCount = 0;
+    for (int i = 0; i < n; ++i) {
+        const struct rv_drawable p = cb->_rvDrawables[i];
+        rv_present_drawable(p.drawable, p.mode, p.time);
+        [p.drawable release];
+    }
+    return n;
 }
 - (void)presentDrawable:(id)drawable {
     rv_cb_add_drawable(self, drawable, 0, 0.0);
@@ -759,6 +788,7 @@ static void rv_overlap_finish(void *ctx) {
         }
         __atomic_store_n(&cb->_status, (NSUInteger)(cb->_rvErr[0] ? 5 : 4), __ATOMIC_RELEASE);
         rv_overlap_complete(&cb->_rvOverlap, rv_overlap_handlers, o);
+        rv_cb_await_over(cb, 1);
         [cb release];
     }
     free(o);
@@ -1552,21 +1582,10 @@ static int malum_present_timing_fd(void) {
     }
     rv_cb_send_signals(self);
     _status = 3;
-    if (_rvDrawableCount) {
-        /* applications' presentDrawable: (the work has run: see rv_cb_add_drawable) */
-        const int nd = _rvDrawableCount;
-        _rvDrawableCount = 0;
-        for (int i = 0; i < nd; ++i) {
-            id d = _rvDrawable[i];
-            _rvDrawable[i] = nil;
-            /* presented even when the work failed (status Error), as Apple's command buffer
-             * presents at scheduling time, before it knows */
-            rv_present_drawable(d, _rvDrawableMode[i], _rvDrawableTime[i]);
-            [d release];
-        }
-        if (MALUM_GRAPHICS_DIAGNOSTICS && !gIsWindowServer) mfcs_perf_take(NULL); /* one frame of the log */
-    }
+    if (rv_cb_present(self) && MALUM_GRAPHICS_DIAGNOSTICS && !gIsWindowServer)
+        mfcs_perf_take(NULL); /* one frame of the log */
     rv_handlers_run(scheduled, self, malum_invoke_block1);
+    rv_cb_await_over(self, 0);
     static int sDefer = -1;
     if (sDefer < 0) sDefer = getenv("MALUM_DEFER_DONE") ? 1 : 0;
     if (overlapJob) {
@@ -1595,6 +1614,7 @@ static int malum_present_timing_fd(void) {
         _status = _rvErr[0] ? 5 /* MTLCommandBufferStatusError */ : 4;
         rv_handlers_run(completed, self, malum_invoke_block1);
     }
+    rv_cb_await_over(self, 1);
     if (logIdx) {
         char tmp[96];
         snprintf(tmp, sizeof(tmp), "commit #%d OK", logIdx);
@@ -1622,6 +1642,13 @@ static int malum_present_timing_fd(void) {
            __atomic_load_n(&_status, __ATOMIC_ACQUIRE) < 4)
         usleep(100u);
     malum_flush_deferred_done();
+}
+/* Swift's "await commandBuffer.scheduled()" and "await commandBuffer.completed()" */
+- (void)__waitUntilScheduledAsync:(void (^)(id))block {
+    rv_cb_await(self, (id)block, 0);
+}
+- (void)__waitUntilCompletedAsync:(void (^)(id))block {
+    rv_cb_await(self, (id)block, 1);
 }
 /* -commit of a command buffer that recorded its work: Committed now (committed handlers, and the
  * signals encoded before the recording started, whose work has run), then it is queued and runs
@@ -1663,21 +1690,15 @@ static int malum_present_timing_fd(void) {
     if (_gpuStart == 0.0) _gpuStart = _gpuEnd = rv_host_seconds();
     __atomic_store_n(&_status, (NSUInteger)3, __ATOMIC_RELEASE);
     if (_rvScheduledGroup) dispatch_group_leave(_rvScheduledGroup);
-    const int nd = _rvDrawableCount;
-    _rvDrawableCount = 0;
-    for (int i = 0; i < nd; ++i) {
-        id d = _rvDrawable[i];
-        _rvDrawable[i] = nil;
-        rv_present_drawable(d, _rvDrawableMode[i], _rvDrawableTime[i]);
-        [d release];
-    }
-    if (MALUM_GRAPHICS_DIAGNOSTICS && nd) mfcs_perf_take(NULL);
+    if (rv_cb_present(self) && MALUM_GRAPHICS_DIAGNOSTICS) mfcs_perf_take(NULL);
     rv_handlers_run(rv_handlers_take(&_scheduled), self, malum_invoke_block1);
+    rv_cb_await_over(self, 0);
     const struct rv_handlers completed = rv_handlers_take(&_completed);
     __atomic_store_n(&_status, (NSUInteger)(_rvErr[0] ? 5 : 4), __ATOMIC_RELEASE);
     if (_rvCompletedGroup) dispatch_semaphore_signal(((MalumV3DCommandQueue *)_queue)->_rvSlots);
     rv_handlers_run(completed, self, malum_invoke_block1);
     if (_rvCompletedGroup) dispatch_group_leave(_rvCompletedGroup);
+    rv_cb_await_over(self, 1);
 }
 - (NSUInteger)status {
     return __atomic_load_n(&_status, __ATOMIC_ACQUIRE);
