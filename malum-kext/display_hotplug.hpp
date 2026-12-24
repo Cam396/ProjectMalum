@@ -316,6 +316,18 @@ struct InfoClient {
     uint64_t ref[8];
 };
 
+/* A mode of the monitor's own list that the port and the monitor can both run. */
+constexpr bool can_switch_to(bool detailed, uint32_t pclk_hz, bool scrambling) noexcept {
+    return detailed && pclk_hz >= 25000000u && pclk_hz <= 600000000u && (pclk_hz <= 340000000u || scrambling);
+}
+
+/* At startup the firmware can drive both outputs. The first mode change divides the shared line memory
+ * anew, so the second output has to stand still then, and it is switched as well afterwards. */
+constexpr bool stop_second_first(bool firmware_runs_second, bool first_switches,
+                                 bool second_can_switch) noexcept {
+    return firmware_runs_second && first_switches && second_can_switch;
+}
+
 /* The connection state a client knows. One that read the state before a change, but armed its
  * callout after it, or whose message was dropped, has to be told again. */
 struct KnownState {

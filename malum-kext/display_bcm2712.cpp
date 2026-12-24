@@ -2870,6 +2870,16 @@ bool register_display() noexcept {
     /* Native BCM2712 HDMI KMS boot modeset (primary HDMI, and secondary HDMI when dual-display):
      * upgrades each connected display from the bootloader's 1080p cap to its real preferred EDID
      * mode (e.g. 2560x1080, dual 2560x2160 PBP = 5120x2160 5K2K, 3840x2160 4K60, or >60 Hz). */
+    const auto second_mode = []() noexcept -> const mbox::EdidTiming * {
+        const auto &m = g_secondary.edid_mode;
+        for (uint32_t i = 0u; i < m.timing_count; ++i) {
+            const auto &t = m.timings[i];
+            if (hotplug::can_switch_to((t.flags & mbox::kEdidFlagHasDtd) != 0u, t.pclk_hz, m.scdc_supported))
+                return &t;
+        }
+        return nullptr;
+    };
+    bool second_stopped = false;
     if (hdmi_kms::is_supported() && g_primary.has_edid && g_primary.edid_mode.timing_count > 0u) {
         mbox::EdidTiming target;
         mem_zero(&target, sizeof(target));
@@ -2903,6 +2913,17 @@ bool register_display() noexcept {
                                     target.height != g_primary.fb.height || hz_diff >= 500u) &&
                                    (target.pclk_hz <= 340000000u || g_primary.edid_mode.scdc_supported);
         if (need_boot_kms) {
+            /* From Pectin (github.com/Cosmo/pectin, d5d3d779) by Cosmo, MIT: both outputs stop before the
+             * first one is taken over from the firmware. */
+            BootHdmiScanout running;
+            second_stopped = hotplug::stop_second_first(g_secondary_prepared && g_secondary.has_edid &&
+                                                            boot_hdmi_scanout(g_secondary.port, running),
+                                                        true, second_mode() != nullptr);
+            if (second_stopped) {
+                klog("[malum:disp] HDMI%u stops until HDMI%u has its mode\n", g_secondary.port,
+                     g_primary.port);
+                hdmi_kms::disable_port(g_secondary.port);
+            }
             if (!g_primary.fb_lock) g_primary.fb_lock = kpi_IOLockAlloc();
             const auto change = stage1_matches ? ModeChange::AdoptStage1 : ModeChange::Boot;
             if (kms_apply_mode(g_primary, target, change)) {
@@ -2930,17 +2951,23 @@ bool register_display() noexcept {
     }
     if (g_secondary_prepared && hdmi_kms::is_supported() && g_secondary.has_edid &&
         g_secondary.edid_mode.timing_count > 0u) {
-        const auto &pref = g_secondary.edid_mode.timings[0];
+        const auto *usable = second_mode();
+        const auto &pref = usable ? *usable : g_secondary.edid_mode.timings[0];
         const uint32_t hz_diff =
             (pref.refresh_mhz > 60000u) ? (pref.refresh_mhz - 60000u) : (60000u - pref.refresh_mhz);
-        const bool need_sec_kms = (pref.flags & mbox::kEdidFlagHasDtd) && pref.pclk_hz >= 25000000u &&
-                                  pref.pclk_hz <= 600000000u &&
-                                  (pref.pclk_hz <= 340000000u || g_secondary.edid_mode.scdc_supported) &&
-                                  (!g_boot_scanouts_valid || pref.width != g_secondary.fb.width ||
-                                   pref.height != g_secondary.fb.height || hz_diff >= 500u);
+        const bool need_sec_kms =
+            usable && (second_stopped || !g_boot_scanouts_valid || pref.width != g_secondary.fb.width ||
+                       pref.height != g_secondary.fb.height || hz_diff >= 500u);
         if (need_sec_kms) {
             if (!g_secondary.fb_lock) g_secondary.fb_lock = kpi_IOLockAlloc();
-            if (kms_apply_mode(g_secondary, pref, ModeChange::Boot)) {
+            bool switched = kms_apply_mode(g_secondary, pref, ModeChange::Boot);
+            if (!switched && second_stopped) {
+                /* The firmware's picture is gone: any picture is better than none. */
+                mbox::EdidTiming plain{};
+                mbox::compute_cvt_rb_timing(1920u, 1080u, 60u, plain);
+                switched = kms_apply_mode(g_secondary, plain, ModeChange::Boot);
+            }
+            if (switched) {
                 if (g_boot_scanouts_valid && g_secondary.port < 2u) {
                     g_boot_scanouts[g_secondary.port].fb = g_secondary.fb;
                 }

@@ -296,6 +296,18 @@ static void test_modes() {
     CHECK("firmware fb of other size replaced", needs_new_scanout(true, 1024, 768, {1920, 1080}));
 }
 
+static void test_boot_takeover() {
+    CHECK("1080p60", can_switch_to(true, 148500000u, false));
+    CHECK("4K60 needs scrambling",
+          !can_switch_to(true, 594000000u, false) && can_switch_to(true, 594000000u, true));
+    CHECK("too fast or without timings",
+          !can_switch_to(true, 655000000u, true) && !can_switch_to(false, 148500000u, true));
+    CHECK("both from the firmware", stop_second_first(true, true, true));
+    CHECK("second is dark already", !stop_second_first(false, true, true));
+    CHECK("first keeps the firmware's picture", !stop_second_first(true, false, true));
+    CHECK("second would stay dark", !stop_second_first(true, true, false));
+}
+
 static void test_known_state() {
     KnownState k{};
     CHECK("a client that never asked is left alone", !k.outdated(0) && !k.outdated(1));
@@ -380,6 +392,7 @@ int main() {
     test_boot_edid_but_no_fb();
     test_modes();
     test_known_state();
+    test_boot_takeover();
     test_notify_table();
     printf("failures: %d\n", g_fail);
     return g_fail;
