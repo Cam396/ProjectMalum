@@ -21,11 +21,11 @@ import re
 import signal
 import subprocess
 import sys
-import tempfile
 import uuid
 from pathlib import Path
 
 import apfs_xart
+import fat32
 import gpt
 import macos_account
 
@@ -225,44 +225,36 @@ def boot_command(template: str, root: str) -> str:
     return template.strip().replace("{root_uuid}", str(uuid.UUID(root)).upper()) + "\n"
 
 
-def sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def fill_boot(image: Path, boot_dir: Path, root_guid: str, receipt: dict | None) -> dict:
+    """Write the boot files as FAT32 into the image's EFI partition; returns their SHA-256s.
 
-
-def fill_boot(boot_dev: str, boot_dir: Path, root_guid: str, receipt: dict | None) -> dict:
-    """Format the EFI partition as FAT32 BOOT and copy the boot files; returns their SHA-256s."""
+    fat32.py does it, not macOS: its FAT driver gave two device trees the same short name (BCM271~1.DTB).
+    """
     names = sorted(p.name for p in boot_dir.iterdir())
     if not {"kernel_2712.img", "config.txt"} <= set(names) or any(not (boot_dir / n).is_file() for n in names):
         sys.exit(f"{boot_dir} must hold regular files including kernel_2712.img and config.txt")
     if {"cmdline.txt", RECEIPT_NAME, NVRAM_STORE} & set(names):
         sys.exit(f"{boot_dir} must not contain cmdline.txt, {RECEIPT_NAME} or {NVRAM_STORE}; "
                  "they are written here")
-    run("newfs_msdos", "-F", "32", "-v", "BOOT", raw(boot_dev))
-    mnt = Path(tempfile.mkdtemp(prefix="malum-boot."))
-    try:
-        # diskutil, not mount -t msdos: newer macOS ships FAT as an FSKit module and the old kext fails to load.
-        run("diskutil", "mount", "-mountOptions", "nobrowse", "-mountPoint", str(mnt), boot_dev)
-        try:
-            for name in names:
-                run("cp", "-X", str(boot_dir / name), str(mnt / name))
-            (mnt / "cmdline.txt").write_text(boot_command(CMDLINE_TEMPLATE.read_text(), root_guid))
-            (mnt / NO_INDEX).touch()
-            files = {name: sha256(mnt / name) for name in {*names, "cmdline.txt", NO_INDEX}}
-            if receipt is not None:
-                receipt["boot_files"] = files
-                (mnt / RECEIPT_NAME).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
-            for name in names:
-                if files[name] != sha256(boot_dir / name):
-                    sys.exit(f"BOOT/{name} differs from {boot_dir / name} after copying")
-        finally:
-            run("diskutil", "unmount", str(mnt))
-    finally:
-        mnt.rmdir()
-    return files
+    files = {name: (boot_dir / name).read_bytes() for name in names}
+    files["cmdline.txt"] = boot_command(CMDLINE_TEMPLATE.read_text(), root_guid).encode()
+    files[NO_INDEX] = b""
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    if receipt is not None:
+        receipt["boot_files"] = hashes
+        files[RECEIPT_NAME] = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
+    with image.open("r+b") as f:
+        efi = [p for p in gpt.partitions(f) if p["type"] == EFI_TYPE]
+        if len(efi) != 1:
+            sys.exit(f"expected one EFI partition in {image} for BOOT, got {efi}")
+        start = efi[0]["first_lba"] * gpt.SECTOR
+        size = (efi[0]["last_lba"] + 1) * gpt.SECTOR - start
+        fat32.write(f, start, size, files, "BOOT", int.from_bytes(uuid.UUID(efi[0]["guid"]).bytes[:4], "little"))
+        f.flush()
+        os.fsync(f.fileno())
+        if fat32.read_files(f, start) != files:
+            sys.exit(f"BOOT in {image} differs from {boot_dir} after writing")
+    return hashes
 
 
 def install_bundle(bundle: Path, system: Path, data: Path) -> None:
@@ -538,21 +530,18 @@ def main() -> None:
         isc_ref = check_isc_roles(disk, xart_set)
         run("diskutil", "verifyVolume", isc_ref)
         run("diskutil", "verifyVolume", container_for_store(apfs_partition(disk))["ContainerReference"])
-        parts = plist("diskutil", "list", "-plist", disk)["AllDisksAndPartitions"][0]["Partitions"]
-        efi = [p["DeviceIdentifier"] for p in parts if p.get("Content") == "EFI"]
         root_guid = plist("diskutil", "info", "-plist", apfs_partition(disk))["DiskUUID"]
-        if args.boot_dir:
-            if len(efi) != 1:
-                sys.exit(f"expected one EFI partition on {disk} for BOOT, got {efi}")
-            if receipt is not None:
-                with args.out.open("rb") as f:
-                    receipt["layout"] = {"disk_guid": gpt.disk_guid(f), "partitions": gpt.partitions(f),
-                                         "root_partuuid": str(uuid.UUID(root_guid)).upper()}
-                receipt["xart_role_set"] = xart_set
-                receipt["system_data_grouped"] = grouped
-            fill_boot("/dev/" + efi[0], args.boot_dir, root_guid, receipt)
     finally:
         run("hdiutil", "detach", disk)
+
+    if receipt is not None and args.boot_dir:
+        with args.out.open("rb") as f:
+            receipt["layout"] = {"disk_guid": gpt.disk_guid(f), "partitions": gpt.partitions(f),
+                                 "root_partuuid": str(uuid.UUID(root_guid)).upper()}
+        receipt["xart_role_set"] = xart_set
+        receipt["system_data_grouped"] = grouped
+    if args.boot_dir:
+        fill_boot(args.out, args.boot_dir, root_guid, receipt)
 
     with args.out.open("rb") as f:
         table = gpt.partitions(f)
