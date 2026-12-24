@@ -24,23 +24,15 @@ This is an experimental port. Use a spare drive and a Pi with nothing on it you 
 On an Apple silicon Mac, paste this line into Terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash -s -- --plain --account malum
+curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
 ```
-
-`malum` is the name you'll sign in with, so change it if you like. The animated version of the installer has a bug and
-comes back in v0.3.2.
-
-**Already started the animated version?** Its picture can stop, and the installer itself can stop with an error.
-- If only the picture stops, the installer keeps working. Wait until it says "is ready: put it in the Pi" before you take
-  the card out.
-- If it stops with an error, the card hasn't been touched yet. Run the line above. It uses the finished download.
 
 **The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
 and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
 It downloads the current release into `~/Malum`, checks its SHA-256 and starts `malum-install`. That checks the Mac,
-asks for the drive, shows the whole plan, starts only after you've confirmed it and then asks for the account's password.
+asks for the drive, a name and an account, shows the whole plan and starts only after you've confirmed it.
 
 - Read the script first: `curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | less`
 - Pass options to `malum-install`: put them after `bash -s --`, for example `... | bash -s -- --dry-run`.
@@ -279,8 +271,8 @@ built. The files keep their vendor's licence, see [THIRD_PARTY_NOTICES.md](../TH
 These are Mac build options. With `--base-image` they're an error (exit 2): they change what's
 inside APFS, so pass them when you build the base.
 
-`--account NAME` creates an administrator (uid 501) and skips Setup Assistant. The installer asks
-for the password twice and never prints it. For scripts, `--password-file PATH` reads the first line
+`--account NAME` creates an administrator (uid 501) and skips Setup Assistant. Without it, the installer
+asks for a name. It asks for the password twice and never prints it. For scripts, `--password-file PATH` reads the first line
 of a file, and `--password-file -` reads it from stdin. The password is never stored in the receipt,
 the manifest, the logs or the JSON output. The Mac stages a salted hash in a private directory under
 the cache and removes it when the build ends.
