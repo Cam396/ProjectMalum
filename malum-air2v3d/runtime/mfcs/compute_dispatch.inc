@@ -135,6 +135,7 @@ static bool lower_partial_position(nir_builder *b, nir_intrinsic_instr *in, void
 }
 
 #define CS_SLICE_US 20000.0f
+/* p->compile_lock held */
 static struct variant *get_variant(struct mfcs_pipeline *p, const struct variant_key *key, char *err,
                                    size_t err_size) {
     for (struct variant *v = p->variants; v; v = v->next)
@@ -676,12 +677,28 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
     for (unsigned i = 0; i < p->info.inline_sampler_count && i < MF_AIR_MAX_INLINE_SAMPLERS; i++)
         decode_inline_sampler(p->info.inline_sampler_bits[i], &key.smp[MFCS_MAX_SAMPLERS + i]);
 
+    bind->queued = 0;
+    uint32_t wg[3];
+    for (unsigned i = 0; i < 3; i++)
+        wg[i] = tgs[i] * (key.coarsened ? 1 : tpg[i] / key.local[i]);
+    struct cs_box box[8];
+    /* Compiling can take seconds: other threads draw meanwhile, and what was drawn before is on its way. */
+    pthread_mutex_lock(&g_lock);
+    rp_run_all_kept_locked(MFRP_RUN_COMPUTE);
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_lock(&p->compile_lock);
+    const unsigned nboxes = cs_boxes(p, &key, wg, grid, box, err, err_size);
+    pthread_mutex_unlock(&p->compile_lock);
+    if (!nboxes) {
+        if (!err[0]) snprintf(err, err_size, "%s: out of memory", p->name);
+        return 0;
+    }
+
     pthread_mutex_lock(&g_lock);
     rp_run_all_kept_locked(MFRP_RUN_COMPUTE);
     /* queued copies (bind->queue_behind): the job runs after them; until it has, the copies'
      * memory stays where it is (the last one's seqno) */
     const bool cs_queued = bind->queue_behind && rp_ordered();
-    bind->queued = 0;
     // Check before pre-syncing inputs, copying textures or updating scratch.
     // Shared reads can queue without a CPU wait. The kernel still restricts
     // joint render/compute dispatch to disjoint sets of pinned allocations.
@@ -701,16 +718,6 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
                                   t->owned_bo && (p->tex_read_mask & ~p->tex_write_mask & (1u << i)),
                                   t->alias);
         }
-    }
-    uint32_t wg[3];
-    for (unsigned i = 0; i < 3; i++)
-        wg[i] = tgs[i] * (key.coarsened ? 1 : tpg[i] / key.local[i]);
-    struct cs_box box[8];
-    const unsigned nboxes = cs_boxes(p, &key, wg, grid, box, err, err_size);
-    if (!nboxes) {
-        pthread_mutex_unlock(&g_lock);
-        if (!err[0]) snprintf(err, err_size, "%s: out of memory", p->name);
-        return 0;
     }
     struct variant *v = box[0].v; /* (every box has the same texture units) */
 

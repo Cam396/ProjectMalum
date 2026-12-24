@@ -79,11 +79,13 @@ struct mfcs_pipeline {
     bool coarsen_ok;
     bool has_subgroup, has_barrier, bar_in_loop, bar_if_phi;
     uint32_t buf_used_mask,
-        buf_write_mask; /* buffers the code touches / writes (declared ones may be neither) */
+        buf_write_mask;  /* buffers the code touches / writes (declared ones may be neither) */
     bool writes_unknown; /* it stores in a way the masks do not describe */
     uint32_t tex_read_mask, tex_write_mask, tex_query_mask, smp_mask;
     uint32_t exact_tex_mask; /* mfcs_pipeline_set_exact_sampling */
-    struct variant *variants;
+    /* held while a variant is looked up or compiled, never together with g_lock */
+    pthread_mutex_t compile_lock;
+    struct variant *variants; /* stay until the pipeline goes */
     uint32_t nvariants;
 };
 
@@ -284,13 +286,13 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
     }
     struct mf_air_varyings vary;
     memset(&vary, 0, sizeof(vary));
-    pthread_mutex_lock(&g_lock);
+    pthread_mutex_lock(&g_front_lock);
     const uint64_t translate_start = mf_perf_now_ns();
     p->tmpl = mf_air_to_nir_linked(&g_dev, bitcode, size, name, constants,
                                    (const struct mf_air_linked_function *)linked, linked_count, &vary,
                                    &p->info, err, err_size);
     mf_perf_record_setup(mf_perf_now_ns() - translate_start, 0);
-    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_front_lock);
     if (!p->tmpl) {
         free(p);
         return NULL;
@@ -302,6 +304,7 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
         return NULL;
     }
     snprintf(p->name, sizeof(p->name), "%s", name);
+    pthread_mutex_init(&p->compile_lock, NULL);
     scan_template(p);
     if (p->bar_in_loop && g_log && getenv("MFCS_LOG_NIR")) nir_print_shader(p->tmpl, g_log);
     logf_("mfcs: pipeline %s: %u LLVM instructions, buffers 0x%x textures r 0x%x w 0x%x q 0x%x, "
@@ -347,6 +350,7 @@ void mfcs_pipeline_destroy(struct mfcs_pipeline *p) {
         free(v);
     }
     pthread_mutex_unlock(&g_lock);
+    pthread_mutex_destroy(&p->compile_lock);
     ralloc_free(p->tmpl);
     free(p);
 }
