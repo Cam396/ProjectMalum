@@ -1,0 +1,203 @@
+"""The whole NVMe driver against QEMU's emulated drive (nvme_qemu.cpp says how, and what this can't show).
+
+The default is a short run. MALUM_NVME_QEMU=full adds more rounds, a slow drive and deliberate mistakes in the driver
+that the test has to find (some minutes)."""
+
+import array
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+KEXT = TESTS.parent / "malum-kext"
+FULL = os.environ.get("MALUM_NVME_QEMU") == "full"
+MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT = range(1, 8)
+FIRST, REGION, TABLES, DISK, CPUS, UNIT = 1 << 20, 8 << 20, 128 << 20, 256 << 20, 8, 512
+MASK = (1 << 64) - 1
+# QEMU's GICv2m takes messages at this address for interrupts from 80 on; the Pi's MIP1 has another.
+MESSAGE = [("messageAddress = 0xff'ffff'f000", "messageAddress = 0x0802'0040"), ("nvmeVector = 8,", "nvmeVector = 80,")]
+FLAGS = """--target=aarch64-none-elf -std=c++20 -O2 -ffreestanding -nostdinc++ -nostdlib -ffixed-x18 -mcpu=cortex-a76
+-mgeneral-regs-only -mstrict-align -fno-pic -fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics
+-fno-use-cxa-atexit -fno-builtin -Wall -Wextra -Werror""".split()
+
+
+def replaced(text, changes):
+    for old, new in changes:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
+class TestNvmeQemu(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for tool in ("qemu-system-aarch64", "clang++", "ld.lld"):
+            if not shutil.which(tool):
+                raise unittest.SkipTest(f"no {tool}")
+        cls.tmp = tempfile.TemporaryDirectory(dir=os.environ.get("MALUM_NVME_QEMU_DIR"))
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.work = Path(cls.tmp.name)
+        cls.program = cls.build("driver")
+
+    @classmethod
+    def build(cls, name, *changes):
+        out = cls.work / name
+        out.mkdir()
+        subprocess.run([sys.executable, KEXT / "gen_vma2_kpi.py", "--synthetic", "--out-dir", out],
+                       check=True, capture_output=True)
+        (out / "nvme_bcm2712.cpp").write_text(replaced((KEXT / "nvme_bcm2712.cpp").read_text(), changes))
+        (out / "rp1_msi.hpp").write_text(replaced((KEXT / "rp1_msi.hpp").read_text(), MESSAGE))
+        subprocess.run(["clang++", *FLAGS, "-I", out, "-I", KEXT, "-c", TESTS / "nvme_qemu.cpp", "-o",
+                        out / "nvme.o"], check=True)
+        # What only the unused publishing to IOKit calls stays at address 0, where a call would be a fault.
+        subprocess.run(["ld.lld", "-static", "--image-base=0x40080000", "-z", "noseparate-code",
+                        "--unresolved-symbols=ignore-all", out / "nvme.o", "-o", out / "nvme.elf"], check=True)
+        return out / "nvme.elf"
+
+    def disk(self):
+        path = self.work / "disk.img"
+        path.unlink(missing_ok=True)
+        with path.open("wb") as f:
+            f.truncate(DISK)
+        return path
+
+    def boot(self, scenario, disk, *, program=None, rounds=60, seed=1, pollers=0, irq=0, nvme="", drive="",
+             blockdev=None, timeout=600):
+        words = [scenario, rounds, seed, pollers, irq]
+        done = subprocess.run(
+            ["qemu-system-aarch64", "-M", "virt,gic-version=2,virtualization=on,highmem-ecam=off", "-cpu",
+             "cortex-a76", "-smp", str(CPUS), "-m", "66G", "-object", "memory-backend-ram,id=ram,size=66G,reserve=off",
+             "-machine", "memory-backend=ram", "-accel", "tcg,thread=multi", "-display", "none", "-monitor", "none",
+             "-serial", "stdio", "-semihosting", "-nodefaults", "-no-reboot", "-kernel", program or self.program,
+             "-drive", blockdev or f"file={disk},format=raw,if=none,id=disk,discard=unmap{drive}",
+             "-device", f"nvme,serial=test,drive=disk,addr=1,mdts=5{nvme}",
+             *(x for i, w in enumerate(words)
+               for x in ("-device", f"loader,addr={0x4f000000 + 4 * i:#x},data={w},data-len=4"))],
+            capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        numbers = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", "".join(
+            line for line in done.stdout.splitlines() if line.startswith("RESULT")))}
+        if FULL:
+            print(f"\n  scenario {scenario} seed {seed}: {numbers}", file=sys.stderr)
+        return done, numbers
+
+    def passes(self, *args, **kwargs):
+        done, numbers = self.boot(*args, **kwargs)
+        self.assertEqual(done.returncode, 0, done.stdout[-6000:] + done.stderr[-2000:])
+        self.assertIn("PASSED", done.stdout)
+        self.assertEqual(numbers["combined"], 1)
+        return numbers
+
+    def check_disk(self, path):
+        """The image file itself, without the driver: every unit is where it belongs, whole, and the newest."""
+        written = 0
+        with path.open("rb") as f:
+            for cpu in range(CPUS):
+                f.seek(TABLES + cpu * REGION // UNIT * 4)
+                table = array.array("I", f.read(REGION // UNIT * 4))
+                f.seek(FIRST + cpu * REGION)
+                data = f.read(REGION)
+                for n, generation in enumerate(table):
+                    unit = (FIRST + cpu * REGION) // UNIT + n
+                    have = data[n * UNIT:(n + 1) * UNIT]
+                    if not generation:
+                        self.assertFalse(any(have), f"unit {unit} should be empty")
+                        continue
+                    base = unit * 0x9e3779b97f4a7c15 & MASK ^ generation * 0xc2b2ae3d27d4eb4f & MASK
+                    want = [(base ^ i * 0x165667b19e3779f9 & MASK) * 0xd6e8feb86659fd93 & MASK for i in range(64)]
+                    want[:2] = unit, generation
+                    self.assertEqual(have, struct.pack("<64Q", *want), f"unit {unit} generation {generation}")
+                    written += 1
+        self.assertGreater(written, 10000)
+
+    def mixed(self, **kwargs):
+        disk = self.disk()
+        n = self.passes(MIXED, disk, **kwargs)
+        for what in ("reads", "writes", "flushes", "trims", "trimmed"):
+            self.assertGreater(n[what], 0, what)
+        self.assertEqual((n["resets"], n["errors"], n["failed"]), (0, 0, 0))
+        self.check_disk(disk)
+        return n, disk
+
+    def test_data_flush_and_trim(self):
+        for seed in range(1, 6 if FULL else 2):
+            with self.subTest(seed=seed):
+                n, disk = self.mixed(seed=seed, rounds=400 if FULL else 60, pollers=(0, 0, 4, 63, 1, 0)[seed])
+                self.assertEqual(n["msix"], 0)
+                self.passes(AGAIN, disk)
+
+    def test_interrupts(self):
+        n, _ = self.mixed(irq=1, seed=11, rounds=400 if FULL else 60)
+        self.assertEqual(n["msix"], 1)
+        self.assertGreater(n["interrupts"], 100)
+        self.assertGreater(n["sleeps"], 0)
+
+    def test_4k_sectors(self):
+        self.mixed(seed=21, nvme=",logical_block_size=4096,physical_block_size=4096")
+
+    def test_drive_that_loses_commands(self):
+        for irq in (0, 1) if FULL else (0,):
+            with self.subTest(irq=irq):
+                disk = self.disk()
+                n = self.passes(HICCUP, disk, seed=31, irq=irq)
+                self.assertEqual(n["resets"], 4)
+                self.check_disk(disk)
+                self.passes(AGAIN, disk)
+
+    def test_drive_that_stops_answering(self):
+        for scenario in (DEAD, GONE, SILENT):
+            for irq in (0, 1) if FULL else (0,):
+                with self.subTest(scenario=scenario, irq=irq):
+                    n = self.passes(scenario, self.disk(), seed=41, irq=irq)
+                    self.assertEqual(n["resets"], 1)
+                    self.assertGreater(n["failed"], 0)
+                    self.assertLess(n["slowest_ms"], 30000)
+
+    def test_unreadable_units(self):
+        first = FIRST // UNIT
+        rules = "".join(
+            f",inject-error.{i}.event=none,inject-error.{i}.iotype=read,inject-error.{i}.errno=5,"
+            f"inject-error.{i}.sector={first + unit},inject-error.{i}.once={once}"
+            for i, (unit, once) in enumerate([(1000, "on"), (3000, "off")]))
+        self.passes(BAD, None, blockdev=f"if=none,id=disk,driver=blkdebug,image.driver=raw,"
+                                        f"image.file.driver=file,image.file.filename={self.disk()}{rules}")
+
+    @unittest.skipUnless(FULL, "MALUM_NVME_QEMU=full")
+    def test_slow_drive_is_not_a_dead_one(self):
+        n, _ = self.mixed(seed=51, rounds=12, drive=",throttling.bps-total=2500000")
+        self.assertGreater(n["slowest_ms"], 5000)  # longer than the time a silent drive gets
+
+    @unittest.skipUnless(FULL, "MALUM_NVME_QEMU=full")
+    def test_mistakes_are_found(self):
+        mistakes = {
+            "every command one block too far": (
+                MIXED, [("    io.cdw10 = static_cast<uint32_t>(lba & 0xFFFFFFFFULL);\n",
+                         "    io.cdw10 = static_cast<uint32_t>((lba + 1u) & 0xFFFFFFFFULL);\n")]),
+            "one wrong page in a long list": (
+                MIXED, [("prp_list[list_count++] = dma_addr;",
+                         "prp_list[list_count] = dma_addr + (list_count == 20u ? 4096u : 0u), ++list_count;")]),
+            "writes that a reset cut short not repeated": (
+                HICCUP, [("(!is_write || aborted(d, win_slot[k]))", "!is_write")]),
+            "a slot given back before its command ended": (
+                MIXED, [("        bool ok = await_io(d, win_slot[k], 5000000ULL);\n",
+                         "        bool ok = win_cnt[k] == 7u || await_io(d, win_slot[k], 5000000ULL);\n")]),
+            "an offline drive that still has the bus": (
+                DEAD, [("    if (!ok && !stop_controller_dma(d)) klog(",
+                        "    if (!ok && false) klog(")]),
+        }
+        for n, (name, (scenario, changes)) in enumerate(mistakes.items()):
+            with self.subTest(name):
+                disk = self.disk()
+                done, _ = self.boot(scenario, disk, program=self.build(f"mistake{n}", *changes), seed=61)
+                if done.returncode == 0:
+                    with self.assertRaises(AssertionError):
+                        self.check_disk(disk)
+
+
+if __name__ == "__main__":
+    unittest.main()
