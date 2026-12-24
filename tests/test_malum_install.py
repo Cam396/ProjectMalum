@@ -199,6 +199,33 @@ class TestOptions(unittest.TestCase):
         self.assertEqual(cmd[:3], ["/usr/bin/sudo", "-n", "--"])
 
 
+class TestRemovableVolumeQuestion(unittest.TestCase):
+    def test_note_then_drives_then_stop_before_any_password(self) -> None:
+        order = []
+        args = mi.build_parser().parse_args(["--disk", "disk4", "--account", "cam"])
+        args.build_kernel, args.interactive = True, True
+        args.kernel, args.armstub = Path("kernel.img"), Path("armstub.bin")
+        rep = mock.Mock(before_question=lambda note: order.append(note))
+        drive = mock.Mock(bus="USB", size=32 * 10**9)
+        drive.name = "disk4"
+        refused = mock.Mock(side_effect=lambda name: order.append("open " + name) or "Operation not permitted")
+        with mock.patch.object(mi, "check_host", return_value="26.6.2"), \
+                mock.patch.object(mi.install_drive, "host", return_value="darwin"), \
+                mock.patch.object(mi.install_drive, "drives", side_effect=lambda p: order.append("diskutil") or ([drive], [])), \
+                mock.patch.object(mi.install_drive, "refusal", refused), \
+                mock.patch.object(mi.build_kernel, "identity", return_value={}), \
+                mock.patch.object(mi.os, "geteuid", return_value=501), \
+                mock.patch.object(mi, "ask_account") as account, mock.patch.object(mi, "require_sudo") as sudo, \
+                self.assertRaises(mi.InstallError) as caught:
+            mi.prepare(args, rep, "build")
+        self.assertIn("click Allow", order[0])
+        self.assertEqual(order[1:], ["diskutil", "open disk4"])
+        self.assertTrue(str(caught.exception).startswith(mi.install_drive.NOT_LET))
+        self.assertEqual(caught.exception.code, mi.events.PREFLIGHT)
+        account.assert_not_called()
+        sudo.assert_not_called()
+
+
 class TestAccountQuestion(unittest.TestCase):
     def ask(self, argv, answers=(), interactive=True):
         """The account after ask_account(), and what it said."""

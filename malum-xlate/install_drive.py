@@ -104,6 +104,60 @@ def device_path(name: str) -> str:
     return f"/dev/r{name}" if host() == "darwin" else f"/dev/{name}"
 
 
+# ---- macOS's question about removable volumes ------------------------------------------------
+
+TERMINALS = {"com.apple.Terminal": "Terminal", "com.googlecode.iterm2": "iTerm", "com.mitchellh.ghostty": "Ghostty",
+             "com.microsoft.VSCode": "Visual Studio Code"}
+NOT_LET = "macOS didn't let "  # how the message of check_access starts; installer_ui looks for it
+LIKELY = "Most likely its question about files on a removable volume was answered with \"Don't Allow\""
+
+
+def asking_app(env=None) -> tuple:
+    """(bundle ID, name) of the terminal app this runs in, which is the one macOS asks about. None: not known."""
+    env = os.environ if env is None else env
+    found = "" if "SSH_CONNECTION" in env or "SSH_TTY" in env else env.get("__CFBundleIdentifier", "")
+    if len(found) > 155 or not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", found):
+        return None, None
+    return found, TERMINALS.get(found)
+
+
+def question_note(env=None) -> str:
+    return (f"If macOS asks whether {asking_app(env)[1] or 'your terminal app'} may access files on a removable volume, "
+            "that's Malum looking at your drive: click Allow.")
+
+
+def ask_again_command(env=None) -> str | None:
+    """Makes macOS ask once more. It needs no password and changes only this answer of this app."""
+    app = asking_app(env)[0]
+    return f"tccutil reset SystemPolicyRemovableVolumes {app}" if app else None
+
+
+def refusal(name: str) -> str | None:
+    """The system's words if macOS keeps this app away from the drive. Even root can't open it then.
+
+    Opened for reading and without sudo: that writes nothing and asks for no password. After "Don't Allow" it's EPERM.
+    Otherwise it opens, or it's EACCES, which is only the ordinary protection that sudo gets past."""
+    if host() != "darwin":
+        return None
+    try:
+        os.close(os.open(device_path(name), os.O_RDONLY | os.O_NONBLOCK))
+    except OSError as error:
+        return error.strerror if error.errno == errno.EPERM else None
+    return None
+
+
+def check_access(name: str, code: int = events.PREFLIGHT) -> None:
+    words = refusal(name)
+    if words is None:
+        return
+    command = ask_again_command()
+    raise events.InstallError(
+        f"{NOT_LET}{asking_app()[1] or 'your terminal app'} open {name}. {LIKELY}. The system says: {words}", code,
+        f"{command}   brings the question back. Then start the installer again and click Allow" if command else
+        "turn on the app you're using in System Settings > Privacy & Security > Full Disk Access, start the installer "
+        "again, and turn it off afterwards")
+
+
 # ---- macOS (diskutil) ------------------------------------------------------------------------
 
 def eligible(info: dict, name: str, protected: set, images_only: bool = False) -> str | None:

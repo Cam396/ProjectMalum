@@ -307,7 +307,8 @@ class TestScreens(Folder):
         run.screen.welcome()
         ok = [{"name": n, "status": "ok", "message": "", "data": {"free": 212e9}}
               for n in ("host", "tools", "space", "network")]
-        with mock.patch.object(ui.sys, "platform", "darwin"):
+        with mock.patch.object(ui.sys, "platform", "darwin"), \
+                mock.patch.dict(os.environ, {"__CFBundleIdentifier": "com.apple.Terminal"}, clear=True):
             run.screen.check_computer(lambda quiet: quiet.result(0, "", checks=ok))
         keep("welcome", run)
         with mock.patch.object(drv, "drives", return_value=([DRIVE], [("disk0", "internal disk")])), \
@@ -341,6 +342,28 @@ class TestScreens(Folder):
         run.take()
         run.screen.result(0, "Done")
         keep("finished", run)
+        for name, step, env in (("refused by macOS", None, {"__CFBundleIdentifier": "com.apple.Terminal"}),
+                                ("refused while writing", "write", {"__CFBundleIdentifier": "com.mitchellh.ghostty"}),
+                                ("refused, app not known", None, {})):
+            run = self.run_of()
+            if step:
+                run.to(step)
+                run.screen.disk = "untouched"
+                run.screen.failed("write", "install_drive: [Errno 1] Operation not permitted: '/dev/rdisk4'")
+                run.take()
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(drv, "refusal", return_value="Operation not permitted"):
+                try:
+                    drv.check_access("disk4")
+                except events.InstallError as error:
+                    run.screen.result(error.code, str(error), error.hint)
+            keep(name, run)
+        run = self.run_of()
+        with mock.patch.dict(os.environ, {"__CFBundleIdentifier": "com.googlecode.iterm2"}, clear=True):
+            note = drv.question_note()
+            run.screen.before_question(note)
+            run.screen.before_question(note)
+        self.assertEqual(run.take().count("whether iTerm may"), 1)
         run = self.run_of(drive=None)
         run.to("hash")
         run.screen.done("hash", "Hashed")

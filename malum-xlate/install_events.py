@@ -181,6 +181,10 @@ class Reporter:
     def before_sudo(self, why: str) -> None:
         """sudo asks by itself."""
 
+    def before_question(self, note: str) -> None:
+        """macOS may ask the person something now."""
+        self.info("target", note)
+
     def stopping(self) -> None:
         """After Ctrl-C, while a helper tidies up."""
         self._human("Stopping...", err=True)

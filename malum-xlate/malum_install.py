@@ -698,6 +698,7 @@ def write_drive(args, rep, drive, image: Path) -> dict:
         code = subprocess.run(cmd).returncode
     if code:
         known = code in events.KINDS and code not in (events.OK, events.ERROR)
+        install_drive.check_access(drive.name, code if known else events.WRITE)
         raise InstallError(f"writing {drive.name} failed" + ("" if rep.json or rep.pretty else "; see above") +
                            ". Run the same command again; the built image is reused",
                            code if known else events.WRITE)
@@ -790,6 +791,8 @@ def prepare(args, rep, mode: str) -> Plan:
         rep.info("target", "No drive or file given, so this is the plan for an image file. For a drive add --disk DISK "
                  "(malum-install list-drives)")
         args.out = args.cache / "malum.img"
+    if install_drive.host() == "darwin" and (args.disk or args.interactive and not args.out):
+        rep.before_question(install_drive.question_note())  # before the first diskutil, which makes macOS ask
     if not args.out and not args.disk:
         if not args.interactive:
             raise usage("pick a target", "--out FILE or --disk DISK (see malum-install list-drives)")
@@ -803,6 +806,7 @@ def prepare(args, rep, mode: str) -> Plan:
             raise InstallError("run as your own user; the installer asks for sudo to write the drive",
                                events.PREFLIGHT)
         p.drive = pick_drive(args, protect)
+        install_drive.check_access(p.drive.name)  # now, not after the download and the build
         check_card(args, p)
         p.size = p.drive.size
         p.image = args.cache / "work" / f"{p.drive.name}.img"

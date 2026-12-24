@@ -2,6 +2,7 @@
 """Tests for malum-xlate/install_drive.py with fake diskutil output and temporary files only."""
 from __future__ import annotations
 
+import errno
 import os
 import struct
 import sys
@@ -15,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
 
 import install_drive as drv  # noqa: E402
+import install_events as events  # noqa: E402
 
 GB = 1_000_000_000
 USB = {"DeviceIdentifier": "disk4", "WholeDisk": True, "VirtualOrPhysical": "Physical", "Internal": False,
@@ -142,6 +144,57 @@ class TestListDrives(unittest.TestCase):
             drv.backing({"APFSPhysicalStores": [{"APFSPhysicalStore": "../../x"}]})
         with self.assertRaises(drv.DriveError):
             drv.backing({})
+
+
+class TestRemovableVolumeQuestion(unittest.TestCase):
+    """What macOS answers was measured on 26.6.2: EPERM after "Don't Allow", EACCES after "Allow"."""
+
+    TERMINAL = {"__CFBundleIdentifier": "com.apple.Terminal"}
+
+    def refusal(self, answer, system: str = "darwin"):
+        with mock.patch.object(drv, "host", return_value=system), \
+                mock.patch.object(drv.os, "open", side_effect=answer) as opened, mock.patch.object(drv.os, "close"):
+            return drv.refusal("disk4"), opened
+
+    def test_only_eperm_is_a_refusal(self) -> None:
+        for code in (errno.EACCES, errno.EBUSY, errno.ENXIO, errno.ENOENT):
+            self.assertIsNone(self.refusal(OSError(code, os.strerror(code)))[0], code)
+        self.assertIsNone(self.refusal([7])[0])
+        words, opened = self.refusal(OSError(errno.EPERM, "Operation not permitted"))
+        self.assertEqual(words, "Operation not permitted")
+        path, flags = opened.call_args[0]
+        self.assertEqual(path, "/dev/rdisk4")
+        self.assertFalse(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC))
+
+    def test_linux_has_no_such_question(self) -> None:
+        words, opened = self.refusal(OSError(errno.EPERM, "Operation not permitted"), "linux")
+        self.assertIsNone(words)
+        opened.assert_not_called()
+
+    def test_the_app_that_macos_asks_about(self) -> None:
+        self.assertEqual(drv.asking_app(self.TERMINAL), ("com.apple.Terminal", "Terminal"))
+        self.assertEqual(drv.asking_app({"__CFBundleIdentifier": "com.googlecode.iterm2"})[1], "iTerm")
+        self.assertEqual(drv.asking_app({"__CFBundleIdentifier": "org.example.my-term"}), ("org.example.my-term", None))
+        for bad in ("", "Terminal", "com.x; rm -rf ~", "com.x\n", "$(id).com", "a." * 90 + "b", "-x", "com..x"):
+            self.assertEqual(drv.asking_app({"__CFBundleIdentifier": bad}), (None, None), bad)
+        self.assertEqual(drv.asking_app({**self.TERMINAL, "SSH_CONNECTION": "x"}), (None, None))
+        self.assertIn("whether iTerm may", drv.question_note({"__CFBundleIdentifier": "com.googlecode.iterm2"}))
+        self.assertIn("whether your terminal app may", drv.question_note({}))
+
+    def test_the_message_names_the_way_out(self) -> None:
+        for env, wanted in ((self.TERMINAL, "tccutil reset SystemPolicyRemovableVolumes com.apple.Terminal "),
+                            ({"__CFBundleIdentifier": "org.example.t"}, "RemovableVolumes org.example.t "),
+                            ({}, "Full Disk Access")):
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(drv, "refusal", return_value="Operation not permitted"), \
+                    self.assertRaises(events.InstallError) as caught:
+                drv.check_access("disk4")
+            self.assertIn(wanted, caught.exception.hint)
+            self.assertIn("Most likely", str(caught.exception))
+            self.assertIn("The system says: Operation not permitted", str(caught.exception))
+            self.assertEqual("tccutil" in caught.exception.hint, bool(env))
+        with mock.patch.object(drv, "refusal", return_value=None):
+            drv.check_access("disk4")
 
 
 def gpt_image(path: Path, size: int, parts: list) -> None:

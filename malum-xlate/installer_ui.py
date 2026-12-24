@@ -102,7 +102,8 @@ def in_words(message: str) -> str:
         return message
     text = {errno.ENXIO: "The drive stopped answering. It may have been unplugged, or the cable, port or drive is bad",
             errno.EBUSY: "Another program is using the drive. Close it, or unplug the drive and connect it again",
-            errno.EPERM: "This computer didn't let the installer open the drive",
+            errno.EPERM: "This computer didn't let the installer open the drive. A locked card or a managed Mac can "
+                         "be the reason",
             errno.ENOSPC: "There's no space left"}
     text[errno.EIO] = text[errno.ENODEV] = text[errno.ENXIO]
     text[errno.EACCES] = text[errno.EPERM]
@@ -268,7 +269,7 @@ class Screen(events.Reporter):
         self.steps, self.current, self.drive, self.target = [], None, None, None
         self.disk = "none"  # none, untouched, writing, unchecked, checked
         self.guided = False
-        self.notes, self.trouble = [], None
+        self.notes, self.trouble, self.noted = [], None, False
         self.log_text = io.StringIO()
         self.log = events.Reporter(False, self.log_text, self.log_text)
         self.log_path = self.saved = self.ticker = self.echo = self.watch = None
@@ -424,14 +425,10 @@ class Screen(events.Reporter):
         """run_doctor(reporter) is the ordinary doctor; here it gets a few plain sentences."""
         self.heading("1 of 3   " + ("This Mac" if sys.platform == "darwin" else "This computer"))
         quiet = Quiet()
-        note = []
-        if sys.platform == "darwin":  # looking at a card or USB drive makes macOS ask, before the first question of ours
-            note = [*self.wrap("If macOS asks about files on a removable volume, that's Malum looking at your drive: "
-                               "click Allow."), ""]
-        for line in note:
-            self.put(line)
         if self.above:
-            self.above += 3 + len(note)
+            self.above += 3
+        if sys.platform == "darwin":  # looking at a card or USB drive makes macOS ask, before the first question of ours
+            self.before_question(install_drive.question_note())
         self.watching(lambda: run_doctor(quiet))
         found = {c["name"]: c for c in quiet.data.get("checks", [])}
         good = {"host": "This computer is supported", "tools": "Apple's command line tools are installed"
@@ -557,6 +554,8 @@ class Screen(events.Reporter):
         self.ask("Press Return to choose the drive")
         self.heading("2 of 3   The drive")
         self.choose_drive(protect(a))
+        if a.disk:
+            install_drive.check_access(a.disk)
         if a.out and not a.base_image:
             a.size = "28g"  # install_drive.MIN_BYTES: fits every drive
         if not a.base_image:
@@ -1028,6 +1027,16 @@ class Screen(events.Reporter):
         except (subprocess.TimeoutExpired, ValueError):
             pass
 
+    def before_question(self, note: str) -> None:
+        if self.noted:
+            return
+        self.noted = True
+        lines = [*self.wrap(note), ""]
+        for line in lines:
+            self.put(line)
+        if self.above:
+            self.above += len(lines)
+
     def before_sudo(self, why: str) -> None:
         """Ask for the password at a quiet moment instead of in the middle of the picture."""
         if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
@@ -1133,7 +1142,15 @@ class Screen(events.Reporter):
         step = self.current if self.began is not None else None
         log = re.search(r"Last lines of (.+?):\n", message)
         first = message.split(" Last lines of ")[0].split("\n")[0]
-        if message.startswith("cancelled"):
+        command, more = None, ""
+        shut = message.startswith(install_drive.NOT_LET)
+        if shut:
+            title, command = "macOS didn't let Malum open the drive", install_drive.ask_again_command()
+            more = "The finished image is kept." if step else ""
+            advice = "This line makes macOS ask again next time. Click Allow then:" if command else hint or ""
+            advice = advice[:1].upper() + advice[1:] + ("" if command else ".")
+            first, self.trouble = message.split(". ", 1)[1], None
+        elif message.startswith("cancelled"):
             title, first, advice = "Cancelled", "You didn't confirm, so nothing was changed.", ""
         elif code == events.ERROR:
             title, advice = "The installer has a bug", f"Please report it with the log: {HELP}"
@@ -1147,7 +1164,8 @@ class Screen(events.Reporter):
         first = in_words(self.trouble or first)
         first = first[:1].upper() + first[1:] + ("" if first.endswith((".", "!", "?")) else ".")
         paths = [x for x in (log and log.group(1), self.log_path) if x]
-        rows = [("Next", advice), ("Details", ", ".join(short_path(x) for x in paths[:1]))]
+        rows = [("Next", advice), ("Then", " ".join(x for x in (command and self.again(), more) if x) if shut else ""),
+                ("Details", ", ".join(short_path(x) for x in paths[:1]))]
         if step and code != events.ERROR:
             rows.append(("Help", HELP))
         where = f"Step {self.steps.index(step) + 1} of {len(self.steps)}: {step.title}" if step else ""
@@ -1161,7 +1179,12 @@ class Screen(events.Reporter):
                 self.para(where)
             self.put()
             rows = [("What happened", first), ("Your drive", self.drive_state(False)), *rows]
-        self.rows([r for r in rows if r[1]])
+        for row in rows:
+            if row[1]:
+                self.rows([row])
+            if row[0] == "Next" and command:  # in one piece, so that it can be copied
+                self.put(f"  {command}")
+                self.put()
 
 
 class Quiet(events.Reporter):

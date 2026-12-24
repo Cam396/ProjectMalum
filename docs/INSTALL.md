@@ -40,7 +40,7 @@ asks for the drive, a name and an account, shows the whole plan and starts only 
 - If Apple's command line tools are missing, macOS opens a window to install them. It can be hidden behind the Terminal
   window; its icon in the Dock is a white arrow on blue.
 - With a card or a USB drive connected, macOS asks whether Terminal may access files on a removable volume. That's Malum
-  looking at the drive, so click Allow.
+  looking at the drive, so click Allow. If you clicked "Don't Allow", see [When something fails](#when-something-fails).
 - Your Mac password is asked for once, right before the disk image is built. The question waits for you.
 - The Mac doesn't go to sleep by itself while the installer works. A closed lid still puts it to sleep.
 - Remove everything: `rm -rf ~/Malum`. That's the downloads and the finished image too, about 60 GB.
@@ -474,13 +474,13 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 - `<disk> can't be used: ...`: the reason is the rule from the drive list above that the drive fails.
 - `<disk> is now a different disk`: the drive was swapped or reconnected after you chose it. Nothing
   was written. Run the command again.
-- `This computer didn't let the installer open the drive`, or `Operation not permitted` while writing: most likely
-  macOS's question about files on a removable volume was answered with "Don't Allow". macOS doesn't ask twice. There are
-  two ways out:
-  1. In Terminal, make it ask again: `tccutil reset SystemPolicyRemovableVolumes com.apple.Terminal`. Then start the
-     installer again and click Allow.
-  2. In another terminal app, turn that app on in System Settings > Privacy & Security > Full Disk Access and start the
-     installer again. This works for Terminal too. It opens the whole disk to the app, so turn it off again afterwards.
+- `macOS didn't let Malum open the drive`, `macOS didn't let Terminal open <disk>`, or `Operation not permitted` while
+  writing: most likely macOS's question about files on a removable volume was answered with "Don't Allow". macOS doesn't
+  ask twice. There are two ways out:
+  1. Make it ask again: `tccutil reset SystemPolicyRemovableVolumes com.apple.Terminal`. Then start the installer
+     again and click Allow. For another terminal app the installer prints the line with that app's ID.
+  2. Or turn on Terminal in System Settings > Privacy & Security > Full Disk Access and start the installer again. This
+     opens the whole disk to Terminal, so turn it off again afterwards.
 
   A locked card or a Mac that a company manages can give the same error.
 - `writing <disk> failed`: run the same command again. The composed or built image is reused.

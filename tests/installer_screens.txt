@@ -15,8 +15,8 @@
 
   1 of 3   This Mac
 
-  If macOS asks about files on a removable volume, that's Malum looking at
-  your drive: click Allow.
+  If macOS asks whether Terminal may access files on a removable volume,
+  that's Malum looking at your drive: click Allow.
 
   ✓ This computer is supported
   ✓ Apple's command line tools are installed
@@ -323,6 +323,71 @@
   Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md
   Malum lives at github.com/Cam396/ProjectMalum
   Tell us how it went, good or bad, under Issues there.
+
+===== refused by macOS =====
+
+          ▄████
+          ██▀▀
+    ▄▄███▄▄▄▄███▄▄      macOS didn't let Malum open the drive
+  ▄████████████████▄
+  ██▀█▀▀▀████▀▀▀█▀██
+  █████▀██████▀█████    Most likely its question about files on a removable
+  █████▀██████▀█████    volume was answered with "Don't Allow". The system
+  ██████▀▀▀▀▀▀██████    says: Operation not permitted.
+  ▀█▀████████████▀█▀
+   ▀██████████▀▀██▀     No drive was touched.
+     ▀████▀▀████▀
+      █ █   █ █
+
+  Next           This line makes macOS ask again next time. Click Allow then:
+
+  tccutil reset SystemPolicyRemovableVolumes com.apple.Terminal
+
+  Then           Run the same command again.
+
+===== refused while writing =====
+
+          ▄████
+          ██▀▀          macOS didn't let Malum open the drive
+    ▄▄███▄▄▄▄███▄▄      Step 7 of 8: Write the drive
+  ▄████████████████▄
+  ██▀█▀▀▀████▀▀▀█▀██    Most likely its question about files on a removable
+  █████▀██████▀█████    volume was answered with "Don't Allow". The system
+  █████▀██████▀█████    says: Operation not permitted.
+  ██████▀▀▀▀▀▀██████
+  ▀█▀████████████▀█▀    Samsung T7 Shield wasn't touched. Everything on it
+   ▀██████████▀▀██▀     is still there.
+     ▀████▀▀████▀
+      █ █   █ █
+
+  Next           This line makes macOS ask again next time. Click Allow then:
+
+  tccutil reset SystemPolicyRemovableVolumes com.mitchellh.ghostty
+
+  Then           Run the same command again. The finished image is kept.
+
+  Details        cache/logs/<time>-install.log
+
+  Help           github.com/Cam396/ProjectMalum/issues
+
+===== refused, app not known =====
+
+          ▄████
+          ██▀▀
+    ▄▄███▄▄▄▄███▄▄      macOS didn't let Malum open the drive
+  ▄████████████████▄
+  ██▀█▀▀▀████▀▀▀█▀██
+  █████▀██████▀█████    Most likely its question about files on a removable
+  █████▀██████▀█████    volume was answered with "Don't Allow". The system
+  ██████▀▀▀▀▀▀██████    says: Operation not permitted.
+  ▀█▀████████████▀█▀
+   ▀██████████▀▀██▀     No drive was touched.
+     ▀████▀▀████▀
+      █ █   █ █
+
+  Next           Turn on the app you're using in System Settings > Privacy &
+                 Security > Full Disk Access, start the installer again, and
+                 turn it off afterwards.
 
 ===== finished image =====
 
