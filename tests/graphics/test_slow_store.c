@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-/* The shader store on a disk that doesn't answer. Here close() waits until the test lets it go on, as it does for
- * seconds on a slow disk or in a process that macOS has put in the background. Compiling, dispatching, creating
- * pipelines and storing more than may wait all have to go on meanwhile, without the driver's lock being closing, and
- * afterwards every file has to be there and whole. A process killed during a write leaves no entry behind. */
+/* The shader store on a disk that doesn't answer. Here close() waits until the test lets it go on, as it does on a
+ * slow disk. Compiling, dispatching, creating pipelines and storing more than may wait all have to go on meanwhile,
+ * without the driver's lock being held and without looking for files that aren't there, and afterwards every file has
+ * to be there and whole. A process killed during a write leaves no entry behind. */
 #include <dirent.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -45,6 +46,20 @@ static pthread_cond_t disk_changed = PTHREAD_COND_INITIALIZER;
 static bool stuck;
 static unsigned closing; /* close() calls that wait */
 static pthread_t test_thread;
+
+static char dir[] = "/tmp/malum-slow-store-XXXXXX";
+static atomic_uint missed; /* files of the store that were looked for in vain */
+int real_open(const char *path, int flags, ...) __asm("_open$NOCANCEL");
+int open(const char *path, int flags, ...)
+{
+   va_list args;
+   va_start(args, flags);
+   const int mode = flags & O_CREAT ? va_arg(args, int) : 0;
+   va_end(args);
+   const int fd = real_open(path, flags, mode);
+   if (fd < 0 && errno == ENOENT && !strncmp(path, dir, strlen(dir))) missed++;
+   return fd;
+}
 
 int real_close(int fd) __asm("_close$NOCANCEL");
 int close(int fd)
@@ -106,7 +121,6 @@ static bool compile_unlocked(struct mf_device *dev, nir_shader *s, uint32_t tex3
 }
 
 /* ---- the driver ---- */
-static char dir[] = "/tmp/malum-slow-store-XXXXXX";
 static void *module;
 static size_t module_size;
 static struct mf_bo *out;
@@ -223,12 +237,24 @@ int main(int argc, char **argv)
    CHECK(c.builds + c.mem_hits == compiles);
    count_files(&entries, &unfinished);
    CHECK(!entries && unfinished == 2); /* the killed one's and this one */
+   CHECK(!missed);
 
    /* then all of it arrives */
    set_stuck(false);
    mf_shader_cache_flush(&g_dev);
    count_files(&entries, &unfinished);
    CHECK(entries == built && unfinished == 1 && perf().stored == built);
+
+   /* what this process stored it finds again */
+   uint8_t digest[32] = { 0, 1 };
+   size_t length = 0;
+   CHECK(!mf_air_cache_read(&g_dev, digest, &length));
+   mf_air_cache_write(&g_dev, digest, "stored", 6);
+   mf_shader_cache_flush(&g_dev);
+   void *again = mf_air_cache_read(&g_dev, digest, &length);
+   CHECK(again && length == 6 && !memcmp(again, "stored", 6) && !missed);
+   free(again);
+   digest[1] = 0;
 
    /* a fresh cache finds everything there */
    mf_shader_cache_free(&g_dev);
@@ -239,7 +265,7 @@ int main(int argc, char **argv)
 
    /* more than may wait is dropped, not waited for: 16 MiB of 4 MiB each */
    const size_t big = 4u << 20;
-   uint8_t *data = malloc(big), digest[32] = { 0 };
+   uint8_t *data = malloc(big);
    memset(data, 0x5a, big);
    set_stuck(true);
    for (digest[0] = 0; digest[0] < 12; ++digest[0]) mf_air_cache_write(&g_dev, digest, data, big);

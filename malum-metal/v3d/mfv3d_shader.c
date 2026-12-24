@@ -336,16 +336,20 @@ static bool upload(struct mf_device *dev, struct mf_shader *sh, const uint64_t *
  *
  * The directory is kept under a size limit (MF_CACHE_DEFAULT_MAX, or
  * MF_SHADER_CACHE_MAX_MB): an entry's modification time is its last use
- * (refreshed on every hit), and once the entries add up to more than the
+ * (to within a day), and once the entries add up to more than the
  * limit the least recently used ones are deleted until they fit in 3/4 of
  * it. Several processes may share the directory: a file deleted while
  * another process reads it stays readable to that process, and a missing
  * entry is simply compiled again.
  *
  * A thread of its own writes the files, one after the other, as soon as there
- * are any. close() waits for the disk, and macOS slows the writes of a process
- * in the background down, so a thread that draws must not wait for them. A
- * program or a translation can be used before its file exists.
+ * are any: each step of that can wait for the disk, and a thread that draws
+ * must not. A program or a translation can be used before its file exists.
+ *
+ * Opening a file that isn't there can wait as well, for the one that is being
+ * written into the same directory. So the names in it are read once, when it
+ * is chosen, and only an entry among them is looked for. What another process
+ * adds later is compiled again.
  *
  * Compiles run on several threads at once (render pipelines are compiled in
  * the background from their creation): a program another thread is already
@@ -356,6 +360,7 @@ static bool upload(struct mf_device *dev, struct mf_shader *sh, const uint64_t *
 #define MF_CACHE_MAX_CODE (16u << 20)
 #define MF_CACHE_MAX_UNIFORMS (1u << 20)
 #define MF_CACHE_DEFAULT_MAX (64ull << 20)
+#define MF_CACHE_TOUCH_AGE 86400
 /* leftovers of writers that died between create and rename */
 #define MF_CACHE_TMP_MAX_AGE 600
 /* what may wait for the disk: beyond it, entries are not stored */
@@ -381,6 +386,10 @@ struct mf_shader_cache {
     struct mf_cache_entry *mem;
     struct mf_cache_pending *pending;
     char *dir; /* NULL: memory only */
+    /* the entries in it, sorted; without have_names every entry is looked for */
+    blake3_hash *names;
+    size_t name_count, name_cap;
+    bool have_names;
     bool have_build_id;
     uint8_t build_id[16];
     /* disk size limit (bytes, 0 = none) and what this process wrote since it
@@ -493,24 +502,104 @@ void mf_shader_cache_free(struct mf_device *dev) {
     pthread_cond_destroy(&sc->store_changed);
     pthread_cond_destroy(&sc->done);
     pthread_mutex_destroy(&sc->lock);
+    free(sc->names);
     free(sc->dir);
     free(sc);
     dev->shader_cache = NULL;
 }
 
+/* ---- the names in the directory ------------------------------------------- */
+
+static bool is_entry_name(const char *n) {
+    size_t i = 0;
+    for (; n[i]; i++)
+        if (!((n[i] >= '0' && n[i] <= '9') || (n[i] >= 'a' && n[i] <= 'f'))) return false;
+    return i == BLAKE3_HEX_LEN - 1;
+}
+
+static int name_order(const void *a, const void *b) {
+    return memcmp(a, b, sizeof(blake3_hash));
+}
+
+static bool name_append(blake3_hash **names, size_t *n, size_t *cap, const blake3_hash key) {
+    if (*n == *cap) {
+        const size_t nc = *cap ? *cap * 2 : 256;
+        blake3_hash *more = realloc(*names, nc * sizeof(*more));
+        if (!more) return false;
+        *names = more;
+        *cap = nc;
+    }
+    memcpy((*names)[(*n)++], key, sizeof(blake3_hash));
+    return true;
+}
+
+static bool names_read(const char *dir, blake3_hash **names, size_t *n, size_t *cap) {
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    bool ok = true;
+    for (struct dirent *de; ok && (de = readdir(d));) {
+        if (!is_entry_name(de->d_name)) continue;
+        blake3_hash key;
+        for (size_t i = 0; i < sizeof(key); i++) {
+            const char hi = de->d_name[2 * i], lo = de->d_name[2 * i + 1];
+            key[i] = (uint8_t)((hi <= '9' ? hi - '0' : hi - 'a' + 10) << 4 |
+                               (lo <= '9' ? lo - '0' : lo - 'a' + 10));
+        }
+        ok = name_append(names, n, cap, key);
+    }
+    closedir(d);
+    if (*n) qsort(*names, *n, sizeof(**names), name_order);
+    return ok;
+}
+
+/* The directory, if the entry can be in it. The caller frees it; sc->lock held. */
+static char *dir_with_locked(struct mf_shader_cache *sc, const blake3_hash key) {
+    if (!sc->dir || (sc->have_names && (!sc->name_count || !bsearch(key, sc->names, sc->name_count,
+                                                                    sizeof(*sc->names), name_order))))
+        return NULL;
+    return strdup(sc->dir);
+}
+
+/* The writer put an entry into dir; sc->lock held. */
+static void name_add_locked(struct mf_shader_cache *sc, const char *dir, const blake3_hash key) {
+    if (!sc->have_names || !sc->dir || strcmp(dir, sc->dir)) return;
+    size_t at = 0;
+    for (size_t end = sc->name_count; at < end;) {
+        const size_t mid = at + (end - at) / 2;
+        const int c = name_order(sc->names[mid], key);
+        if (!c) return;
+        if (c < 0)
+            at = mid + 1;
+        else
+            end = mid;
+    }
+    if (!name_append(&sc->names, &sc->name_count, &sc->name_cap, key)) return;
+    memmove(sc->names[at + 1], sc->names[at], (sc->name_count - 1 - at) * sizeof(*sc->names));
+    memcpy(sc->names[at], key, sizeof(blake3_hash));
+}
+
 bool mf_device_set_shader_cache_dir(struct mf_device *dev, const char *dir) {
     struct mf_shader_cache *sc = shader_cache(dev);
     if (!sc || !dir || !dir[0] || !sc->have_build_id) return false;
-    if (mkdir(dir, 0700) != 0 && errno != EEXIST) return false;
+    const bool made = mkdir(dir, 0700) == 0;
+    if (!made && errno != EEXIST) return false;
     struct stat st;
     if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) ||
         access(dir, W_OK | X_OK) != 0)
         return false;
     char *copy = strdup(dir);
     if (!copy) return false;
+    blake3_hash *names = NULL;
+    size_t n = 0, cap = 0;
+    const bool have = made || names_read(dir, &names, &n, &cap);
     pthread_mutex_lock(&sc->lock);
     free(sc->dir);
+    free(sc->names);
     sc->dir = copy;
+    sc->names = names;
+    sc->name_count = n;
+    sc->name_cap = cap;
+    sc->have_names = have;
     pthread_mutex_unlock(&sc->lock);
     return true;
 }
@@ -628,6 +717,11 @@ static void *payload_build(mesa_shader_stage stage, const uint64_t *code, uint32
     return p;
 }
 
+/* The modification time is the entry's last use (size limit: LRU). Setting it can wait for the disk. */
+static void touch(int fd, const struct stat *st) {
+    if (time(NULL) - st->st_mtimespec.tv_sec > MF_CACHE_TOUCH_AGE) (void)futimes(fd, NULL);
+}
+
 static bool disk_load(const char *dir, mesa_shader_stage stage, const blake3_hash key, uint64_t **code_out,
                       uint32_t *size_out, struct v3d_prog_data **pd_out) {
     char path[1024];
@@ -670,8 +764,7 @@ static bool disk_load(const char *dir, mesa_shader_stage stage, const blake3_has
     *size_out = h.code_size;
     *pd_out = pd;
     ok = true;
-    /* the modification time is the entry's last use (size limit: LRU) */
-    (void)futimes(fd, NULL);
+    touch(fd, &st);
 out:
     free(buf);
     close(fd);
@@ -717,13 +810,6 @@ static int trim_older_first(const void *a, const void *b) {
     if (x->mtime.tv_sec != y->mtime.tv_sec) return x->mtime.tv_sec < y->mtime.tv_sec ? -1 : 1;
     if (x->mtime.tv_nsec != y->mtime.tv_nsec) return x->mtime.tv_nsec < y->mtime.tv_nsec ? -1 : 1;
     return strcmp(x->name, y->name);
-}
-
-static bool is_entry_name(const char *n) {
-    size_t i = 0;
-    for (; n[i]; i++)
-        if (!((n[i] >= '0' && n[i] <= '9') || (n[i] >= 'a' && n[i] <= 'f'))) return false;
-    return i == BLAKE3_HEX_LEN - 1;
 }
 
 static bool is_tmp_name(const char *n) {
@@ -798,11 +884,11 @@ static void *store_writer(void *arg) {
             sc->trimmed = true;
             disk_trim(j->dir, sc->max_bytes);
         }
-        const size_t len = j->len;
+        pthread_mutex_lock(&sc->lock);
+        if (stored) name_add_locked(sc, j->dir, j->h.key);
+        sc->store_waiting -= j->len;
         free(j->payload);
         free(j);
-        pthread_mutex_lock(&sc->lock);
-        sc->store_waiting -= len;
         pthread_cond_broadcast(&sc->store_changed);
     }
     pthread_mutex_unlock(&sc->lock);
@@ -868,7 +954,7 @@ static bool air_path(struct mf_device *dev, const uint8_t digest[32], char path[
     struct mf_shader_cache *sc = air_key(dev, digest, key);
     if (!sc) return false;
     pthread_mutex_lock(&sc->lock);
-    char *dir = sc->dir ? strdup(sc->dir) : NULL;
+    char *dir = dir_with_locked(sc, key);
     pthread_mutex_unlock(&sc->lock);
     struct stat st;
     bool ok = dir && strlen(dir) + BLAKE3_HEX_LEN + 1 < 1024 && lstat(dir, &st) == 0 && S_ISDIR(st.st_mode) &&
@@ -902,7 +988,7 @@ void *mf_air_cache_read(struct mf_device *dev, const uint8_t digest[32], size_t 
     _mesa_blake3_final(&b, sum);
     if (memcmp(h.sum, sum, sizeof(sum))) goto invalid;
     *n = h.code_size;
-    (void)futimes(fd, NULL);
+    touch(fd, &st);
     goto out;
 invalid:
     free(data);
@@ -977,7 +1063,7 @@ static bool cache_lookup(struct mf_shader_cache *sc, mesa_shader_stage stage, co
         sc->pending = pe;
         *claimed = true;
     }
-    char *dir = sc->dir ? strdup(sc->dir) : NULL;
+    char *dir = dir_with_locked(sc, key);
     pthread_mutex_unlock(&sc->lock);
     bool found = dir && disk_load(dir, stage, key, code, size, pd);
     free(dir);
