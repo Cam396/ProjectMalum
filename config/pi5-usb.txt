@@ -6,6 +6,7 @@ kernel_address=0x80000
 arm_64bit=1
 os_check=0
 enable_uart=1
+enable_rp1_uart=1
 dtparam=uart0=on
 dtparam=i2c_arm=on
 dtparam=spi=on
