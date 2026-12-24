@@ -113,13 +113,26 @@ Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
 
 ## Install
 
-**One command on a Mac. That's next.**
+**One command on a Mac. That's the whole setup.**
 
-The new installer runs on an Apple silicon Mac. No Linux, no Xcode, no Homebrew. Next we try it on real cards, and it comes out as soon as a card it made has started a Pi.
+1. Open Terminal on an Apple silicon Mac and paste this:
 
-**[Watch the releases](https://github.com/Cam396/ProjectMalum/releases)** to get it first: Watch → Custom → Releases.
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
+   ```
 
-Can't wait? **[Build it by hand →](docs/INSTALL.md)** You need a Linux machine, an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with the official 27 W supply, a spare SD card of 32 GB or more, and some patience.
+2. Answer a few questions and pick the SD card. The mascot does the rest.
+3. Put the card in the Pi and plug in the power.
+
+No Linux machine, no Xcode, no Homebrew. macOS comes straight from Apple, and nothing from Apple is in this repo.
+
+You need an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. NVMe needs [a new test](docs/STATUS.md).
+
+Want to look before you run it? [Read the script](install.sh), or [clone the repo and start it yourself](docs/INSTALL.md).
+
+It's new, so please [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
+
+**[The full install guide →](docs/INSTALL.md)**
 
 > [!WARNING]
 > Don't install macOS updates. They replace the kernel and system files Malum boots with. New images don't fetch them
