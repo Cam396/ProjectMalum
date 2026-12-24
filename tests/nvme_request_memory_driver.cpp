@@ -45,6 +45,7 @@ struct ScopedIoLock {
     ~ScopedIoLock() {}
 };
 void dsb_st() {}
+void dsb_sy() {}
 uint64_t phys_to_bcm2712_dma(uint64_t pa) {
     return pa + 0x1000000000ULL;
 }

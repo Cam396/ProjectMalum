@@ -10,6 +10,9 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 KEXT = TESTS.parent / "malum-kext"
 UNALIGNED = "    if (!is_write && (mapping.va & 63u) != 0u) return kIOReturnNoMemory;\n"
+BEFORE = "        mapping.sync(next * sb, cnt * sb);\n"
+AFTER = "        if (!is_write) mapping.sync(win_blk[k] * sb, win_cnt[k] * sb);\n"
+AWAIT = "        bool ok = await_io(d, win_slot[k], 5000000ULL);\n"
 
 
 def cut(source, start, end="\n}\n"):
@@ -54,6 +57,11 @@ class TestNvmeCache(unittest.TestCase):
     def test_the_model_finds_each_mistake(self):
         mistakes = {
             "a read into a buffer that shares a line with other data": [(UNALIGNED, "")],
+            "nothing cleaned before a command": [(BEFORE, "")],
+            "nothing invalidated after a read": [(AFTER, "")],
+            "invalidated while the drive still writes": [(AFTER, ""), (AWAIT, AFTER + AWAIT)],
+            "only part of a command cleaned": [(BEFORE, BEFORE.replace("cnt * sb", "cnt * sb - 64u"))],
+            "the next command's bytes cleaned": [(BEFORE, BEFORE.replace("next * sb", "(next + cnt) * sb"))],
         }
         for name, changes in mistakes.items():
             with self.subTest(name):

@@ -1136,8 +1136,11 @@ IOReturn blk_doDiscard(void *self, uint64_t block, uint64_t nblks) noexcept {
 IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks, bool is_write,
                    uint64_t &moved) noexcept {
     const uint32_t max_blks_per_cmd = d.info.max_transfer_bytes / d.info.sector_bytes;
-    /* Up to kWindow commands of this request in flight. The cache is maintained once for the whole buffer:
-     * cleaned before any DMA, and for reads invalidated again once every command has completed. */
+    /* Up to kWindow commands of this request in flight. The cache is maintained for each command's part of the
+     * buffer while others transfer: cleaned before the command is issued, so that no dirty line is written over
+     * the drive's data, and for reads invalidated again once the command has completed, because the CPU may have
+     * read old bytes ahead of time. Parts of a read never share a cache line. Parts of a write may, but nobody
+     * writes the buffer meanwhile, so cleaning a line twice changes nothing. */
     constexpr uint32_t kWindow = 16u;
     const uint64_t sb = d.info.sector_bytes;
     BufferMapping mapping(buffer);
@@ -1148,7 +1151,6 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
      * and later into RAM, over what the drive put there. Every length is a multiple of 512 bytes, so only the
      * start matters. */
     if (!is_write && (mapping.va & 63u) != 0u) return kIOReturnNoMemory;
-    mapping.sync(0u, nblks * sb);
 
     int win_slot[kWindow];
     uint64_t win_blk[kWindow], win_cnt[kWindow];
@@ -1165,6 +1167,8 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
                           is_write) &&
                  await_io(d, win_slot[k], 5000000ULL);
         }
+        platform::dsb_sy(); /* the completion was seen before the cache is touched */
+        if (!is_write) mapping.sync(win_blk[k] * sb, win_cnt[k] * sb);
         release_slot(d, win_slot[k]);
         if (ok) {
             platform::ScopedIoLock guard(d.lock);
@@ -1187,6 +1191,7 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
             i = acquire_slot(d);
         }
         const uint64_t cnt = (nblks - next) > max_blks_per_cmd ? max_blks_per_cmd : nblks - next;
+        mapping.sync(next * sb, cnt * sb);
         if (i < 0 || !start_rw(d, i, buffer, next * sb, block + next, cnt * sb, is_write)) {
             if (i >= 0) release_slot(d, i);
             good_until = next;
@@ -1201,7 +1206,6 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
     }
     while (used > 0u)
         finish_oldest();
-    if (!is_write) mapping.sync(0u, nblks * sb);
 
     moved = good_until * sb;
     return good_until == nblks ? kIOReturnSuccess : kIOReturnIOError;

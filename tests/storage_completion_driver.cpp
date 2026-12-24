@@ -197,6 +197,7 @@ struct ScopedIoLock {
     explicit ScopedIoLock(IOLock *) { ++g_locked; }
     ~ScopedIoLock() { --g_locked; }
 };
+void dsb_sy() {}
 } // namespace platform
 
 void cpu_cache_clean_inv(void *, size_t) {
