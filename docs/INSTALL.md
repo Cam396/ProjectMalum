@@ -133,7 +133,7 @@ they are built on Linux (a Raspberry Pi running Raspberry Pi OS works). Follow
 
 ```bash
 python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
-  --extra-args "malum_pi5=1 malum_sdhci_rw=1 malum_hdmi_audio=1 fips_mode=4"
+  --extra-args "malum_pi5=1"
 ```
 
 Add `pi5_pcie_gen=3` to `--extra-args` for an NVMe drive. For the graphics desktop, add the Metal

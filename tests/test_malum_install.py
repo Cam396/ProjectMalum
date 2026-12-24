@@ -31,7 +31,7 @@ class TestBootArgs(unittest.TestCase):
         self.assertIn("malum_sdhci_rw=1", default.split())  # a microSD card is read-only without it
         self.assertEqual(merged(None), default)
         self.assertEqual(merged("pi5_pcie_gen=3"), default + " pi5_pcie_gen=3")
-        self.assertEqual(merged("malum_hdmi_audio=0"), default.replace(" malum_hdmi_audio=1", "") + " malum_hdmi_audio=0")
+        self.assertEqual(merged("fips_mode=0"), default.replace(" fips_mode=4", "") + " fips_mode=0")
 
 
 class TestKernelCheck(unittest.TestCase):
