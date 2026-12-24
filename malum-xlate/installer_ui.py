@@ -1025,12 +1025,14 @@ class Screen(events.Reporter):
                      "2  Plug in the 27 W power supply. With a weaker",
                      "   one the Pi runs slowly.",
                      "3  Wait. White text runs over the screen first, then",
-                     "   the desktop or the sign-in window appears."]
+                     "   the desktop or the sign-in window appears.",
+                     "   The first start can take 10 minutes or more."]
         else:
             right = [self.paint.bold("Your image is ready"), "", *self.wrap(short_path(self.target), 0, 52), took, "",
                      "1  Write it to a drive of 32 GB or more:", "   malum-install --base-image, here or on Linux.",
                      "2  Connect the drive to the Raspberry Pi 5 and", "   plug in its 27 W power supply.",
-                     "3  Wait until the white text ends and macOS appears."]
+                     "3  Wait until the white text ends and macOS appears.",
+                     "   The first start can take 10 minutes or more."]
         self.scene(right, mascot.happy, 3.0)
         for note in self.notes:
             self.para("Note: " + note)

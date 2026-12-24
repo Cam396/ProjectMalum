@@ -54,7 +54,8 @@ The answers can also be options:
 
 That's the whole install. The Mac needs only the Xcode command line tools, no other computer and nothing from
 Homebrew. The first run downloads 25.6 GB from Apple; building the kernel and the image took two minutes on
-an M1 with everything downloaded.
+an M1 with everything downloaded. The Pi's first start is slow, because macOS sets itself up: in our test over the
+network it took seven minutes to the desktop. Give it 20 minutes before you call it stuck.
 
 On Linux, build a base image on a Mac first, then copy it and its `.json` manifest over:
 

@@ -293,6 +293,7 @@
      one the Pi runs slowly.
   3  Wait. White text runs over the screen first, then
      the desktop or the sign-in window appears.
+     The first start can take 10 minutes or more.
 
   Log: cache/logs/<time>-install.log
   Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md
@@ -312,7 +313,7 @@
   ██████▀████▀██████       one the Pi runs slowly.
   ▀█▀████████████▀█▀    3  Wait. White text runs over the screen first, then
    ▀██████████▀▀██▀        the desktop or the sign-in window appears.
-     ▀████▀▀████▀
+     ▀████▀▀████▀          The first start can take 10 minutes or more.
       █ █   █ █
 
   Log: cache/logs/<time>-install.log
@@ -333,7 +334,7 @@
   ██████▀████▀██████    2  Connect the drive to the Raspberry Pi 5 and
   ▀█▀████████████▀█▀       plug in its 27 W power supply.
    ▀██████████▀▀██▀     3  Wait until the white text ends and macOS appears.
-     ▀████▀▀████▀
+     ▀████▀▀████▀          The first start can take 10 minutes or more.
       █ █   █ █
 
   Log: cache/logs/<time>-install.log
