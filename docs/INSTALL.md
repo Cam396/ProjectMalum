@@ -238,7 +238,8 @@ On the Mac without `--base-image`:
    SHA-256.
 3. Downloads the Metal plug-in, which draws the desktop on the Pi's GPU, from this project's release (20 MB) and
    checks its SHA-256. `--metal-bundle PATH` uses one you built (see [malum-metal](../malum-metal/README.md)),
-   `--no-metal-bundle` leaves it out; the CPU then draws the desktop, slowly.
+   `--no-metal-bundle` leaves it out. The installer then turns off WindowServer, the part of macOS that draws the
+   desktop, on the new drive.
 4. Builds the kernel: translates the kernelcache from the IPSW, adds the shim and drivers from this checkout and
    packs it with the trust caches and the plug-in's code hashes (log in `<cache>/logs/`).
 5. Fetches the five Pi 5 device trees from raspberrypi/firmware at a pinned commit and checks
