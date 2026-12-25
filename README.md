@@ -139,7 +139,7 @@ and reached the desktop, once. Nobody has started a Pi from a card it made yet, 
 
 No Linux machine, no Xcode, no Homebrew. macOS comes straight from Apple, and nothing from Apple is in this repo.
 
-You need an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too, but [we haven't tested starting from one](docs/STATUS.md#nvme).
+You need an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with 8 GB of memory and the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too, but [we haven't tested starting from one](docs/STATUS.md#nvme).
 
 Want to look before you run it? [Read the script](install.sh), or [clone the repo and start it yourself](docs/INSTALL.md).
 
