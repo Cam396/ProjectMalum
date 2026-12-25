@@ -492,10 +492,20 @@ void service_power(NativeStation &station) noexcept {
         target = endpoint.power_target;
         endpoint.power_pending = false;
     }
+    const bool in_use = endpoint.associated || endpoint.connected || endpoint.join_pending;
+    const bool announce = endpoint.announce_pending && !in_use;
+    endpoint.announce_pending = false;
     kpi_IOLockUnlock(endpoint.lock);
-    if (!pending) return;
-    const bool ok = station.radio.set_radio_power(target);
-    klog("[MALUM-WIFI-NATIVE] native radio power=%u ok=%u\n", target, ok);
+    bool ok = true;
+    if (pending) {
+        ok = station.radio.set_radio_power(target);
+        klog("[MALUM-WIFI-NATIVE] native radio power=%u ok=%u\n", target, ok);
+    }
+    // airportd marks an interface that attaches after it has started as unavailable and refuses to
+    // auto-join until it hears otherwise. Nobody listens to the announcement made before the attach,
+    // so announce again when macOS asks for the radio to be on, even if it is on already. A connection
+    // that exists or is being requested is left alone.
+    if (announce && target && ok) (void)publish_mac80211_availability(true);
 }
 
 void service_country(NativeStation &station) noexcept {

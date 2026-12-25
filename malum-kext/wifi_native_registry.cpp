@@ -328,6 +328,7 @@ IOReturn power_requested(void *, void *, const uint8_t *power) noexcept {
         station.power_target = enable;
         station.power_pending = true;
     }
+    station.announce_pending = enable;
     if (!enable) {
         station.leave_pending = true;
         station.join_pending = false;
