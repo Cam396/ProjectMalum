@@ -170,6 +170,29 @@ class TestComposeRuns(Contract):
         code, ev, _ = run_cli(self.base_args("--out", str(out), "--size", "96m", "--rebuild"))
         self.assertEqual(code, events.REFUSED)
 
+    def test_receipt_does_not_name_the_account_that_built_it(self) -> None:
+        """The receipt is on BOOT, so it goes along when an image is passed on."""
+        home = self.dir / "Users" / "firstname.lastname"
+        home.mkdir(parents=True)
+        self.cache, out = home / "cache", home / "drive.img"
+        code, ev, err = run_cli(self.base_args("--out", str(out), "--size", "96m"))
+        self.assertEqual(code, 0, err)
+        with out.open("rb") as f:
+            boot = fat32.read_files(f, gpt.partitions(f)[0]["first_lba"] * 512)
+        self.assertEqual(json.loads(boot["malum-install.json"])["target"], {"file": "drive.img", "size": 96 * MIB})
+        saved = Path(self.check_stream(ev, 0)["data"]["receipt"]).read_text()
+        manifest = compose.manifest_path(out).read_text()
+        for text in (*(data.decode("latin-1") for data in boot.values()), saved, manifest):
+            self.assertNotIn("firstname.lastname", text)
+            self.assertNotIn(str(self.dir), text)
+
+    def test_target_record(self) -> None:
+        plan = SimpleNamespace(drive=None, size=5)
+        self.assertEqual(mi.target_record(plan, Path("/Users/someone/x.img")), {"file": "x.img", "size": 5})
+        plan.drive = SimpleNamespace(name="disk4", model="Reader", size=7)
+        self.assertEqual(mi.target_record(plan, Path("/Users/someone/x.img")),
+                         {"disk": "disk4", "model": "Reader", "size": 7})
+
     def test_stale_partial_is_replaced(self) -> None:
         out = self.dir / "p.img"
         partial = out.with_name(out.name + ".malum-partial")

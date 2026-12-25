@@ -561,6 +561,13 @@ def stage_radio(kernel: Path, args) -> str:
     return "pinned"
 
 
+def target_record(p, image: Path) -> dict:
+    """What the receipt says about the target. No folder: it would tell the account name to whoever gets the image."""
+    if p.drive:
+        return {"disk": p.drive.name, "model": p.drive.model, "size": p.drive.size}
+    return {"file": image.name, "size": p.size}
+
+
 def git_commit() -> str | None:
     archived = (HERE / "COMMIT").read_text().strip()  # filled in by git archive
     if re.fullmatch(r"[0-9a-f]{40}", archived):
@@ -1054,8 +1061,7 @@ def build_flow(args, rep, p: Plan) -> tuple:
                        "images": images, "kernel": {k: p.kernel[k] for k in ("sha256", "boot_args")},
                        "staged_boot_files": boot_files, "radio_firmware": radio,
                        "metal_bundle_cdhashes": p.cdhashes,
-                       "target": {"disk": p.drive.name, "model": p.drive.model, "size": p.drive.size} if p.drive
-                       else {"file": str(image), "size": p.size},
+                       "target": target_record(p, image),
                        "options": {"account": args.account, "auto_login": args.auto_login,
                                    "ssh_user_key": bool(args.ssh_key), "ssh_root_key": bool(args.root_ssh_key),
                                    "hostname": args.hostname, "timezone": args.timezone, "ip": args.ip}}
@@ -1189,8 +1195,7 @@ def compose_flow(args, rep, p: Plan) -> tuple:
                    "kernel": {k: p.kernel[k] for k in ("sha256", "boot_args")} if p.kernel else
                    {"sha256": hashlib.sha256(files["kernel_2712.img"]).hexdigest(), "from": "base image"},
                    "staged_boot_files": sorted(files), "radio_firmware": radio,
-                   "target": {"disk": p.drive.name, "model": p.drive.model, "size": p.drive.size} if p.drive
-                   else {"file": str(image), "size": p.size},
+                   "target": target_record(p, image),
                    "xart_role_set": True, "system_data_grouped": True, "keep_guids": args.keep_guids}
         partial = image.with_name(image.name + ".malum-partial")
         for stale in (partial, *(([image]) if p.drive else [])):
