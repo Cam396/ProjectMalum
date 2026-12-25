@@ -99,7 +99,7 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | 40-pin header | GPIO, I²C, SPI and serial. Off until you turn it on with `malum_header=1`. |
 | Fan, clock, power button | All there. Restart and shut down work too. |
 | Remote Login (SSH) | Give the installer your SSH key and it's on from the first start. |
-| Compute Module 5 | [SirBryan reports](https://github.com/Cam396/ProjectMalum/pull/51) that Malum reached the desktop on one. Ethernet on the CM5 should work now, with SirBryan's fix. It hasn't been tested on a CM5 yet. |
+| Compute Module 5 | [SirBryan](https://github.com/Cam396/ProjectMalum/pull/51) reached the desktop on one in one test. In the latest one, with an NVMe drive, the start stopped halfway. The cause isn't known yet. SirBryan's fix for its Ethernet is in, but not confirmed on a CM5 yet. |
 
 [The full list](docs/STATUS.md) has the details.
 
@@ -224,8 +224,8 @@ With two, we can try different ideas at the same time and keep what works best.
 
 ![Two block figures finish a heart made of blocks in many colors: Thank you. For every PR, every test and every bug report.](docs/assets/thanks.webp)
 
-With Cosmo's permission, Bluetooth, the Wi-Fi menu, the 40-pin header, CM5 and Pi 500+ support and most of the sensor
-work came from [Pectin](https://github.com/Cosmo/pectin). Pectin
+With Cosmo's permission, Bluetooth, the Wi-Fi menu, the 40-pin header, the groundwork for the CM5 and Pi 500+ and most
+of the sensor work came from [Pectin](https://github.com/Cosmo/pectin). Pectin
 [builds on Malum's work](https://github.com/Cosmo/pectin/blob/main/ACKNOWLEDGMENTS.md) in turn.
 
 Thanks to everyone who has sent PRs or tested on their own boards. The full list is on the
