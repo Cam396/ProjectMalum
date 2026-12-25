@@ -38,12 +38,21 @@ one of two test runs on 23 December WebKit reported a process as unresponsive, s
 | Feature | Status | Notes |
 |---|---|---|
 | Ethernet | Works | 941 Mbit/s one way, about 910 Mbit/s each way at once. |
-| Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. It joined the saved network by itself in 11 of 11 test starts on 25 December. If it doesn't for you, switch Wi-Fi off and on once. WPA3 is built in, but off until we've tested it (`malum_wifi_wpa3=1`). |
+| Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. After a start it joins your saved network by itself, which can take about a minute. [If it doesn't join](#if-wi-fi-doesnt-join-after-a-start). WPA3 is built in, but off until we've tested it (`malum_wifi_wpa3=1`). |
 | Bluetooth | Partly | Starts and shows up in macOS. Mice and headsets need more testing. |
 | USB | Works | Keyboards, mice, hubs and drives. |
 | SD card | Works | As the system disk. 55 to 59 MiB/s sequential reads. |
 | NVMe | Built in, not measured | Up to 63 commands at once, host memory buffer, TRIM and drive health. [More below](#nvme) |
 | Start over the network | Experimental | macOS comes from a disk image on another computer over Ethernet (`malum_netdisk=2`). One Pi 5 has reached the desktop that way, once. |
+
+### If Wi-Fi doesn't join after a start
+
+Sometimes macOS is ready before the Wi-Fi driver is, and then it didn't join the saved network by itself. v0.3.3 has a
+fix: in 11 test starts, nine of them with the driver late on purpose, Wi-Fi joined by itself every time.
+
+If you still aren't connected two minutes after the desktop appears, switch Wi-Fi off and on in the menu, then try
+picking your network there, then a restart. We haven't seen it fail with the fix, so we don't know which of these helps.
+Please [open an issue](https://github.com/Cam396/ProjectMalum/issues/new) and tell us what you saw.
 
 ### NVMe
 
