@@ -170,7 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--metal-bundle", type=Path, help="use this MalumV3DMetal.bundle instead of the release's; a "
                                                      "kernel given with --kernel must trust its CDHashes")
     s.add_argument("--no-metal-bundle", action="store_true",
-                   help="leave the graphics driver out: macOS draws the desktop on the CPU")
+                   help="leave the graphics driver out; the desktop is then turned off on the drive")
     w = ap.add_argument_group("drive writes")
     w.add_argument("--skip-verify", action="store_true", help="skip reading the drive back after writing")
     w.add_argument("--keep-image", action="store_true", help="keep the work image after writing a drive")
@@ -727,8 +727,7 @@ def save_receipt(args, receipt: dict) -> Path:
 
 # ---- install ---------------------------------------------------------------------------------
 
-NO_DRIVER = ("The drive gets no graphics driver: macOS draws the desktop on the CPU, and apps that need Metal "
-             "don't run")
+NO_DRIVER = "The drive gets no graphics driver, so the desktop is turned off on it"
 
 
 class Plan:
