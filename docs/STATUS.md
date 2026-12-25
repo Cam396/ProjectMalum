@@ -38,7 +38,7 @@ one of two test runs on 23 December WebKit reported a process as unresponsive, s
 | Feature | Status | Notes |
 |---|---|---|
 | Ethernet | Works | 941 Mbit/s one way, about 910 Mbit/s each way at once. |
-| Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. WPA3 is built in, but off until we've tested it (`malum_wifi_wpa3=1`). |
+| Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. It joined the saved network by itself in 11 of 11 test starts on 25 December. If it doesn't for you, switch Wi-Fi off and on once. WPA3 is built in, but off until we've tested it (`malum_wifi_wpa3=1`). |
 | Bluetooth | Partly | Starts and shows up in macOS. Mice and headsets need more testing. |
 | USB | Works | Keyboards, mice, hubs and drives. |
 | SD card | Works | As the system disk. 55 to 59 MiB/s sequential reads. |
