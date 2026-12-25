@@ -78,6 +78,8 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 - The desktop can stop for up to about two and a half seconds and then carry on, mostly the first time something opens.
   Versions before v0.3.0 could stop for up to half a minute.
 - Metal shaders that read the vertex or instance number, but not their first vertex input, can draw the wrong picture.
+- Metal shaders that use atomic compare-exchange get the wrong result back: a loop that repeats it may never finish, a
+  lock doesn't hold, and shaders that use it on `atomic<float>` don't compile.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.
