@@ -82,6 +82,9 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
   lock doesn't hold, and shaders that use it on `atomic<float>` don't compile.
 - Metal shaders that read memory in a loop can get wrong values after it when their threads leave the loop at
   different times. We don't know of an app where this shows.
+- Programs that count visible pixels (occlusion queries, used by some games and WebGL 2 pages) can cause wrong drawing
+  afterwards, also in other apps, even after the program has quit. Restarting the Pi clears it. Jeff Geerling found this
+  in Pectin's driver, and our code has the same fault. We haven't seen it happen on Malum.
 - Boards with less than 8 GB of memory aren't supported yet and probably won't start. A 16 GB board should work, but
   macOS uses only about 7 GB of it. We've only tested 8 GB.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
