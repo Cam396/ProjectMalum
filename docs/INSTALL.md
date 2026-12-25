@@ -44,6 +44,7 @@ asks for the drive, a name and an account, shows the whole plan and starts only 
 - Your Mac password is asked for once, right before the disk image is built. The question waits for you.
 - The Mac doesn't go to sleep by itself while the installer works. A closed lid still puts it to sleep.
 - Remove everything: `rm -rf ~/Malum`. That's the downloads and the finished image too, about 60 GB.
+  If an install was stopped while it built the image, use `sudo rm -rf ~/Malum`.
 
 Or use a checkout, which builds from what you have there:
 

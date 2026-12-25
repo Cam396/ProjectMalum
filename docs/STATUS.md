@@ -30,8 +30,9 @@ Safari only loads our Metal plug-in from the System volume. New drives have it t
 [`scripts/malum-plugin-install.sh`](../scripts/malum-plugin-install.sh). Without it, Safari draws without the GPU and
 leaves out some icons and button backgrounds, YouTube's player controls for example.
 
-With the plug-in in that place, our test page showed every icon correctly on a Pi, and WebGL, canvas and video ran. In
-one of two test runs on 23 December WebKit reported a process as unresponsive, so it isn't dependable yet.
+With the plug-in in that place, our test page showed every icon correctly on a Pi, and WebGL, canvas and video ran. On a
+very slow disk, WebKit can report a process as unresponsive or restart its graphics process once when Safari opens its
+first page. If the page stays blank, open it again. Google Maps draws the map, but not its controls.
 
 ## Network and storage
 
@@ -94,6 +95,8 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 - Programs that count visible pixels (occlusion queries, used by some games and WebGL 2 pages) can cause wrong drawing
   afterwards, also in other apps, even after the program has quit. Restarting the Pi clears it. Jeff Geerling found this
   while adding occlusion queries to Pectin, and our code has the same fault. We haven't seen it happen on Malum.
+- An app can hang or crash if the code it runs at the end of a GPU job needs a lock or queue that the app is still
+  holding while it starts that job. We haven't seen this in an app yet.
 - Boards with less than 8 GB of memory aren't supported yet and probably won't start. A 16 GB board should work, but
   macOS uses only about 7 GB of it. We've only tested 8 GB.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
