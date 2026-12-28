@@ -8,7 +8,7 @@ import source_tree
 
 ROOT = Path(__file__).resolve().parents[1]
 FULL_HD, UHD = ("1920x1080", "148500000"), ("3840x2160", "594000000")
-SDR, HDR = ("0", "0"), ("138", "0")
+SDR, HDR, HDR_TEN_BITS = ("0", "0"), ("138", "0"), ("138", "1")
 BGRA8888, BGRX1010102 = 7, 16
 
 
@@ -49,6 +49,17 @@ class TestHdmiEngine(unittest.TestCase):
         (sdr, hdr), _ = self.set_modes((FULL_HD, SDR), (FULL_HD, HDR))
         self.assertEqual((sdr["pixels"], hdr["pixels"]), (BGRA8888, BGRX1010102))
         self.assertEqual((sdr["packets"] >> 7 & 1, hdr["packets"] >> 7 & 1), (0, 1))
+
+    def test_ten_bits_reach_the_registers(self) -> None:
+        (ten, sdr), _ = self.set_modes((FULL_HD, HDR_TEN_BITS), (FULL_HD, SDR))
+        self.check_rate(ten)
+        self.assertEqual((ten["deep_color"], ten["gcp_word"]), (0x205, 0x510))
+        self.assertEqual((sdr["deep_color"], sdr["gcp_word"]), (0x200, 0x010))  # and leave them again
+        self.assertEqual((ten["gcp_config"], sdr["gcp_config"]), (1 << 31, 1 << 31))
+
+    def test_ten_bits_that_do_not_fit_are_refused(self) -> None:
+        (result,), _ = self.set_modes((UHD, HDR_TEN_BITS))
+        self.assertEqual(result, {"ok": 0})
 
 
 if __name__ == "__main__":

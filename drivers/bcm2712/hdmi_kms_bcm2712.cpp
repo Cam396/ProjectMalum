@@ -210,9 +210,10 @@ static void full_system_barrier() noexcept {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-/* Read-modify-write of one register in a single access (spec 5: "RMW"). */
+/* Read-modify-write of one register in a single access (spec 5: "RMW"): clear, then set. A field is written with
+ * its whole mask in clear_bits and its new value in set_bits. */
 static void rmw(const MmioRegion &region, uint32_t off, uint32_t set_bits, uint32_t clear_bits) noexcept {
-    region.wr32(off, (region.rd32(off) | set_bits) & ~clear_bits);
+    region.wr32(off, (region.rd32(off) & ~clear_bits) | set_bits);
 }
 
 /* Spec 11.1: poll a register field. Up to max_ms + 1 iterations: read, compare
