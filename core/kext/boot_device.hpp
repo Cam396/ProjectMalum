@@ -84,7 +84,8 @@ bool entry_is_recorded_root(const uint8_t *gpt_entry) noexcept;
 /* Pre-root publication policy for a storage driver. `has_apfs`: the disk's GPT has an Apple
  * APFS partition; `holds_recorded_root`: one of its entries satisfies entry_is_recorded_root().
  * Returns true if the disk may be published before IOFindBSDRoot resolves root (as the startup
- * disk); false means the driver publishes it only after root is resolved. Logs the reason. */
+ * disk); false means the driver publishes it with the other disks (publish_other_disks()), as
+ * does every disk that comes after root. Logs the reason. */
 bool publish_before_root(Transport transport, bool has_apfs, bool holds_recorded_root,
                          const char *who) noexcept;
 
@@ -97,6 +98,12 @@ OSDictionary *copy_root_media_matching(char *label, size_t label_len) noexcept;
  * mounted the startup volume, then set /chosen "boot-uuid" to its volume group UUID. Set late
  * on purpose: before IOFindBSDRoot it would select the root device. */
 void publish_boot_uuid(uint64_t root_id) noexcept;
+
+/* After root is resolved: call `publish`, which publishes all disks but the startup disk, once the
+ * startup disk's Data volume is mounted. macOS looks for the volumes with its keys (xART, iSCPreboot,
+ * Hardware) on every disk and mounts the first ones it finds, so a second Malum drive must not be
+ * there yet. Data comes after them. */
+void publish_other_disks(uint64_t root_id, void (*publish)()) noexcept;
 
 /* After IOFindBSDRoot: looks up the IOMedia that became root (`root_name`, e.g. "disk1s3"),
  * logs it and checks it against the recorded partition. Returns its registry entry ID (0 if not
