@@ -308,4 +308,16 @@ static inline int flagm_site_nop(const volatile uint32_t *words, uint32_t nwords
     return fs_flags_dead_after(words, nwords, idx, need, opts, why);
 }
 
+/* B .+8 if the instruction at words[idx] is the first of two CFINV, which together do nothing, else 0. Translators of x86
+ * code write such pairs, one to turn the carry round after a comparison and one before a condition that wants it as it was.
+ * The second stays: whoever jumps to it brings a carry that has to be turned round once. So this holds whatever the code
+ * around the two does, and needs no analysis. */
+#define FS_INSN_CFINV 0xd500401fu
+#define FS_INSN_SKIP_NEXT 0x14000002u
+
+static inline uint32_t flagm_pair_skip(const volatile uint32_t *words, uint32_t nwords, uint32_t idx) {
+    if (nwords < 2u || idx >= nwords - 1u) return 0u;
+    return words[idx] == FS_INSN_CFINV && words[idx + 1u] == FS_INSN_CFINV ? FS_INSN_SKIP_NEXT : 0u;
+}
+
 #endif /* MALUM_FLAGM_SITES_H */

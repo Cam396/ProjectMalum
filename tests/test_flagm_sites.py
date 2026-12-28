@@ -29,7 +29,7 @@ class TestFlagmSites(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         lines = out.stdout.splitlines()
         self.assertEqual(lines[-1], "PASS")
-        for name in ("classify", "sites", "page"):
+        for name in ("pair", "classify", "sites", "page"):
             self.assertIn(f"{name}: ok", lines)
 
     @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc") and shutil.which("qemu-aarch64"),

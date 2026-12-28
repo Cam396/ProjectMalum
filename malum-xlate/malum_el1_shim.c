@@ -250,9 +250,12 @@ static inline uint64_t abi_flags(void) {
  *
  * Sites the analysis keeps are recorded by physical address in the kext's kept table, so they are analysed
  * once; flagm_fast.S emulates them in the EL0 vector after a hit there. A stale entry (the page was reused)
- * only means a site is emulated instead of rewritten. Pages EL0 can write (a JIT's RWX region) are never
- * rewritten: their code can change after the analysis. FS_OPT_CALLS assumes no flag is passed across a call
- * or return (x86-64 psABI and AAPCS64); see flagm_sites.h. */
+ * only means a site is emulated instead of rewritten. In pages EL0 can write (a JIT's RWX region) no site becomes
+ * a NOP: their code can change after the analysis. FS_OPT_CALLS assumes no flag is passed across a call
+ * or return (x86-64 psABI and AAPCS64); see flagm_sites.h.
+ *
+ * Two CFINV in a row are jumped over there as well, also in native programs: some bring x86 code that was translated
+ * ahead of time, as The Witcher 2 does. Such pages are not signed, and private to the program, as it can write to them. */
 #include "flagm_sites.h"
 
 static inline uint32_t flagm_kept_slot(uint64_t pa) {
@@ -260,7 +263,8 @@ static inline uint32_t flagm_kept_slot(uint64_t pa) {
 }
 
 /* After the FlagM instruction w at user pc (physical pa, direct-map kva) was emulated: replace it by a NOP
- * if its flags are dead, else remember it as kept. Returns 1 if the word was rewritten. */
+ * if its flags are dead or by a jump over the CFINV that undoes it, else remember it as kept. Returns 1 if the
+ * word was rewritten. */
 static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w) {
     const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
     volatile uint64_t *kept = (volatile uint64_t *)abi[3];
@@ -268,10 +272,13 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     volatile uint64_t *slot = &kept[flagm_kept_slot(pa)];
     if (*slot == (pa | 1ULL)) return 0;
     /* Translated code only (a native app's page is signed), and not writable by EL0. */
-    int ok = current_thread_translated() && (at_el0(pc, 1) & 1ULL) != 0ULL;
-    if (ok)
-        ok = flagm_site_nop((const volatile uint32_t *)(kva & ~0x3fffULL), 0x1000u,
-                            (uint32_t)(kva & 0x3fffULL) >> 2, FS_OPT_CALLS, 0);
+    const volatile uint32_t *const page = (const volatile uint32_t *)(kva & ~0x3fffULL);
+    const uint32_t at = (uint32_t)(kva & 0x3fffULL) >> 2;
+    const int translated = current_thread_translated(), writable = (at_el0(pc, 1) & 1ULL) == 0ULL;
+    uint32_t repl = translated || writable ? flagm_pair_skip(page, 0x1000u, at) : 0u;
+    if (repl == 0u && translated && !writable && flagm_site_nop(page, 0x1000u, at, FS_OPT_CALLS, 0))
+        repl = FS_INSN_NOP;
+    int ok = repl != 0u;
     if (ok) {
         uint64_t par_w = 1;
         __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
@@ -284,7 +291,7 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     /* Only if the word is still the one that was analysed: another core or the page's owner may have
      * changed it since. */
     uint32_t old = w;
-    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(FS_INSN_NOP) : "memory");
+    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(repl) : "memory");
     if (old != w) return 0;
     __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
     return 1;
