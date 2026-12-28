@@ -43,6 +43,7 @@
 .equ ABI_RECORD_OFF, 8
 .equ ABI_FLAGS_OFF, 16
 .equ ABI_KEPT_OFF, 24
+.equ ABI_FRINT_OFF, 40
 .equ ABI_FLAG_FLAGM_FAST_BIT, 1
 .equ ABI_FLAG_FLAGM_NOP_BIT, 2
 .equ KEPT_SLOT_MASK, 0x3fff
@@ -133,6 +134,10 @@ flagm_fast_entry:
     mov     w6, #0x1e7e0000
     cmp     w5, w6
     b.eq    .Lfp
+    mov     w6, #0x1e680000                 // FRINT32Z Dd, Dn
+    orr     w6, w6, #0x4000
+    cmp     w5, w6
+    b.eq    .Lfrint_site
     adr     x0, .Lfp_words
     ldp     w6, w7, [x0]
     and     w5, w4, w6
@@ -276,6 +281,26 @@ flagm_fast_entry:
     ldp     x0, x1, [sp], #64
     b       flagm_xnu_el0_sync
 
+// FRINT32Z Dd, Dn. Each site in a program's own code goes to the C shim and the kext once: they put a SCVTF there
+// (core/kext/frint_site.h), or remember the site as kept. Those in the shared cache stay as they are. x2 = pc, x3 = pa.
+.Lfrint_site:
+    adrp    x0, flagm_trap_abi
+    add     x0, x0, #:lo12:flagm_trap_abi
+    ldr     x5, [x0, #ABI_FRINT_OFF]     // set only with TRAP_ABI_FLAG_FLAGM_NOP
+    cbz     x5, .Lfp
+    lsr     x5, x2, #31                     // in_shared_cache() in trap_census.hpp
+    sub     x5, x5, #3
+    cmp     x5, #2
+    b.lo    .Lfp
+    ldr     x7, [x0, #ABI_KEPT_OFF]
+    cbz     x7, .Lfp
+    lsr     x5, x3, #2
+    eor     x5, x5, x3, lsr #16
+    and     x5, x5, #KEPT_SLOT_MASK
+    ldr     x6, [x7, x5, lsl #3]
+    orr     x5, x3, #1
+    cmp     x5, x6
+    b.ne    .Lxnu
 // FJCVTZS / FRINT<32|64><Z|X> / an estimate marker. w4 = instruction.
 .Lfp:
     mrs     x0, cpacr_el1

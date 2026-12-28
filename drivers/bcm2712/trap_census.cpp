@@ -8,12 +8,13 @@
  */
 
 #include "trap_census.hpp"
+#include "jit_code.hpp"
 #include "status_bcm2712.hpp"
 #include "vma2_kpi.hpp"
 
 /* Must be the first thing in the RW region: build_malum_kext.py places this section there and checks it. */
 __attribute__((used, section(".data.malum_trap_abi"))) malum::trap_census::Abi malum_trap_census_abi = {
-    malum::trap_census::kAbiMagic, nullptr, 0u, nullptr, 0u, {}, 0u, {}, {}};
+    malum::trap_census::kAbiMagic, nullptr, 0u, nullptr, 0u, nullptr, {}, 0u, {}, {}};
 
 namespace malum::trap_census {
 
@@ -186,6 +187,10 @@ uint64_t configure_shim() noexcept {
             flagm &= ~kFlagFlagmNop;
         }
     }
+    /* Without it a FRINT32Z in generated JavaScript is emulated every time (frint_site.h). */
+    const bool frint = (flagm & kFlagFlagmNop) != 0u && jit_code::start(malum_trap_census_abi.flagm_kept);
+    __atomic_store_n(&malum_trap_census_abi.frint, frint ? &jit_code::replace_frint : nullptr,
+                     __ATOMIC_RELEASE);
     uint32_t rosetta_arg = 0u;
     const bool has_rosetta =
         kpi_PE_parse_boot_argn("malum_rosetta_cpu", &rosetta_arg, sizeof(rosetta_arg)) != 0;

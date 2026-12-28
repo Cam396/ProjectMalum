@@ -22,6 +22,7 @@
 #include <thread>
 #include <vector>
 
+#include "jit_code.hpp"
 #include "trap_census.hpp"
 #include "vma2_kpi.hpp"
 
@@ -50,6 +51,7 @@ std::vector<std::string> g_logs;
 std::vector<std::string> g_dict_keys;
 std::vector<std::string> g_published;
 
+bool g_jit_starts = true; /* jit_code::start() */
 void reset_stubs() {
     g_has_arg = false;
     g_arg = 0;
@@ -558,7 +560,7 @@ void test_start_and_abi() {
     assert(malum_trap_census_abi.flags == 0u);
     assert(sizeof(Abi) == 384 && offsetof(Abi, record) == 8 && offsetof(Abi, flags) == 16 &&
            offsetof(Abi, flagm_kept) == 24 && offsetof(Abi, t1_hvc_logs) == 32 &&
-           offsetof(Abi, no_relay) == 64 && offsetof(Abi, irqs) == 128);
+           offsetof(Abi, frint) == 40 && offsetof(Abi, no_relay) == 64 && offsetof(Abi, irqs) == 128);
 
     reset_stubs();
     assert(!start());
@@ -694,6 +696,7 @@ void test_flagm_policy() {
     g_flagm = 0u;
     malum_trap_census_abi.flagm_kept = nullptr;
     assert(configure_shim() == 0u && malum_trap_census_abi.flagm_kept == nullptr && g_malloc_calls == 0);
+    assert(malum_trap_census_abi.frint == nullptr);
     assert(g_logs.size() == 2 &&
            g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u%s)\n");
 
@@ -702,6 +705,7 @@ void test_flagm_policy() {
     g_has_flagm = true;
     g_flagm = 1u;
     assert(configure_shim() == kFlagFlagmFast && g_malloc_calls == 0);
+    assert(malum_trap_census_abi.frint == nullptr);
     assert(g_logs.size() == 2 &&
            g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u%s)\n");
 
@@ -712,6 +716,7 @@ void test_flagm_policy() {
     g_fips = 4u;
     assert(configure_shim() == (kFlagCorecryptoRw | kFlagFlagmFast | kFlagFlagmNop));
     assert(g_malloc_calls == 1);
+    assert(malum_trap_census_abi.frint == &malum::jit_code::replace_frint);
     uint64_t *kept = malum_trap_census_abi.flagm_kept;
     assert(kept != nullptr);
     for (uint32_t i = 0; i < kFlagmKeptSlots; ++i)
@@ -729,6 +734,18 @@ void test_flagm_policy() {
     g_flagm = 3u;
     g_malloc_fail_at = 1;
     assert(configure_shim() == kFlagFlagmFast && malum_trap_census_abi.flagm_kept == nullptr);
+    assert(malum_trap_census_abi.frint == nullptr);
+
+    /* =3, no memory for jit_code.cpp: FRINT32Z is emulated every time, the rest is as usual. */
+    reset_stubs();
+    g_has_flagm = true;
+    g_flagm = 3u;
+    g_jit_starts = false;
+    assert(configure_shim() == (kFlagFlagmFast | kFlagFlagmNop));
+    assert(malum_trap_census_abi.flagm_kept != nullptr && malum_trap_census_abi.frint == nullptr);
+    std::free(malum_trap_census_abi.flagm_kept);
+    malum_trap_census_abi.flagm_kept = nullptr;
+    g_jit_starts = true;
     reset_stubs();
     g_has_flagm = true;
     g_flagm = 0u;
@@ -874,3 +891,12 @@ int main() {
     std::printf("trap_census_driver: all assertions passed\n");
     return 0;
 }
+
+namespace malum::jit_code {
+bool replace_frint(uint64_t, uint64_t, uint64_t) noexcept {
+    return false;
+}
+bool start(uint64_t *) noexcept {
+    return g_jit_starts;
+}
+} // namespace malum::jit_code

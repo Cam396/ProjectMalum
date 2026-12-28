@@ -195,6 +195,7 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
 #define TRAP_ABI_VA 0xfffffe000ad1e000ULL
 #endif
 #define TRAP_ABI_T1_LOGS 4u /* word index: EL1 gate for MALUM_HVC_EL0_TIER1 (cap 12) */
+#define TRAP_ABI_FRINT 5u   /* word index: jit_code::replace_frint(), or null */
 #define TRAP_ABI_NO_RELAY 8u /* word index */
 #define TRAP_ABI_IRQS 16u
 #define TRAP_ABI_IRQ_CPUS 4u
@@ -227,6 +228,7 @@ struct shim_note {
 };
 
 typedef void (*trap_census_fn_t)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
+typedef _Bool (*frint_fn_t)(uint64_t pc, uint64_t pa, uint64_t kva);
 
 static inline void census_record(uint64_t pc, const struct shim_note *note, int rc) {
     const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
@@ -354,7 +356,15 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     /* FEAT_FRINTTS / FEAT_JSCVT first (el0_translate.h): emulated on every execution, the largest
      * steady-state trap source, and disjoint from every encoding below. */
     note->disp = CENSUS_EMUL_TIER3;
-    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
+    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) {
+        /* FRINT32Z Dd, Dn: the kext may put a SCVTF there that does as well (core/kext/frint_site.h). */
+        if ((w & 0xfffffc00u) == 0x1e684000u && abi_flags() != 0ULL) {
+            const uint64_t fn = ((const volatile uint64_t *)TRAP_ABI_VA)[TRAP_ABI_FRINT];
+            if (fn - TRAP_KEXT_RX_VA < TRAP_KEXT_RX_MAX && ((frint_fn_t)fn)(pc, pa, kva))
+                note->disp = CENSUS_WORD_REWRITE;
+        }
+        return SHIM_HANDLED;
+    }
     const uint32_t cpsr_before = ss->cpsr;
     if (flagm_emulate(ss, w)) { /* CFINV RMIF SETF8/16 AXFLAG XAFLAG (Rosetta 2) */
         /* x86 PF after ucomisd: V keeps "unordered" for the patched translator (nep_emulate.h). */
@@ -525,10 +535,12 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     /* SMP race guard: another core may have just finished Tier-1 page rewriting
      * between this core's instruction fetch (which trapped on PAC/BTI/ECV) and
      * our load of *kva here. If *kva is now a rewritten ARMv8.2 instruction,
-     * invalidate I-cache and cleanly retry ss->pc instead of raising SIGILL! */
-    if (w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu || (w & 0xfffffc1fu) == 0xd63f0000u ||
-        (w & 0xfffffc1fu) == 0xd61f0000u || (w & 0xffffffe0u) == 0xaa1f03e0u ||
-        (w & 0xffffffe0u) == 0xd53be040u || (w & 0xffffffe0u) == 0xd53be020u) {
+     * invalidate I-cache and cleanly retry ss->pc instead of raising SIGILL!
+     * SCVTF Dd, Wn is there from frint_fn_t; no processor traps on it otherwise. */
+    if ((w & 0xfffffc00u) == 0x1e620000u || w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu ||
+        (w & 0xfffffc1fu) == 0xd63f0000u || (w & 0xfffffc1fu) == 0xd61f0000u ||
+        (w & 0xffffffe0u) == 0xaa1f03e0u || (w & 0xffffffe0u) == 0xd53be040u ||
+        (w & 0xffffffe0u) == 0xd53be020u) {
         flush_code_word(kva);
         note->disp = CENSUS_RETRY;
         return 0;
