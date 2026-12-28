@@ -8,12 +8,14 @@
  */
 
 #include "trap_census.hpp"
+#include "flagm_veneers.hpp"
+#include "jit_code.hpp"
 #include "status_bcm2712.hpp"
 #include "vma2_kpi.hpp"
 
 /* Must be the first thing in the RW region: build_malum_kext.py places this section there and checks it. */
 __attribute__((used, section(".data.malum_trap_abi"))) malum::trap_census::Abi malum_trap_census_abi = {
-    malum::trap_census::kAbiMagic, nullptr, 0u, nullptr, {}, 0u, {}, {}};
+    malum::trap_census::kAbiMagic, nullptr, 0u, nullptr, nullptr, nullptr, {}, 0u, {}, {}};
 
 namespace malum::trap_census {
 
@@ -186,6 +188,13 @@ uint64_t configure_shim() noexcept {
             flagm &= ~kFlagFlagmNop;
         }
     }
+    const bool veneers = (flagm & kFlagFlagmNop) != 0u &&
+                         (flagm_patch_arg(has_flagm, flagm_arg) & kFlagmPatchVeneers) != 0u &&
+                         flagm_veneers::start();
+    __atomic_store_n(&malum_trap_census_abi.veneer_slot, veneers ? &flagm_veneers::slot : nullptr,
+                     __ATOMIC_RELEASE);
+    const bool jit = (flagm & kFlagFlagmNop) != 0u && jit_code::start();
+    __atomic_store_n(&malum_trap_census_abi.jit_code, jit ? &jit_code::generated : nullptr, __ATOMIC_RELEASE);
     uint32_t rosetta_arg = 0u;
     const bool has_rosetta =
         kpi_PE_parse_boot_argn("malum_rosetta_cpu", &rosetta_arg, sizeof(rosetta_arg)) != 0;
@@ -197,8 +206,9 @@ uint64_t configure_shim() noexcept {
     g_flagm_default = !has_flagm;
     g_rosetta_default = !has_rosetta;
     g_shim_configured = true;
-    klog("[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u%s)\n", (flags & kFlagFlagmFast) ? 1u : 0u,
-         (flags & kFlagFlagmNop) ? 1u : 0u, g_flagm_patch, has_flagm ? "" : ", default");
+    klog("[malum:trap] flagm: fast=%u nop=%u veneers=%u (malum_flagm_patch=%u%s)\n",
+         (flags & kFlagFlagmFast) ? 1u : 0u, (flags & kFlagFlagmNop) ? 1u : 0u, veneers ? 1u : 0u,
+         g_flagm_patch, has_flagm ? "" : ", default");
     if (has_rosetta)
         klog("[malum:trap] x86_64 threads run on CPU %u, or the highest present below it "
              "(malum_rosetta_cpu)\n",

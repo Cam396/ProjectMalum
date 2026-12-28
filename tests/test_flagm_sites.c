@@ -275,7 +275,24 @@ static void test_page(void) {
     printf("page: ok\n");
 }
 
+static void test_pair(void) {
+    const uint32_t code[] = {SUBS, CFINV, CFINV, BHS2, CFINV, SUB1, CFINV, CFINV, CFINV, CFINV};
+    const uint32_t n = N(code);
+    const unsigned first[] = {1, 6, 7, 8};
+    unsigned found = 0;
+    for (uint32_t i = 0; i < n + 2u; ++i) {
+        const uint32_t w = flagm_pair_skip(code, n, i);
+        const int want = found < N(first) && first[found] == i;
+        CHECK(w == (want ? 0x14000002u : 0u)); /* b .+8; none for the last word, whose neighbour is unknown */
+        found += (unsigned)want;
+    }
+    CHECK(found == N(first));
+    CHECK(flagm_pair_skip(code + 1, 1, 0) == 0u && flagm_pair_skip(code, 0, 0) == 0u);
+    printf("pair: ok\n");
+}
+
 int main(void) {
+    test_pair();
     test_classify();
     test_sites();
     test_page();

@@ -140,6 +140,30 @@ and the fallback under QEMU.
 
 The check and the native mode follow Pectin (ef7a2d3, 039e2a3, d31ba9e, adf68d7) by Cosmo.
 
+## Instructions of the M1 in other programs
+
+Compilers for macOS take the processor for an M1 and use `LDAPUR`, `LDAPURS` and `STLUR` (FEAT_LRCPC2) for atomic members of a class, and `EOR3` and
+`BCAX` (FEAT_SHA3) for two exclusive-ors in a row. No single instruction of the A76 does the same, so they stay emulated. `flagm_fast.S` does that
+in the exception vector, 4 to 6 times as fast as through XNU, with the same steps as the C shim: `AT S1E0R` or `S1E0W` at the user's address, then `LDAR` or
+`STLR` at the page's direct-map address. What is unaligned, unmapped or not allowed still goes to the C shim. `tests/test_flagm_fast.py` compares both in
+QEMU, and `insncheck/rcpc2_faults.c` tries the faults on the machine and measures. Code of x86 programs that was translated ahead of time brings its own `CFINV` and
+`RMIF`; what `malum-kext/flagm_veneer.h` puts in their place is checked against the instructions in QEMU (`tests/flagm_veneer_diff.c`) and on
+the machine by `insncheck/veneers.c`.
+
+JavaScriptCore generates `FRINT32Z` and `FJCVTZS` (FEAT_FRINTTS, FEAT_JSCVT) in all of Apple's programs and asks nobody whether the processor has them.
+`FRINT32Z` only ever answers whether a number was an integer, between an `FCVTZS` and an `FCMP`. When such a one traps for the first time, `SCVTF` of the
+integer takes its place (`frint_site.h`): 2.5 ns instead of 120. The shim does that in memory that the program has marked as generated
+JavaScript, in Apple's own programs only (`malum-kext/jit_code.cpp`). `tests/test_frint_site.py` compares both in QEMU. `FJCVTZS`, for
+`x | 0` of a number with a fraction, has no such replacement and takes 105 ns.
+
+## Loads with pointer authentication
+
+`LDRAA` and `LDRAB` do not belong to the substitutions that the shim makes in a whole page at once: their pattern has only 8 fixed bits, and
+data between the code could match. So each one is replaced when it traps for the first time (`ldraa_site_rewrite()`), by the `LDR` or `LDUR` that
+does the same without the authentication (`ldraa_plain()`). Offsets that do not fit into those stay emulated on every
+execution. libc++abi's `dynamic_cast` runs two to four of them for each class it looks at; before this they made more than a fifth of the
+time of SuperTuxKart with OpenGL.
+
 ## Preserving the userspace corecrypto self-test on 26B131
 
 With the original `cc_fips_test` on an SD install, rewriting instructions in `libcorecrypto.dylib` changes

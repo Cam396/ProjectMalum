@@ -187,7 +187,10 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
 #ifndef TRAP_ABI_VA /* tests/early_irq_qemu.c has its own */
 #define TRAP_ABI_VA 0xfffffe000ad1e000ULL
 #endif
-#define TRAP_ABI_NO_RELAY 8u /* word index */
+#define TRAP_ABI_VENEER_SLOT 4u /* word indices */
+#define TRAP_ABI_VENEER_WORDS 8u
+#define TRAP_ABI_JIT_CODE 5u
+#define TRAP_ABI_NO_RELAY 8u
 #define TRAP_ABI_IRQS 16u
 #define TRAP_ABI_IRQ_CPUS 4u
 #define TRAP_ABI_MAGIC 0x32534e4350415254ULL /* "TRAPCNS2" */
@@ -250,17 +253,79 @@ static inline uint64_t abi_flags(void) {
  *
  * Sites the analysis keeps are recorded by physical address in the kext's kept table, so they are analysed
  * once; flagm_fast.S emulates them in the EL0 vector after a hit there. A stale entry (the page was reused)
- * only means a site is emulated instead of rewritten. Pages EL0 can write (a JIT's RWX region) are never
- * rewritten: their code can change after the analysis. FS_OPT_CALLS assumes no flag is passed across a call
- * or return (x86-64 psABI and AAPCS64); see flagm_sites.h. */
+ * only means a site is emulated instead of rewritten. In pages EL0 can write (a JIT's RWX region) no site becomes
+ * a NOP: their code can change after the analysis. FS_OPT_CALLS assumes no flag is passed across a call
+ * or return (x86-64 psABI and AAPCS64); see flagm_sites.h.
+ *
+ * Two CFINV in a row are jumped over there as well, also in native programs: some bring x86 code that was translated
+ * ahead of time, as The Witcher 2 does. Such pages are not signed, and private to the program, as it can write to them.
+ * What is left there becomes a branch to a veneer (malum-kext/flagm_veneer.h), if the kext finds room for one near by. Neither depends
+ * on the code around the instruction, only on the instruction itself. */
 #include "flagm_sites.h"
+#include "frint_site.h"
 
 static inline uint32_t flagm_kept_slot(uint64_t pa) {
     return (uint32_t)((pa >> 2) ^ (pa >> 16)) & (TRAP_ABI_FLAGM_KEPT_SLOTS - 1u);
 }
 
+/* The kernel's own mapping of the word at user address va, or 0 if it is not there now. */
+static inline uint64_t user_kva(uint64_t va) {
+    uint64_t par = 1;
+    __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1\n" : "=r"(par) : "r"(va) : "memory");
+    return (par & 1ULL) ? 0ULL : call_phystokv((par & 0x0000fffffffff000ULL) | (va & 0xfffULL));
+}
+
+/* The branch to a new veneer that does what w at pc does, or 0. The kext makes it and finds the place for it, which can sleep: what
+ * was known about the page at pc has to be looked up again. The veneer is there for every core before anyone can branch to it. */
+static uint32_t flagm_veneer_branch(uint64_t pc, uint32_t w) {
+    const uint64_t fn = ((const volatile uint64_t *)TRAP_ABI_VA)[TRAP_ABI_VENEER_SLOT];
+    uint32_t code[TRAP_ABI_VENEER_WORDS];
+    if (fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX) return 0u;
+    const uint64_t at = ((uint64_t (*)(uint64_t, uint32_t, uint32_t *))fn)(pc, w, code);
+    volatile uint32_t *to = at != 0ULL ? (volatile uint32_t *)user_kva(at) : 0;
+    if (to == 0) return 0u;
+    for (uint32_t i = 0; i < TRAP_ABI_VENEER_WORDS; ++i)
+        to[i] = code[i];
+    __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(to) : "memory");
+    return 0x14000000u | ((uint32_t)((at - pc) >> 2) & 0x3ffffffu); /* the kext knows how far a B reaches */
+}
+
+/* Put repl in the place of w at kva. Returns 1 if that is done, 0 if another core or the page's owner has changed the word since it
+ * was looked at, and -1 if the kernel cannot write there. */
+static int site_replace(uint64_t kva, uint32_t w, uint32_t repl) {
+    uint64_t par_w = 1;
+    uint32_t old = w;
+    __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
+    if (par_w & 1ULL) return -1;
+    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(repl) : "memory");
+    if (old != w) return 0;
+    __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
+    return 1;
+}
+
+/* After the FRINT32Z w at user pc was emulated: the SCVTF that does as well there, or remember it as kept, so that flagm_fast.S
+ * does the next ones. Returns 1 if the word was rewritten. */
+static int frint_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w) {
+    const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
+    volatile uint64_t *kept = (volatile uint64_t *)abi[3];
+    const uint64_t fn = abi[TRAP_ABI_JIT_CODE], at = (kva & 0x3fffULL) >> 2;
+    if (kept == 0 || fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX || in_shared_region(pc)) return 0;
+    volatile uint64_t *slot = &kept[flagm_kept_slot(pa)];
+    if (*slot == (pa | 1ULL)) return 0;
+    const uint32_t repl = at >= 1u && at <= 0xffdu ? frint_site((const volatile uint32_t *)kva) : 0u;
+    int done = -1;
+    if (repl != 0u && ((_Bool(*)(uint64_t))fn)(pc)) {
+        /* Not if the page has moved, or been taken away, while the kext looked: it traps again. */
+        if (user_kva(pc) != kva || frint_site((const volatile uint32_t *)kva) != repl) return 0;
+        done = site_replace(kva, w, repl);
+    }
+    if (done < 0) *slot = pa | 1ULL;
+    return done > 0;
+}
+
 /* After the FlagM instruction w at user pc (physical pa, direct-map kva) was emulated: replace it by a NOP
- * if its flags are dead, else remember it as kept. Returns 1 if the word was rewritten. */
+ * if its flags are dead, by a jump over the CFINV that undoes it or to a veneer, else remember it as kept. Returns 1 if the
+ * word was rewritten. */
 static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w) {
     const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
     volatile uint64_t *kept = (volatile uint64_t *)abi[3];
@@ -268,24 +333,37 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     volatile uint64_t *slot = &kept[flagm_kept_slot(pa)];
     if (*slot == (pa | 1ULL)) return 0;
     /* Translated code only (a native app's page is signed), and not writable by EL0. */
-    int ok = current_thread_translated() && (at_el0(pc, 1) & 1ULL) != 0ULL;
-    if (ok)
-        ok = flagm_site_nop((const volatile uint32_t *)(kva & ~0x3fffULL), 0x1000u,
-                            (uint32_t)(kva & 0x3fffULL) >> 2, FS_OPT_CALLS, 0);
-    if (ok) {
-        uint64_t par_w = 1;
-        __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
-        ok = (par_w & 1ULL) == 0ULL;
+    const volatile uint32_t *const page = (const volatile uint32_t *)(kva & ~0x3fffULL);
+    const uint32_t at = (uint32_t)(kva & 0x3fffULL) >> 2;
+    const int translated = current_thread_translated(), writable = (at_el0(pc, 1) & 1ULL) == 0ULL;
+    uint32_t repl = translated || writable ? flagm_pair_skip(page, 0x1000u, at) : 0u;
+    if (repl == 0u && translated && !writable && flagm_site_nop(page, 0x1000u, at, FS_OPT_CALLS, 0))
+        repl = FS_INSN_NOP;
+    if (repl == 0u && !translated && writable) {
+        repl = flagm_veneer_branch(pc, w);
+        /* Not if the page has moved, or been taken away, while the kext looked for a place: it traps again. */
+        if (repl != 0u && ((at_el0(pc, 1) & 1ULL) != 0ULL || user_kva(pc) != kva)) return 0;
     }
-    if (!ok) {
-        *slot = pa | 1ULL;
-        return 0;
-    }
-    /* Only if the word is still the one that was analysed: another core or the page's owner may have
-     * changed it since. */
-    uint32_t old = w;
-    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(FS_INSN_NOP) : "memory");
-    if (old != w) return 0;
+    const int done = repl != 0u ? site_replace(kva, w, repl) : -1;
+    if (done < 0) *slot = pa | 1ULL;
+    return done > 0;
+}
+
+/* Replace the LDRAA/LDRAB w that trapped at user pc (direct-map kva) by its plain load, if it has one. It was just executed, so
+ * it is an instruction. libc++abi's dynamic_cast has one for every class it looks at, and a trap costs a thousand times the
+ * load. As for Tier 1 only Apple's own code is touched, no page that EL0 can write, and corecrypto only without its
+ * self-test. Apple's is what lies in the shared region, or has other instructions of arm64e around it: in a page that Tier 1 has
+ * been to, there are none left. Returns 1 when the instruction can be executed again. */
+static int ldraa_site_rewrite(uint64_t pc, uint64_t kva, uint32_t w) {
+    uint32_t plain, old = w;
+    const volatile uint32_t *page = (const volatile uint32_t *)(kva & ~0x3fffULL);
+    uint64_t par_w = 1;
+    if (!ldraa_plain(w, &plain) || (at_el0(pc, 1) & 1ULL) == 0ULL) return 0;
+    __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
+    if ((par_w & 1ULL) || !(in_shared_region(pc) || arm64e_page(page))) return 0;
+    if ((abi_flags() & TRAP_ABI_FLAG_CORECRYPTO_RW) == 0ULL && corecrypto_page(page)) return 0;
+    /* Another core may have been faster, or the page's owner may have changed it: then execute what is there now. */
+    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(plain) : "memory");
     __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
     return 1;
 }
@@ -338,7 +416,12 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     /* FEAT_FRINTTS / FEAT_JSCVT first (el0_translate.h): emulated on every execution, the largest
      * steady-state trap source, and disjoint from every encoding below. */
     note->disp = CENSUS_EMUL_TIER3;
-    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
+    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) {
+        if ((w & 0xfffffc00u) == 0x1e684000u && !current_thread_translated() &&
+            frint_site_rewrite(pc, pa, kva, w))
+            note->disp = CENSUS_WORD_REWRITE;
+        return SHIM_HANDLED;
+    }
     const uint32_t cpsr_before = ss->cpsr;
     if (flagm_emulate(ss, w)) { /* CFINV RMIF SETF8/16 AXFLAG XAFLAG (Rosetta 2) */
         /* x86 PF after ucomisd: V keeps "unordered" for the patched translator (nep_emulate.h). */
@@ -417,6 +500,10 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      *    mask = 0xff200400, match = 0xf8200400. Pointer authentication is not checked
      *    (Cortex-A76 has no FEAT_PAuth); the PAC field is stripped and the load is done. */
     if ((w & 0xff200400u) == 0xf8200400u) {
+        if (ldraa_site_rewrite(pc, kva, w)) {
+            note->disp = CENSUS_WORD_REWRITE;
+            return 0;
+        }
         uint32_t rt = w & 31u;
         uint32_t rn = (w >> 5) & 31u;
         uint32_t wb = (w >> 11) & 1u;
@@ -505,10 +592,10 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      * between this core's instruction fetch (which trapped on PAC/BTI/ECV) and
      * our load of *kva here. If *kva is now a rewritten ARMv8.2 instruction,
      * invalidate I-cache and cleanly retry ss->pc instead of raising SIGILL! */
-    if (w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu ||
-        (w & 0xfffffc1fu) == 0xd63f0000u || (w & 0xfffffc1fu) == 0xd61f0000u ||
-        (w & 0xffffffe0u) == 0xaa1f03e0u || (w & 0xffffffe0u) == 0xd53be040u ||
-        (w & 0xffffffe0u) == 0xd53be020u) {
+    if (w == 0xd503201fu || (w & 0xfc000000u) == 0x14000000u /* B, to a veneer or over a CFINV */ ||
+        w == 0xd65f03c0u || w == 0xd5033fdfu || (w & 0xfffffc1fu) == 0xd63f0000u ||
+        (w & 0xfffffc1fu) == 0xd61f0000u || (w & 0xffffffe0u) == 0xaa1f03e0u ||
+        (w & 0xffffffe0u) == 0xd53be040u || (w & 0xffffffe0u) == 0xd53be020u) {
         __asm__ volatile("ic ialluis\ndsb ish\nisb" ::: "memory");
         note->disp = CENSUS_RETRY;
         return 0;
