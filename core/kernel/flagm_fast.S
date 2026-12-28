@@ -25,6 +25,9 @@
 //   SPSR_EL1 is AArch64 EL0t and not single-stepping, ELR_EL1 is aligned and translates for EL1
 //   FlagM: with TRAP_ABI_FLAG_FLAGM_NOP set, the site is in the kept table (the C shim has seen it and kept
 //     it); the word is one of the six instructions
+//   FRINT32Z Dd, Dn with the kext's function in the ABI (malum_flagm_patch bit 4), in a native program's own code: the site
+//     is in the kept table. The others go to the C shim, which has the kext put a SCVTF there if it can
+//     (core/kext/frint_site.h), and so does a kept one every 65,536th time
 //   FP: CPACR_EL1.FPEN is 0b11, FP enabled at EL0 and EL1 (XNU sets it at boot and never changes it; its
 //     own EL0 entry stores q0-q31 without touching CPACR_EL1); flagm_fp_regs (fp_fast_regs in
 //     el0_translate.h, the C shim's own implementation) accepts the word
@@ -300,10 +303,18 @@ flagm_fast_entry:
     lsr     x5, x3, #2
     eor     x5, x5, x3, lsr #16
     and     x5, x5, #KEPT_SLOT_MASK
-    ldr     x6, [x7, x5, lsl #3]
+    add     x7, x7, x5, lsl #3
+    ldr     x6, [x7]
     orr     x5, x3, #1
-    cmp     x5, x6
+    eor     x5, x5, x6
+    tst     x5, #0xffffffffffff
     b.ne    .Lxnu
+    // The table knows a site by its physical address, and nothing takes it out when the page gets other code. So bits 63:48 count
+    // how often it came here, and when they are full the kext looks at it again. In a loop that is every few milliseconds.
+    mov     x5, #0x1000000000000
+    adds    x6, x6, x5
+    b.cs    .Lxnu
+    str     x6, [x7]
 // FJCVTZS / FRINT<32|64><Z|X> / an estimate marker. w4 = instruction.
 .Lfp:
     mrs     x0, cpacr_el1

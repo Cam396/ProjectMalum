@@ -366,8 +366,28 @@ static void frint_sites(void) {
     *slot = pa; /* without the tag bit: not a hit */
     run_case(frint | 5u << 5 | 6u, 0, 0);
     *slot = pa | 1u;
-    for (int k = 0; k < 300; ++k)
+    for (uint64_t k = 0; k < 300; ++k) {
         run_case(frint | (uint32_t)(rnd() & 1023), 0, 1);
+        if (*slot != ((pa | 1u) | (k + 1u) << 48)) fail("count", frint, *slot, k + 1u);
+    }
+    /* Its 65,536th time it goes to XNU, so that a mark that was left by other code does not stay. */
+    code[0] = frint | 5u << 5 | 6u;
+    code[1] = 0xf1000400u; /* subs x0, x0, #1 */
+    code[2] = 0x54ffffc1u; /* b.ne code[0] */
+    code[3] = 0xd4000001u; /* svc #0 */
+    __asm__ volatile("dsb sy\nic iallu\ndsb sy\nisb" ::: "memory");
+    static struct hframe in;
+    in.x[0] = 65535u - 300u;
+    in.elr = pa;
+    slow_ec0 = 0;
+    harness_run(&in);
+    if (slow_ec0 != 0u) fail("looked at again too early", frint, slow_ec0, 0);
+    in.x[0] = 1u;
+    harness_run(&in);
+    if (slow_ec0 != 1u) fail("a kept site is not looked at again", frint, slow_ec0, 1);
+    if (*slot != ((pa | 1u) | 0xffffull << 48)) fail("only the kext starts the count anew", frint, *slot, 0);
+    *slot = pa | 1u; /* as it does */
+    run_case(frint | 5u << 5 | 6u, 0, 1);
     *slot = (pa + 4u) | 1u;
     run_case(frint | 5u << 5 | 6u, 0, 0);
     *slot = 0;

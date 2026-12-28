@@ -118,7 +118,6 @@ int main() {
     g_apples = false;
     CHECK(!trap(0u) && kept(0u) && g_asked == 0 && g_page[1] == kSite[1]);
     g_apples = true;
-    CHECK(!trap(0u) && g_asked == 0); /* not looked at again */
     g_tag = 0u;
     CHECK(!trap(0x1000u) && kept(0x1000u) && g_asked == 1);
     g_tag = 64u;
@@ -166,6 +165,26 @@ int main() {
     CHECK(!trap(0x8000u) && !kept(0x8000u) && g_page[1] == kScvtf);
     put();
     CHECK(trap(0x8000u) && g_page[1] == kScvtf);
+    /* or while this found that the place is not to be replaced */
+    put();
+    g_apples = false;
+    g_process = 2;
+    g_while_asleep = [] { g_page[1] = kScvtf; };
+    CHECK(!trap(0x8000u) && !kept(0x8000u) && g_page[1] == kScvtf);
+    g_while_asleep = nullptr;
+    /* A mark stays as long as nothing has changed. But the page can go to another program, or get other code: the next look
+     * replaces what is there now, and the mark is gone. */
+    put();
+    CHECK(!trap(0x9000u) && kept(0x9000u) && !trap(0x9000u) && kept(0x9000u) && g_page[1] == kSite[1]);
+    /* flagm_fast.S counts in bits 63:48; the look at it starts that anew */
+    auto &entry = g_kept[malum::trap_census::kept_slot(0x7009004u)];
+    entry |= 0xffffull << 48;
+    CHECK(!trap(0x9000u) && kept(0x9000u));
+    entry |= 0xffffull << 48;
+    g_apples = true;
+    g_process = 3;
+    CHECK(trap(0x9000u) && entry == 0u && g_page[1] == kScvtf);
+    g_process = 0;
     /* a library in the shared cache is left alone, without a place in the table */
     put();
     CHECK(!replace_frint(0x180001004u, 0x9001004u, reinterpret_cast<uint64_t>(&g_page[1])));

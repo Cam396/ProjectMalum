@@ -291,6 +291,7 @@ const Sample kSamples[] = {
     {0xaa1f03e5u, Insn::kNative, "mov x5, xzr"},
     {0xd53be046u, Insn::kNative, "mrs x6, CNTVCT_EL0"},
     {0xd53be027u, Insn::kNative, "mrs x7, CNTPCT_EL0"},
+    {0x1e6200a3u, Insn::kNative, "scvtf d3, w5"},
     {0x8b020020u, Insn::kOther, "add x0, x1, x2"},
     {0xf9400483u, Insn::kOther, "ldr x3, [x4, #8]"},
     {0xf8bfc0c5u, Insn::kOther, "ldapr x5, [x6]"},

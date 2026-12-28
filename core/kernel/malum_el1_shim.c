@@ -185,7 +185,9 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
  * it those 36 pages stay pristine and every PAC instruction in them is emulated.
  * TRAP_ABI_FLAG_FLAGM_FAST and TRAP_ABI_FLAG_FLAGM_NOP: malum_flagm_patch bits 1 and 2. FAST is read only by
  * flagm_fast.S in the EL0 vector; NOP makes flagm_site_rewrite() below replace dead FlagM instructions. The
- * fourth word is then the kept-site table, TRAP_ABI_FLAGM_KEPT_SLOTS words that both of them read.
+ * fourth word is then the kept-site table, TRAP_ABI_FLAGM_KEPT_SLOTS words that both of them read. Bit 4 has no flag: with it
+ * the sixth word (TRAP_ABI_FRINT) points to jit_code::replace_frint(), which frint_replaced() below calls for a FRINT32Z, and
+ * which has its kept sites in the same table.
  * Bits 15:8 (TRAP_ABI_ROSETTA_CPU_MASK): malum_rosetta_cpu + 1, the CPU bind_translated_thread() uses; 0 leaves
  * TRANSLATED_CPU.
  *

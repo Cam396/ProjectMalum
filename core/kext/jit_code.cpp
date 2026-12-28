@@ -95,6 +95,10 @@ bool generated(uint64_t pc) noexcept {
     return yes;
 }
 
+constexpr bool is_frint(uint32_t w) noexcept {
+    return (w & 0xfffffc00u) == 0x1e684000u; /* FRINT32Z Dd, Dn */
+}
+
 /* What to put in the place of the FRINT32Z at kva, or 0. Its neighbours have to be on the same page of 4 KiB. */
 uint32_t replacement(uint64_t kva) noexcept {
     const uint64_t at = (kva & 0xfffu) / 4u;
@@ -107,12 +111,11 @@ uint32_t replacement(uint64_t kva) noexcept {
 bool replace_frint(uint64_t pc, uint64_t pa, uint64_t kva) noexcept {
     /* The shared cache has only libraries, and flagm_fast.S does not ask the table about them. */
     if (trap_census::in_shared_cache(pc)) return false;
+    /* A site that is in the table already comes here again every 65,536th time (flagm_fast.S): the page can have other code since, of
+     * this program or of the next one. */
     uint64_t *const slot = &g_kept[trap_census::kept_slot(pa)];
-    if (__atomic_load_n(slot, __ATOMIC_RELAXED) == (pa | 1u)) return false;
     auto *const word = reinterpret_cast<uint32_t *>(kva);
     uint32_t old = __atomic_load_n(word, __ATOMIC_RELAXED);
-    /* Another core was faster. The site is not to be kept: later code at this address can be replaced. */
-    if ((old & 0xfffffc00u) != 0x1e684000u) return false;
     const uint32_t instead = replacement(kva);
     if (instead != 0u && generated(pc) && (translate(kva, true) & 1u) == 0u) {
         /* generated() can have slept. If the page has moved or gone meanwhile, the program traps again. */
@@ -127,9 +130,13 @@ bool replace_frint(uint64_t pc, uint64_t pa, uint64_t kva) noexcept {
         __asm__ volatile("dc cvau, %0" ::"r"(kva) : "memory");
 #endif
         flush_code();
+        /* bits 63:48 are flagm_fast.S's count */
+        if ((__atomic_load_n(slot, __ATOMIC_RELAXED) & 0x0000ffffffffffffu) == (pa | 1u))
+            __atomic_store_n(slot, 0u, __ATOMIC_RELAXED);
         return true;
     }
-    __atomic_store_n(slot, pa | 1u, __ATOMIC_RELAXED);
+    /* Not if another core has replaced it already: later code at this address can be replaced, too. */
+    if (is_frint(__atomic_load_n(word, __ATOMIC_RELAXED))) __atomic_store_n(slot, pa | 1u, __ATOMIC_RELAXED);
     return false;
 }
 

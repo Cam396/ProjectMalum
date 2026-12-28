@@ -8,7 +8,7 @@ namespace malum::jit_code {
 
 /* The current program has executed the FRINT32Z at pc and trapped; the EL1 shim has emulated it. pa and kva are that word's physical
  * address and the kernel's own address of it. Puts the SCVTF there if it does as well, and otherwise remembers the site in the kept
- * table, so that flagm_fast.S emulates it from then on without XNU. True if the word was replaced.
+ * table, so that flagm_fast.S emulates it from then on without XNU, but for a second look every 65,536th time. True if the word was replaced.
  *
  * Only in memory that the program has marked for generated JavaScript (VM_MEMORY_JAVASCRIPT_JIT_EXECUTABLE_ALLOCATOR). That alone is not
  * enough: the program cannot write to that memory at this address, and one that wants to could put the mark on a library that others have
