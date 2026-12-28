@@ -54,12 +54,14 @@ constexpr uint32_t rosetta_cpu(uint64_t flags) noexcept {
 /* Slots of the flagm_kept table: physical addresses (| 1) of FlagM sites the shim has seen and kept. */
 inline constexpr uint32_t kFlagmKeptSlots = 16384u;
 using RecordFn = void (*)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
+using VeneerSlotFn = uint64_t (*)(uint64_t pc) noexcept;
 struct Abi {
     uint64_t magic;
     RecordFn record; /* nullptr until start() has enabled the census */
     uint64_t flags;  /* set once by configure_shim(), before userland runs */
     uint64_t *flagm_kept; /* kFlagmKeptSlots words, or nullptr; set before kFlagFlagmNop */
-    uint64_t reserved[4];
+    VeneerSlotFn veneer_slot; /* flagm_veneers::slot, or nullptr */
+    uint64_t reserved[3];
     /* Interrupts. EL2 writes no_relay before XNU starts (and clears it if a later CPU needs the relay), so it
      * has a cache line that nothing in EL1 writes. sleh_irq counts every interrupt entry in irqs. */
     uint64_t no_relay;
@@ -72,8 +74,11 @@ struct Abi {
  *      SETF16 AXFLAG XAFLAG (Rosetta 2) and FJCVTZS FRINT32Z/32X/64Z/64X (JavaScript JITs)
  *   2  replace each FlagM instruction whose flags are dead by a NOP the first time it traps
  *      (malum-xlate/flagm_sites.h)
+ *   4  replace a CFINV or RMIF that is left in code that a native program can write to by a branch to instructions
+ *      that do the same (malum-xlate/flagm_veneer.h, flagm_veneers.hpp); needs 2
  * Other bits are ignored. */
-inline constexpr uint32_t kFlagmPatchDefault = 3u;
+inline constexpr uint32_t kFlagmPatchDefault = 7u;
+inline constexpr uint32_t kFlagmPatchVeneers = 4u;
 constexpr uint32_t flagm_patch_arg(bool has_arg, uint32_t arg) noexcept {
     return has_arg ? arg : kFlagmPatchDefault;
 }

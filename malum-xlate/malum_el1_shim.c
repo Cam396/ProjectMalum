@@ -187,7 +187,8 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
 #ifndef TRAP_ABI_VA /* tests/early_irq_qemu.c has its own */
 #define TRAP_ABI_VA 0xfffffe000ad1e000ULL
 #endif
-#define TRAP_ABI_NO_RELAY 8u /* word index */
+#define TRAP_ABI_VENEER_SLOT 4u /* word indices */
+#define TRAP_ABI_NO_RELAY 8u
 #define TRAP_ABI_IRQS 16u
 #define TRAP_ABI_IRQ_CPUS 4u
 #define TRAP_ABI_MAGIC 0x32534e4350415254ULL /* "TRAPCNS2" */
@@ -255,15 +256,42 @@ static inline uint64_t abi_flags(void) {
  * or return (x86-64 psABI and AAPCS64); see flagm_sites.h.
  *
  * Two CFINV in a row are jumped over there as well, also in native programs: some bring x86 code that was translated
- * ahead of time, as The Witcher 2 does. Such pages are not signed, and private to the program, as it can write to them. */
+ * ahead of time, as The Witcher 2 does. Such pages are not signed, and private to the program, as it can write to them.
+ * What is left there becomes a branch to a veneer (flagm_veneer.h), if the kext finds room for one near by. Neither depends
+ * on the code around the instruction, only on the instruction itself. */
 #include "flagm_sites.h"
+#include "flagm_veneer.h"
 
 static inline uint32_t flagm_kept_slot(uint64_t pa) {
     return (uint32_t)((pa >> 2) ^ (pa >> 16)) & (TRAP_ABI_FLAGM_KEPT_SLOTS - 1u);
 }
 
+/* The kernel's own mapping of the word at user address va, or 0 if it is not there now. */
+static inline uint64_t user_kva(uint64_t va) {
+    uint64_t par = 1;
+    __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1\n" : "=r"(par) : "r"(va) : "memory");
+    return (par & 1ULL) ? 0ULL : call_phystokv((par & 0x0000fffffffff000ULL) | (va & 0xfffULL));
+}
+
+/* The branch to a new veneer that does what w at pc does, or 0. The kext finds the place for it, which can sleep: what was
+ * known about the page at pc has to be looked up again. The veneer is there for every core before anyone can branch to it. */
+static uint32_t flagm_veneer_branch(uint64_t pc, uint32_t w) {
+    const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
+    const uint64_t fn = abi[TRAP_ABI_VENEER_SLOT];
+    uint32_t code[FV_WORDS];
+    if (fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX || flagm_veneer(code, w, pc, pc + 64u) == 0u) return 0u;
+    const uint64_t at = ((uint64_t (*)(uint64_t))fn)(pc);
+    const uint32_t n = at != 0ULL ? flagm_veneer(code, w, pc, at) : 0u;
+    volatile uint32_t *to = n != 0u ? (volatile uint32_t *)user_kva(at) : 0;
+    if (to == 0) return 0u;
+    for (uint32_t i = 0; i < n; ++i)
+        to[i] = code[i];
+    __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(to) : "memory");
+    return fv_branch(pc, at);
+}
+
 /* After the FlagM instruction w at user pc (physical pa, direct-map kva) was emulated: replace it by a NOP
- * if its flags are dead or by a jump over the CFINV that undoes it, else remember it as kept. Returns 1 if the
+ * if its flags are dead, by a jump over the CFINV that undoes it or to a veneer, else remember it as kept. Returns 1 if the
  * word was rewritten. */
 static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w) {
     const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
@@ -278,6 +306,11 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     uint32_t repl = translated || writable ? flagm_pair_skip(page, 0x1000u, at) : 0u;
     if (repl == 0u && translated && !writable && flagm_site_nop(page, 0x1000u, at, FS_OPT_CALLS, 0))
         repl = FS_INSN_NOP;
+    if (repl == 0u && !translated && writable) {
+        repl = flagm_veneer_branch(pc, w);
+        /* Not if the page has moved, or been taken away, while the kext looked for a place: it traps again. */
+        if (repl != 0u && ((at_el0(pc, 1) & 1ULL) != 0ULL || user_kva(pc) != kva)) return 0;
+    }
     int ok = repl != 0u;
     if (ok) {
         uint64_t par_w = 1;
@@ -535,10 +568,10 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      * between this core's instruction fetch (which trapped on PAC/BTI/ECV) and
      * our load of *kva here. If *kva is now a rewritten ARMv8.2 instruction,
      * invalidate I-cache and cleanly retry ss->pc instead of raising SIGILL! */
-    if (w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu ||
-        (w & 0xfffffc1fu) == 0xd63f0000u || (w & 0xfffffc1fu) == 0xd61f0000u ||
-        (w & 0xffffffe0u) == 0xaa1f03e0u || (w & 0xffffffe0u) == 0xd53be040u ||
-        (w & 0xffffffe0u) == 0xd53be020u) {
+    if (w == 0xd503201fu || (w & 0xfc000000u) == 0x14000000u /* B, to a veneer or over a CFINV */ ||
+        w == 0xd65f03c0u || w == 0xd5033fdfu || (w & 0xfffffc1fu) == 0xd63f0000u ||
+        (w & 0xfffffc1fu) == 0xd61f0000u || (w & 0xffffffe0u) == 0xaa1f03e0u ||
+        (w & 0xffffffe0u) == 0xd53be040u || (w & 0xffffffe0u) == 0xd53be020u) {
         __asm__ volatile("ic ialluis\ndsb ish\nisb" ::: "memory");
         note->disp = CENSUS_RETRY;
         return 0;

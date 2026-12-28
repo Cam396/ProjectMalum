@@ -388,6 +388,15 @@ void kpi_IOUserClient_setAsyncReference64(uint64_t *asyncRef, void *wakePort, ui
                                           uint64_t refcon, malum::task_t task);
 void kpi_ipc_port_release_send(void *port);
 int kpi_copyout(const void *kaddr, uint64_t uaddr, size_t nbytes);
+int kpi_copyin(uint64_t uaddr, void *kaddr, size_t nbytes);
+/* A task's address space. These return a kern_return_t, 0 for success. */
+void *kpi_get_task_map(malum::task_t task);
+malum::task_t kpi_current_task(void);
+int32_t kpi_proc_selfpid(void);
+int kpi_mach_vm_allocate(void *map, uint64_t *address, uint64_t size, int flags);
+int kpi_mach_vm_deallocate(void *map, uint64_t address, uint64_t size);
+int kpi_mach_vm_protect(void *map, uint64_t address, uint64_t size, int set_maximum, int protection);
+int kpi_vm_map_wire(void *map, uint64_t start, uint64_t end, int access, int user_wire);
 uint32_t kpi_kauth_getuid(void);
 void *kpi_kauth_cred_get(void);
 uint32_t kpi_kauth_cred_getuid(void *cred);
