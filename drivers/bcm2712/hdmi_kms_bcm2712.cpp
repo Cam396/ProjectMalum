@@ -691,12 +691,19 @@ static bool set_mode_sequence(uint32_t port, const calc::Timing &t, uint64_t fb_
     out.hvs_d0 = d0;
     out.pclk_hz = pclk_hz;
     out.hvs_ctrl0 = g_shared_hvs.rd32(hvs_off.control0); /* a fresh read of channel control 0 */
+    out.link_hz = link_hz;
+    out.deep_color = pr.hdmi_core.rd32(kCoreDeepColorConfig1);
+    out.gcp_config = pr.hdmi_core.rd32(kCoreGcpConfig);
+    out.gcp_word = pr.hdmi_core.rd32(kCoreGcpWord1);
     /* Step 36: one log line tagged [malum:kms]; wording is free. */
     klog("[malum:kms] port %u: %ux%u refresh %u pclk %u kHz %s D=%u RM=0x%08x "
          "scdc %s/%s ctrl0=0x%08x hdr=%u\n",
          port, static_cast<uint32_t>(t.width), static_cast<uint32_t>(t.height), t.refresh_mhz,
          pclk_hz / 1000u, d0 ? "D0" : "C0", out.vco_div, out.rm_offset, need_scdc ? "needed" : "off",
          scdc_write_ok ? "ok" : "fail", out.hvs_ctrl0, static_cast<unsigned>(t.hdr_peak));
+    klog("[malum:kms] port %u: asked for %u bits per color, link %u kHz, deep color 0x%08x, control packet "
+         "0x%08x 0x%08x\n",
+         port, t.ten_bits ? 10u : 8u, link_hz / 1000u, out.deep_color, out.gcp_config, out.gcp_word);
     /* Step 37 */
     return true;
 }

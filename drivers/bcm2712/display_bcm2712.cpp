@@ -1224,6 +1224,10 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &requested,
             kpi_IORegistryEntry_setPropU64(prov, "MalumHvsPriW3", d.hvs_primary[3], 32u);
             kpi_IORegistryEntry_setPropU64(prov, "MalumKmsPclkKHz", res.pclk_hz / 1000u, 32u);
             kpi_IORegistryEntry_setPropU64(prov, "MalumKmsRefreshMHz", d.active_refresh_mhz, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsLinkKHz", res.link_hz / 1000u, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsDeepColor", res.deep_color, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsGcpConfig", res.gcp_config, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsGcpWord", res.gcp_word, 32u);
             if (d.hvs_cursor_ready) {
                 kpi_IORegistryEntry_setPropU64(prov, "MalumHvsFail", 0u, 32u);
                 kpi_IORegistryEntry_setPropU64(prov, "MalumHvsCursorReady", 1u, 32u);
@@ -1233,6 +1237,10 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &requested,
             kpi_IORegistryEntry_setPropU64(prov, "MalumHvsSecCtrl", res.hvs_ctrl0, 32u);
             kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecPclkKHz", res.pclk_hz / 1000u, 32u);
             kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecRefreshMHz", d.active_refresh_mhz, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecLinkKHz", res.link_hz / 1000u, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecDeepColor", res.deep_color, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecGcpConfig", res.gcp_config, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecGcpWord", res.gcp_word, 32u);
             if (d.hvs_cursor_ready) {
                 kpi_IORegistryEntry_setPropU64(prov, "MalumHvsSecCursorReady", 1u, 32u);
             }

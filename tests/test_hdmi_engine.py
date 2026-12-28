@@ -61,6 +61,14 @@ class TestHdmiEngine(unittest.TestCase):
         (result,), _ = self.set_modes((UHD, HDR_TEN_BITS))
         self.assertEqual(result, {"ok": 0})
 
+    def test_log_tells_what_the_registers_hold(self) -> None:
+        _, log = self.set_modes((FULL_HD, HDR), (FULL_HD, HDR_TEN_BITS))
+        said = [line.split(": ", 1)[1] for line in log.splitlines() if "bits per color" in line]
+        self.assertEqual(said, [
+            "asked for 8 bits per color, link 148500 kHz, deep color 0x00000200, control packet 0x80000000 0x00000010",
+            "asked for 10 bits per color, link 185625 kHz, deep color 0x00000205, control packet 0x80000000 0x00000510",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
