@@ -1,4 +1,4 @@
-"""Veneers for CFINV and RMIF (malum-xlate/flagm_veneer.h) and the memory for them (malum-kext/flagm_veneers.cpp)."""
+"""Veneers for CFINV and RMIF (malum-kext/flagm_veneer.h) and the memory for them (malum-kext/flagm_veneers.cpp)."""
 import shutil
 import subprocess
 import sys
@@ -8,7 +8,6 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 KEXT = TESTS.parent / "malum-kext"
-XLATE = TESTS.parent / "malum-xlate"
 
 
 class FlagmVeneer(unittest.TestCase):
@@ -18,7 +17,7 @@ class FlagmVeneer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             exe = Path(directory) / "diff"
             subprocess.run(["aarch64-linux-gnu-gcc", "-static", "-O2", "-Wall", "-Wextra", "-Werror", "-march=armv8.4-a",
-                            "-I", str(XLATE), str(TESTS / "flagm_veneer_diff.c"), "-o", str(exe)], check=True)
+                            "-I", str(KEXT), str(TESTS / "flagm_veneer_diff.c"), "-o", str(exe)], check=True)
             done = subprocess.run(["qemu-aarch64", "-cpu", "max", str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue(done.stdout.endswith("PASS\n"), done.stdout)

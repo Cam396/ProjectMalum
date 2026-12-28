@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "flagm_veneers.hpp"
+#include "jit_code.hpp"
 #include "trap_census.hpp"
 #include "vma2_kpi.hpp"
 
@@ -748,6 +749,8 @@ void test_flagm_policy() {
         (void)configure_shim();
         assert((malum_trap_census_abi.veneer_slot == &malum::flagm_veneers::slot) == c.there);
         assert(c.there || malum_trap_census_abi.veneer_slot == nullptr);
+        assert((malum_trap_census_abi.jit_code != nullptr) ==
+               ((malum_trap_census_abi.flags & kFlagFlagmNop) != 0u));
         std::free(malum_trap_census_abi.flagm_kept);
         malum_trap_census_abi.flagm_kept = nullptr;
     }
@@ -792,10 +795,19 @@ namespace malum::flagm_veneers {
 bool start() noexcept {
     return g_veneers_start;
 }
-uint64_t slot(uint64_t) noexcept {
+uint64_t slot(uint64_t, uint32_t, uint32_t *) noexcept {
     return 0u;
 }
 } // namespace malum::flagm_veneers
+
+namespace malum::jit_code {
+bool start() noexcept {
+    return true;
+}
+bool generated(uint64_t) noexcept {
+    return false;
+}
+} // namespace malum::jit_code
 
 namespace malum::status {
 bool set_object(const char *key, OSObject *) noexcept {

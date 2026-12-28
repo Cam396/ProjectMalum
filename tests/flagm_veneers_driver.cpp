@@ -44,6 +44,13 @@ bool is_slot(uint64_t at, uint64_t pc) {
     const auto near = [](int64_t d) { return d >= -0x8000000 && d < 0x8000000; };
     return r && r->protection == 5 && r->wired && at % kSlotBytes == 0u && near(there) && near(back);
 }
+/* for a CFINV */
+uint64_t slot(uint64_t pc) {
+    uint32_t code[FV_WORDS];
+    const uint64_t at = malum::flagm_veneers::slot(pc, 0xd500401fu, code);
+    CHECK(at == 0u || (code[5] == fv_branch(at + 20u, pc + 4u) && code[6] == 0u));
+    return at;
+}
 } // namespace
 
 extern "C" {
@@ -113,6 +120,8 @@ void malum_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
 int main() {
     const uint64_t code = 0x3ffc00000000ull, pc = code + 0x298788u;
     CHECK(start());
+    uint32_t words[FV_WORDS];
+    CHECK(malum::flagm_veneers::slot(pc, 0xd503201fu, words) == 0u && g_allocations == 0); /* a NOP */
     /* 4 GB of the program's own, as The Witcher 2 has: the place below it is the nearest */
     g_now->regions[code] = {uint64_t{1} << 32, 7, false, {}};
     const uint64_t first = slot(pc);

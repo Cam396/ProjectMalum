@@ -73,13 +73,17 @@ uint64_t slot_locked(uint64_t pc) noexcept {
 
 } // namespace
 
-uint64_t slot(uint64_t pc) noexcept {
+uint64_t slot(uint64_t pc, uint32_t w, uint32_t code[FV_WORDS]) noexcept {
+    if (flagm_veneer(code, w, pc, pc + 64u) == 0u) return 0u;
     const bool interrupts = kpi_ml_set_interrupts_enabled(true);
     kpi_IOLockLock(g_lock);
     const uint64_t at = slot_locked(pc);
     kpi_IOLockUnlock(g_lock);
     (void)kpi_ml_set_interrupts_enabled(interrupts);
-    return at;
+    const uint32_t words = at != 0u ? flagm_veneer(code, w, pc, at) : 0u;
+    for (uint32_t i = words; i < FV_WORDS; ++i)
+        code[i] = 0u; /* undefined */
+    return words != 0u ? at : 0u;
 }
 
 bool start() noexcept {

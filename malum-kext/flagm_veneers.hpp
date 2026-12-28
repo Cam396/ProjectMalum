@@ -1,18 +1,18 @@
 #pragma once
-/* Room for veneers (malum-xlate/flagm_veneer.h) in the programs that need them.
+/* Room for veneers (flagm_veneer.h) in the programs that need them.
  *
  * Some programs for Apple silicon bring code that was translated from x86 and turns the carry round with CFINV after most
  * comparisons. The Witcher 2 spent four fifths of its busiest threads' time at the exceptions of it. The EL1 shim puts a
  * branch in its place, and what that goes to has to lie within 128 MB: memory of the program's own, which this adds. */
 
-#include <stdint.h>
+#include "flagm_veneer.h"
 
 namespace malum::flagm_veneers {
 
 inline constexpr uint64_t kPoolBytes = 256u * 1024u;
-inline constexpr uint64_t kSlotBytes = 32u; /* FV_WORDS instructions */
+inline constexpr uint64_t kSlotBytes = FV_WORDS * 4u;
 inline constexpr uint32_t kSlots = kPoolBytes / kSlotBytes;
-inline constexpr uint64_t kReach = 0x8000000u; /* of a B */
+inline constexpr uint64_t kReach = FV_REACH;
 inline constexpr uint64_t kStep = 0x100000u;
 
 /* May code at pc branch to all of a pool at base, and that back? */
@@ -29,9 +29,10 @@ constexpr uint64_t candidate(uint64_t pc, uint32_t step) noexcept {
     return here + away;
 }
 
-/* A free slot that code at pc in the current program can branch to, or 0. Runs in the thread that trapped, called by the
+/* A free slot that code at pc in the current program can branch to, and in code[] the veneer for the instruction w there, which the
+ * shim is to write; or 0. Runs in the thread that trapped, called by the
  * shim with interrupts off; it allows them and can sleep. */
-uint64_t slot(uint64_t pc) noexcept;
+uint64_t slot(uint64_t pc, uint32_t w, uint32_t code[FV_WORDS]) noexcept;
 
 /* Before user code runs. False if there is no memory. */
 bool start() noexcept;

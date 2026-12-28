@@ -147,8 +147,14 @@ Compilers for macOS take the processor for an M1 and use `LDAPUR`, `LDAPURS` and
 in the exception vector, 4 to 6 times as fast as through XNU, with the same steps as the C shim: `AT S1E0R` or `S1E0W` at the user's address, then `LDAR` or
 `STLR` at the page's direct-map address. What is unaligned, unmapped or not allowed still goes to the C shim. `tests/test_flagm_fast.py` compares both in
 QEMU, and `insncheck/rcpc2_faults.c` tries the faults on the machine and measures. Code of x86 programs that was translated ahead of time brings its own `CFINV` and
-`RMIF`; what `flagm_veneer.h` puts in their place is checked against the instructions in QEMU (`tests/flagm_veneer_diff.c`) and on
+`RMIF`; what `malum-kext/flagm_veneer.h` puts in their place is checked against the instructions in QEMU (`tests/flagm_veneer_diff.c`) and on
 the machine by `insncheck/veneers.c`.
+
+JavaScriptCore generates `FRINT32Z` and `FJCVTZS` (FEAT_FRINTTS, FEAT_JSCVT) in all of Apple's programs and asks nobody whether the processor has them.
+`FRINT32Z` only ever answers whether a number was an integer, between an `FCVTZS` and an `FCMP`. When such a one traps for the first time, `SCVTF` of the
+integer takes its place (`frint_site.h`): 2.5 ns instead of 120. The shim does that in memory that the program has marked as generated
+JavaScript, in Apple's own programs only (`malum-kext/jit_code.cpp`). `tests/test_frint_site.py` compares both in QEMU. `FJCVTZS`, for
+`x | 0` of a number with a fraction, has no such replacement and takes 105 ns.
 
 ## Loads with pointer authentication
 

@@ -188,6 +188,8 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
 #define TRAP_ABI_VA 0xfffffe000ad1e000ULL
 #endif
 #define TRAP_ABI_VENEER_SLOT 4u /* word indices */
+#define TRAP_ABI_VENEER_WORDS 8u
+#define TRAP_ABI_JIT_CODE 5u
 #define TRAP_ABI_NO_RELAY 8u
 #define TRAP_ABI_IRQS 16u
 #define TRAP_ABI_IRQ_CPUS 4u
@@ -257,10 +259,10 @@ static inline uint64_t abi_flags(void) {
  *
  * Two CFINV in a row are jumped over there as well, also in native programs: some bring x86 code that was translated
  * ahead of time, as The Witcher 2 does. Such pages are not signed, and private to the program, as it can write to them.
- * What is left there becomes a branch to a veneer (flagm_veneer.h), if the kext finds room for one near by. Neither depends
+ * What is left there becomes a branch to a veneer (malum-kext/flagm_veneer.h), if the kext finds room for one near by. Neither depends
  * on the code around the instruction, only on the instruction itself. */
 #include "flagm_sites.h"
-#include "flagm_veneer.h"
+#include "frint_site.h"
 
 static inline uint32_t flagm_kept_slot(uint64_t pa) {
     return (uint32_t)((pa >> 2) ^ (pa >> 16)) & (TRAP_ABI_FLAGM_KEPT_SLOTS - 1u);
@@ -273,21 +275,52 @@ static inline uint64_t user_kva(uint64_t va) {
     return (par & 1ULL) ? 0ULL : call_phystokv((par & 0x0000fffffffff000ULL) | (va & 0xfffULL));
 }
 
-/* The branch to a new veneer that does what w at pc does, or 0. The kext finds the place for it, which can sleep: what was
- * known about the page at pc has to be looked up again. The veneer is there for every core before anyone can branch to it. */
+/* The branch to a new veneer that does what w at pc does, or 0. The kext makes it and finds the place for it, which can sleep: what
+ * was known about the page at pc has to be looked up again. The veneer is there for every core before anyone can branch to it. */
 static uint32_t flagm_veneer_branch(uint64_t pc, uint32_t w) {
-    const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
-    const uint64_t fn = abi[TRAP_ABI_VENEER_SLOT];
-    uint32_t code[FV_WORDS];
-    if (fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX || flagm_veneer(code, w, pc, pc + 64u) == 0u) return 0u;
-    const uint64_t at = ((uint64_t (*)(uint64_t))fn)(pc);
-    const uint32_t n = at != 0ULL ? flagm_veneer(code, w, pc, at) : 0u;
-    volatile uint32_t *to = n != 0u ? (volatile uint32_t *)user_kva(at) : 0;
+    const uint64_t fn = ((const volatile uint64_t *)TRAP_ABI_VA)[TRAP_ABI_VENEER_SLOT];
+    uint32_t code[TRAP_ABI_VENEER_WORDS];
+    if (fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX) return 0u;
+    const uint64_t at = ((uint64_t (*)(uint64_t, uint32_t, uint32_t *))fn)(pc, w, code);
+    volatile uint32_t *to = at != 0ULL ? (volatile uint32_t *)user_kva(at) : 0;
     if (to == 0) return 0u;
-    for (uint32_t i = 0; i < n; ++i)
+    for (uint32_t i = 0; i < TRAP_ABI_VENEER_WORDS; ++i)
         to[i] = code[i];
     __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(to) : "memory");
-    return fv_branch(pc, at);
+    return 0x14000000u | ((uint32_t)((at - pc) >> 2) & 0x3ffffffu); /* the kext knows how far a B reaches */
+}
+
+/* Put repl in the place of w at kva. Returns 1 if that is done, 0 if another core or the page's owner has changed the word since it
+ * was looked at, and -1 if the kernel cannot write there. */
+static int site_replace(uint64_t kva, uint32_t w, uint32_t repl) {
+    uint64_t par_w = 1;
+    uint32_t old = w;
+    __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
+    if (par_w & 1ULL) return -1;
+    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(repl) : "memory");
+    if (old != w) return 0;
+    __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
+    return 1;
+}
+
+/* After the FRINT32Z w at user pc was emulated: the SCVTF that does as well there, or remember it as kept, so that flagm_fast.S
+ * does the next ones. Returns 1 if the word was rewritten. */
+static int frint_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w) {
+    const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
+    volatile uint64_t *kept = (volatile uint64_t *)abi[3];
+    const uint64_t fn = abi[TRAP_ABI_JIT_CODE], at = (kva & 0x3fffULL) >> 2;
+    if (kept == 0 || fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX || in_shared_region(pc)) return 0;
+    volatile uint64_t *slot = &kept[flagm_kept_slot(pa)];
+    if (*slot == (pa | 1ULL)) return 0;
+    const uint32_t repl = at >= 1u && at <= 0xffdu ? frint_site((const volatile uint32_t *)kva) : 0u;
+    int done = -1;
+    if (repl != 0u && ((_Bool(*)(uint64_t))fn)(pc)) {
+        /* Not if the page has moved, or been taken away, while the kext looked: it traps again. */
+        if (user_kva(pc) != kva || frint_site((const volatile uint32_t *)kva) != repl) return 0;
+        done = site_replace(kva, w, repl);
+    }
+    if (done < 0) *slot = pa | 1ULL;
+    return done > 0;
 }
 
 /* After the FlagM instruction w at user pc (physical pa, direct-map kva) was emulated: replace it by a NOP
@@ -311,23 +344,9 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
         /* Not if the page has moved, or been taken away, while the kext looked for a place: it traps again. */
         if (repl != 0u && ((at_el0(pc, 1) & 1ULL) != 0ULL || user_kva(pc) != kva)) return 0;
     }
-    int ok = repl != 0u;
-    if (ok) {
-        uint64_t par_w = 1;
-        __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
-        ok = (par_w & 1ULL) == 0ULL;
-    }
-    if (!ok) {
-        *slot = pa | 1ULL;
-        return 0;
-    }
-    /* Only if the word is still the one that was analysed: another core or the page's owner may have
-     * changed it since. */
-    uint32_t old = w;
-    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(repl) : "memory");
-    if (old != w) return 0;
-    __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
-    return 1;
+    const int done = repl != 0u ? site_replace(kva, w, repl) : -1;
+    if (done < 0) *slot = pa | 1ULL;
+    return done > 0;
 }
 
 /* Replace the LDRAA/LDRAB w that trapped at user pc (direct-map kva) by its plain load, if it has one. It was just executed, so
@@ -397,7 +416,12 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     /* FEAT_FRINTTS / FEAT_JSCVT first (el0_translate.h): emulated on every execution, the largest
      * steady-state trap source, and disjoint from every encoding below. */
     note->disp = CENSUS_EMUL_TIER3;
-    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
+    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) {
+        if ((w & 0xfffffc00u) == 0x1e684000u && !current_thread_translated() &&
+            frint_site_rewrite(pc, pa, kva, w))
+            note->disp = CENSUS_WORD_REWRITE;
+        return SHIM_HANDLED;
+    }
     const uint32_t cpsr_before = ss->cpsr;
     if (flagm_emulate(ss, w)) { /* CFINV RMIF SETF8/16 AXFLAG XAFLAG (Rosetta 2) */
         /* x86 PF after ucomisd: V keeps "unordered" for the patched translator (nep_emulate.h). */

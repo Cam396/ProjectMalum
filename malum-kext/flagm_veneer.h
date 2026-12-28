@@ -10,7 +10,7 @@
  * Apple's ABI leaves to the program under its stack pointer, so SP has to be one, as it is in any thread that can take a
  * signal. Everything but NZCV is as before when it ends.
  *
- * Freestanding C (no libc, no globals): included by the kext and by tests/flagm_veneer_diff.c. */
+ * Freestanding C (no libc, no globals): included by flagm_veneers.cpp and by tests/flagm_veneer_diff.c. */
 #ifndef MALUM_FLAGM_VENEER_H
 #define MALUM_FLAGM_VENEER_H
 

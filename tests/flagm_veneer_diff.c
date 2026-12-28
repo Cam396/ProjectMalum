@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  *
- * malum-xlate/flagm_veneer.h against the processor's own CFINV and RMIF, on one that has FEAT_FlagM (qemu-aarch64 -cpu max):
+ * malum-kext/flagm_veneer.h against the processor's own CFINV and RMIF, on one that has FEAT_FlagM (qemu-aarch64 -cpu max):
  * every flag before, every mask, with every shift for some source registers and every register for some shifts. All registers, SP and the red zone have to stay. */
 #include <stdint.h>
 #include <stdio.h>
