@@ -162,6 +162,10 @@ int main() {
     put();
     CHECK(!trap(0x8000u) && !kept(0x8000u) && g_page[1] == kScvtf);
     g_while_asleep = nullptr;
+    /* or it was faster before this had begun; later code there can be replaced */
+    CHECK(!trap(0x8000u) && !kept(0x8000u) && g_page[1] == kScvtf);
+    put();
+    CHECK(trap(0x8000u) && g_page[1] == kScvtf);
     /* a library in the shared cache is left alone, without a place in the table */
     put();
     CHECK(!replace_frint(0x180001004u, 0x9001004u, reinterpret_cast<uint64_t>(&g_page[1])));

@@ -111,6 +111,8 @@ bool replace_frint(uint64_t pc, uint64_t pa, uint64_t kva) noexcept {
     if (__atomic_load_n(slot, __ATOMIC_RELAXED) == (pa | 1u)) return false;
     auto *const word = reinterpret_cast<uint32_t *>(kva);
     uint32_t old = __atomic_load_n(word, __ATOMIC_RELAXED);
+    /* Another core was faster. The site is not to be kept: later code at this address can be replaced. */
+    if ((old & 0xfffffc00u) != 0x1e684000u) return false;
     const uint32_t instead = replacement(kva);
     if (instead != 0u && generated(pc) && (translate(kva, true) & 1u) == 0u) {
         /* generated() can have slept. If the page has moved or gone meanwhile, the program traps again. */

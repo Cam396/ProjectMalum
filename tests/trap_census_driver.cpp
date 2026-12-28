@@ -677,11 +677,11 @@ void test_pac_rewrite_policy() {
 }
 
 void test_flagm_policy() {
-    /* Absent: the default, both. */
-    static_assert(kFlagmPatchDefault == 3u);
+    /* Absent: the default, all. */
+    static_assert(kFlagmPatchDefault == 7u && kFlagmPatchFrint == 4u);
     assert(flagm_policy(false, 0u) == (kFlagFlagmFast | kFlagFlagmNop));
     assert(flagm_policy(false, 1u) == (kFlagFlagmFast | kFlagFlagmNop));
-    assert(flagm_patch_arg(false, 0u) == 3u && flagm_patch_arg(true, 0u) == 0u);
+    assert(flagm_patch_arg(false, 0u) == 7u && flagm_patch_arg(true, 0u) == 0u);
     assert(flagm_policy(true, 0u) == 0u);
     assert(flagm_policy(true, 1u) == kFlagFlagmFast);
     assert(flagm_policy(true, 2u) == kFlagFlagmNop);
@@ -698,7 +698,7 @@ void test_flagm_policy() {
     assert(configure_shim() == 0u && malum_trap_census_abi.flagm_kept == nullptr && g_malloc_calls == 0);
     assert(malum_trap_census_abi.frint == nullptr);
     assert(g_logs.size() == 2 &&
-           g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u%s)\n");
+           g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u frint=%u (malum_flagm_patch=%u%s)\n");
 
     /* =1: the vector fast path only; nothing to allocate. */
     reset_stubs();
@@ -707,9 +707,9 @@ void test_flagm_policy() {
     assert(configure_shim() == kFlagFlagmFast && g_malloc_calls == 0);
     assert(malum_trap_census_abi.frint == nullptr);
     assert(g_logs.size() == 2 &&
-           g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u (malum_flagm_patch=%u%s)\n");
+           g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u frint=%u (malum_flagm_patch=%u%s)\n");
 
-    /* Absent (the default, 3) with fips_mode=4: every flag, and a zeroed kept table published before the
+    /* Absent (the default, 7) with fips_mode=4: every flag, and a zeroed kept table published before the
      * flags. */
     reset_stubs();
     g_has_fips = true;
@@ -728,18 +728,32 @@ void test_flagm_policy() {
     assert(publish_policy());
     assert(g_published.size() == 1 && g_published[0] == "TrapShim");
 
-    /* =3, no memory for the table: the rewrite stays off; the fast path does not need it. */
-    reset_stubs();
-    g_has_flagm = true;
-    g_flagm = 3u;
+    const auto with = [](uint32_t bits) {
+        reset_stubs();
+        std::free(malum_trap_census_abi.flagm_kept);
+        malum_trap_census_abi.flagm_kept = nullptr;
+        g_has_flagm = true;
+        g_flagm = bits;
+    };
+    /* =3: Rosetta's as before, and JavaScript's FRINT32Z stay as they are. */
+    with(3u);
+    assert(configure_shim() == (kFlagFlagmFast | kFlagFlagmNop));
+    assert(malum_trap_census_abi.flagm_kept != nullptr && malum_trap_census_abi.frint == nullptr);
+
+    /* =5: JavaScript's without the NOPs for Rosetta; it needs the table as well. */
+    with(5u);
+    assert(configure_shim() == kFlagFlagmFast);
+    assert(malum_trap_census_abi.flagm_kept != nullptr &&
+           malum_trap_census_abi.frint == &malum::jit_code::replace_frint);
+
+    /* =7, no memory for the table: nothing is replaced; the fast path does not need it. */
+    with(7u);
     g_malloc_fail_at = 1;
     assert(configure_shim() == kFlagFlagmFast && malum_trap_census_abi.flagm_kept == nullptr);
     assert(malum_trap_census_abi.frint == nullptr);
 
-    /* =3, no memory for jit_code.cpp: FRINT32Z is emulated every time, the rest is as usual. */
-    reset_stubs();
-    g_has_flagm = true;
-    g_flagm = 3u;
+    /* =7, no memory for jit_code.cpp: FRINT32Z is emulated every time, the rest is as usual. */
+    with(7u);
     g_jit_starts = false;
     assert(configure_shim() == (kFlagFlagmFast | kFlagFlagmNop));
     assert(malum_trap_census_abi.flagm_kept != nullptr && malum_trap_census_abi.frint == nullptr);

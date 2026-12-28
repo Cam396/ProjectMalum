@@ -284,9 +284,12 @@ flagm_fast_entry:
 // FRINT32Z Dd, Dn. Each site in a program's own code goes to the C shim and the kext once: they put a SCVTF there
 // (core/kext/frint_site.h), or remember the site as kept. Those in the shared cache stay as they are. x2 = pc, x3 = pa.
 .Lfrint_site:
+    mrs     x0, tpidr_el1                   // x86 code is never replaced: it must not take slots of the table,
+    ldr     x0, [x0, #THREAD_TRANSLATED_OFF] // where Rosetta's FlagM sites are
+    tbnz    x0, #0, .Lfp
     adrp    x0, flagm_trap_abi
     add     x0, x0, #:lo12:flagm_trap_abi
-    ldr     x5, [x0, #ABI_FRINT_OFF]     // set only with TRAP_ABI_FLAG_FLAGM_NOP
+    ldr     x5, [x0, #ABI_FRINT_OFF]     // null: bit 4 of malum_flagm_patch is off
     cbz     x5, .Lfp
     lsr     x5, x2, #31                     // in_shared_cache() in trap_census.hpp
     sub     x5, x5, #3

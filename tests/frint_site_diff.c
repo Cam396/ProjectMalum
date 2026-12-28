@@ -82,6 +82,10 @@ int main(void) {
                 if ((frint_site(own + 2) != 0u) != same) ++bad, printf("FAIL word %u bit %u\n", word, bit);
                 own[word] ^= 1u << bit;
             }
+        /* an integer that nobody keeps (WZR): SCVTF would make 0 of it */
+        own[1] |= 31u;
+        if (frint_site(own + 2) != 0u) ++bad, printf("FAIL WZR\n");
+        own[1] = convert | 2u << 5 | 5u;
         __builtin___clear_cache((char *)page, (char *)(page + 4096));
         for (unsigned i = 0; i < 2u * sizeof(values) / sizeof(*values) + 100000u; ++i) {
             double v;

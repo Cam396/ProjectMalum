@@ -67,7 +67,7 @@ struct Abi {
     uint64_t magic;
     RecordFn record;      /* nullptr until start() has enabled the census */
     uint64_t flags;       /* set once by configure_shim(), before userland runs */
-    uint64_t *flagm_kept; /* kFlagmKeptSlots words, or nullptr; set before kFlagFlagmNop */
+    uint64_t *flagm_kept; /* kFlagmKeptSlots words, or nullptr; set before kFlagFlagmNop and frint */
     uint64_t t1_hvc_logs; /* EL1 gate for MALUM_HVC_EL0_TIER1 (capped at 12 boot logs) */
     FrintFn frint;        /* jit_code::replace_frint, or nullptr */
     uint64_t reserved[2];
@@ -83,10 +83,12 @@ struct Abi {
  *   1  emulate in the EL0 vector (core/kernel/flagm_fast.S) the traps it can do without XNU: CFINV RMIF SETF8
  *      SETF16 AXFLAG XAFLAG (Rosetta 2) and FJCVTZS FRINT32Z/32X/64Z/64X (JavaScript JITs)
  *   2  replace each FlagM instruction whose flags are dead by a NOP the first time it traps
- *      (core/kernel/flagm_sites.h), and each FRINT32Z in what JavaScriptCore generates in Apple's programs by a
- *      SCVTF (frint_site.h, jit_code.hpp)
+ *      (core/kernel/flagm_sites.h)
+ *   4  replace each FRINT32Z in what JavaScriptCore generates in Apple's programs by a SCVTF (frint_site.h,
+ *      jit_code.hpp)
  * Other bits are ignored. */
-inline constexpr uint32_t kFlagmPatchDefault = 3u;
+inline constexpr uint32_t kFlagmPatchDefault = 7u;
+inline constexpr uint32_t kFlagmPatchFrint = 4u;
 constexpr uint32_t flagm_patch_arg(bool has_arg, uint32_t arg) noexcept {
     return has_arg ? arg : kFlagmPatchDefault;
 }

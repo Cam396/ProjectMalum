@@ -12,13 +12,14 @@
  * both if Da is an integer in the range of int32_t, and after neither if not (a fraction, out of range, NaN).
  *
  * Ds itself is another value than FRINT32Z's in two cases: where the branch is taken, and for a Da of -0.0 (+0.0 instead
- * of -0.0, which FCMP calls equal). JavaScriptCore does not read Ds after the comparison. These are all the places in
- * WebKit (Source/JavaScriptCore, December 2026) that emit FRINT32Z:
- *   assembler/MacroAssemblerARM64.h, branchConvertDoubleToInt32(): Ds is the scratch register its callers hand over for
- *     this; with negZeroCheck it then tests the sign bit in Da
- *   dfg/DFGSpeculativeJIT.cpp, compileArithMod(): Ds is a scratch register, and the sign is again tested in the operand
+ * of -0.0, which FCMP calls equal). JavaScriptCore does not read Ds after the comparison. This is what emits FRINT32Z for doubles
+ * in WebKit (Source/JavaScriptCore, read on 28 December 2026, not the version in macOS 27.2.1):
+ *   assembler/MacroAssemblerARM64.h, branchConvertDoubleToInt32(): Ds is the assembler's own scratch register; with
+ *     negZeroCheck it then tests the sign bit in Da
  *   ftl/FTLLowerDFGToB3.cpp, the callers of tryDoubleToInt32AsDouble(): the value is only an operand of the comparison
- * Each has the same code with SCVTF for processors without FEAT_FRINTTS, so there too Ds is +0.0 for -0.0.
+ *   dfg/DFGSpeculativeJIT.cpp, compileArithMod(), and b3/B3LowerMacros.cpp, for %: only compared, too, but without an FCVTZS
+ *     before it, so these stay as they are
+ * All of them do the same with SCVTF on processors without FEAT_FRINTTS, so Ds is +0.0 for -0.0 there, too.
  *
  * Freestanding C (no libc, no globals): included by jit_code.cpp and by tests/frint_site_diff.c. */
 #ifndef MALUM_FRINT_SITE_H
