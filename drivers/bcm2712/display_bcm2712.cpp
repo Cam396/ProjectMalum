@@ -2372,6 +2372,8 @@ bool create_mobile_framebuffer(DisplayState &d, IOService *prov) noexcept {
 
     // Not our own name: macOS looks for publish_brightness_caps() under this one.
     kpi_IORegistryEntry_setName(mfb, "AppleParavirtDisplay", nullptr);
+    // Both displays have that name. This gives each its own path.
+    kpi_IORegistryEntry_setLocation(mfb, d.secondary ? "1" : "0", nullptr);
     kpi_IORegistryEntry_setPropStr(mfb, "IOName", d.secondary ? "display1" : "display0");
     kpi_IORegistryEntry_setPropStr(mfb, "IOClass", "MalumPi5MobileFramebuffer");
     kpi_IORegistryEntry_setPropStr(mfb, "IOUserClientClass", kFramebufferClientName);
