@@ -6,5 +6,6 @@ boot = "u-boot"
 
 sources = [
     "rk3588_entry.cpp",
+    "rk3588_i2c.cpp",
     "rock_5b_entry.cpp",
 ]

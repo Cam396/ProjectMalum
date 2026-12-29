@@ -1,6 +1,6 @@
 # Radxa ROCK 5B
 
-Experimental: macOS's kernel starts, prints to the serial console and waits for a disk. There are no drivers yet. What this board shares with others
+Experimental: macOS's kernel starts, prints to the serial console, initializes the `i2c6` master controller (`0xfec80000`) to probe the onboard HYM8563 RTC (`0x51`), and waits for a disk. What this board shares with others
 that have the RK3588 is in [`drivers/experimental/rk3588/`](../../../drivers/experimental/rk3588/README.md).
 
 | | |
@@ -36,7 +36,8 @@ The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own l
 
 ```
 [MALUM-RK3588] interrupt controller: GICv3
-[MALUM-RK3588] Radxa ROCK 5B: no drivers yet
+[MALUM-RK3588] i2c6 @ 0xfec80000 online (ver=0x... clkdiv=0x...)
+[MALUM-RK3588] i2c6: device 0x51 responded (regs 0x02..0x08: ...)
 Waiting on <dict ID="0"><key>IOProviderClass</key><string ID="1">IOMedia</string>...
 ```
 

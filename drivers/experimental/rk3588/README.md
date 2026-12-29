@@ -17,6 +17,7 @@ Orange Pi 5 Plus.
 | `boot/rk3588_console.py` | Lets the kernel's console use the chip's 16550 instead of a PL011 (7 instructions) |
 | `boot/rk3588_timer_irq.py` | Lets the kernel take the timer as an IRQ |
 | `rk3588_gmac*.?pp`, `rk3588_eth*.?pp` | Ethernet: GMAC1 with a YT8531, as `en0`. The pins and the PHY's reset are the Orange Pi 5's |
+| `rk3588_i2c*.?pp` | Polled Rockchip I2C master controller (`TX`, combined `TRX`, `RX`, `RRX`) |
 | `rk3588_power_proto.hpp` | Tells whether a part of the chip has power, before a driver touches it |
 
 **Interrupts.** The chip has a GICv3 (a GIC-600), and Apple's own driver for one is in the kernel, so there is no driver for it here. Two things are
@@ -51,6 +52,7 @@ kernel's memory below 4 GiB nothing is used by macOS on any board: that is for d
 | Which pins GMAC1 uses, the PHY's reset and its timing | The Orange Pi 5's device tree, as U-Boot loads it |
 | RGMII, its delays and the PHY's status | [docs/clean-room/rk3588-gmac.md](../../../docs/clean-room/rk3588-gmac.md): the TRM, the YT8531's datasheet, and measurements on an Orange Pi 5 |
 | `rk3588_ram.c` | Gemini followed `boards/raspberry-pi-5/boot/stage1_ram.c` and a design based on Apple's published XNU and the kernel image. Its session log shows no Linux or U-Boot source opened. Claude connected it to the loader and reserved memory for drivers. Before that, a Claude session on the first version of this port had read U-Boot's code that loads the device tree and reserves memory for it (`common/image-fdt.c`, parts of `lib/fdtdec.c`). It did not write this file, and a comparison by script with Linux, libfdt and U-Boot found nothing copied. Codex revised the RAM checks without those sources. |
+| I2C controller register map, `CLKDIV` formula, and `TX`/`TRX`/`RX`/`RRX` flows; `i2c6` base (`0xfec80000`) and HYM8563 address (`0x51`) | Rockchip's RK3588 TRM Part 2 (I2C chapter) and Linux's `rk3588-base.dtsi` / `rk3588-rock-5b.dts` ("GPL-2.0+ or MIT", used under MIT) |
 
 No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's and `rk3588_ram.c` for the board's owner. It has read GPL drivers for
 other parts of this chip, but for none of the parts that these files cover. One of those is Linux's `pcie-dw-rockchip.c`, read for the interrupts of another driver; nothing from it is in `nvme_rk3588.cpp`,
