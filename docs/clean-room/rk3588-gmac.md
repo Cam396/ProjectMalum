@@ -1,5 +1,16 @@
 # Orange Pi 5 · RK3588S GMAC1 and YT8531 RGMII timing
 
+## Who wrote what
+
+An earlier version of the driver had its registers and sequences looked up in Linux and U-Boot. It was never in a pull request. It was replaced like this:
+
+1. **The side that knew the earlier version** wrote the task: the functions the driver needs, the ring and buffer sizes, the board's pins and reset times, and the manual's section for the start order. It gave no register sequence and no code of the earlier version.
+2. **The controller** (`rk3588_gmac_core.hpp`, `rk3588_gmac_proto.hpp`, `rk3588_power_proto.hpp` and their part of this document) was written by a new session of a different AI tool. It had a folder with that task, the TRM and the RGMII part below, and was told to use nothing else. The log of the session shows no access outside the folder and none to the network. That was an instruction, not a sandbox.
+3. **The RGMII delays and the PHY's status** in the same files were written before that, by another new session without the earlier code. It worked from the RGMII part of this document, which the first side had written from the datasheets and the measurements.
+4. **Afterwards** the first side changed error messages, comments, formatting and the interval of the MAC reset's polling. It also wrote the macOS side (`rk3588_gmac.cpp`, `rk3588_eth_registry.cpp`) and the tests, which have no register sequences.
+
+Both writers are language models. Neither was shown Linux's or U-Boot's code, but it can't be ruled out that such code was in their training data.
+
 ## Scope and evidence
 
 Independent specification for the interface selection and clock delays at both ends of the RGMII link. It also covers interpreting the PHY's resolved mode. The network stack, descriptor rings, address selection and PHY negotiation policy are outside this work. Keep board timing and wiring separate from the controller's capabilities.
@@ -189,9 +200,9 @@ All registers below use high-half write-enable masks (`bits[31:16]`). RGMII + MD
    4. Call `select_rgmii(sys_grf, php_grf, tx_delay)` and `set_tx_clock(php_grf, 1000)` [R pp.723–724, 821, 836–837].
    5. Mux GPIO3 RGMII/MDIO pins to function 1 in `BUS_IOC` and disable pulls in `VCCIO3_5_IOC` [R pp.996–999, 1045–1050, 1799].
    6. Wait 10 us, release `aresetn_gmac1 = 0`, wait 10 us.
-2. **PHY reset (`reset_phy`)**: Enable GPIO3 clocks (`CRU_GATE_CON17`) and release GPIO3 reset (`CRU_SOFTRST_CON17`), mux `GPIO3_B2` to GPIO (`BUS_IOC_GPIO3B_IOMUX_SEL_L[11:8]=0`), drive low (`GPIO_SWPORT_DR_L[10]=0`), enable output (`GPIO_SWPORT_DDR_L[10]=1`), wait 20 ms, drive high, wait 100 ms [R pp.126–127, 176–177, 998, 1470–1471, 1486; board facts].
+2. **PHY reset (`reset_phy`)**: Enable GPIO3 clocks (`CRU_GATE_CON17`) and release GPIO3 reset (`CRU_SOFTRST_CON17`), mux `GPIO3_B2` to GPIO (`BUS_IOC_GPIO3B_IOMUX_SEL_L[11:8]=0`), drive low (`GPIO_SWPORT_DR_L[10]=0`), enable output (`GPIO_SWPORT_DDR_L[10]=1`), wait 20 ms, drive high, wait 100 ms [R pp.126–127, 176–177, 998, 1470–1471, 1486]. The pin, the times and the PHY's MDIO address are the board's, from its device tree: `snps,reset-gpio`, `snps,reset-delays-us = <0 20000 100000>` and `reg = <1>` of `mdio/phy@1`, all under `/ethernet@fe1c0000`.
 3. **MAC/MTL/DMA start (`Core::start`)** — follows [R §25.6.5 pp.1807–1809]:
-   1. **DMA (§25.6.5.1 pp.1807–1808)**: Set `DMA_Mode.SWR=1`, poll every 100 us (satisfies >= 4 CSR clocks [R p.1741]) up to 100 ms; write `DMA_SysBus_Mode`; initialize TX descriptors (`OWN=0`) and RX descriptors (`OWN=1 | BUF1V=1`) followed by write barrier; program `Tx/RxDesc_Ring_Length`, `Tx/RxDesc_List_Address`, `Tx/RxDesc_Tail_Pointer`; program `DMA_CH0_Control`, `Tx_Control`, `Rx_Control`; disable `DMA_CH0_Interrupt_Enable` and clear `DMA_CH0_Status`; start `SR` and `ST`.
+   1. **DMA (§25.6.5.1 pp.1807–1808)**: Set `DMA_Mode.SWR=1`, poll every 1000 us (satisfies >= 4 CSR clocks [R p.1741]) up to 100 ms; write `DMA_SysBus_Mode`; initialize TX descriptors (`OWN=0`) and RX descriptors (`OWN=1 | BUF1V=1`) followed by write barrier; program `Tx/RxDesc_Ring_Length`, `Tx/RxDesc_List_Address`, `Tx/RxDesc_Tail_Pointer`; program `DMA_CH0_Control`, `Tx_Control`, `Rx_Control`; disable `DMA_CH0_Interrupt_Enable` and clear `DMA_CH0_Status`; start `SR` and `ST`.
    2. **MTL (§25.6.5.2 p.1808)**: Write `MTL_Operation_Mode`, `MTL_RxQ_DMA_Map0`, `MTL_TxQ0_Operation_Mode` (`TSF=1`, `TXQEN=2'b10`, `TQS` from `HW_Feature1`), `MTL_RxQ0_Operation_Mode` (`RSF=1`, `RQS` from `HW_Feature1`).
    3. **MAC (§25.6.5.3 pp.1808–1809)**: Program `MAC_Address0_High` then `Low`, `MAC_Packet_Filter`, disable `MAC_Q0_Tx_Flow_Ctrl` and `MAC_Rx_Flow_Ctrl`, enable `MAC_RxQ_Ctrl0.RXQ0EN=2'b10` [R p.1628], disable `MAC_Interrupt_Enable`, freeze MMC counters (`MMC_Control.CNTFREEZ=1` [R p.1670]), write `MAC_Configuration` speed/duplex, then set `TE | RE` last.
 4. **Immediate stop (`Core::stop`)**: Follows [R §25.6.5.5 p.1809] register order — clear `DMA_CH0_Tx_Control.ST`, clear `MAC_Configuration.TE | RE`, clear `DMA_CH0_Rx_Control.SR` — omitting the FIFO-drain polling steps (steps 2, 4, 5) so `stop()` returns immediately; callers needing DMA completely quiesced before freeing memory call `hold_in_reset(cru)`.
@@ -201,7 +212,7 @@ All registers below use high-half write-enable masks (`bits[31:16]`). RGMII + MD
 - **`aresetn_gmac1` reset timing**: 10 us asserted / 10 us after release (manual gives no minimum hold/settle time).
 - **CPLL divider accuracy**: nearest integer divider in `1..128` accepted if within 50 ppm of 125 MHz (IEEE 802.3 tolerance); `clk_gmac1_ptp_ref` kept on internal CPLL mux so all GMAC clock domains run during `SWR`.
 - **MDIO clock & timeout**: `CR = 4'b0100` (CSR/102 = 1.47 MHz at 150 MHz `pclk_php_root`); bounded wait of 200 x 10 us = 2 ms per transaction; `0xFFFF` treated as silent PHY in `read_link()`.
-- **SWR poll cadence**: 100 us poll interval up to 100 ms.
+- **SWR poll cadence**: 1000 us poll interval up to 100 ms, long enough for the thread to sleep.
 - **DMA burst parameters**: `DMA_SysBus_Mode = 0x0001100F` (`RD_OSR_LMT=1` reset default, `WR_OSR_LMT=0`, `AAL=1`, `FB=1`, `BLEN16|8|4`); `TxPBL = RxPBL = 16` beats (`PBLx8 = 0`, 128 B << half FIFO); `OSF = 1`; `DSL = 0`.
 - **MTL queue allocation**: full TX FIFO (16 KB) and RX FIFO (32 KB) assigned to Queue 0 since only one queue per direction is used; sizes read from `GMAC_MAC_HW_Feature1` with TRM reset defaults as fallback.
 - **RX FCS stripping**: `CST = 0, ACS = 0` so every received frame carries its 4-byte FCS and `decode_rx()` strips 4 bytes uniformly, avoiding the missing CST/ACS table.
