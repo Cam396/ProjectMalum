@@ -34,5 +34,6 @@ but for none of the files here.
 
 - The other seven cores, and RAM above 4 GiB (the kernel has 2.7 GiB)
 - A clock chip: the kernel waits about a minute for one and starts in 1970
-- The EL1 shim (`core/kernel/malum_el1_shim.c`) makes a changed instruction visible with `IC IVAU` of the kernel's own address. That is right on a Cortex-A76 and not on
-  a Cortex-A55, whose instruction cache is indexed by virtual address. It matters once programs run on this core, and needs a change in core
+- Programs with 4 KiB pages, as x86 ones have, on this core. The EL1 shim (`core/kernel/malum_el1_shim.c`) makes a changed instruction visible with `IC IVAU` of
+  the kernel's own address, and a Cortex-A55's instruction cache is indexed by virtual address. With macOS's 16 KiB pages both addresses have the same index: on
+  an Orange Pi 5 Plus with macOS, 15 million changes flushed through another address were all seen on the A55 cores. Not tried with 4 KiB pages
