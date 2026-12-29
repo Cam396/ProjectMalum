@@ -100,9 +100,10 @@ OSDictionary *copy_root_media_matching(char *label, size_t label_len) noexcept;
 void publish_boot_uuid(uint64_t root_id) noexcept;
 
 /* After root is resolved: call `publish`, which publishes all disks but the startup disk, once the
- * startup disk's Data volume is mounted. macOS looks for the volumes with its keys (xART, iSCPreboot,
- * Hardware) on every disk and mounts the first ones it finds, so a second Malum drive must not be
- * there yet. Data comes after them. */
+ * startup disk's Data volume is mounted. For the volumes with its keys (xART, iSCPreboot, Hardware)
+ * macOS's apfs_boot_util takes any APFS container on a partition of the iSC type, whatever disk it is
+ * on, and IOKit hands it the newest one first. So a second Malum drive that appears before that wins
+ * over the startup disk. A Mac has only one such partition. Data is mounted after these volumes. */
 void publish_other_disks(uint64_t root_id, void (*publish)()) noexcept;
 
 /* After IOFindBSDRoot: looks up the IOMedia that became root (`root_name`, e.g. "disk1s3"),

@@ -535,13 +535,18 @@ void test_bootdev_existing_and_fallbacks() {
     std::free(buf);
 }
 
-// macOS takes xART, iSCPreboot and Hardware from the first disk that has them. With two Malum drives, the second one may
-// only appear once the startup disk's Data volume is mounted, which comes after those.
+// macOS takes xART, iSCPreboot and Hardware from the disk with an iSC partition that appeared last. With two Malum drives,
+// the second one may only appear once the startup disk's Data volume is mounted, which comes after those.
 void test_bootdev_other_disks_wait() {
-    constexpr uint64_t kRoot = 0x1001, kOther = 0x2002;
+    static constexpr uint64_t kRoot = 0x1001, kOther = 0x2002;
     constexpr const char *kGroup = "D3F24DD7-5B3F-4C02-875C-DFC64081E9E4";
     static int published;
-    const auto publish = [] { ++published; };
+    static std::vector<uint64_t> isc; // the disks with an iSC partition, in the order they appeared
+    isc = {kRoot};
+    const auto publish = [] {
+        ++published;
+        isc.push_back(kOther);
+    };
     using T = malum::bootdev::Transport;
     reset_bootdev_env();
     malum::bootdev::init();
@@ -554,12 +559,15 @@ void test_bootdev_other_disks_wait() {
                  {.partition = kRoot, .role = 0x40, .group = kGroup}};
     g_while_sleeping = [] {
         assert(!published);
+        if (g_slept_ms == 1000) assert(isc.back() == kRoot); // macOS mounts xART, iSCPreboot and Hardware
         if (g_slept_ms == 2000) g_volumes[2].mounted_from = "/dev/disk2s2";
     };
     malum::bootdev::publish_other_disks(kRoot, publish);
     assert(published == 1 && g_slept_ms == 2000);
+    assert(isc.back() == kOther); // and would take the other disk's from now on
 
     // A start without a Data volume gets the other disks late, not never.
+    isc = {kRoot};
     published = 0;
     g_slept_ms = 0;
     g_volumes.pop_back();
