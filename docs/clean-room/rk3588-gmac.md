@@ -4,12 +4,14 @@
 
 An earlier version of the driver had its registers and sequences looked up in Linux and U-Boot. It was never in a pull request. It was replaced like this:
 
-1. **The side that knew the earlier version** wrote the task: the functions the driver needs, the ring and buffer sizes, the board's pins and reset times, and the manual's section for the start order. It gave no register sequence and no code of the earlier version.
+1. **The side that knew the earlier version** wrote the task: the functions the driver needs, the ring and buffer sizes, the board's pins and reset times, and the manual's section for the start order. It gave no register sequence. The only code it handed over was the part named in 3.
 2. **The controller** (`rk3588_gmac_core.hpp`, `rk3588_gmac_proto.hpp`, `rk3588_power_proto.hpp` and their part of this document) was written by a new session of a different AI tool. It had a folder with that task, the TRM and the RGMII part below, and was told to use nothing else. The log of the session shows no access outside the folder and none to the network. That was an instruction, not a sandbox.
-3. **The RGMII delays and the PHY's status** in the same files were written before that, by another new session without the earlier code. It worked from the RGMII part of this document, which the first side had written from the datasheets and the measurements.
-4. **Afterwards** the first side changed error messages, comments, formatting and the interval of the MAC reset's polling. It also wrote the macOS side (`rk3588_gmac.cpp`, `rk3588_eth_registry.cpp`) and the tests, which have no register sequences.
+3. **Handed over as code:** `choose_mac()`, which picks the MAC address and touches no hardware, is from the earlier version. The RGMII delays and the PHY's status were written before that, by another new session without the earlier code. It worked from the RGMII part of this document, which the first side had written from the datasheets and the measurements.
+4. **Afterwards** the first side changed error messages, comments, formatting and the interval of the MAC reset's polling. It also wrote the macOS side (`rk3588_gmac.cpp`, `rk3588_eth_registry.cpp`) and the tests, which call the controller's functions and only read its version and feature registers themselves.
 
 Both writers are language models. Neither was shown Linux's or U-Boot's code, but it can't be ruled out that such code was in their training data.
+
+The result was then compared with Linux v6.14 and U-Boot v2025.01: by a script that looks for the same run of code, also with other names, and function by function by a tool that may read them. Neither found copied code. What the two have in common is what the manual or the board demands, or common choices such as one queue that gets the whole FIFO.
 
 ## Scope and evidence
 
