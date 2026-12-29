@@ -5,7 +5,7 @@ Page numbers are in Rockchip's RK3588 TRM V1.0, Part 1 and Part 2. The order of 
 
 ## Who wrote what
 
-- Gemini, an AI model, wrote the driver, its test and these notes. The task gave it the TRM and a style example
+- Gemini, an AI model, wrote the driver, its test and these notes. [The task](rk3588-hdptx-task.md) gave it the TRM and a style example
   and allowed no other source: not Linux, U-Boot or edk2, and not our earlier driver.
 - That earlier driver had its register sequences from Linux. It is not in this repository.
 - A script compared the driver with Linux v6.14's `phy-rockchip-samsung-hdptx.c` and found nothing copied.
