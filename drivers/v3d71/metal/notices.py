@@ -13,6 +13,7 @@ def runtime_notices(project=PROJECT):
         ("LLVM and compiler-rt", licenses / "llvm.txt"),
         ("Mesa", licenses / "mesa.txt"),
         ("Mesa build dependencies", licenses / "mesa-runtime.txt"),
+        ("RK3588 Mali Panthor DRM shim", licenses / "mali-drm-bsd-2-clause-patent.txt"),
         ("Broadcom brcmfmac (Wi-Fi driver)", licenses / "broadcom-isc.txt"),
         ("Raspberry Pi 5 3D model", licenses / "raspberry-pi.txt"),
     ]

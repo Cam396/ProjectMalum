@@ -222,6 +222,17 @@ The Mali-G610 IOKit ABI and CSF helpers in `drivers/experimental/rk3588/` retain
 heap use Panthor v6.14 field definitions (MIT option) and Mesa 26.3.2 Valhall encodings.
 The firmware and platform initialization are excluded.
 
+Mesa 26.3.2 (MIT, Mesa contributors, Collabora, Arm, Intel and Broadcom).
+
+- The RK3588 Mali-G610 patches in `drivers/experimental/rk3588/metal/mesa-patches/` adapt Mesa 26.3.2 for macOS arm64. They include these MIT adaptations from MordorMinion/ProjectMalum at `bfaf2db`, originally targeting Mesa `dba445e0`.
+     - `0001-panfrost-macos-build.patch` uses [0001, macOS build](https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0001-panfrost-on-macos.patch).
+     - `0002-panfrost-iosurface-import.patch` uses [0005, IOSurface import](https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0005-iosurface-import.patch).
+     - `0003-panfrost-valhall-macos-fixes.patch` uses [0002, null textures](https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0002-valhall-null-textures.patch), [0009, sampler handling](https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0009-sampler-for-fetches.patch), [0013, attachment stores](https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0013-attachments-that-are-not-stored.patch) and [0003, compile time](https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0003-bifrost-compile-time.patch).
+
+**RK3588 Mali Panthor DRM Userspace Shim (`drivers/experimental/rk3588/metal/drm/`)**
+   - Derived from [Ken-u/MaliMetal at ed4d549](https://github.com/Ken-u/MaliMetal/blob/ed4d549635fe993e3a24c85a63727399521c3ef6/darwin-drm/drm_darwin.c) ([original notice](https://github.com/Ken-u/MaliMetal/blob/ed4d549635fe993e3a24c85a63727399521c3ef6/LICENSE)) and [MordorMinion/ProjectMalum at bfaf2db](https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/malum_drm_mali.c).
+   - License: [`BSD-2-Clause-Patent`](licenses/mali-drm-bsd-2-clause-patent.txt). The stream chain helpers (malum_drm_chain.c and .h) are MIT.
+
 ## License map for scanners
 
 [`REUSE.toml`](REUSE.toml) records the license of every tracked file that is not

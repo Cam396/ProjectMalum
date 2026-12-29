@@ -126,3 +126,22 @@ path = "boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/Raspber
 precedence = "override"
 SPDX-FileCopyrightText = ["2026 Raspberry Pi Ltd", "2026 cam396"]
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "drivers/experimental/rk3588/metal/mesa-patches/*.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["Mesa contributors", "MordorMinion", "2026 Project Malum contributors"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = [
+    "drivers/experimental/rk3588/metal/drm/include/xf86drm.h",
+    "drivers/experimental/rk3588/metal/drm/malum_drm_fifo.c",
+    "drivers/experimental/rk3588/metal/drm/malum_drm_internal.h",
+    "drivers/experimental/rk3588/metal/drm/malum_drm_mali.c",
+    "drivers/experimental/rk3588/metal/drm/malum_drm_map.c",
+    "drivers/experimental/rk3588/metal/drm/malum_drm_sync.c",
+]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026, Ken-u. All rights reserved.", "2026 MordorMinion (ProjectMalum rk3588)", "2026 Project Malum contributors"]
+SPDX-License-Identifier = "BSD-2-Clause-Patent"
