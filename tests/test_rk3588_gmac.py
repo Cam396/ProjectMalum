@@ -2,7 +2,6 @@
 """The RK3588 GMAC driver and its en0 registration, compiled for this computer against models of the MAC, PHY and IOKit."""
 
 import os
-import platform
 import subprocess
 import sys
 import tempfile
@@ -14,7 +13,6 @@ KEXT = ROOT / "core" / "kext"
 DRIVERS = ROOT / "drivers" / "experimental" / "rk3588"
 
 
-@unittest.skipUnless(platform.machine() in ("arm64", "aarch64"), "the kernel headers use Arm instructions")
 class TestRk3588Gmac(unittest.TestCase):
     def run_cpp(self, *sources: Path, runs: list[str]) -> None:
         env = {k: v for k, v in os.environ.items() if k != "CPPFLAGS"}
