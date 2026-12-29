@@ -200,6 +200,50 @@ void test_loginwindow_windows() {
     }
 }
 
+/* Presses that ended a sleep, sampled as poll_tick does from the first tick after wake.
+ * Whether the button was already released, released mid-debounce, or held for 600 ms after wake,
+ * macOS must see exactly one Press+Release, and a later separate press must still work normally. */
+std::vector<Edge> wake_with(uint64_t held_ms, bool follow_up_press = false) {
+    Debouncer d;
+    d.reset(ms(kDefaultDebounceMs));
+    uint64_t t = 0, at = 0;
+    for (; !d.armed; t += ms(kDefaultPollMs))
+        (void)d.step(false, t, &at);
+    WakePress wake;
+    std::vector<Edge> out;
+    const uint64_t begin = t;
+    wake.on_wake();
+    for (; t < begin + ms(1200); t += ms(kDefaultPollMs)) {
+        const bool wake_hold = t < begin + ms(held_ms);
+        const bool later_press = follow_up_press && t >= begin + ms(900) && t < begin + ms(1050);
+        const bool pressed = wake_hold || later_press;
+        Edge e = Edge::None;
+        if (wake.step(d, pressed, t, e, &at)) {
+            out.push_back(Edge::Press);
+            out.push_back(Edge::Release);
+        }
+        if (e != Edge::None) out.push_back(e);
+    }
+    return out;
+}
+
+void test_wake_press() {
+    const std::vector<Edge> once{Edge::Press, Edge::Release};
+    const std::vector<Edge> twice{Edge::Press, Edge::Release, Edge::Press, Edge::Release};
+    for (uint64_t held = 0; held <= 600; held += 5) {
+        assert(wake_with(held, false) == once);
+        assert(wake_with(held, true) == twice);
+    }
+    /* Without a wake, WakePress passes through Debouncer unchanged. */
+    Debouncer d;
+    d.reset(ms(kDefaultDebounceMs));
+    WakePress wake;
+    Edge e = Edge::None;
+    uint64_t at = 0;
+    assert(!wake.step(d, false, 0, e, &at) && e == Edge::None);
+    assert(!wake.step(d, true, ms(100), e, &at) && e == Edge::None);
+}
+
 } // namespace
 
 int main() {
@@ -215,6 +259,7 @@ int main() {
     test_double_press();
     test_poll_and_debounce_ranges();
     test_loginwindow_windows();
-    printf("pwrbtn host tests: 12/12 passed\n");
+    test_wake_press();
+    printf("pwrbtn host tests: 13/13 passed\n");
     return 0;
 }

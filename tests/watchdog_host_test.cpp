@@ -150,6 +150,43 @@ void test_stop() {
     assert(reset > 13.9 && reset < 15.1 && dog.power.writes == before);
 }
 
+/* After a sleep longer than kThreadLimitUs (120 s), the 1 MHz system timer has advanced past the
+ * thread limit while no thread could run. EL2 restores the 15 s countdown on wake; woke() must
+ * reset the timer reference so interrupts keep refilling even if the feed thread is delayed. */
+void test_long_sleep() {
+    Dog with_wake, without_wake;
+    begin(with_wake);
+    begin(without_wake);
+    run(with_wake, 10, always, always);
+    run(without_wake, 10, always, always);
+
+    /* Simulate a 300 s sleep: system timer advances 300 s, EL2 pauses then restores 15 s on wake. */
+    g_us += 300ULL * 1000000ULL;
+    with_wake.power.wr32(kCountdown, kPassword | kFull);
+    without_wake.power.wr32(kCountdown, kPassword | kFull);
+
+    /* Even if an interrupt fires right after wake before did_wake runs, woke() restores refills. */
+    with_wake.interrupt();
+    with_wake.woke();
+    without_wake.interrupt();
+
+    /* Threads delayed 30 s during wake: with woke(), interrupts keep refilling; without it, reset at ~15 s. */
+    const uint64_t wake_us = g_us;
+    assert(run(with_wake, 30, always, never) == 0.0);
+    g_us = wake_us;
+    const double reset = run(without_wake, 30, always, never);
+    assert(reset > 13.9 && reset < 15.1);
+
+    /* woke() is a no-op before arm() and after stop(). */
+    Dog unarmed;
+    unarmed.woke();
+    assert(unarmed.power.writes == 0u);
+    with_wake.stop();
+    const unsigned writes_after_stop = with_wake.power.writes;
+    with_wake.woke();
+    assert(with_wake.power.writes == writes_after_stop);
+}
+
 void test_words() {
     const char *off = "malum_watchdog=0";
     for (const char *yes : {"malum_watchdog=0", "a malum_watchdog=0 b", "root=PARTUUID=x malum_watchdog=0\n",
@@ -267,6 +304,7 @@ int main() {
     test_interrupts_without_threads();
     test_not_started();
     test_stop();
+    test_long_sleep();
     test_words();
     test_start_and_stop();
     puts("watchdog: PASS");

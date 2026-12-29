@@ -24,7 +24,7 @@ class TestPowerButton(unittest.TestCase):
                 check=True,
             )
             out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
-            self.assertIn("12/12 passed", out)
+            self.assertIn("13/13 passed", out)
 
 
 if __name__ == "__main__":

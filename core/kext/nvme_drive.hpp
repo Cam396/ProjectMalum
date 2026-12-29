@@ -61,5 +61,7 @@ bool read_temperature_millic(uint32_t *out_millic) noexcept;
 /* Halt/restart path only: CC.SHN normal shutdown, bounded wait for CSTS.SHST complete. The
  * driver stays offline afterwards. Returns true when the controller reported completion. */
 bool shutdown_notify() noexcept;
+/* Flush the drive's volatile write cache (NVMe Flush command). Returns true on success. */
+bool flush_cache() noexcept;
 
 } // namespace malum::nvme

@@ -11,5 +11,6 @@ bool enable_interrupt() noexcept;
 WaitStats wait_stats() noexcept;
 void root_device_resolved() noexcept;
 bool is_online() noexcept;
+bool flush_cache() noexcept;
 
 } // namespace malum::sdhci

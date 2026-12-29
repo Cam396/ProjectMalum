@@ -2487,6 +2487,10 @@ bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept {
     return blk_doDiscard(nullptr, start_lba, block_count) == kIOReturnSuccess;
 }
 
+bool flush_cache() noexcept {
+    return blk_doSynchronizeCache(nullptr) == kIOReturnSuccess;
+}
+
 /* Normal shutdown notification before the board resets or powers off. Clearing `online` under the
  * driver lock makes every later request fail fast instead of reaching a controller that is shutting
  * down; the I/O commands already in flight are then drained (up to 2 s). The controller then flushes its

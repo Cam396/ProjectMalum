@@ -57,8 +57,8 @@ template <class Registers> class Watchdog {
         const uint32_t now = timer.rd32(kCounter);
         schedule(kPeriodUs);
         if (now - __atomic_load_n(&thread_at_, __ATOMIC_ACQUIRE) < kThreadLimitUs) refill();
-        if (armed()) note_gap(interrupt_gap_, now - interrupt_at_);
-        interrupt_at_ = now;
+        if (armed()) note_gap(interrupt_gap_, now - __atomic_load_n(&interrupt_at_, __ATOMIC_RELAXED));
+        __atomic_store_n(&interrupt_at_, now, __ATOMIC_RELEASE);
         __atomic_fetch_add(&interrupts_, 1u, __ATOMIC_RELEASE);
     }
 
@@ -72,10 +72,23 @@ template <class Registers> class Watchdog {
     /* The full countdown first: with an old value the reset could come at once. */
     void arm() noexcept {
         interrupt_gap_ = thread_gap_ = 0u;
-        __atomic_store_n(&thread_at_, timer.rd32(kCounter), __ATOMIC_RELEASE);
+        const uint32_t now = timer.rd32(kCounter);
+        __atomic_store_n(&interrupt_at_, now, __ATOMIC_RELEASE);
+        __atomic_store_n(&thread_at_, now, __ATOMIC_RELEASE);
         __atomic_store_n(&armed_, true, __ATOMIC_SEQ_CST);
         refill();
         power.wr32(kControl, kPassword | (power.rd32(kControl) & 0x00ffffffu & ~kActionMask) | kFullReset);
+    }
+
+    /* After a sleep: the 1 MHz system timer kept running while no thread could run. Reset the
+     * reference timestamps and refill so interrupts do not stop refilling after a sleep > 120 s. */
+    void woke() noexcept {
+        if (!armed() || __atomic_load_n(&stopped_, __ATOMIC_SEQ_CST)) return;
+        const uint32_t now = timer.rd32(kCounter);
+        __atomic_store_n(&thread_at_, now, __ATOMIC_RELEASE);
+        __atomic_store_n(&interrupt_at_, now, __ATOMIC_RELEASE);
+        refill();
+        schedule(kPeriodUs);
     }
 
     /* For good. The countdown goes on, so the Pi also restarts if the firmware never gets its call. */
@@ -129,5 +142,8 @@ void start() noexcept;
 /* Last step before PSCI: the firmware restarts and turns off the Pi with the same countdown, set to a few
  * microseconds, and a refill would put that off. Takes no locks. */
 void stop() noexcept;
+
+/* Called after a sleep ends: resets the timer reference so a long sleep does not starve refills. */
+void on_wake() noexcept;
 
 } // namespace malum::watchdog

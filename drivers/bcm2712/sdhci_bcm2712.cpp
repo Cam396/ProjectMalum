@@ -2143,4 +2143,14 @@ bool is_online() noexcept {
     return __atomic_load_n(&g_ctl.online, __ATOMIC_ACQUIRE);
 }
 
+/* Drain any in-flight write under g_ctl.lock so card_confirms has completed.
+ * The card's internal write cache is never enabled, so no extra flush command is needed. */
+bool flush_cache() noexcept {
+    if (!is_online() || !g_ctl.lock) return false;
+    kpi_IOLockLock(g_ctl.lock);
+    const bool ok = __atomic_load_n(&g_ctl.online, __ATOMIC_ACQUIRE);
+    kpi_IOLockUnlock(g_ctl.lock);
+    return ok;
+}
+
 } // namespace malum::sdhci

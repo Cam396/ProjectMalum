@@ -80,6 +80,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOService_getPlatform", "__ZN9IOService11getPlatformEv"),
     ("kpi_IOService_getPMRootDomain", "__ZN9IOService15getPMRootDomainEv"),
     ("kpi_IOPMrootDomain_publishFeature", "__ZN14IOPMrootDomain14publishFeatureEPKcjPj"),
+    ("kpi_registerPrioritySleepWakeInterest", "_registerPrioritySleepWakeInterest"),
     ("kpi_IOService_serviceMatching", "__ZN9IOService15serviceMatchingEPKcP12OSDictionary"),
     ("kpi_IOService_copyMatchingService", "__ZN9IOService19copyMatchingServiceEP12OSDictionary"),
     ("kpi_IOService_getMatchingServices", "__ZN9IOService19getMatchingServicesEP12OSDictionary"),

@@ -173,6 +173,41 @@ struct Debouncer {
     }
 };
 
+/* Ported from Pectin 759391f88 (github.com/Cosmo/pectin, MIT, Copyright (c) 2026 pectin contributors),
+ * adapted for polled sampling: after a sleep ended by the power button, report one press and one
+ * release so macOS turns the display on, and ignore the physical line until it has been stably
+ * released once so a still-held or just-released wake press does not put macOS straight back to sleep. */
+struct WakePress {
+    bool emit_pending = false;
+    bool wait_release = false;
+
+    void on_wake() noexcept {
+        emit_pending = true;
+        wait_release = true;
+    }
+
+    /* Run once per poll tick instead of deb.step() directly. Returns true once to report the
+     * wake press and release. While wait_release is true, deb stays disarmed until a stable
+     * release is observed, so out_edge is Edge::None for the physical wake hold/release. */
+    bool step(Debouncer &deb, bool pressed, uint64_t now_us, Edge &out_edge,
+              uint64_t *edge_us) noexcept {
+        bool emit = false;
+        if (emit_pending) {
+            emit_pending = false;
+            emit = true;
+            deb.reset(deb.debounce_us);
+        }
+        if (wait_release) {
+            (void)deb.step(pressed, now_us, edge_us);
+            if (deb.armed) wait_release = false;
+            out_edge = Edge::None;
+            return emit;
+        }
+        out_edge = deb.step(pressed, now_us, edge_us);
+        return emit;
+    }
+};
+
 /* Press statistics published in the I/O Registry. */
 struct PressStats {
     uint32_t presses = 0u;
@@ -193,5 +228,7 @@ struct PressStats {
  * MalumPi5PowerButton (IOHIDEventService) under IOResources and starts sampling PWR_GPIO on its
  * own work loop. Returns false when disabled (pi5_pwrbtn=0) or when the line is unusable. */
 bool register_power_button() noexcept;
+/* Called when a sleep ended because of the power button (Reason::Button). */
+void on_button_wake() noexcept;
 
 } // namespace malum::pwrbtn

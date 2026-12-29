@@ -32,6 +32,7 @@
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "shutdown_pi5.hpp"
+#include "sleep_pi5.hpp"
 #include "smc_pi5.hpp"
 #include "status_bcm2712.hpp"
 #include "sysinfo_pi5.hpp"
@@ -329,6 +330,57 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         /* Not earlier: a freeze before this would come at every start, and the Pi would restart forever instead of
          * showing where it stopped. */
         if (status == 0) malum::watchdog::start();
+        if (status == 0) {
+            if (malum::sleep::requested()) {
+                using malum::sleep::Kind;
+                using malum::sleep::Reason;
+                (void)malum::sleep::add_hook({
+                    "nvme",
+                    [](Kind kind) noexcept -> bool {
+                        if (kind != Kind::Light) return false;
+                        if (!malum::nvme::is_online()) return true;
+                        const bool ok = malum::nvme::flush_cache();
+                        if (!ok) malum::klog("[malum:sleep] nvme cache flush failed\n");
+                        return ok;
+                    },
+                    [](Kind) noexcept {
+                        if (malum::nvme::is_online() && !malum::nvme::flush_cache())
+                            malum::klog("[malum:sleep] nvme cache flush failed\n");
+                    },
+                    nullptr,
+                });
+                (void)malum::sleep::add_hook({
+                    "sdhci",
+                    [](Kind kind) noexcept -> bool {
+                        if (kind != Kind::Light) return false;
+                        if (!malum::sdhci::is_online()) return true;
+                        const bool ok = malum::sdhci::flush_cache();
+                        if (!ok) malum::klog("[malum:sleep] sdhci cache flush failed\n");
+                        return ok;
+                    },
+                    [](Kind) noexcept {
+                        if (malum::sdhci::is_online() && !malum::sdhci::flush_cache())
+                            malum::klog("[malum:sleep] sdhci cache flush failed\n");
+                    },
+                    nullptr,
+                });
+                (void)malum::sleep::add_hook({
+                    "pwrbtn",
+                    nullptr,
+                    nullptr,
+                    [](Kind, Reason reason) noexcept {
+                        if (reason == Reason::Button) malum::pwrbtn::on_button_wake();
+                    },
+                });
+                (void)malum::sleep::add_hook({
+                    "watchdog",
+                    nullptr,
+                    nullptr,
+                    [](Kind, Reason) noexcept { malum::watchdog::on_wake(); },
+                });
+            }
+            malum::sleep::enable();
+        }
     }
     return status;
 }

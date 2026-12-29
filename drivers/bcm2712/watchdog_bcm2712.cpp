@@ -76,4 +76,8 @@ void stop() noexcept {
     udelay(1000u); /* a core that is about to refill is done by then */
 }
 
+void on_wake() noexcept {
+    g_dog.woke();
+}
+
 } // namespace malum::watchdog

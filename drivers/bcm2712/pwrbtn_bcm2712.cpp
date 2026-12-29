@@ -40,12 +40,15 @@ struct State {
     uint32_t debounce_ms;
     MmioRegion gio;
     Debouncer deb;
+    WakePress wake;
     PressStats stats;
     CustomMetaClass meta;
     uint64_t *vptr;
     void *svc;
     IOWorkLoop *wl;
     IOTimerEventSource *timer;
+    bool wake_pending;
+    bool armed_logged;
 };
 State *g_st = nullptr;
 
@@ -119,12 +122,20 @@ void report(Edge e, uint64_t edge_us) noexcept {
 /* Runs on the service's own work loop, like AppleVirtualPlatformButtons' event sources. */
 void poll_tick(OSObject *, IOTimerEventSource *timer) noexcept {
     const uint32_t data = g_st->gio.rd32(gio_reg(kPwrGpioBank, kGioRegData));
-    const bool was_armed = g_st->deb.armed;
+    const uint64_t now = now_usec();
+    if (__atomic_exchange_n(&g_st->wake_pending, false, __ATOMIC_ACQ_REL)) g_st->wake.on_wake();
     uint64_t edge_us = 0ULL;
-    const Edge e = g_st->deb.step(level_is_pressed(data), now_usec(), &edge_us);
-    if (!was_armed && g_st->deb.armed) {
+    Edge e = Edge::None;
+    const bool emit_wake = g_st->wake.step(g_st->deb, level_is_pressed(data), now, e, &edge_us);
+    if (!g_st->armed_logged && g_st->deb.armed) {
+        g_st->armed_logged = true;
         kpi_IORegistryEntry_setPropBool(g_st->svc, "Armed", true);
         klog("[MALUM-PWRBTN] PWR_GPIO idle high: armed\n");
+    }
+    if (emit_wake) {
+        klog("[MALUM-PWRBTN] power button woke the Pi -> HID Consumer/Power press+release\n");
+        report(Edge::Press, now);
+        report(Edge::Release, now);
     }
     if (e != Edge::None) report(e, edge_us);
     (void)kpi_IOTimerEventSource_setTimeoutMS(timer, g_st->poll_ms);
@@ -272,6 +283,10 @@ bool register_power_button() noexcept {
     klog("[MALUM-PWRBTN] %s published (IOHIDEventService, usage page 0x%x/0x%x, key 0x%x/0x%x)\n", kClassName,
          kHidPageConsumer, kHidUsageConsumerControl, kHidPageConsumer, kHidUsagePower);
     return true;
+}
+
+void on_button_wake() noexcept {
+    if (g_st) __atomic_store_n(&g_st->wake_pending, true, __ATOMIC_RELEASE);
 }
 
 } // namespace malum::pwrbtn
