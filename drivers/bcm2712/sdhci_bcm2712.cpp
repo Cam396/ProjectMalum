@@ -965,11 +965,19 @@ bool transfer(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf, const Ph
 /* =========================================================================
  * Card Initialization: UHS-I SDR104 (200 MHz) + Tuning + Safe Fallback
  * ========================================================================= */
-bool verify_lba0_gpt() noexcept {
-    if (!transfer(0ULL, 34u, true, g_ctl.bounce)) return false;
-    const uint16_t mbr = *reinterpret_cast<const uint16_t *>(g_ctl.bounce + 510);
-    const uint64_t gpt = *reinterpret_cast<const uint64_t *>(g_ctl.bounce + 512);
-    return (mbr == 0xAA55u) && (gpt == 0x5452415020494645ULL || gpt == 0ULL);
+/* Whether reads are right in the bus mode just set. The controller checks the CRC of every block, and reading twice
+ * catches what a CRC misses. What the card holds doesn't matter: a blank one has no partition table to look for. */
+bool bus_reads_right() noexcept {
+    constexpr uint32_t kBlocksRead = 34u;
+    uint64_t sums[2];
+    for (uint64_t &sum : sums) {
+        if (!transfer(0ULL, kBlocksRead, true, g_ctl.bounce)) return false;
+        const uint64_t *words = reinterpret_cast<const uint64_t *>(g_ctl.bounce);
+        sum = 0xCBF29CE484222325ULL;
+        for (uint32_t i = 0; i < kBlocksRead * kBlockSize / sizeof(*words); ++i)
+            sum = (sum ^ words[i]) * 0x100000001B3ULL;
+    }
+    return sums[0] == sums[1];
 }
 
 bool init_card_pass(bool allow_uhs_1v8) noexcept {
@@ -1159,7 +1167,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
             if (set_clock(200000000u)) {
                 uint32_t tloops = 0;
                 const bool tuned = execute_tuning(&tloops);
-                if (tuned && verify_lba0_gpt()) {
+                if (tuned && bus_reads_right()) {
                     target_mhz = 200u;
                     g_ctl.mode_name = "UHS-SDR104";
                     final_mode = retune::Mode::Sdr104;
@@ -1183,7 +1191,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
             if (set_clock(100000000u)) {
                 uint32_t tloops = 0;
                 const bool tuned = execute_tuning(&tloops);
-                if (tuned && verify_lba0_gpt()) {
+                if (tuned && bus_reads_right()) {
                     target_mhz = 100u;
                     g_ctl.mode_name = "UHS-SDR50";
                     final_mode = retune::Mode::Sdr50;
@@ -1201,7 +1209,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
             uint16_t hc2 = (g_ctl.mmio.rd16(kRegHostCtl2_16) & ~(kHc2UhsMask | kHc2TunedClk)) | kHc2UhsDdr50;
             g_ctl.mmio.wr16(kRegHostCtl2_16, hc2);
             g_ctl.mmio.wr32(kRegHostCtl1, g_ctl.mmio.rd32(kRegHostCtl1) | 0x04u);
-            if (set_clock(50000000u) && verify_lba0_gpt()) {
+            if (set_clock(50000000u) && bus_reads_right()) {
                 target_mhz = 50u;
                 g_ctl.mode_name = "UHS-DDR50";
                 final_mode = retune::Mode::Ddr50;

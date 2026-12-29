@@ -37,7 +37,7 @@ class TestSdCardErrors(unittest.TestCase):
                 cut(source, "bool wait_inhibit(") + cut(source, "bool send_cmd(")
                 + cut(source, "bool transfer_adma2_once(", "\n/* ====")[:-len("\n/* ====")]
                 + "\n" + cut(source, "bool recover_bus(") + cut(source, "void stop_card(")
-                + cut(source, "bool transfer("))
+                + cut(source, "bool transfer(") + cut(source, "bool bus_reads_right("))
             (Path(tmp) / "sd_request.inc").write_text(
                 cut(source, "inline constexpr uint32_t kMaxDirectSegs", "\n};\n")
                 + cut(source, "void log_first_direct(") + cut(source, "IOReturn blk_doAsyncReadWrite("))

@@ -45,6 +45,7 @@ struct Fault {
     bool deaf = false;      /* the card misses the data command */
     int deaf_stops = 0;     /* and this many CMD12 */
     bool line_only = false; /* the data line stays low, but CMD13 says ready */
+    bool flips = false; /* a wrong bit that no CRC shows */
     bool waits = false; /* the controller reports the end of a write only when the card is no longer busy */
 };
 
@@ -188,6 +189,7 @@ struct Fake {
             return;
         }
         if (reading) std::memcpy(raw() + 0x20, g_disk + (lba + static_cast<uint32_t>(open_block)) * 512u, 4u);
+        if (reading && armed && fault.flips) raw()[0x20] ^= 1u;
         status |= reading ? 0x20u : 0x10u;
     }
 
@@ -458,6 +460,33 @@ void run(Path path, const char *path_name, uint32_t count) {
     CHECK(o.result == kIOReturnSuccess && o.retunes == 1);
 }
 
+/* What decides whether a fast bus mode stays. */
+bool mode_kept(uint8_t content, Fault fault) {
+    g_ctl.mmio = {};
+    g_ctl.mmio.fault = fault;
+    g_ctl.mmio.state = kTran;
+    g_ctl.use_adma2 = false;
+    g_ctl.retune = {};
+    std::memset(g_disk, content, 34u * 512u);
+    return bus_reads_right();
+}
+
+void bus_modes() {
+    g_case = "a blank card keeps the fast mode";
+    CHECK(mode_kept(0x00, {}));
+    CHECK(mode_kept(0xFF, {}));
+    g_case = "so does any other content";
+    CHECK(mode_kept(0x3C, {}));
+    g_case = "CRC errors end it";
+    Fault crc = fault(When::Never, 0u, 1000);
+    crc.crc = true;
+    CHECK(!mode_kept(0x00, crc));
+    g_case = "so does a wrong bit without a CRC error";
+    Fault flip = fault(When::Never, 0u, 1);
+    flip.flips = true;
+    CHECK(!mode_kept(0x00, flip));
+}
+
 } // namespace malum::sdhci
 
 void kpi_IOLockLock(IOLock *) {}
@@ -468,6 +497,7 @@ int main() {
     for (const auto &p : kPaths)
         for (const uint32_t count : {1u, 8u, 1024u})
             run(p.path, p.name, count);
+    bus_modes();
     if (g_failures) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;
