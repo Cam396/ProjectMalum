@@ -11,7 +11,7 @@ Malum runs on one board, the Raspberry Pi 5. The code is sorted so that others c
 | `core/installer/` | Disks, file systems and accounts for the installer |
 | `drivers/<chip>/` | The drivers for one chip: `bcm2712`, `rp1`, `cyw43455`, `v3d71` (with the Metal plug-in and its compiler) |
 | `boards/<board>/` | What only this board has: `board.toml`, its kernel entry (`kext/`), boot code (`boot/`), installer, firmware settings |
-| `drivers/experimental/`, `boards/experimental/` | Ports that don't pass all tests yet. Empty so far |
+| `drivers/experimental/`, `boards/experimental/` | Ports that don't pass all tests yet: the [Orange Pi 5 Plus](../boards/experimental/orange-pi-5-plus/README.md), whose kernel prints to serial |
 
 The parts keep their names. `malum-xlate` is what makes and packs the kernel, `malum-kext` is all kernel drivers together,
 `malum-metal` is the Metal plug-in and `malum-air2v3d` is its shader compiler.
@@ -21,7 +21,7 @@ The parts keep their names. `malum-xlate` is what makes and packs the kernel, `m
 | Field | |
 |---|---|
 | `name`, `owner` | The board, and the GitHub name of the person who has one and tests it |
-| `boot` | How it starts. Only a note for now: `pi-firmware` is the one way there is |
+| `boot` | How it starts: `pi-firmware`, or `u-boot`. Only a note for now, no script reads it |
 | `drivers` | Folders in `drivers/`. Only these are searched for files and headers |
 | `sources` | The C++ files, in link order |
 | `fast`, `small` | Files built with `-O2` and `-Oz`. The others get `-Os` |
@@ -78,6 +78,7 @@ python3 core/kext/build_malum_kext.py --board orange-pi-5 --experimental --compi
 A few things to know:
 
 - Start with a serial log: the kernel's first lines, then a disk, then the screen. The GPU comes last.
+- List `kext_runtime.cpp` in `sources`: `klog()` needs it, and so does code in which clang calls `memcpy()` by itself.
 - File names have to be different everywhere, because a header is found by its name alone. Put the chip into the name.
   `malum_platform.hpp` is the one exception: each main chip has its own, and a board lists only one of them.
 - If the port needs something from a Pi driver, don't copy it and don't include it. Move the shared part to core in a pull
