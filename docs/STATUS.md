@@ -110,8 +110,9 @@ Do you have another drive? [Tell us](https://github.com/Cam396/ProjectMalum/issu
 - Keep only one drive with Malum in the Pi. With two, for example an SD card and an NVMe drive, v0.3.6 and older mix them
   up: macOS takes the volumes with its keys from the drive that showed up last, which usually isn't the one it started
   from. In our tests it once stopped with a kernel panic while starting (`mount-phase-1`), and twice used the key storage
-  of the other drive. The kernel now shows macOS the second drive only after the first one is mounted. That isn't tested
-  on a Pi with two drives yet, so still take one of them out.
+  of the other drive. The kernel now shows macOS the second drive only after the first one is mounted. On a Pi that
+  starts from NVMe, with a second Malum on the SD card, everything came from the right drive in three starts. Starting
+  from the card with the NVMe drive in isn't tested yet. What counts is the version on the drive you start from.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.
