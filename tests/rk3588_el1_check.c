@@ -84,7 +84,8 @@ void check(uint64_t boot_args) {
             is("answer", x[0], calls[i].answer);
         }
     /* What an exception at EL2 would stop */
-    is("GIC registers", READ("S3_0_C12_C12_5") & 1u, 1); /* ICC_SRE_EL1 */
+    is("GIC registers", READ("S3_0_C12_C12_5") & 1u, 1);         /* ICC_SRE_EL1 */
+    is("interrupts of group 1", READ("S3_0_C12_C12_7") & 1u, 0); /* ICC_IGRPEN1_EL1 */
     (void)READ("cntpct_el0");
     __asm__ volatile("msr cntp_ctl_el0, xzr");
     __asm__ volatile("fmov d0, xzr" ::: "v0");

@@ -33,6 +33,7 @@ COPY, MOST_COPIES = struct.Struct("<QQQ"), 8
 LINE = 64
 BEHIND = 0x1_0000  # what is copied starts at a multiple of this in the image
 FIRST_PA = data.EL2_PA - 0x10_0000
+KERNEL_BYTES = 81_674_240  # vma2_arm64.img of 26B131
 
 
 class PackError(ValueError):
@@ -134,7 +135,7 @@ def trustcache(raw: bytes | None) -> bytes:
         raw = struct.pack("<I16sI", 1, bytes(16), 0)
     if raw[:1] == b"\x30":  # as it comes from Apple
         raw = unwrap_im4p(raw)
-    if struct.unpack_from("<I", raw)[0] not in (1, 2):
+    if len(raw) < 24 or struct.unpack_from("<I", raw)[0] not in (1, 2):
         raise PackError("not a trust cache of version 1 or 2")
     return struct.pack("<II", 1, 8) + raw
 
@@ -142,6 +143,8 @@ def trustcache(raw: bytes | None) -> bytes:
 def make_image(board: data.Board, kernel: bytes, stock_tree: bytes, work: Path, ramdisk: bytes = b"", trusted: bytes | None = None,
                extra_args: str = "") -> bytes:
     data.check_layout(len(ramdisk))
+    if len(kernel) < KERNEL_BYTES:
+        raise PackError(f"the kernel has {len(kernel)} bytes, and macOS 27.2.1 (26B131) at least {KERNEL_BYTES}: the file is cut off")
     trust = trustcache(trusted)
     tree = data.device_tree(stock_tree, board, len(trust), len(ramdisk))
     kernel = rk3588_console.patch_image(rk3588_timer_irq.patch_image(kernel))
@@ -177,5 +180,7 @@ def main(board: data.Board, name: str, argv: list[str] | None = None) -> int:
     new.write_bytes(image)
     new.replace(args.out)
     print(f"{args.out}: {len(image) / 2**20:.1f} MiB, SHA-256 {hashlib.sha256(image).hexdigest()}\n"
-          f"Load it below {FIRST_PA:#x} or from {data.PHYS_BASE + data.MEM_SIZE:#x} on, then: booti ADDRESS - ${{fdtcontroladdr}}")
+          f"Load it so that it ends below {FIRST_PA:#x}, then: booti ADDRESS - ${{fdtcontroladdr}}\n"
+          f"(From {data.PHYS_BASE + data.MEM_SIZE:#x} on there is too little RAM below 4 GiB: {(data.LOW_RAM_END - data.PHYS_BASE - data.MEM_SIZE) / 2**20:.0f} MiB. "
+          "Above that it works on a board with more RAM)")
     return 0

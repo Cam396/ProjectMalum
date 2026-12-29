@@ -11,8 +11,9 @@ interrupt again forever (seen on an Orange Pi 5 Plus: PPI 27 always pending, the
 in the IRQ path, and the kernel's log stops after bufinit).
 
 The patch replaces `cmp w0, #0x3ff` right after the acknowledge in handleInterrupt with a call to a
-trampoline in the EL1 shim region (the shim uses its start; the trampoline goes at
-its end). For vector 27 the trampoline does what sleh_fiq does between its acknowledge and EOI
+trampoline at the end of the EL1 shim's region. The last 0x400 bytes there are the place of a76_cache.S, whose code
+is shorter, and inject_el1_shim.py fills the rest with NOPs. Should that code grow into the trampoline's place,
+patch_image() refuses. For vector 27 the trampoline does what sleh_fiq does between its acknowledge and EOI
 (cpu_data->decrementer = -1, rtclock_intr()), then returns with the vector unchanged, so the
 normal path EOIs it. Every other vector, and every system where the timer arrives as an FIQ, is
 untouched. Unlike the shim's hook for a GICv2 this runs after the acknowledge, so it cannot
@@ -25,6 +26,7 @@ import struct
 VIRT_BASE = 0xFFFF_FE00_0700_4000  # kernel VA of image offset 0 (rk3588_boot_data.KC_PA)
 HOOK_VA = 0xFFFF_FE00_07FB_1094  # AppleARMGIC::handleInterrupt: cmp w0, #0x3ff after acknowledgeInterrupt
 HOOK_ORIG = 0x710F_FC1F  # cmp w0, #0x3ff
+NOP = 0xD503_201F
 RTCLOCK_INTR_VA = 0xFFFF_FE00_0A0B_17E4
 SLEH_FIQ_RTCLOCK_BL_VA = 0xFFFF_FE00_0A0A_81C4  # sleh_fiq: bl rtclock_intr (cross-check)
 SHIM_IRQ_HOOK_VA = 0xFFFF_FE00_0A0A_7E38  # sleh_irq: b into the injected shim's last trampoline
@@ -98,6 +100,9 @@ def patch_image(image: bytes) -> bytes:
     words = trampoline()
     if shim_tramp + 32 > TRAMP_VA:
         raise PatchError(f"the EL1 shim reaches {shim_tramp + 32:#x}, past the trampoline at {TRAMP_VA:#x}")
+    for va in range(TRAMP_VA, TRAMP_VA + 4 * len(words), 4):
+        if _rd(out, va) != NOP:
+            raise PatchError(f"the trampoline's place is in use: {_rd(out, va):#010x} at {va:#x} is not a NOP")
     struct.pack_into(f"<{len(words)}I", out, _off(TRAMP_VA), *words)
     struct.pack_into("<I", out, _off(HOOK_VA), _bl(HOOK_VA, TRAMP_VA))
     return bytes(out)

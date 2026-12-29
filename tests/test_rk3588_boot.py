@@ -27,6 +27,7 @@ GCC = shutil.which("aarch64-linux-gnu-gcc")
 QEMU = shutil.which("qemu-system-aarch64")
 LOAD_AT = 0x1_0000_0000
 COUNTERS = 6  # of a Cortex-A76 in QEMU
+ALIGN = 0x20_0000  # where booti puts an image
 
 
 class Layout(unittest.TestCase):
@@ -61,9 +62,11 @@ class Layout(unittest.TestCase):
 
     def test_trust_cache(self) -> None:
         self.assertEqual(pack.trustcache(None), struct.pack("<III16sI", 1, 8, 1, bytes(16), 0))
-        self.assertEqual(pack.trustcache(b"\2\0\0\0abc"), b"\1\0\0\0\x08\0\0\0\2\0\0\0abc")
-        with self.assertRaisesRegex(pack.PackError, "version"):
-            pack.trustcache(bytes(24))
+        cache = b"\2" + bytes(23)
+        self.assertEqual(pack.trustcache(cache), b"\1\0\0\0\x08\0\0\0" + cache)
+        for wrong in (bytes(24), b"", b"\1\0\0\0"):
+            with self.subTest(wrong), self.assertRaisesRegex(pack.PackError, "version"):
+                pack.trustcache(wrong)
 
 
 class Patches(unittest.TestCase):
@@ -72,6 +75,31 @@ class Patches(unittest.TestCase):
             console.patch_image(bytes(console._block_offset() + console.BLOCK_LEN))
         with self.assertRaisesRegex(timer.PatchError, "unexpected instruction"):
             timer.patch_image(bytes(timer.HOOK_VA - timer.VIRT_BASE + 4))
+
+    def test_a_kernel_that_is_cut_off(self) -> None:
+        board = data.Board("A board", "LPDDR5")
+        for size in (0, 100, pack.KERNEL_BYTES - 4):
+            with self.subTest(size), self.assertRaisesRegex(pack.PackError, "cut off"):
+                pack.make_image(board, bytes(size), b"", Path("nowhere"))
+
+    def test_the_trampoline_overwrites_nothing(self) -> None:
+        kernel = bytearray(timer.SLEH_FIQ_RTCLOCK_BL_VA + 0x1_0000 - timer.VIRT_BASE)
+        length = len(timer.trampoline())
+
+        def put(va: int, *words: int) -> None:
+            struct.pack_into(f"<{len(words)}I", kernel, va - timer.VIRT_BASE, *words)
+
+        put(timer.HOOK_VA, timer.HOOK_ORIG)
+        put(timer.SLEH_FIQ_RTCLOCK_BL_VA, timer._bl(timer.SLEH_FIQ_RTCLOCK_BL_VA, timer.RTCLOCK_INTR_VA))
+        put(timer.SHIM_IRQ_HOOK_VA, timer._bl(timer.SHIM_IRQ_HOOK_VA, timer.SHIM_END_VA - 0x4000))
+        put(timer.TRAMP_VA, *[timer.NOP] * length)
+        timer.patch_image(bytes(kernel))
+        for word in (0, length - 1):  # code of a76_cache.S that has grown so far
+            with self.subTest(word):
+                put(timer.TRAMP_VA + 4 * word, 0xD65F_03C0)
+                with self.assertRaisesRegex(timer.PatchError, "in use"):
+                    timer.patch_image(bytes(kernel))
+                put(timer.TRAMP_VA + 4 * word, timer.NOP)
 
     @unittest.skipUnless(shutil.which("aarch64-linux-gnu-objdump"), "needs aarch64-linux-gnu-objdump")
     def test_timer_trampoline(self) -> None:
@@ -130,9 +158,16 @@ class Image(unittest.TestCase):
         subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(program)], check=True)
         cls.pieces = [pack.Piece("EL2 stub", data.EL2_PA, cls.el2), pack.Piece("program", data.KC_PA, program.read_bytes())]
 
-    def run_at(self, image: bytes, at: int) -> tuple[int | None, str]:
-        """The machine's exit status (None if it had to be stopped) and what it wrote."""
-        file = self.work / "image"
+    def run_at(self, image: bytes, at: int, before: str = "") -> tuple[int | None, str]:
+        """The machine's exit status (None if it had to be stopped) and what it wrote. `before`: what a boot loader does first."""
+        file, code = self.work / "image", self.work / "before"
+        if before:
+            code.with_suffix(".S").write_text(f"{before}\nisb\nb .\n")
+            subprocess.run([GCC, "-c", str(code.with_suffix(".S")), "-o", str(code.with_suffix(".o"))], check=True)
+            subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(code.with_suffix(".o")), str(code)], check=True)
+            first = bytearray(code.read_bytes())
+            struct.pack_into("<I", first, len(first) - 4, 0x1400_0000 | (ALIGN - len(first) + 4) // 4)  # b to the image
+            image, at = bytes(first) + bytes(ALIGN - len(first)) + image, at - ALIGN
         file.write_bytes(image)
         machine = subprocess.Popen([QEMU, "-M", "virt,virtualization=on,gic-version=3", "-cpu", "cortex-a76", "-m", "8G", "-nographic",
                                     "-monitor", "none", "-serial", "stdio", "-device",
@@ -157,6 +192,21 @@ class Image(unittest.TestCase):
         self.assertRegex(log, r"\[RK3588-EL2\] register read iss=0x\w+ pc=0x\w+\r\n")
         self.assertEqual(log.count("[RK3588-EL2] note id=0x0000000000000001 a=0x0000000000000002 b=0x0000000000000003"), 2)
         self.assertIn("[RK3588-EL2] off", log)
+
+    @unittest.skipUnless(QEMU, "needs qemu-system-aarch64")
+    def test_interrupts_that_the_boot_loader_left_on(self) -> None:
+        status, log = self.run_at(pack.pack(self.loader, self.pieces), LOAD_AT + ALIGN,
+                                  "mov x0, #0xf\nmsr S3_4_C12_C9_5, x0\nisb\nmov x0, #1\nmsr S3_0_C12_C12_7, x0")
+        self.assertEqual(status, 0, log)
+        self.assertIn("EL1: good", log)
+
+    @unittest.skipUnless(QEMU, "needs qemu-system-aarch64")
+    def test_loader_refuses_caches_that_are_on(self) -> None:
+        self.WAIT = 5  # it says so and waits 10 s
+        _, log = self.run_at(pack.pack(self.loader, self.pieces), LOAD_AT + ALIGN,
+                             "mrs x0, sctlr_el2\norr x0, x0, #4\nmsr sctlr_el2, x0")
+        self.assertIn("[RK3588-LOADER] FAIL the MMU or the data cache is on: start it with booti", log)
+        self.assertNotIn("copy", log)
 
     @unittest.skipUnless(QEMU, "needs qemu-system-aarch64")
     def test_loader_refuses_to_overwrite_itself(self) -> None:

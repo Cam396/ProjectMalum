@@ -25,6 +25,7 @@
 #define WRITE(name, value) __asm__ volatile("msr " STR(name) ", %0" ::"r"((uint64_t)(value)))
 
 #define ICC_SRE_EL2 S3_4_C12_C9_5
+#define ICC_IGRPEN1_EL1 S3_0_C12_C12_7
 #define ICH_HCR_EL2 S3_4_C12_C11_0
 
 #define HCR_TSC (1ULL << 19)   /* SMC from EL1 comes here */
@@ -171,6 +172,8 @@ void el2_main(void) {
     WRITE(vmpidr_el2, 0x80000000u); /* cpu0 of the device tree; it is core 0 of the GIC, too */
     WRITE(ICC_SRE_EL2, 0xf);        /* EL1 has the GIC's CPU interface as registers */
     __asm__ volatile("isb");
+    /* The boot loader may have left these on, and an interrupt before the kernel's driver is there never ends. */
+    WRITE(ICC_IGRPEN1_EL1, 0);
     WRITE(ICH_HCR_EL2, 0);        /* no virtual interrupts */
     WRITE(sctlr_el1, 0x30d00800); /* MMU and caches off: the bits that have to be 1 */
     WRITE(cpacr_el1, 3u << 20);   /* FP and SIMD on */

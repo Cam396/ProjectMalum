@@ -21,7 +21,7 @@ The parts keep their names. `malum-xlate` is what makes and packs the kernel, `m
 | Field | |
 |---|---|
 | `name`, `owner` | The board, and the GitHub name of the person who has one and tests it |
-| `boot` | How it starts. Only a note for now: `pi-firmware` is the one way there is |
+| `boot` | How it starts: `pi-firmware`, or `u-boot`. Only a note for now, no script reads it |
 | `drivers` | Folders in `drivers/`. Only these are searched for files and headers |
 | `sources` | The C++ files, in link order |
 | `fast`, `small` | Files built with `-O2` and `-Oz`. The others get `-Os` |

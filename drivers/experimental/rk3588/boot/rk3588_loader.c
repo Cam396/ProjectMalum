@@ -11,6 +11,7 @@
 #define PLAN_MAGIC 0x31534B52u /* "RKS1" */
 #define MAX_COPIES 8u
 #define LINE_BYTES 64u
+#define SCTLR_M_C 0x5u /* MMU, data cache */
 
 struct copy {
     uint64_t src_offset; /* from the image start */
@@ -31,7 +32,7 @@ struct plan {
 
 struct plan loader_plan __attribute__((section(".data"), used));
 
-void loader_main(uintptr_t image_base) __attribute__((noreturn));
+void loader_main(uintptr_t image_base, uint64_t sctlr) __attribute__((noreturn));
 
 static void __attribute__((noreturn)) fail(const char *why) {
     uart_puts("[RK3588-LOADER] FAIL ");
@@ -70,11 +71,12 @@ static void copy_words(uint64_t src, uint64_t dst, uint64_t len) {
         d[i] = s[i];
 }
 
-void loader_main(uintptr_t image_base) {
+void loader_main(uintptr_t image_base, uint64_t sctlr) {
     const struct plan *p = &loader_plan;
     uart_puts("\n[RK3588-LOADER] at ");
     uart_hex(image_base);
     uart_puts("\n");
+    if (sctlr & SCTLR_M_C) fail("the MMU or the data cache is on: start it with booti, not with go");
     if (p->magic != PLAN_MAGIC || p->count > MAX_COPIES || p->protect_lo >= p->protect_hi)
         fail("bad copy plan");
 

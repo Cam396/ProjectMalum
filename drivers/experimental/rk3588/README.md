@@ -22,7 +22,7 @@ difference yet.
 
 | What | From |
 |---|---|
-| Addresses of the UART, the GIC and the ITS; the timer's 24 MHz | Linux's `rk3588-base.dtsi`, "GPL-2.0+ or MIT", used under MIT |
+| Addresses of the UART, the GIC and the ITS; the timer's 24 MHz | Linux's `rk3588-base.dtsi`, "GPL-2.0+ or MIT", used under MIT. Read on an Orange Pi 5 Plus: `0xfe640000` and `0xfe660000` answer as an ITS (`GITS_PIDR2` = `0x3b`, a GICv3's; `GITS_IIDR` = `0x0201743b`) |
 | Registers of the UART | A 16550's, which are common knowledge; that they are 4 bytes apart is from the same `.dtsi` |
 | EL2, the GIC's registers, PSCI | Written from general knowledge of Arm's architecture and tried in QEMU and on the board. Arm describes them in DDI 0487, IHI 0069 and DEN0022, which were not opened for this |
 | Memory layout, what the kernel asks of the stub, the timer as an IRQ | Malum, and measurements on an Orange Pi 5 Plus |
