@@ -26,6 +26,7 @@ enum rk3588_ram_err {
     RK3588_RAM_TOO_LITTLE = 7,
     RK3588_RAM_IMAGE_OVERLAP = 8,
     RK3588_RAM_BAD_PACKED_LAYOUT = 9,
+    RK3588_RAM_BANK_TOO_HIGH = 10,
 };
 
 /* Packed by rk3588_pack.py right after struct plan::copies[MAX_COPIES]. All fields naturally aligned. */

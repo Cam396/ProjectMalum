@@ -15,6 +15,8 @@
 #define FDT_NOP 4u
 #define FDT_END 9u
 
+/* Allow 32 GiB plus the 4 GiB gap seen on the 16 GB Orange Pi 5, whose last bank ends at 20 GiB. */
+#define MAX_BANK_END (36ULL << 30)
 #define MAX_BANKS 32u
 #define MAX_RESERVED 64u
 #define MAX_NODE_RANGES 16u
@@ -365,6 +367,7 @@ int rk3588_ram_select(const struct rk3588_ram_plan *plan, const uint8_t *fdt, ui
 
     /* Reject overlapping /memory banks or any bank entering the RK3588 MMIO window. */
     for (uint32_t i = 0; i < f.bank_count; ++i) {
+        if (f.banks[i].end > MAX_BANK_END) return RK3588_RAM_BANK_TOO_HIGH;
         if (ranges_overlap(f.banks[i].start, f.banks[i].end, RK3588_MMIO_LO, RK3588_MMIO_HI))
             return RK3588_RAM_OVERLAP_BANKS;
         for (uint32_t j = i + 1u; j < f.bank_count; ++j) {
@@ -488,6 +491,8 @@ const char *rk3588_ram_error_text(int err) {
         return "damaged or unsupported firmware device tree";
     case RK3588_RAM_NO_MEMORY:
         return "firmware device tree lists no enabled /memory bank";
+    case RK3588_RAM_BANK_TOO_HIGH:
+        return "firmware device tree lists RAM beyond the 36 GiB address limit";
     case RK3588_RAM_OVERLAP_BANKS:
         return "firmware device tree has overlapping /memory banks or RAM inside MMIO";
     case RK3588_RAM_BAD_RESERVED:

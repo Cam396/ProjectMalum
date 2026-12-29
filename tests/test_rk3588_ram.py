@@ -83,6 +83,7 @@ EL2_UNCOVERED = 6
 TOO_LITTLE = 7
 IMAGE_OVERLAP = 8
 BAD_PACKED_LAYOUT = 9
+BANK_TOO_HIGH = 10
 
 DRIVER = r"""
 #include "rk3588_ram.h"
@@ -188,7 +189,7 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "select") == 0) return run_select();
     if (strcmp(argv[1], "patch") == 0) return run_patch();
     if (strcmp(argv[1], "errors") == 0) {
-        for (int e = 0; e <= RK3588_RAM_BAD_PACKED_LAYOUT + 1; ++e) {
+        for (int e = 0; e <= RK3588_RAM_BANK_TOO_HIGH + 1; ++e) {
             const char *s = rk3588_ram_error_text(e);
             if (!s || !s[0]) return 3;
             printf("%d:%s\n", e, s);
@@ -424,6 +425,15 @@ class Rk3588RamTests(unittest.TestCase):
                 bad = (b"pool", props, [])
                 self.assertEqual(self.select_one(fdt_tree(banks, extra_rsv_children=[bad]))[0], BAD_RESERVED)
 
+    def test_bank_end_limit(self) -> None:
+        start = 1 << 32
+        limit = 36 << 30
+        for end, expected in ((limit - 1, OK), (limit, OK), (limit + 1, BANK_TOO_HIGH),
+                              (start + (1 << 60), BANK_TOO_HIGH), (1 << 64, BAD_FDT)):
+            with self.subTest(end=end):
+                banks = [(0x0020_0000, 0xF000_0000), (start, end)]
+                self.assertEqual(self.select_one(fdt_tree(banks))[0], expected)
+
     def test_error_cases(self) -> None:
         base_banks = [(0x0020_0000, 0xF000_0000), (0x1_0000_0000, 0x3_FC00_0000)]
         valid_fdt = fdt_tree(base_banks)
@@ -483,7 +493,7 @@ class Rk3588RamTests(unittest.TestCase):
 
         # Every error enum value maps to a distinct non-empty diagnostic message for UART output.
         msgs = subprocess.run([str(self.exe), "errors"], check=True, capture_output=True, text=True).stdout.splitlines()
-        self.assertEqual(len(msgs), BAD_PACKED_LAYOUT + 2)
+        self.assertEqual(len(msgs), BANK_TOO_HIGH + 2)
         self.assertEqual(len({m.split(":", 1)[1] for m in msgs}), len(msgs))
 
     def test_patch_apple_dt_and_boot_args_with_and_without_ramdisk(self) -> None:
@@ -561,7 +571,7 @@ class Rk3588RamTests(unittest.TestCase):
             records.append((self.plan, 0x2800_0000, 0x0500_0000, 0, bytes(buf)))
         rows = self.run_select(records)
         self.assertEqual(len(rows), len(records))
-        valid_codes = set(range(OK, BAD_PACKED_LAYOUT + 1))
+        valid_codes = set(range(OK, BANK_TOO_HIGH + 1))
         for row in rows:
             self.assertIn(row[0], valid_codes)
             if row[0] == OK:
