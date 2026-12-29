@@ -44,7 +44,6 @@ struct node_buf {
     uint32_t alloc_count;
     int has_reg;
     int has_size;
-    int has_alloc_ranges;
     int disabled;
 };
 
@@ -107,7 +106,6 @@ static void reset_node_buf(struct node_buf *nb) {
     nb->alloc_count = 0;
     nb->has_reg = 0;
     nb->has_size = 0;
-    nb->has_alloc_ranges = 0;
     nb->disabled = 0;
 }
 
@@ -203,8 +201,8 @@ static int parse_fdt(const uint8_t *fdt, uint64_t max_bytes, struct fdt_found *f
                 if (nb.has_reg) {
                     if (!commit_ranges(nb.reg, nb.reg_count, f->reserved, &f->reserved_count, MAX_RESERVED))
                         return RK3588_RAM_BAD_RESERVED;
-                } else if (nb.has_size) {
-                    if (!nb.has_alloc_ranges || nb.alloc_count == 0u) return RK3588_RAM_BAD_RESERVED;
+                } else if (nb.has_size && nb.alloc_count) {
+                    /* With size alone the OS chooses a location later. */
                     if (!commit_ranges(nb.alloc_ranges, nb.alloc_count, f->reserved, &f->reserved_count,
                                        MAX_RESERVED))
                         return RK3588_RAM_BAD_RESERVED;
@@ -246,6 +244,7 @@ static int parse_fdt(const uint8_t *fdt, uint64_t max_bytes, struct fdt_found *f
                     if (len == 0u || v[len - 1u] != 0u) return RK3588_RAM_BAD_FDT;
                     nb.disabled = !(prop_equals(v, len, "okay") || prop_equals(v, len, "ok"));
                 } else if (named(key, strings_end, "reg", 0)) {
+                    if (top == RESERVED && !len) return RK3588_RAM_BAD_RESERVED;
                     nb.has_reg = 1;
                     if (!parse_tuples(v, len, nb.reg, &nb.reg_count, MAX_NODE_RANGES))
                         return top == RESERVED ? RK3588_RAM_BAD_RESERVED : RK3588_RAM_BAD_FDT;
@@ -253,8 +252,8 @@ static int parse_fdt(const uint8_t *fdt, uint64_t max_bytes, struct fdt_found *f
                     if (len != 8u) return RK3588_RAM_BAD_RESERVED;
                     nb.has_size = 1;
                 } else if (top == RESERVED && named(key, strings_end, "alloc-ranges", 0)) {
-                    nb.has_alloc_ranges = 1;
-                    if (!parse_tuples(v, len, nb.alloc_ranges, &nb.alloc_count, MAX_NODE_RANGES))
+                    if (!parse_tuples(v, len, nb.alloc_ranges, &nb.alloc_count, MAX_NODE_RANGES) ||
+                        !nb.alloc_count)
                         return RK3588_RAM_BAD_RESERVED;
                 }
             }
@@ -492,7 +491,7 @@ const char *rk3588_ram_error_text(int err) {
     case RK3588_RAM_OVERLAP_BANKS:
         return "firmware device tree has overlapping /memory banks or RAM inside MMIO";
     case RK3588_RAM_BAD_RESERVED:
-        return "damaged or unbounded /reserved-memory in firmware device tree";
+        return "damaged /reserved-memory in firmware device tree";
     case RK3588_RAM_EL2_UNCOVERED:
         return "no free RAM for the EL2 stub and the drivers below 4 GiB";
     case RK3588_RAM_TOO_LITTLE:

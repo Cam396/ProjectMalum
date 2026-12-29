@@ -408,6 +408,22 @@ class Rk3588RamTests(unittest.TestCase):
         self.assertEqual(self.select_one(fdt_tree([(0x0020_0000, 0x8000_0000), (0x1_0000_0000, 0x1_2000_0000)]))[0],
                          TOO_LITTLE)
 
+    def test_unplaced_pool(self) -> None:
+        banks = [(0x0020_0000, 0xF000_0000)]
+        size = (b"size", struct.pack(">Q", 0x1000_0000))
+        unbounded = (b"pool", [size], [])
+        self.assertEqual(self.select_one(fdt_tree(banks, extra_rsv_children=[unbounded])),
+                         self.select_one(fdt_tree(banks)))
+        fixed = (b"fixed", [(b"reg", cells((0x4008_1000, 0x4008_2000)))], [])
+        self.assertEqual(self.select_one(fdt_tree(banks, extra_rsv_children=[unbounded, fixed]))[0],
+                         EL2_UNCOVERED)
+
+        for props in ([(b"size", bytes(4))], [size, (b"reg", bytes(8))], [size, (b"reg", b"")],
+                      [size, (b"alloc-ranges", bytes(8))], [size, (b"alloc-ranges", b"")]):
+            with self.subTest(props=props):
+                bad = (b"pool", props, [])
+                self.assertEqual(self.select_one(fdt_tree(banks, extra_rsv_children=[bad]))[0], BAD_RESERVED)
+
     def test_error_cases(self) -> None:
         base_banks = [(0x0020_0000, 0xF000_0000), (0x1_0000_0000, 0x3_FC00_0000)]
         valid_fdt = fdt_tree(base_banks)
@@ -437,9 +453,6 @@ class Rk3588RamTests(unittest.TestCase):
                          OVERLAP_BANKS)
         self.assertEqual(self.select_one(fdt_tree([(0x0020_0000, 0xF000_4000)]))[0], OVERLAP_BANKS)
 
-        # Unbounded dynamic /reserved-memory (size without reg or alloc-ranges), or wrong reserved-memory cell count.
-        unbounded = (b"cma-bad", [(b"size", struct.pack(">Q", 0x1000_0000))], [])
-        self.assertEqual(self.select_one(fdt_tree(base_banks, extra_rsv_children=[unbounded]))[0], BAD_RESERVED)
         self.assertEqual(self.select_one(fdt_tree(base_banks, reserved=[(0x1000_0000, 0x1100_0000)],
                                                   rsv_cells=(1, 1)))[0], BAD_RESERVED)
 
