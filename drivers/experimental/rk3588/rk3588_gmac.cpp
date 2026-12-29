@@ -66,8 +66,8 @@ constexpr uint32_t kEventLinkOff = 12u, kEventLinkOn = 13u;
 
 /* The rings and buffers, uncached and outside macOS's memory. Null if they cannot be mapped. */
 uint8_t *map_arena() noexcept {
-    /* XNU's VM_WIMG_WTHRU, which Cortex-A55 and A76 don't cache either. VM_WIMG_WCOMB won't do: outside its own memory
-     * XNU turns that into Device memory, and the first unaligned copy faults. */
+    /* Both cores treat VM_WIMG_WTHRU as non-cacheable (Arm Cortex-A55 TRM A5.6 and Cortex-A76 TRM A7.3).
+     * Outside its own memory XNU turns VM_WIMG_WCOMB into Device memory, and the first unaligned copy faults. */
     constexpr uint32_t kWriteThrough = 0xBu;
     constexpr uint32_t kBytes = (kArenaBytes + kHostPageSize - 1u) & ~(kHostPageSize - 1u);
     static_assert(kBytes <= platform::kDmaBytes && platform::kDmaPhys + kBytes <= 0x100000000ULL);
