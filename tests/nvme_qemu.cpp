@@ -1112,11 +1112,12 @@ void disturb() {
             const uint32_t resets = g_nvme->resets;
             /* Every CPU soon waits for a command that the drive never heard of. Then the drive hears everything
              * again, but nobody tells it anything until the driver has lost patience: after 5 s, or after 1 s if
-             * one of the CPUs asked for a setting. A longer outage would hit the reset as well, as in Silent.
+             * one of the CPUs asked for a setting. By then the outage has to be over, or it hits the reset as well.
+             * On a busy PC it takes longer than it says here, so it is short.
              * If a CPU still sends a command after the outage, its doorbell tells the drive about the lost ones
              * too and nothing has to be reset: then the next outage counts. */
             doorbells(false);
-            wait_ms(700u);
+            wait_ms(300u);
             CHECK(g_nvme->io.in_flight() > 0u, FAIL0);
             doorbells(true);
             for (uint32_t ms = 0; g_nvme->resets == resets && ms < 7000u; ++ms)
