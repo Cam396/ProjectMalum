@@ -373,6 +373,7 @@ struct Lock {
 } g_locks[8];
 uint32_t g_locks_used;
 IOLock *kpi_IOLockAlloc() {
+    g_locks[g_locks_used].owner = ~0u; /* 0 is a CPU: it would find itself in a lock that another one just took */
     return reinterpret_cast<IOLock *>(&g_locks[g_locks_used++]);
 }
 void kpi_IOLockFree(IOLock *) {}
