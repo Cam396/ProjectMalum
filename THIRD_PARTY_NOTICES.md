@@ -243,6 +243,8 @@ patch's context lines do not change the result. Summary:
 
 | Files | SPDX license expression |
 |---|---|
+| `drivers/experimental/rk3588/metal/{*.patch,mesa-patches/*.patch,drm/malum_drm_chain.*}` | `MIT` |
+| Other `drivers/experimental/rk3588/metal/drm/` sources | `BSD-2-Clause-Patent` |
 | `patches/*.patch`, `arm64/docs/*.patch` (ravynOS / XNU / Apple kexts / plktool / hfs / `kcdata.py`), unless listed below | `APSL-2.0` |
 | `patches/ravynos-drivers-build.patch` | `APSL-2.0 AND APSL-1.1` |
 | `patches/ravynos-macos-bringup-xnu.patch` | `APSL-2.0 AND APSL-1.1 AND MIT` |
@@ -258,8 +260,7 @@ patch's context lines do not change the result. Summary:
 | `boards/raspberry-pi-5/boot/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
 | `boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |
 
-Of these, only the Mesa and TF-A patches feed a Pi 5 build. The rest are legacy
-x86-64 and QEMU bring-up records.
+Only the V3D Mesa and TF-A patches feed a Pi 5 build. The RK3588 patches are experimental.
 
 Files with their own `SPDX-License-Identifier` header, such as
 `boards/raspberry-pi-5/boot/rpi5/rpi5_setup.c` (`BSD-3-Clause AND MIT`), keep it. Everything else

@@ -145,3 +145,9 @@ path = [
 precedence = "override"
 SPDX-FileCopyrightText = ["2026, Ken-u. All rights reserved.", "2026 MordorMinion (ProjectMalum rk3588)", "2026 Project Malum contributors"]
 SPDX-License-Identifier = "BSD-2-Clause-Patent"
+
+[[annotations]]
+path = "drivers/experimental/rk3588/metal/*.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 cam396", "2026 Project Malum contributors"]
+SPDX-License-Identifier = "MIT"
