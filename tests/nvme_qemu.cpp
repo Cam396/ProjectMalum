@@ -44,7 +44,7 @@ constexpr uint32_t kPage = 4096u;
 
 /* Set by the command line (-device loader). */
 struct Config {
-    uint32_t scenario, rounds, seed, pollers, irq;
+    uint32_t scenario, rounds, seed, pollers, irq, start;
 };
 const volatile Config &g_config = *reinterpret_cast<const volatile Config *>(0x4f000000u);
 
@@ -335,6 +335,34 @@ void kpi_IODelay(unsigned us) {
     }
 }
 
+/* The one thread that the driver starts. The last CPU runs it, see cpu_main(). */
+struct {
+    IOThreadFunc run;
+    void *arg;
+    uint32_t started, panics;
+    uint64_t panic_us;
+    int going_down; /* what reboot(2) sets first */
+} g_kernel;
+void *kpi_IOCreateThread(IOThreadFunc run, void *arg) {
+    g_kernel.arg = arg;
+    ++g_kernel.started;
+    __atomic_store_n(&g_kernel.run, run, __ATOMIC_RELEASE);
+    return &g_kernel;
+}
+void kpi_IOExitThread() {
+    for (;;)
+        __asm__ volatile("wfi");
+}
+void kpi_IOSleep(unsigned ms) {
+    const uint64_t start = now_usec();
+    while (now_usec() - start < ms * 1000ull)
+        kpi_IODelay(1000u);
+}
+int kpi_get_system_inshutdown() {
+    return __atomic_load_n(&g_kernel.going_down, __ATOMIC_ACQUIRE);
+}
+void kpi_panic(const char *text, ...);
+
 int kpi_assert_wait_deadline(void *event, uint32_t, uint64_t deadline) {
     Thread &t = g_threads[cpu()];
     g_wait_lock.lock();
@@ -400,6 +428,18 @@ void kpi_IOLockUnlock(IOLock *lock) {
     CHECK(l.held && l.owner == cpu(), FAIL0);
     l.owner = ~0u;
     __atomic_store_n(&l.held, 0u, __ATOMIC_RELEASE);
+}
+/* No lock may be held and interrupts have to be on: the thread's own CPU, and not the one that lost the drive. */
+void kpi_panic(const char *text, ...) {
+    klog("panic: %s\n", text);
+    CHECK(cpu() == kCpus - 1u && interrupts(true), cpu(), 0ULL, 0ULL);
+    for (const Lock &l : g_locks)
+        CHECK(!l.held || l.owner != cpu(), FAIL0);
+    if (g_failures) leave(1u); /* with the driver's lock held, nobody else would get to the end */
+    g_kernel.panic_us = now_usec();
+    __atomic_add_fetch(&g_kernel.panics, 1u, __ATOMIC_ACQ_REL);
+    kpi_IOExitThread();
+    __builtin_unreachable();
 }
 IOSimpleLock *kpi_IOSimpleLockAlloc() {
     return reinterpret_cast<IOSimpleLock *>(&g_locks[g_locks_used++]);
@@ -823,6 +863,13 @@ enum : uint32_t {
     Longer = 9u,   /* the same as Hiccup, but so long that the reset fails as well: the next one works */
     Slow = 10u,    /* it takes long to reset, and once it reads all ones again and again meanwhile */
 };
+/* g_config.start: what the driver is told after root is resolved. 0: nothing, and all CPUs use the drive. */
+enum : uint32_t {
+    StartDrive = 1u,
+    SecondDrive = 2u,
+    GoingDown = 3u, /* the start drive, and a shutdown begins right after it is lost */
+};
+uint64_t g_offline_us; /* when the drive was given up */
 /* The drive loses commands and comes back, so reads and writes still have to work. */
 bool comes_back() {
     return g_config.scenario == Hiccup || g_config.scenario == Longer || g_config.scenario == Slow;
@@ -1234,6 +1281,8 @@ void disturb() {
             wait_ms(1u);
         }
         const uint64_t end = now_usec(), gave_up_ms = (end - (reset ? reset : end)) / 1000u;
+        g_offline_us = end;
+        if (g_config.start == GoingDown) __atomic_store_n(&g_kernel.going_down, 1, __ATOMIC_RELEASE);
         klog("offline after %llu ms, %llu ms after the reset began\n", (end - start) / 1000u, gave_up_ms);
         CHECK(!is_online(), FAIL0);
         /* The reset of a drive that's gone ends after about a second and not after the 7.5 s of CAP.TO. The exact
@@ -1336,8 +1385,21 @@ bool wait_for(const uint32_t &count, uint32_t n, uint32_t seconds) {
     return true;
 }
 
+/* The drive is offline: lost, or stopped by a shutdown. The exact time of the panic is in nvme_lost_drive_driver.cpp; these
+ * limits are wide enough for a busy PC. */
+void check_panic(bool wanted) {
+    while (now_usec() - g_offline_us < (wanted ? 20000000u : 9000000u) &&
+           !__atomic_load_n(&g_kernel.panics, __ATOMIC_ACQUIRE))
+        wait_ms(1u);
+    const uint64_t after_ms = g_kernel.panics ? (g_kernel.panic_us - g_offline_us) / 1000u : 0u;
+    klog("RESULT panics=%u panic_after_ms=%llu\n", g_kernel.panics, after_ms);
+    CHECK(g_kernel.panics == (wanted ? 1u : 0u), g_kernel.panics, 0ULL, 0ULL);
+    CHECK(!wanted || (after_ms > 4500u && after_ms < 15000u), after_ms, 0ULL, 0ULL);
+    CHECK(g_kernel.started == (g_config.start == SecondDrive ? 0u : 1u), g_kernel.started, 0ULL, 0ULL);
+}
+
 void run() {
-    const uint32_t scenario = g_config.scenario;
+    const uint32_t scenario = g_config.scenario, start = g_config.start;
     for (auto &vtable : g_vtables)
         vtable[kpi::kSlotMdGetPhysicalSegment] = reinterpret_cast<void *>(&segment);
     *reinterpret_cast<uint32_t *>(g_registers + kLink) = kPcieStatusPhylinkup | kPcieStatusDlActive;
@@ -1354,6 +1416,9 @@ void run() {
         g_worker[i].generation = (i + 1u) << 24;
     }
     if (scenario == Again) tables(false);
+    /* Twice, as when XNU has to look for root again. */
+    for (uint32_t i = 0; start && i < 2u; ++i)
+        panic_when_lost(start != SecondDrive);
     __atomic_store_n(&g_go, 1u, __ATOMIC_RELEASE);
     if (g_config.irq) {
         wait_ms(50u);
@@ -1383,9 +1448,13 @@ void run() {
     if (ends) after_the_end();
     finish(live);
     if (!ends) {
+        CHECK(!g_kernel.panics, FAIL0);
+        g_offline_us = now_usec();
+        __atomic_store_n(&g_kernel.going_down, 1, __ATOMIC_RELEASE);
         CHECK(shutdown_notify(), FAIL0);
         CHECK(blk_doSynchronizeCache(nullptr) == kIOReturnNotReady, FAIL0);
     }
+    if (start) check_panic(ends && start == StartDrive);
     klog(g_failures ? "FAILED\n" : "PASSED\n");
     leave(g_failures ? 1u : 0u);
 }
@@ -1410,6 +1479,11 @@ extern "C" void cpu_main(uint64_t index) {
     }
     while (!__atomic_load_n(&g_go, __ATOMIC_ACQUIRE))
         wait_ms(1u);
-    work(static_cast<uint32_t>(index));
+    const bool worker = !g_config.start || index != kCpus - 1u;
+    if (worker) work(static_cast<uint32_t>(index));
     __atomic_add_fetch(&g_done, 1u, __ATOMIC_ACQ_REL);
+    if (worker) return;
+    while (!__atomic_load_n(&g_kernel.run, __ATOMIC_ACQUIRE))
+        wait_ms(1u);
+    g_kernel.run(g_kernel.arg);
 }

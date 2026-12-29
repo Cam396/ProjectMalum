@@ -261,6 +261,8 @@ uint64_t *g_blk_vptr = nullptr;
 void *g_prov_inst = nullptr;
 void *g_blk_inst = nullptr;
 bool g_publish_deferred = false;
+bool g_has_root = false; /* macOS started from this drive */
+bool g_lost_thread_started = false;
 SmartRefreshPolicy g_smart_policy{};
 
 inline void trim_ascii(char *dst, const uint8_t *src, size_t len) noexcept {
@@ -2992,6 +2994,34 @@ void root_device_resolved() noexcept {
         klog(MALUM_NVME_LOG " root device resolved -> registering deferred NVMe drive now\n");
         kpi_IOService_registerService(static_cast<IOService *>(g_blk_inst), 0u);
     }
+}
+
+uint64_t registry_id() noexcept {
+    return is_online() && g_blk_inst ? kpi_IORegistryEntry_getRegistryEntryID(g_blk_inst) : 0u;
+}
+
+/* macOS doesn't panic by itself when the drive it runs from is gone: it goes on for minutes while every program that
+ * starts crashes. A thread of its own, because the driver gives the drive up with its lock held.
+ *
+ * The wait lets the first messages of the driver and of APFS out. On a Pi 5 the crashes begin 14 s after the loss, and
+ * from then on there is more to print than the serial line can take. */
+void lost_drive_thread(void *) noexcept {
+    constexpr uint32_t kLookMs = 1000u, kMessagesMs = 5000u;
+    while (is_online())
+        kpi_IOSleep(kLookMs);
+    kpi_IOSleep(kMessagesMs);
+    /* A shutdown takes the drive offline as well. It goes on as always, even if the drive was lost before it. */
+    if (__atomic_load_n(&g_has_root, __ATOMIC_ACQUIRE) && kpi_get_system_inshutdown() == 0)
+        kpi_panic("Malum: the startup drive (NVMe) stopped answering and was given up");
+    kpi_IOExitThread();
+}
+
+/* Can come more than once: if root can't be mounted, XNU looks for it again and may find another disk. */
+void panic_when_lost(bool has_root) noexcept {
+    __atomic_store_n(&g_has_root, has_root, __ATOMIC_RELEASE);
+    if (!has_root || __atomic_exchange_n(&g_lost_thread_started, true, __ATOMIC_ACQ_REL)) return;
+    if (!kpi_IOCreateThread(lost_drive_thread, nullptr))
+        klog(MALUM_NVME_LOG " no thread: if this drive is lost, macOS goes on without it\n");
 }
 
 void poll_smart(uint32_t now_ms) noexcept {

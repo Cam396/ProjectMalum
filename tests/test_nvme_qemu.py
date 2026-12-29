@@ -20,6 +20,7 @@ TESTS = Path(__file__).resolve().parent
 KEXT = source_tree.KEXT
 FULL = os.environ.get("MALUM_NVME_QEMU") == "full"
 MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN, LONGER, SLOW = range(1, 11)
+START_DRIVE, SECOND_DRIVE, GOING_DOWN = range(1, 4)
 FIRST, REGION, TABLES, DISK, CPUS, UNIT = 1 << 20, 8 << 20, 128 << 20, 256 << 20, 8, 512
 MASK = (1 << 64) - 1
 # The test drives the driver itself, so the start ends before IOKit, with the drive online.
@@ -77,9 +78,9 @@ class TestNvmeQemu(unittest.TestCase):
             f.truncate(DISK)
         return path
 
-    def boot(self, scenario, disk, *, program=None, rounds=60, seed=1, pollers=0, irq=0, nvme="", drive="",
+    def boot(self, scenario, disk, *, program=None, rounds=60, seed=1, pollers=0, irq=0, start=0, nvme="", drive="",
              blockdev=None, timeout=600):
-        words = [scenario, rounds, seed, pollers, irq]
+        words = [scenario, rounds, seed, pollers, irq, start]
         done = subprocess.run(
             ["qemu-system-aarch64", "-M", "virt,gic-version=2,virtualization=on,highmem-ecam=off", "-cpu",
              "cortex-a76", "-smp", str(CPUS), "-m", "66G", "-object", "memory-backend-ram,id=ram,size=66G,reserve=off",
@@ -187,6 +188,13 @@ class TestNvmeQemu(unittest.TestCase):
                     self.assertGreater(n["failed"], 0)
                     self.assertLess(n["slowest_ms"], 30000)
 
+    def test_panic_only_for_the_start_drive(self):
+        for scenario, start, panics in ((GONE, START_DRIVE, 1), (SILENT, START_DRIVE, 1), (GONE, SECOND_DRIVE, 0),
+                                        (GONE, GOING_DOWN, 0), (LONGER, START_DRIVE, 0), (MIXED, START_DRIVE, 0)):
+            with self.subTest(scenario=scenario, start=start):
+                n = self.passes(scenario, self.disk(), seed=42, start=start)
+                self.assertEqual(n["panics"], panics)
+
     def test_unreadable_units(self):
         first = FIRST // UNIT
         rules = "".join(
@@ -252,10 +260,29 @@ class TestNvmeQemu(unittest.TestCase):
             "a drive that is stopped late, and nobody told": (
                 STUBBORN, never_ended,
                 [("if (!stop_dma_and_end_io_locked(d))\n", "if (!stop_controller_dma(d))\n")]),
+            "a panic during a shutdown": (
+                MIXED, r"FAIL line \d+: g_kernel.panics ==",
+                [(" && kpi_get_system_inshutdown() == 0", "")], START_DRIVE),
+            "a panic for a drive that macOS didn't start from": (
+                GONE, r"FAIL line \d+: g_kernel.panics ==",
+                [("    __atomic_store_n(&g_has_root, has_root, __ATOMIC_RELEASE);\n    if (!has_root || ",
+                  "    __atomic_store_n(&g_has_root, true, __ATOMIC_RELEASE);\n    (void)has_root;\n    if (")], SECOND_DRIVE),
+            "a panic with the driver's lock held": (
+                GONE, r"FAIL line \d+: !l.held",
+                [("        kpi_panic(", "        kpi_IOLockLock(g_nvme->lock), kpi_panic(")], START_DRIVE),
+            "a panic where the drive is given up": (
+                GONE, r"FAIL line \d+: cpu\(\) == kCpus - 1u",
+                [("    wake_offline_waiters_locked(d);\n    return false;\n",
+                  "    wake_offline_waiters_locked(d);\n    kpi_panic(\"too early\");\n    return false;\n")], START_DRIVE),
+            "a thread each time root is looked for": (
+                GONE, r"FAIL line \d+: g_kernel.started ==",
+                [("!has_root || __atomic_exchange_n(&g_lost_thread_started, true, __ATOMIC_ACQ_REL)", "!has_root")],
+                START_DRIVE),
         }
-        for n, (name, (scenario, symptom, changes)) in enumerate(mistakes.items()):
+        for n, (name, (scenario, symptom, changes, *start)) in enumerate(mistakes.items()):
             with self.subTest(name):
-                done, _ = self.boot(scenario, self.disk(), program=self.build(f"mistake{n}", *changes), seed=61)
+                done, _ = self.boot(scenario, self.disk(), program=self.build(f"mistake{n}", *changes), seed=61,
+                                    start=start[0] if start else 0)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertRegex(done.stdout, symptom)
 
