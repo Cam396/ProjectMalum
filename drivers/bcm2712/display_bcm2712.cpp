@@ -1415,7 +1415,9 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
             dict_set_subdict(disp_attr, "ProductAttributes", prod);
         }
 
-        const auto c = mbox::published_colors(d.has_edid ? &m : nullptr, edid_colors_wanted());
+        const bool hdr =
+            g_hdr && d.has_edid && m.is_hdmi && m.hdr.ready() && hdmi_kms::is_supported() && !d.fixed_timing;
+        const auto c = mbox::published_colors(d.has_edid ? &m : nullptr, edid_colors_wanted(), hdr);
         if (OSObject *chroma = kpi_OSDictionary_withCapacity(3u)) {
             dict_set_subdict(chroma, "Red", make_color_point_dict(c.xy[0], c.xy[1], 0x10000u));
             dict_set_subdict(chroma, "Green", make_color_point_dict(c.xy[2], c.xy[3], 0x10000u));
@@ -1425,8 +1427,6 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
         dict_set_subdict(disp_attr, "DefaultWhitePoint", make_color_point_dict(c.xy[6], c.xy[7], 0x10000u));
         dict_set_bool(disp_attr, "DefaultColorSpaceIsSRGB", c.srgb);
         dict_set_bool(disp_attr, "SupportsStandby", true);
-        const bool hdr =
-            g_hdr && d.has_edid && m.is_hdmi && m.hdr.ready() && hdmi_kms::is_supported() && !d.fixed_timing;
         dict_set_bool(disp_attr, "SupportsPQEOTF", hdr);
         dict_set_bool(disp_attr, "SupportsBT2020YCC", hdr);
         dict_set_bool(disp_attr, "SupportsHDRStaticMetadataType1", hdr);
