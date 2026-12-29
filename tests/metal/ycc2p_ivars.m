@@ -7,6 +7,11 @@
 static int fails = 0;
 #define CHECK(c, ...) do { printf((c) ? "ok   " : "FAIL "); printf(__VA_ARGS__); printf("\n"); if (!(c)) ++fails; } while (0)
 static void *ivp(id o, const char *n) { Ivar v = class_getInstanceVariable(object_getClass(o), n); return v ? (uint8_t *)(__bridge void *)o + ivar_getOffset(v) : NULL; }
+static void check_plane(id t, IOSurfaceRef io, int w, int h, const char *what) {
+  if (!t) { CHECK(0, "  %s: not made", what); return; }
+  CHECK(*(void **)ivp(t, "_alphaContents") == IOSurfaceGetBaseAddressOfPlane(io, 1) && *(NSUInteger *)ivp(t, "_alphaPitch") == IOSurfaceGetBytesPerRowOfPlane(io, 1) &&
+        *(NSUInteger *)ivp(t, "_rvCw") == (NSUInteger)w && *(NSUInteger *)ivp(t, "_rvCh") == (NSUInteger)h, "  %s: chroma plane and size are the surface's", what);
+}
 @interface NSObject (SPI)
 - (id)newTextureWithDescriptor:(id)d iosurface:(IOSurfaceRef)s plane:(NSUInteger)p;
 @end
@@ -31,6 +36,17 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
       CHECK(a == IOSurfaceGetBaseAddressOfPlane(io, 1) && ap == IOSurfaceGetBytesPerRowOfPlane(io, 1), "  chroma plane = surface plane 1 (pitch %lu)", (unsigned long)ap);
       CHECK(cw == (NSUInteger)cs[i].cw && ch == (NSUInteger)cs[i].ch, "  chroma %lux%lu", (unsigned long)cw, (unsigned long)ch);
       CHECK(pitch == IOSurfaceGetBytesPerRowOfPlane(io, 0) && *(void **)ivp(t, "_contents") == IOSurfaceGetBaseAddressOfPlane(io, 0), "  luma plane = plane 0 (pitch %lu)", (unsigned long)pitch);
+      // a view of a view (one slice of a 2D array, then 2D again) has the same second plane
+      id<MTLTexture> arr = [(id<MTLTexture>)t newTextureViewWithPixelFormat:(MTLPixelFormat)cs[i].pf textureType:MTLTextureType2DArray levels:NSMakeRange(0, 1) slices:NSMakeRange(0, 1)];
+      id<MTLTexture> flat = [arr newTextureViewWithPixelFormat:(MTLPixelFormat)cs[i].pf textureType:MTLTextureType2D levels:NSMakeRange(0, 1) slices:NSMakeRange(0, 1)];
+      CHECK(arr && flat, "  views made");
+      check_plane(arr, io, cs[i].cw, cs[i].ch, "2D array view");
+      check_plane(flat, io, cs[i].cw, cs[i].ch, "2D view of it");
+      // R8 over the luma reads one plane; seen as the film's format again it has both
+      id<MTLTexture> luma = [(id<MTLTexture>)t newTextureViewWithPixelFormat:MTLPixelFormatR8Unorm];
+      CHECK(luma && !*(void **)ivp(luma, "_alphaContents"), "  a view of the luma only has no second plane");
+      id<MTLTexture> back = [luma newTextureViewWithPixelFormat:(MTLPixelFormat)cs[i].pf];
+      check_plane(back, io, cs[i].cw, cs[i].ch, "the film's format over the luma view");
     }
     CVPixelBufferRelease(pb);
   }
