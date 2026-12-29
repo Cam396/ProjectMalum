@@ -20,6 +20,7 @@
 #include "netdisk.hpp"
 #include "partition_map.hpp"
 #include "request_memory.hpp"
+#include "sd_card_status.hpp"
 #include "sd_cid.hpp"
 #include "sd_reader_info.hpp"
 #include "sd_retune.hpp"
@@ -634,11 +635,7 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *bu
     }
     g_ctl.mmio.wr32(kRegIntStatus, st);
 
-    if (is_read) {
-        cpu_cache_clean_inv(buf, total_bytes);
-    } else {
-        wait_inhibit(0x02u, 1000u);
-    }
+    if (is_read) cpu_cache_clean_inv(buf, total_bytes);
     return true;
 }
 
@@ -749,9 +746,47 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
         g_ctl.last_err = retune::kErrDataTimeout;
         return false;
     }
-
-    if (!is_read) wait_inhibit(0x02u, 1000u);
     return true;
+}
+
+enum class CardState : uint8_t {
+    Ready,
+    Busy,
+    Lost, /* no answer, or it still waits for data or a stop */
+};
+
+/* CMD13 until the card is back in the transfer state. Reading the error bits clears them, so status collects
+ * them from every answer. The specification allows 500 ms of busy (section 4.6.2.2). */
+CardState wait_card(uint32_t &status) noexcept {
+    const uint64_t start = now_usec();
+    for (uint32_t polls = 0u;; ++polls) {
+        uint32_t r[4] = {};
+        if (!send_cmd(13u, g_ctl.rca, kResp48, r)) return CardState::Lost;
+        status |= r[0];
+        if (card::is_ready(r[0])) return CardState::Ready;
+        const bool busy = card::is_busy(r[0]);
+        if (now_usec() - start >= (busy ? 1000000u : 1000u)) return busy ? CardState::Busy : CardState::Lost;
+        udelay(polls < 64u ? 5u : 200u);
+    }
+}
+
+/* The controller found no bus error. Now the card: its answer to the data command, to the controller's own stop
+ * (auto_stop), and after a write to CMD13. status returns the errors, last_err stays 0 for them. */
+bool card_confirms(bool is_read, bool auto_stop, uint32_t ignored, uint32_t &status) noexcept {
+    status = g_ctl.mmio.rd32(kRegResp0) & card::kErrors;
+    if (is_read && !auto_stop && !ignored) return status == 0u;
+
+    if (!is_read && !wait_inhibit(0x02u, 1000u)) {
+        klog("[MALUM-SDHCI] card still busy 1 s after a write\n");
+        return false;
+    }
+    uint32_t later = 0u;
+    const CardState state = wait_card(later);
+    /* The controller sends CMD13 after its stop, so the stop's answer is there now, in the upper word. */
+    if (auto_stop) later |= g_ctl.mmio.rd32(kRegResp0 + 0xCu) & card::kErrors;
+    status |= later & (card::kErrors | card::kPreviousCommand) & ~ignored;
+    if (state == CardState::Lost) g_ctl.last_err = retune::kErrCmdTimeout;
+    return state == CardState::Ready && status == 0u;
 }
 
 /* =========================================================================
@@ -882,30 +917,46 @@ bool transfer(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf, const Ph
     /* Three attempts as before (the last one PIO); each speed step-down earns two more, and the
      * ladder has at most three steps, so the loop stays bounded. */
     uint32_t max_attempts = 3u;
+    const uint32_t ignored = card::ignored(is_read, lba, count, g_ctl.block_count);
+    CardState state = CardState::Ready;
+    uint32_t status = 0u;
     for (uint32_t attempt = 0; attempt < max_attempts; ++attempt) {
         g_ctl.last_err = 0u;
-        if (can_adma && attempt + 1u < max_attempts) {
-            if (transfer_adma2_once(lba, count, is_read, buf, segs, seg_count)) {
-                g_ctl.retune.on_success();
-                return true;
-            }
-        } else {
-            if (transfer_pio_once(lba, count, is_read, buf)) {
-                g_ctl.retune.on_success();
-                return true;
-            }
+        /* A busy card doesn't answer a data command, which would look like a bus error. */
+        if (state == CardState::Busy && (state = wait_card(status)) == CardState::Busy) continue;
+
+        const bool adma = can_adma && attempt + 1u < max_attempts;
+        const bool auto_stop = count > 1u && !(adma && g_ctl.has_cmd23);
+        status = 0u;
+        const bool moved = adma ? transfer_adma2_once(lba, count, is_read, buf, segs, seg_count)
+                                : transfer_pio_once(lba, count, is_read, buf);
+        if (moved && card_confirms(is_read, auto_stop, ignored, status)) {
+            g_ctl.retune.on_success();
+            return true;
         }
+        /* A card that refuses the command says so in its answer, and then the data never comes. */
+        if (!moved && retune::was_answered(g_ctl.last_err)) status = g_ctl.mmio.rd32(kRegResp0);
         reset_lines(0x06u);
-        if (count > 1u) {
-            uint32_t r[4];
-            send_cmd(12u, 0u, kResp48Busy, r);
-        }
+        /* A single block can be left open too. A card with nothing to stop doesn't answer. */
+        uint32_t r[4];
+        if (send_cmd(12u, 0u, kResp48Busy, r)) status |= r[0];
         udelay(1000u);
+        /* Also clears what the card still has to report, or the next attempt would get the blame for it. */
+        state = wait_card(status);
+        status &= card::kErrors & ~ignored;
+        if (status != 0u || state == CardState::Busy) {
+            klog("[MALUM-SDHCI] card error: status=0x%08x busy=%d lba=%llu cnt=%u rd=%d\n", status,
+                 state == CardState::Busy ? 1 : 0, static_cast<unsigned long long>(lba), count,
+                 is_read ? 1 : 0);
+            /* That also explains a timeout. A slower bus wouldn't help. */
+            if (retune::is_only_timeout(g_ctl.last_err)) g_ctl.last_err = 0u;
+        }
         if (g_ctl.retune_enabled && recover_bus(g_ctl.last_err)) max_attempts += 2u;
     }
-    klog("[MALUM-SDHCI] transfer failed after %u attempts (lba=%llu cnt=%u rd=%d adma=%d mode=%s)\n",
+    klog("[MALUM-SDHCI] transfer failed after %u attempts (lba=%llu cnt=%u rd=%d adma=%d mode=%s "
+         "card=0x%08x)\n",
          max_attempts, static_cast<unsigned long long>(lba), count, is_read ? 1 : 0, can_adma ? 1 : 0,
-         g_ctl.mode_name);
+         g_ctl.mode_name, status & card::kErrors);
     /* The caller gives its pages back once the request has completed. */
     if (can_adma && segs != g_ctl.dma_segs && !reset_lines(0x06u)) stop_card();
     return false;
@@ -1303,6 +1354,8 @@ uint32_t blk_doGetFormatCapacities(const void *, uint64_t *capacities, uint32_t 
 }
 
 IOReturn blk_doLockUnlockMedia(void *, bool) noexcept { return kIOReturnUnsupported; }
+/* Nothing to flush: a write completes only when the card has programmed it (card_confirms), and nothing turns on
+ * the card's own cache, which is off after power-up. */
 IOReturn blk_doSynchronizeCache(void *) noexcept { return kIOReturnSuccess; }
 IOReturn blk_doSynchronize(void *, uint64_t, uint64_t, uint32_t) noexcept { return kIOReturnSuccess; }
 
