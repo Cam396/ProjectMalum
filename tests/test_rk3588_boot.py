@@ -61,6 +61,21 @@ class Layout(unittest.TestCase):
                             "-o", driver], check=True)
             self.assertEqual(subprocess.run([driver], capture_output=True, text=True, timeout=30).stdout, "ok\n")
 
+    def test_only_a_board_with_the_driver_takes_the_address(self) -> None:
+        """Without the driver the kernel would wait for a disk for ever."""
+        for name, wanted in (("orange-pi-5", False), ("orange-pi-5-plus", True)):
+            board = ROOT / "boards/experimental" / name
+            with self.subTest(board=name):
+                self.assertEqual("nvme_rk3588.cpp" in (board / "board.toml").read_text(), wanted)
+                script = board / "boot" / f"pack_{name.replace('-', '_')}.py"
+                shown = subprocess.run([sys.executable, script, "--help"], capture_output=True, text=True, check=True, timeout=30).stdout
+                self.assertEqual("--nvme-bar" in shown, wanted)
+
+    def test_packer_and_driver_mean_the_same_boot_arg(self) -> None:
+        asked = re.findall(r'PE_parse_boot_argn\("(\w+)"', (CHIP / "nvme_rk3588.cpp").read_text())
+        self.assertEqual(asked, ["malum_nvme_bar"])
+        self.assertIn(f'f"{asked[0]}={{nvme_bar:#x}} ', (CHIP / "boot/rk3588_pack.py").read_text())
+
     def test_the_drive_is_read_only(self) -> None:
         self.assertIn("inline constexpr bool kReadOnly = true;", (CHIP / "nvme_rk3588.cpp").read_text())
 
@@ -179,6 +194,10 @@ class Patches(unittest.TestCase):
         self.assertNotIn("root-matching", tree.nodes["/device-tree/chosen"])
         tree = DeviceTree(data.device_tree(pack.DEVICE_TREE.read_bytes(), data.Board("A board", "LPDDR5"), 32, from_drive=True))
         self.assertEqual(tree.get("/device-tree/chosen", "root-matching"), data.FROM_SYSTEM_VOLUME)
+        # and with the places that a board with `dynamic_ram` has filled in at the start
+        indexed, places = data.device_tree_indexed(pack.DEVICE_TREE.read_bytes(), data.Board("A board", "LPDDR5"), 32, from_drive=True)
+        self.assertEqual(DeviceTree(indexed).get("/device-tree/chosen", "root-matching"), data.FROM_SYSTEM_VOLUME)
+        self.assertEqual([struct.unpack_from("<Q", indexed, places[name])[0] for name in ("dram_base", "dram_size")], [data.PHYS_BASE, data.MEM_SIZE])
 
 
 @unittest.skipUnless(GCC, "needs aarch64-linux-gnu-gcc")

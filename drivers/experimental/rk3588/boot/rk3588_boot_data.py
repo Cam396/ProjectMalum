@@ -5,8 +5,8 @@ The input is DeviceTree.vma2macosap.bin of macOS 27.2.1 (26B131), which describe
 the Cortex-A55 that the boot loader runs on (MPIDR 0). Its core number is 0 for the kernel and for the GICv3, so Apple's
 interrupt controller driver finds the right redistributor without a change.
 
-The addresses of the devices are those of Linux's rk3588-base.dtsi (GPL-2.0+ or MIT, used under MIT). The same ones are in
-malum_platform.hpp, and tests/test_rk3588_boot.py compares the two.
+The addresses of the devices are those of Linux's rk3588-base.dtsi and, for the PCIe controller, rk3588-extra.dtsi (GPL-2.0+ or
+MIT, used under MIT: THIRD_PARTY_NOTICES.md). The same ones are in malum_platform.hpp, and tests/test_rk3588_boot.py compares the two.
 """
 from __future__ import annotations
 
@@ -64,6 +64,7 @@ class Board:
     ram: str  # e.g. LPDDR4X
     soc: str = "RK3588"
     dynamic_ram: bool = False
+    nvme: bool = False  # its kernel has the driver for an NVMe drive
 
 
 class LayoutError(ValueError):

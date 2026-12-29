@@ -45,8 +45,14 @@ namespace malum::nvme {
 
 namespace {
 
-/* The drive itself has to say that it has stopped (CSTS.RDY = 0). Until then its memory stays reserved. */
+pcie::Link link_of_port(MmioRegion &port) noexcept {
+    return pcie::link_of([&port](uint32_t at) noexcept { return port.rd32(at); });
+}
+
+/* The drive itself has to say that it has stopped (CSTS.RDY = 0). Until then its memory stays reserved. A drive without a link
+ * cannot say anything, and cannot reach the memory either. */
 DeviceDone stop_controller_dma(NvmeDriver &d) noexcept {
+    if (link_of_port(d.rc).width == 0u) return DeviceDone::when(true);
     d.bar0.wr32(kRegCc, 0u);
     return DeviceDone::when(wait_csts_ready(d, false));
 }
@@ -57,8 +63,8 @@ const char *setup_interrupt(NvmeDriver &) noexcept {
     return "no interrupt on this chip yet";
 }
 
-/* The boot-arg says where U-Boot put the drive. It is also the sign that `pci enum` has run: before that, a read of the PCIe
- * controller's registers never comes back. The power is checked as well, in case the boot-arg is there and U-Boot did nothing. */
+/* The boot-arg says where U-Boot put the drive. A read of the PCIe controller's registers never comes back if U-Boot has not started
+ * it (`pci enum`), so that is looked up first. */
 static bool find_drive(Endpoint &ep) noexcept {
     uint64_t bar = 0u;
     if (!kpi_PE_parse_boot_argn("malum_nvme_bar", &bar, sizeof(bar))) return false;
@@ -67,16 +73,17 @@ static bool find_drive(Endpoint &ep) noexcept {
         klog(MALUM_NVME_LOG " malum_nvme_bar=0x%llx is not in the PCIe controller's window\n", bar);
         return false;
     }
-    MmioRegion pmu{};
-    if (!pmu.map(rk3588_power::kPmuPhys, 0x10000u)) return false;
-    if (!rk3588_power::reachable(rk3588_power::kPcie, pmu.rd32(rk3588_power::kPmuRepairStatus),
-                                 pmu.rd32(rk3588_power::kPmuIdleStatus))) {
-        klog(MALUM_NVME_LOG " the PCIe controller has no power: `pci enum` in U-Boot switches it on\n");
+    MmioRegion pmu{}, cru{};
+    if (!pmu.map(rk3588_power::kPmuPhys, 0x10000u) || !cru.map(rk3588_power::kCruPhys, 0x1000u)) return false;
+    if (!rk3588_power::pcie_started(pmu.rd32(rk3588_power::kPmuRepairStatus),
+                                    pmu.rd32(rk3588_power::kPmuIdleStatus),
+                                    cru.rd32(rk3588_power::kCruSoftReset32))) {
+        klog(MALUM_NVME_LOG " the PCIe controller is off or in reset: `pci enum` in U-Boot starts it\n");
         return false;
     }
     MmioRegion port{}, regs{};
     if (!port.map(platform::kPcie3Dbi, 0x1000u) || !regs.map(bar, 0x1000u)) return false;
-    const pcie::Link link = pcie::link_of([&port](uint32_t at) noexcept { return port.rd32(at); });
+    const pcie::Link link = link_of_port(port);
     if (link.width == 0u) {
         klog(MALUM_NVME_LOG " the PCIe link is down\n");
         return false;

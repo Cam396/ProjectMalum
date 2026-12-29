@@ -232,8 +232,10 @@ def main(board: data.Board, name: str, argv: list[str] | None = None) -> int:
     ap.add_argument("--device-tree", type=Path, default=DEVICE_TREE)
     ap.add_argument("--ramdisk", type=Path, help="Apple's RAM disk, for a shell. Without it the kernel waits for a disk")
     ap.add_argument("--trustcache", type=Path, help="the RAM disk's, as Apple gives it")
-    ap.add_argument("--nvme-bar", type=_drive_address, metavar="ADDRESS",
-                    help="look for an NVMe drive: BAR0 of U-Boot's `pci bar`, after `pci enum`. The kernel then starts from the macOS on it")
+    ap.set_defaults(nvme_bar=None)
+    if board.nvme:
+        ap.add_argument("--nvme-bar", type=_drive_address, metavar="ADDRESS",
+                        help="look for an NVMe drive: BAR0 of U-Boot's `pci bar`, after `pci enum`. The kernel then starts from the macOS on it")
     ap.add_argument("--extra-args", default="", help="more boot-args")
     ap.add_argument("--out", type=Path, default=Path(f"build/work/{name}/{name}.img"))
     args = ap.parse_args(argv)

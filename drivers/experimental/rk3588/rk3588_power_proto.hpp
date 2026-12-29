@@ -33,4 +33,15 @@ constexpr bool reachable(Domain domain, uint32_t repair_status, uint32_t idle_st
            (idle_status & domain.idle_mask) == 0u;
 }
 
+/* The PCIe controller with four lanes has power and its clock after a start on the Orange Pi 5 Plus, but is held in reset until the
+ * boot loader starts it, and then a read of its registers never comes back (measured with U-Boot, before and after `pci enum`).
+ * TRM Part 1 p.184, CRU_SOFTRST_CON32: bit 13, resetn_pcie_4l_power_up, 1 = in reset. */
+inline constexpr uint32_t kCruPhys = 0xFD7C0000u;
+inline constexpr uint32_t kCruSoftReset32 = 0x0A80u;
+inline constexpr uint32_t kPcie4lInReset = 1u << 13;
+
+constexpr bool pcie_started(uint32_t repair_status, uint32_t idle_status, uint32_t soft_reset_32) noexcept {
+    return reachable(kPcie, repair_status, idle_status) && (soft_reset_32 & kPcie4lInReset) == 0u;
+}
+
 } // namespace malum::rk3588_power

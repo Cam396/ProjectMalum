@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* The RK3588: where its devices are. The addresses are those of Linux's rk3588-base.dtsi (GPL-2.0+ or MIT, used under MIT). */
+/* The RK3588: where its devices are. The addresses are those of Linux's rk3588-base.dtsi and, for the PCIe
+ * controller, rk3588-extra.dtsi (GPL-2.0+ or MIT, used under MIT: THIRD_PARTY_NOTICES.md). */
 
 #include "platform_helpers.hpp"
 #include <stdint.h>
