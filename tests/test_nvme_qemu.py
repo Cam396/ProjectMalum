@@ -19,7 +19,7 @@ import source_tree
 TESTS = Path(__file__).resolve().parent
 KEXT = source_tree.KEXT
 FULL = os.environ.get("MALUM_NVME_QEMU") == "full"
-MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN = range(1, 9)
+MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN, LONGER = range(1, 10)
 FIRST, REGION, TABLES, DISK, CPUS, UNIT = 1 << 20, 8 << 20, 128 << 20, 256 << 20, 8, 512
 MASK = (1 << 64) - 1
 # The test drives the driver itself, so the start ends before IOKit, with the drive online.
@@ -159,6 +159,15 @@ class TestNvmeQemu(unittest.TestCase):
                 self.check_disk(disk)
                 self.passes(AGAIN, disk)
 
+    def test_drive_that_loses_the_reset_too(self):
+        for irq in (0, 1) if FULL else (0,):
+            with self.subTest(irq=irq):
+                disk = self.disk()
+                n = self.passes(LONGER, disk, seed=32, irq=irq)
+                self.assertEqual(n["resets"], 2)
+                self.check_disk(disk)
+                self.passes(AGAIN, disk)
+
     def test_drive_that_stops_answering(self):
         for scenario in (DEAD, GONE, SILENT, STUBBORN):
             for irq in (0, 1) if FULL else (0,):
@@ -201,6 +210,8 @@ class TestNvmeQemu(unittest.TestCase):
                   "prp_list[list_count] = dma_addr + (list_count == 20u ? 4096u : 0u), ++list_count;")]),
             "writes that a reset cut short not repeated": (
                 HICCUP, not_done, [("(!is_write || aborted(d, win_slot[k]))", "!is_write")]),
+            "offline after one reset that failed": (
+                LONGER, "marking offline", [("kTries = 3u", "kTries = 1u")]),
             "a slot given back before its command ended": (
                 MIXED, wrong_data,
                 [("        bool ok = await_io(d, win_slot[k], 5000000ULL, lowqd_read_bytes);\n",

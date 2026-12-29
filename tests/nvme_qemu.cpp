@@ -814,7 +814,12 @@ enum : uint32_t {
     Bad = 6u,      /* one unit can't be read, another only at the second try */
     Silent = 7u,   /* the same as Dead, but it doesn't say that something is wrong */
     Stubborn = 8u, /* the same as Silent, but at first it can't be stopped: until then no request may end */
+    Longer = 9u,   /* the same as Hiccup, but so long that the reset fails as well: the next one works */
 };
+/* The drive loses commands and comes back, so reads and writes still have to work. */
+bool comes_back() {
+    return g_config.scenario == Hiccup || g_config.scenario == Longer;
+}
 
 struct Result {
     Object *md;
@@ -978,7 +983,7 @@ struct Worker {
              * worked which a reset cut short. Only then may it fail, and the next one works again. */
             const uint32_t resets = __atomic_load_n(&g_nvme->resets, __ATOMIC_ACQUIRE);
             IOReturn st = blk_doSynchronizeCache(nullptr);
-            if (st != kIOReturnSuccess && g_config.scenario == Hiccup) {
+            if (st != kIOReturnSuccess && comes_back()) {
                 CHECK(__atomic_load_n(&g_nvme->resets, __ATOMIC_ACQUIRE) != resets, resets, 0ULL, 0ULL);
                 ++w().n[Failed];
                 st = blk_doSynchronizeCache(nullptr);
@@ -1007,7 +1012,7 @@ struct Worker {
             bool on = false;
             const IOReturn st = blk_getWriteCache(nullptr, &on); /* an admin command in between */
             /* The driver doesn't repeat a question that the drive never heard; macOS gets an error. */
-            CHECK((st == kIOReturnSuccess && on) || failures_allowed || g_config.scenario == Hiccup, FAIL0);
+            CHECK((st == kIOReturnSuccess && on) || failures_allowed || comes_back(), FAIL0);
         }
         return is_online();
     }
@@ -1055,7 +1060,7 @@ void work(uint32_t id) {
     const uint32_t scenario = g_config.scenario, rounds = g_config.rounds;
     if (scenario == Again) return me.verify_all();
     if (scenario == Bad) return;
-    const bool failures = scenario != Mixed && scenario != Hiccup; /* resets are the driver's business */
+    const bool failures = scenario != Mixed && !comes_back(); /* resets are the driver's business */
     for (uint32_t i = 0;
          scenario == Mixed ? i < rounds : !__atomic_load_n(&g_worker[0].stop, __ATOMIC_ACQUIRE); ++i)
         if (!me.step(failures)) break;
@@ -1123,6 +1128,21 @@ void disturb() {
             for (uint32_t ms = 0; g_nvme->resets == resets && ms < 7000u; ++ms)
                 wait_ms(1u);
             CHECK(g_nvme->resets <= resets + 1u, g_nvme->resets, resets, 0ULL);
+            wait_ms(1000u);
+        }
+    } else if (scenario == Longer) {
+        for (uint32_t i = 0; i < 2u && is_online(); ++i) {
+            const uint32_t resets = g_nvme->resets, done = g_nvme->reset_complete_gen;
+            doorbells(false);
+            for (uint32_t ms = 0; g_nvme->resets == resets && ms < 10000u; ++ms)
+                wait_ms(1u);
+            /* The first reset gives up 1 s after it has asked for a setting. There is time until the third does. */
+            wait_ms(1500u);
+            CHECK(g_nvme->reset_complete_gen == done && g_nvme->io.in_flight() > 0u, FAIL0);
+            doorbells(true);
+            for (uint32_t ms = 0; g_nvme->reset_complete_gen == done && is_online() && ms < 10000u; ++ms)
+                wait_ms(1u);
+            CHECK(is_online() && g_nvme->resets == resets + 1u, g_nvme->resets, resets, 0ULL);
             wait_ms(1000u);
         }
     } else {
@@ -1264,7 +1284,7 @@ void run() {
         CHECK(enable_interrupt(), FAIL0); /* while the others already use the drive */
     }
     const bool ends = scenario == Dead || scenario == Gone || scenario == Silent || scenario == Stubborn;
-    if (scenario == Hiccup || ends)
+    if (comes_back() || ends)
         disturb();
     else
         work(0u);
@@ -1277,9 +1297,9 @@ void run() {
         klog("FAILED\n");
         leave(1u);
     }
-    if (scenario == Mixed || scenario == Hiccup) {
+    if (scenario == Mixed || comes_back()) {
         const uint32_t resets = g_nvme->resets;
-        CHECK(scenario == Hiccup || (!resets && !g_nvme->io_errors), resets, g_nvme->io_errors, 0ULL);
+        CHECK(comes_back() || (!resets && !g_nvme->io_errors), resets, g_nvme->io_errors, 0ULL);
         tables(true);
         CHECK(blk_doSynchronizeCache(nullptr) == kIOReturnSuccess, FAIL0);
         ++g_worker[0].n[Flushes];

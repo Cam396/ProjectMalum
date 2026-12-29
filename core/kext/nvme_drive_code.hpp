@@ -79,6 +79,7 @@ inline constexpr uint32_t kNvmeRwFuaBit = 1u << 30;
 inline constexpr uint32_t kIOStorageOptionForceUnitAccess = 0x0001u;
 
 inline constexpr uint32_t kAdminQDepth = 32u;
+inline constexpr uint32_t kAqaValue = (kAdminQDepth - 1u) | ((kAdminQDepth - 1u) << 16);
 inline constexpr uint32_t kIoQDepth = 64u;
 inline constexpr uint32_t kPrpPageSize = 4096u;
 inline constexpr uint32_t kMaxPrpListEntries = 512u;
@@ -510,7 +511,7 @@ bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     const uint64_t asq_dma = platform::phys_to_dma(d.admin_q.sq_dma.phys);
     const uint64_t acq_dma = platform::phys_to_dma(d.admin_q.cq_dma.phys);
     __atomic_store_n(&d.dma_exposed, true, __ATOMIC_RELEASE);
-    d.bar0.wr32(kRegAqa, (kAdminQDepth - 1u) | ((kAdminQDepth - 1u) << 16));
+    d.bar0.wr32(kRegAqa, kAqaValue);
     d.bar0.wr32(kRegAsqLo, static_cast<uint32_t>(asq_dma));
     d.bar0.wr32(kRegAsqHi, static_cast<uint32_t>(asq_dma >> 32));
     d.bar0.wr32(kRegAcqLo, static_cast<uint32_t>(acq_dma));
@@ -688,21 +689,23 @@ bool configure_power_management(NvmeDriver &d) noexcept {
 /* FACT-03: 3-stage non-fatal HMB reset recovery (MR=1 -> zero/clean + MR=0 -> HMB-off).
  * Safety invariant (AN): free HMB DMA buffers ONLY on definitive CQE rejection; uncertain completion
  * (needs_reset, CSTS.CFS, or all-ones) returns false so caller quarantines without freeing DMA. */
-bool recover_host_memory_locked(NvmeDriver &d) noexcept {
+bool recover_host_memory_locked(NvmeDriver &d, bool returning = true) noexcept {
     auto admin_uncertain = [&]() noexcept -> bool {
         return __atomic_load_n(&d.needs_reset, __ATOMIC_ACQUIRE) || (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u;
     };
     if (admin_uncertain()) return false;
     if (!d.hmb.count) return true;
-    if (enable_host_memory(d, true)) {
-        if (admin_uncertain()) {
-            d.hmb.enabled = false;
-            return false;
+    if (returning) {
+        if (enable_host_memory(d, true)) {
+            if (admin_uncertain()) {
+                d.hmb.enabled = false;
+                return false;
+            }
+            return true;
         }
-        return true;
+        if (admin_uncertain()) return false;
+        klog(MALUM_NVME_LOG " HMB MR=1 rejected after reset; retrying fresh MR=0\n");
     }
-    if (admin_uncertain()) return false;
-    klog(MALUM_NVME_LOG " HMB MR=1 rejected after reset; retrying fresh MR=0\n");
     d.hmb.zero_and_clean();
     if (admin_uncertain()) return false;
     if (enable_host_memory(d, false)) {
@@ -761,31 +764,46 @@ bool stop_dma_and_end_io_locked(NvmeDriver &d) noexcept {
     return true;
 }
 
+/* A reset that fails is tried again, up to three times and only in the first 5 s: a drive that is dead must not keep
+ * everybody waiting much longer. Until one works no command in flight ends, so none counts as done.
+ *
+ * A drive that has restarted by itself doesn't get a second one. It may have lost writes from its cache that it had
+ * confirmed, and nobody would notice. AQA tells: a controller reset keeps it, a restart makes it 0. */
 bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
+    constexpr uint32_t kTries = 3u;
+    constexpr uint64_t kPauseUs = 100000ULL, kNoneAfterUs = 5000000ULL;
     const uint32_t reset_seq = __atomic_add_fetch(&d.resets, 1u, __ATOMIC_RELEASE);
     klog(MALUM_NVME_LOG " Controller timeout/CFS detected; executing reset recovery #%u\n", reset_seq);
     /* A controller reset disables the host memory buffer and resets power state/APST. */
-    bool ok = enable_controller_and_create_ioq(d);
-    if (ok) {
-        ok = [](auto &drv) noexcept -> bool {
-            if constexpr (requires {
-                              drv.hmb.zero_and_clean();
-                              drv.hmb.release();
-                              drv.apst_keep_default;
-                          }) {
-                return recover_host_memory_locked(drv) && configure_power_management(drv);
-            } else {
-                return !drv.hmb.count || enable_host_memory(drv, true);
-            }
-        }(d);
+    auto reset = [](auto &drv, bool first) noexcept -> bool {
+        if (!enable_controller_and_create_ioq(drv)) return false;
+        bool done = false;
+        if constexpr (requires {
+                          drv.hmb.zero_and_clean();
+                          drv.hmb.release();
+                          drv.apst_keep_default;
+                      }) {
+            /* The reset before this one may have changed the buffer: not returned, but given as a new one */
+            done = recover_host_memory_locked(drv, first) && configure_power_management(drv);
+        } else {
+            done = !drv.hmb.count || enable_host_memory(drv, first);
+        }
+        return done && !__atomic_load_n(&drv.needs_reset, __ATOMIC_ACQUIRE) &&
+               (drv.bar0.rd32(kRegCsts) & (1u << 1)) == 0u;
+    };
+    const uint64_t start = now_usec();
+    bool same_run = d.bar0.rd32(kRegAqa) == kAqaValue;
+    bool ok = reset(d, true);
+    for (uint32_t tries = 1u; !ok && same_run && tries < kTries; ++tries) {
+        (void)platform::wait_us_until(kPauseUs, 1000u, []() noexcept { return false; });
+        same_run = d.bar0.rd32(kRegAqa) == kAqaValue;
+        if (!same_run || now_usec() - start >= kNoneAfterUs) break;
+        klog(MALUM_NVME_LOG " The reset failed, trying again (%u of %u)\n", tries + 1u, kTries);
+        ok = reset(d, false);
     }
     /* After a controller reset (CSTS.RDY == 0 in enable_controller_and_create_ioq) nothing in flight can touch
      * memory any more. Without one, the drive has to be stopped before its commands may end. */
     reset_tail_pace_locked(d);
-    if (ok &&
-        (__atomic_load_n(&d.needs_reset, __ATOMIC_ACQUIRE) || (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u)) {
-        ok = false;
-    }
     if (ok) {
         d.io.fail_issued();
         wake_done_locked(d);
