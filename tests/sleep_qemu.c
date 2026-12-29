@@ -190,11 +190,13 @@ static void run_no_sleep(void) {
     CHECK(hvc(PSCI_FEATURES, PSCI_SYSTEM_RST, 0, 0).x0 == 0ULL, "feat sys_rst", 0);
     CHECK(hvc(PSCI_FEATURES, PSCI_CPU_OFF, 0, 0).x0 == (uint64_t)-1LL, "feat cpu_off off", 0);
     CHECK(hvc(PSCI_FEATURES, PSCI_SYSTEM_SUSPEND64, 0, 0).x0 == (uint64_t)-1LL, "feat suspend off", 0);
-    CHECK(hvc(MALUM_HVC_SLEEP_ENABLE, 0, 0, 0).x0 == (uint64_t)-1LL, "enable off", 0);
-    CHECK(hvc(MALUM_HVC_WAKE_SPI, WAKE_LINE, 1, 0).x0 == (uint64_t)-1LL, "wake_spi off", 0);
-    CHECK(hvc(MALUM_HVC_WAKE_AT, 1, 0, 0).x0 == (uint64_t)-1LL, "wake_at off", 0);
-    CHECK(hvc(MALUM_HVC_WAKE_INFO, 0, 0, 0).x0 == (uint64_t)-1LL, "wake_info off", 0);
-    CHECK(hvc(MALUM_HVC_SLEEP_KIND, 0, 0, 0).x0 == (uint64_t)-1LL, "sleep_kind off", 0);
+    /* Nobody has asked for sleep: the calls that carry it out stay unanswered. */
+#if EXPECT_REFUSE
+    CHECK(hvc(MALUM_HVC_SLEEP_ENABLE, 0, 0, 0).x0 == (uint64_t)-1LL, "enable refused", 0);
+    CHECK(hvc(MALUM_HVC_SLEEP_KIND, 0, 0, 0).x0 == SLEEP_KIND_NONE, "sleep_kind none", 0);
+#else
+    CHECK(hvc(MALUM_HVC_SLEEP_KIND, 0, 0, 0).x0 == SLEEP_KIND_LIGHT, "sleep_kind light", 0);
+#endif
     CHECK(hvc(PSCI_CPU_OFF, 0, 0, 0).x0 == (uint64_t)-1LL, "cpu_off off", 0);
     CHECK(hvc(PSCI_SYSTEM_SUSPEND64, (uint64_t)(uintptr_t)payload_start, CONTEXT, 0).x0 == (uint64_t)-1LL,
           "suspend off", 0);
@@ -212,10 +214,8 @@ static void run_no_sleep(void) {
 
 static void run_sleep_phase0(void) {
     CHECK(hvc(PSCI_FEATURES, PSCI_CPU_ON64, 0, 0).x0 == 0ULL, "feat cpu_on", 0);
-    CHECK(hvc(PSCI_FEATURES, PSCI_CPU_OFF, 0, 0).x0 == 0ULL, "feat cpu_off", 0);
     CHECK(hvc(PSCI_FEATURES, PSCI_SYSTEM_OFF, 0, 0).x0 == 0ULL, "feat sys_off", 0);
     CHECK(hvc(PSCI_FEATURES, PSCI_SYSTEM_RST, 0, 0).x0 == 0ULL, "feat sys_rst", 0);
-    CHECK(hvc(PSCI_FEATURES, PSCI_SYSTEM_SUSPEND64, 0, 0).x0 == 0ULL, "feat suspend", 0);
     CHECK(hvc(PSCI_FEATURES, 0x84000012ULL, 0, 0).x0 == (uint64_t)-1LL, "feat unknown", 0);
 
     CHECK(hvc(MALUM_HVC_SLEEP_KIND, 0, 0, 0).x0 == SLEEP_KIND_LIGHT, "sleep_kind", 0);
@@ -226,6 +226,8 @@ static void run_sleep_phase0(void) {
     CHECK(hvc(MALUM_HVC_SLEEP_ENABLE, 0, 0, 0).x0 == 0ULL, "sleep_enable 1", 0);
     CHECK(name_matches(fake_dt.def_sleep_disabled.name, "sleep-disabled~"), "dt after", 0);
     CHECK(hvc(MALUM_HVC_SLEEP_ENABLE, 0, 0, 0).x0 == 0ULL, "sleep_enable 2", 0);
+    CHECK(hvc(PSCI_FEATURES, PSCI_CPU_OFF, 0, 0).x0 == 0ULL, "feat cpu_off", 0);
+    CHECK(hvc(PSCI_FEATURES, PSCI_SYSTEM_SUSPEND64, 0, 0).x0 == 0ULL, "feat suspend", 0);
 
     CHECK(hvc(PSCI_CPU_OFF, 0, 0, 0).x0 == PSCI_DENIED, "cpu0 off denied", 0);
 

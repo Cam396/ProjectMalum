@@ -104,6 +104,7 @@ enum InitState : uint32_t { kIdle, kStarting, kReady, kFailed };
 uint32_t g_init_state;
 bool g_sleep_hook_added;
 bool g_sleep_attempted;
+bool g_sleep_settled; /* wake_with_usb has decided */
 bool g_sleep_ready;
 bool g_early_wake;
 
@@ -280,6 +281,9 @@ bool usb_sleep_ready(sleep::Kind kind) noexcept {
         klog("[MALUM-AUSB] sleep not ready: unsupported sleep kind %u\n", static_cast<uint32_t>(kind));
         return false;
     }
+    /* AppleUSBXHCIPCI may start after the startup disk is found, when this is asked. */
+    for (uint32_t ms = 0u; ms < 5000u && !__atomic_load_n(&g_sleep_settled, __ATOMIC_ACQUIRE); ms += 10u)
+        kpi_IOSleep(10u);
     if (!__atomic_load_n(&g_sleep_ready, __ATOMIC_ACQUIRE)) {
         klog("[MALUM-AUSB] sleep not ready: power parent or wake interrupt not set up\n");
         return false;
@@ -336,6 +340,7 @@ void wake_with_usb(void *provider) noexcept {
         }
     }
     __atomic_store_n(&g_sleep_ready, ready, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sleep_settled, true, __ATOMIC_RELEASE);
     klog("[MALUM-AUSB] USB %s\n", ready ? "stays on in sleep and ends it" : "does not end sleep");
 }
 

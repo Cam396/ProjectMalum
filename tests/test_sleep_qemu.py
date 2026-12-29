@@ -271,7 +271,8 @@ class TestEl2SleepQemu(unittest.TestCase):
                 "-DSLEEP_WDOG_RSTC_PA=0x48290004ULL",
                 "-DSLEEP_WDOG_PA=0x48290008ULL",
             ]
-            payload_defs = [f'-DCMDLINE="{cmdline}"', f"-DEXPECT_SLEEP={expect_sleep}"]
+            payload_defs = [f'-DCMDLINE="{cmdline}"', f"-DEXPECT_SLEEP={expect_sleep}",
+                            f"-DEXPECT_REFUSE={int('malum_sleep=0' in cmdline)}"]
             jobs = [
                 (XLATE / "malum_el2.c", el2_defs),
                 (XLATE / "malum_el2.S", el2_defs),
@@ -306,14 +307,18 @@ class TestEl2SleepQemu(unittest.TestCase):
             return res.stdout
 
     def test_sleep_enabled(self) -> None:
-        out = self.boot("serial=3 malum_sleep=1 -v", 1)
+        out = self.boot("serial=3 -v", 1)
         self.assertEqual(out.count("[EL2 sleep] suspend"), 2, out)
         self.assertIn("[EL2 sleep] woken: time", out)
         self.assertIn("[EL2 sleep] woken: interrupt 40", out)
         # el2_choose_irq_mode must run only once per core, never again on wake.
         self.assertEqual(out.count("[EL2 IRQ] cpu="), 4, out)
 
-    def test_without_malum_sleep(self) -> None:
+    def test_malum_sleep_0_refuses(self) -> None:
+        out = self.boot("serial=3 malum_sleep=0 -v", 0)
+        self.assertNotIn("[EL2 sleep]", out)
+
+    def test_never_asked(self) -> None:
         out = self.boot("serial=3 -v", 0)
         self.assertNotIn("[EL2 sleep]", out)
         self.assertEqual(out.count("[EL2 IRQ] cpu="), 4, out)

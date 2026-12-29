@@ -188,7 +188,8 @@ static volatile uint64_t g_wfx_traps[MAX_CPUS];
 static volatile uint32_t g_irq_mode[MAX_CPUS];
 static volatile uint8_t g_irq_mode_chosen[MAX_CPUS];
 static volatile uint32_t g_online[MAX_CPUS];
-static int g_sleep_opt;
+static int g_sleep_allowed; /* no malum_sleep=0 in the packed command line */
+static int g_sleep_armed;   /* the kext asked for sleep; only then are CPU_OFF and suspend answered */
 static uint32_t g_wake_spis[SLEEP_SPI_WORDS];
 static uint64_t g_wake_at;
 static uint32_t g_wake_reason;
@@ -495,7 +496,7 @@ static int el2_park(TrapFrame *tf) {
 static int el2_suspend(TrapFrame *tf) {
     const uint64_t cpu = el2_current_cpu();
     const uint64_t entry = tf->x[1], context = tf->x[2];
-    if (cpu != 0ULL || sleep_choose_kind(g_sleep_opt) != SLEEP_KIND_LIGHT) {
+    if (cpu != 0ULL || sleep_choose_kind(g_sleep_armed) != SLEEP_KIND_LIGHT) {
         tf->x[0] = PSCI_DENIED;
         return 0;
     }
@@ -545,7 +546,7 @@ static int el2_suspend(TrapFrame *tf) {
 }
 
 static uint64_t el2_sleep_enable(void) {
-    if (!g_sleep_opt) return (uint64_t)-1LL;
+    if (!g_sleep_allowed) return (uint64_t)-1LL;
     el2_clean_poc_range(BOOT_ARGS_PA, 0x70ULL);
     const uint64_t virt_base = *(const volatile uint64_t *)(BOOT_ARGS_PA + 0x08ULL);
     const uint64_t phys_base = *(const volatile uint64_t *)(BOOT_ARGS_PA + 0x10ULL);
@@ -560,7 +561,9 @@ static uint64_t el2_sleep_enable(void) {
     if (res == SLEEP_DT_RENAMED) {
         el2_clean_poc_range(dt_pa, (uint64_t)dt_len);
     }
-    return (res >= 0) ? 0ULL : (uint64_t)-1LL;
+    if (res < 0) return (uint64_t)-1LL;
+    g_sleep_armed = 1;
+    return 0ULL;
 }
 #endif
 
@@ -675,22 +678,22 @@ void el2_handle_sync(TrapFrame *tf) {
             tf->x[1] = ok ? g_irq_mode[cpu] : 0ULL;
             tf->x[2] = ok ? g_relay_pulses[cpu] : 0ULL;
             tf->x[3] = ok ? g_wfx_traps[cpu] : 0ULL;
-        } else if (g_sleep_opt && fid == MALUM_HVC_SLEEP_ENABLE) {
+        } else if (fid == MALUM_HVC_SLEEP_ENABLE) {
             tf->x[0] = el2_sleep_enable();
-        } else if (g_sleep_opt && fid == MALUM_HVC_WAKE_SPI) {
+        } else if (fid == MALUM_HVC_WAKE_SPI) {
             tf->x[0] = (uint64_t)sleep_spi_set(g_wake_spis, tf->x[1], tf->x[2] != 0ULL);
-        } else if (g_sleep_opt && fid == MALUM_HVC_WAKE_AT) {
+        } else if (fid == MALUM_HVC_WAKE_AT) {
             g_wake_at = tf->x[1];
             tf->x[0] = 0ULL;
-        } else if (g_sleep_opt && fid == MALUM_HVC_WAKE_INFO) {
+        } else if (fid == MALUM_HVC_WAKE_INFO) {
             tf->x[0] = g_wake_reason;
             tf->x[1] = (g_wake_reason == SLEEP_REASON_INTERRUPT) ? g_wake_intid : 0ULL;
             tf->x[2] = g_sleep_count;
-        } else if (g_sleep_opt && fid == MALUM_HVC_SLEEP_KIND) {
-            tf->x[0] = sleep_choose_kind(g_sleep_opt);
-        } else if (g_sleep_opt && fid == PSCI_CPU_OFF) {
+        } else if (fid == MALUM_HVC_SLEEP_KIND) {
+            tf->x[0] = sleep_choose_kind(g_sleep_allowed);
+        } else if (g_sleep_armed && fid == PSCI_CPU_OFF) {
             if (el2_park(tf)) return;
-        } else if (g_sleep_opt && fid == PSCI_SYSTEM_SUSPEND64) {
+        } else if (g_sleep_armed && fid == PSCI_SYSTEM_SUSPEND64) {
             if (el2_suspend(tf)) return;
 #endif
         } else if (fid == 0xc4000003ULL) {
@@ -703,10 +706,10 @@ void el2_handle_sync(TrapFrame *tf) {
             uart_puts(" ctx="); uart_hex(ctx); uart_puts("\n");
             if (target > 0 && target < MAX_CPUS) {
 #ifdef TARGET_PI5
-                if (g_sleep_opt && !el2_wait_until_parked(target)) {
+                if (g_sleep_armed && !el2_wait_until_parked(target)) {
                     tf->x[0] = PSCI_ALREADY_ON;
                 } else {
-                    if (g_sleep_opt) g_online[target] = 1u;
+                    g_online[target] = 1u; /* also before sleep is armed */
 #endif
                 g_cpu_ctx[target] = ctx;
                 __asm__ volatile("dmb ishst" ::: "memory");
@@ -726,7 +729,7 @@ void el2_handle_sync(TrapFrame *tf) {
                 uart_puts("[EL2 SMP] smc PSCI_CPU_ON rc="); uart_hex(rc); uart_puts("\n");
                 g_cpu_on_logged[target] = 1u;
 #ifdef TARGET_PI5
-                if (g_sleep_opt && rc != 0ULL && rc != PSCI_ALREADY_ON) {
+                if (rc != 0ULL && rc != PSCI_ALREADY_ON) {
                     g_cpu_entry[target] = 0ULL;
                     g_online[target] = 0u;
                 }
@@ -789,7 +792,7 @@ void el2_handle_sync(TrapFrame *tf) {
 #ifdef TARGET_PI5
             tf->x[0] = (tf->x[1] == 0xc4000003ULL || tf->x[1] == 0x84000008ULL ||
                         tf->x[1] == 0x84000009ULL ||
-                        (g_sleep_opt && (tf->x[1] == PSCI_CPU_OFF || tf->x[1] == PSCI_SYSTEM_SUSPEND64)))
+                        (g_sleep_armed && (tf->x[1] == PSCI_CPU_OFF || tf->x[1] == PSCI_SYSTEM_SUSPEND64)))
                            ? 0ULL
                            : (uint64_t)-1LL;
 #else
@@ -931,7 +934,8 @@ void el2_main(void) {
     }
 #ifdef TARGET_PI5
     g_online[0] = 1u;
-    g_sleep_opt = el2_cmdline_has("malum_sleep=1");
+    g_sleep_allowed = !el2_cmdline_has("malum_sleep=0");
+    g_sleep_armed = 0;
     for (uint32_t i = 0; i < SLEEP_SPI_WORDS; ++i) g_wake_spis[i] = 0u;
     g_wake_at = 0ULL;
     g_wake_reason = SLEEP_REASON_NEVER;
