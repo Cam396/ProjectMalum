@@ -162,6 +162,7 @@ struct IOMemoryDescriptor;
 struct IOMemoryMap;
 struct IOBufferMemoryDescriptor;
 struct OSData;
+struct OSSymbol;
 struct IOSurface;
 struct IOSurfaceRoot;
 
@@ -310,6 +311,12 @@ void *kpi_registerPrioritySleepWakeInterest(
     malum::IOReturn (*handler)(void *target, void *refCon, uint32_t messageType,
                                malum::IOService *provider, void *messageArgument, unsigned long argSize),
     void *self, void *ref);
+const malum::OSSymbol *kpi_OSSymbol_withCString(const char *cString);
+malum::IOReturn kpi_IOPMrootDomain_registerPMSettingController(
+    malum::IOService *root, const malum::OSSymbol *settings[],
+    malum::IOReturn (*changed)(malum::OSObject *target, const malum::OSSymbol *type, malum::OSObject *value,
+                               uintptr_t refcon),
+    malum::OSObject *target, uintptr_t refcon, malum::OSObject **handle);
 malum::OSDictionary *kpi_IOService_serviceMatching(const char *name, malum::OSDictionary *table);
 malum::IOService *kpi_IOService_copyMatchingService(malum::OSDictionary *matching);
 void *kpi_IOService_getMatchingServices(malum::OSDictionary *matching);

@@ -1,17 +1,27 @@
+// SPDX-License-Identifier: MIT
 /*
  * Project Malum — Raspberry Pi 5 DA9091 PMIC Hardware RTC Driver (IORTC)
  *
  * Bridges XNU's native IORTC subsystem (`AppleVirtualPlatformARMPE` -> `PEGetGMTTimeOfDay` /
  * `PESetGMTTimeOfDay`) to the Raspberry Pi 5 DA9091 PMIC RTC exposed via VideoCore Property
  * Mailbox tags `0x00030087` (GET_RTC_REG) and `0x00038087` (SET_RTC_REG).
+ *
+ * Scheduled power-on via IOPMrootDomain PMSettingController and DA9091 alarm ported from
+ * Pectin b508a96be (github.com/Cosmo/pectin, MIT, Copyright (c) 2026 pectin contributors).
  */
 
 #include "rtc_bcm2712.hpp"
 #include "rtc_policy.hpp"
+#include "sleep_pi5.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::rtc {
+
+#if !defined(__aarch64__)
+uint64_t host_test_cntpct() noexcept;
+uint64_t host_test_cntfrq() noexcept;
+#endif
 
 namespace {
 
@@ -193,6 +203,133 @@ void retire_virtual_rtcs() noexcept {
     }
 }
 
+const OSSymbol *g_sym_power_cal = nullptr;
+const OSSymbol *g_sym_wake_cal = nullptr;
+const OSSymbol *g_sym_wake_rel = nullptr;
+OSObject *g_pm_setting_handle = nullptr;
+uint32_t g_power_on_epoch = 0u;
+uint32_t g_wake_epoch = 0u;
+uint32_t g_wake_relative_sec = 0u;
+
+uint64_t read_cntpct() noexcept {
+#if defined(__aarch64__)
+    uint64_t v = 0u;
+    __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(v));
+    return v;
+#else
+    return host_test_cntpct();
+#endif
+}
+
+uint64_t read_cntfrq() noexcept {
+#if defined(__aarch64__)
+    uint64_t v = 0u;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
+    return v;
+#else
+    return host_test_cntfrq();
+#endif
+}
+
+IOReturn pm_setting_changed(OSObject *, const OSSymbol *type, OSObject *value, uintptr_t) noexcept {
+    if (!type || !value) return kIOReturnBadArgument;
+    if (type == g_sym_power_cal || type == g_sym_wake_cal) {
+        if (!kpi_OSMetaClassBase_metaCast(value, "OSData")) return kIOReturnBadArgument;
+        if (kpi_OSData_getLength(value) < sizeof(CalendarDate)) return kIOReturnBadArgument;
+        const void *bytes = kpi_OSData_getBytesNoCopy(value);
+        if (!bytes) return kIOReturnBadArgument;
+        CalendarDate date{};
+        mem_copy(&date, bytes, sizeof(date));
+        const uint32_t epoch = calendar_to_epoch(date);
+        if (date.year != 0u && epoch == 0u) return kIOReturnBadArgument;
+        if (type == g_sym_power_cal) {
+            __atomic_store_n(&g_power_on_epoch, epoch, __ATOMIC_RELEASE);
+            klog("[PI5-RTC] scheduled power-on: %s (epoch=%u)\n", epoch ? "set" : "cleared", epoch);
+        } else {
+            __atomic_store_n(&g_wake_epoch, epoch, __ATOMIC_RELEASE);
+            klog("[PI5-RTC] scheduled wake: %s (epoch=%u)\n", epoch ? "set" : "cleared", epoch);
+        }
+        return kIOReturnSuccess;
+    }
+    if (type == g_sym_wake_rel) {
+        if (!kpi_OSMetaClassBase_metaCast(value, "OSNumber")) return kIOReturnBadArgument;
+        const uint64_t raw = kpi_OSNumber_unsigned64BitValue(value);
+        if (raw > 0xFFFFFFFFULL) return kIOReturnBadArgument;
+        const uint32_t secs = static_cast<uint32_t>(raw);
+        __atomic_store_n(&g_wake_relative_sec, secs, __ATOMIC_RELEASE);
+        klog("[PI5-RTC] scheduled relative wake: %u s\n", secs);
+        return kIOReturnSuccess;
+    }
+    return kIOReturnUnsupported;
+}
+
+void sleep_will_sleep(sleep::Kind) noexcept {
+    const uint32_t rel = __atomic_exchange_n(&g_wake_relative_sec, 0u, __ATOMIC_ACQ_REL);
+    const uint32_t cal = __atomic_load_n(&g_wake_epoch, __ATOMIC_ACQUIRE);
+    unsigned long now_sec = 0ul;
+    uint32_t now_us = 0u;
+    kpi_clock_get_calendar_microtime(&now_sec, &now_us);
+    const uint64_t wait_secs = select_wake_seconds(rel, cal, static_cast<uint64_t>(now_sec));
+    if (wait_secs == 0u) {
+        sleep::set_wake_time(0u);
+        if (cal != 0u && rel == 0u)
+            klog("[PI5-RTC] scheduled wake epoch=%u already passed (now=%lu), no wake timer\n", cal, now_sec);
+        return;
+    }
+    const uint64_t now_ct = read_cntpct();
+    const uint64_t freq = read_cntfrq();
+    const uint64_t target_ct = wake_counter(now_ct, freq, wait_secs);
+    sleep::set_wake_time(target_ct);
+    if (target_ct != 0u) {
+        klog("[PI5-RTC] armed sleep wake in %llu s (cntpct=0x%llx -> 0x%llx, frq=%llu Hz)\n",
+             static_cast<unsigned long long>(wait_secs), static_cast<unsigned long long>(now_ct),
+             static_cast<unsigned long long>(target_ct), static_cast<unsigned long long>(freq));
+    } else {
+        klog("[PI5-RTC] sleep wake not armed: invalid counter/frequency (wait=%llu s frq=%llu Hz)\n",
+             static_cast<unsigned long long>(wait_secs), static_cast<unsigned long long>(freq));
+    }
+}
+
+void register_schedule(IOService *svc) noexcept {
+    static constexpr sleep::Hook kSleepHook = {
+        "rtc",
+        nullptr,
+        sleep_will_sleep,
+        nullptr,
+    };
+    static const OSSymbol *settings[4]{};
+    IOService *root = kpi_IOService_getPMRootDomain();
+    if (!root) {
+        klog("[PI5-RTC] scheduled wake/start unavailable: no IOPMrootDomain\n");
+        return;
+    }
+    const bool wake_enabled = sleep::requested() && sleep::add_hook(kSleepHook);
+    uint32_t n = 0u;
+    g_sym_power_cal = kpi_OSSymbol_withCString("PowerByCalendarDate");
+    if (!g_sym_power_cal) return;
+    settings[n++] = g_sym_power_cal;
+    if (wake_enabled) {
+        g_sym_wake_cal = kpi_OSSymbol_withCString("WakeByCalendarDate");
+        g_sym_wake_rel = kpi_OSSymbol_withCString("WakeRelativeToSleep");
+        if (g_sym_wake_cal && g_sym_wake_rel) {
+            settings[n++] = g_sym_wake_cal;
+            settings[n++] = g_sym_wake_rel;
+        } else {
+            g_sym_wake_cal = nullptr;
+            g_sym_wake_rel = nullptr;
+        }
+    }
+    settings[n] = nullptr;
+    const IOReturn rc = kpi_IOPMrootDomain_registerPMSettingController(
+        root, settings, pm_setting_changed, reinterpret_cast<OSObject *>(svc), 0u, &g_pm_setting_handle);
+    if (rc != kIOReturnSuccess) {
+        klog("[PI5-RTC] registerPMSettingController failed (0x%x)\n", static_cast<uint32_t>(rc));
+        return;
+    }
+    klog("[PI5-RTC] registered PM settings: PowerByCalendarDate%s\n",
+         g_sym_wake_cal ? ", WakeByCalendarDate, WakeRelativeToSleep" : "");
+}
+
 } // namespace
 
 bool read_epoch(uint32_t &out_epoch) noexcept {
@@ -277,6 +414,7 @@ bool register_rtc() noexcept {
 
     g_rtc_svc = svc;
     g_ready = true;
+    register_schedule(svc);
 
     // Re-run XNU calendar initialization so wall-clock, boottime, and commpage
     // immediately sync from the physical DA9091 PMIC RTC before launchd starts.
@@ -285,6 +423,43 @@ bool register_rtc() noexcept {
          epoch_plausible(epoch) ? "" : " (using build floor)", g_bbat_uv, g_bbat_ok ? "" : " (unread)",
          chg_uv, charge_ok ? "" : " (unread)", alarm_en & 1u, alarm_ok ? "" : " (unread)");
     return true;
+}
+
+void before_power_off() noexcept {
+    if (!g_ready || !mbox::is_ready()) return;
+    const uint32_t when = __atomic_load_n(&g_power_on_epoch, __ATOMIC_ACQUIRE);
+    if (!when) return;
+
+    uint32_t rtc_now = 0u;
+    const bool rtc_ok = mbox::get_rtc_reg(mbox::kRtcRegTime, &rtc_now);
+    switch (check_power_on(when, rtc_now, rtc_ok)) {
+    case PowerOnAlarm::None:
+        return;
+    case PowerOnAlarm::InvalidClock:
+        klog("[PI5-RTC] no scheduled start: DA9091 clock invalid or unreadable (raw=%u ok=%u)\n", rtc_now,
+             rtc_ok ? 1u : 0u);
+        return;
+    case PowerOnAlarm::Past:
+        klog("[PI5-RTC] no scheduled start: %u has passed (rtc=%u)\n", when, rtc_now);
+        return;
+    case PowerOnAlarm::Ready:
+        break;
+    }
+
+    uint32_t held = 0u, enabled = 0u;
+    const bool armed = mbox::set_rtc_reg(mbox::kRtcRegAlarmPending, 1u) &&
+                       mbox::set_rtc_reg(mbox::kRtcRegAlarm, when) &&
+                       mbox::set_rtc_reg(mbox::kRtcRegAlarmEnable, 1u) &&
+                       mbox::get_rtc_reg(mbox::kRtcRegAlarm, &held) && held == when &&
+                       mbox::get_rtc_reg(mbox::kRtcRegAlarmEnable, &enabled) && (enabled & 1u) != 0u;
+    if (armed) {
+        klog("[PI5-RTC] scheduled start armed for epoch=%u (in %u s; requires POWER_OFF_ON_HALT=1 in Pi 5 "
+             "EEPROM)\n",
+             when, when - rtc_now);
+    } else {
+        (void)mbox::set_rtc_reg(mbox::kRtcRegAlarmEnable, 0u);
+        klog("[PI5-RTC] scheduled start failed: firmware did not confirm DA9091 alarm for epoch=%u\n", when);
+    }
 }
 
 } // namespace malum::rtc

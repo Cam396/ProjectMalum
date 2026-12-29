@@ -19,6 +19,7 @@
 #include "nvme_drive.hpp"
 #include "nvram_controller.hpp"
 #include "quiesce_policy.hpp"
+#include "rtc_bcm2712.hpp"
 #include "vma2_kpi.hpp"
 #include "wake_on_lan_pi5.hpp"
 #include "watchdog_bcm2712.hpp"
@@ -134,4 +135,5 @@ extern "C" void malum_halt_hook(uint32_t reboot) {
     if (!(daif & 0x80u) && !reboot) wol::look_at_switch();
     watchdog::stop(); /* last: it covers the flushes above */
     if (!(daif & 0x80u) && !reboot) wol::before_power_off();
+    if (!(daif & 0x80u) && !reboot) rtc::before_power_off();
 }

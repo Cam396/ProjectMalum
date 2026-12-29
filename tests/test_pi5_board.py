@@ -100,6 +100,15 @@ class TestPi5Board(unittest.TestCase):
     def test_rtc_jump_guard(self):
         self.run_case("rtc_jump_guard")
 
+    def test_rtc_calendar_to_epoch(self):
+        self.run_case("rtc_calendar_to_epoch")
+
+    def test_rtc_wake_counter(self):
+        self.run_case("rtc_wake_counter")
+
+    def test_rtc_power_on_check(self):
+        self.run_case("rtc_power_on_check")
+
     def test_nvme_smart_decode(self):
         self.run_case("nvme_smart_decode")
 

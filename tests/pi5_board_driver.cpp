@@ -324,6 +324,68 @@ static bool rtc_jump_guard() {
     return true;
 }
 
+static bool rtc_calendar_to_epoch() {
+    using rtc::CalendarDate;
+    using rtc::calendar_to_epoch;
+    static_assert(calendar_to_epoch(CalendarDate{2026, 12, 28, 13, 24, 59, 0, {}}) == 1798464299u);
+    static_assert(calendar_to_epoch(CalendarDate{2028, 2, 29, 0, 0, 0, 0, {}}) == 1835395200u);
+    static_assert(calendar_to_epoch(CalendarDate{2000, 2, 29, 12, 0, 0, 0, {}}) == 951825600u);
+    static_assert(calendar_to_epoch(CalendarDate{2106, 2, 7, 6, 28, 15, 0, {}}) == 0xFFFFFFFFu);
+    static_assert(calendar_to_epoch(CalendarDate{2106, 2, 7, 6, 28, 16, 0, {}}) == 0u);
+    /* Cancellation (all zero) and invalid dates */
+    static_assert(calendar_to_epoch(CalendarDate{}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{1969, 12, 31, 23, 59, 59, 0, {}}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{2107, 1, 1, 0, 0, 0, 0, {}}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{2026, 2, 29, 0, 0, 0, 0, {}}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{2100, 2, 29, 0, 0, 0, 0, {}}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{2026, 4, 31, 0, 0, 0, 0, {}}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{2026, 0, 1, 0, 0, 0, 0, {}}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{2026, 13, 1, 0, 0, 0, 0, {}}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{2026, 1, 0, 0, 0, 0, 0, {}}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{2026, 1, 1, 24, 0, 0, 0, {}}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{2026, 1, 1, 0, 60, 0, 0, {}}) == 0u);
+    static_assert(calendar_to_epoch(CalendarDate{2026, 1, 1, 0, 0, 60, 0, {}}) == 0u);
+    CHECK(calendar_to_epoch(CalendarDate{2026, 12, 28, 13, 24, 59, 0, {}}) == 1798464299u);
+    return true;
+}
+
+static bool rtc_wake_counter() {
+    constexpr uint64_t kPi5Freq = 54000000ULL;
+    CHECK(rtc::seconds_until(0u, 1800000000ULL) == 0u);
+    CHECK(rtc::seconds_until(1800000000u, 1800000000ULL) == 0u);
+    CHECK(rtc::seconds_until(1799999999u, 1800000000ULL) == 0u);
+    CHECK(rtc::seconds_until(1800000090u, 1800000000ULL) == 90u);
+
+    /* Relative wake overrides calendar wake, matching IOPMrootDomain::recordRTCAlarm. */
+    CHECK(rtc::select_wake_seconds(90u, 1800003600u, 1800000000ULL) == 90u);
+    CHECK(rtc::select_wake_seconds(0u, 1800003600u, 1800000000ULL) == 3600u);
+    CHECK(rtc::select_wake_seconds(0u, 1799999900u, 1800000000ULL) == 0u);
+    CHECK(rtc::select_wake_seconds(0u, 0u, 1800000000ULL) == 0u);
+
+    /* CNTPCT conversion and overflow guards */
+    CHECK(rtc::wake_counter(1000ULL, kPi5Freq, 90u) == 1000ULL + 90ULL * kPi5Freq);
+    CHECK(rtc::wake_counter(0ULL, 24000000ULL, 1u) == 24000000ULL);
+    CHECK(rtc::wake_counter(1000ULL, kPi5Freq, 0u) == 0u);
+    CHECK(rtc::wake_counter(1000ULL, 0u, 90u) == 0u);
+    CHECK(rtc::wake_counter(0ULL, kPi5Freq, UINT64_MAX / kPi5Freq + 1ULL) == 0u);
+    CHECK(rtc::wake_counter(UINT64_MAX - kPi5Freq + 1ULL, kPi5Freq, 1u) == 0u);
+    CHECK(rtc::wake_counter(UINT64_MAX - kPi5Freq, kPi5Freq, 1u) == UINT64_MAX);
+    return true;
+}
+
+static bool rtc_power_on_check() {
+    using rtc::PowerOnAlarm;
+    constexpr uint32_t now = rtc::kFloorEpoch + 10000u;
+    CHECK(rtc::check_power_on(0u, now, true) == PowerOnAlarm::None);
+    CHECK(rtc::check_power_on(now + 60u, now, false) == PowerOnAlarm::InvalidClock);
+    CHECK(rtc::check_power_on(now + 60u, 42u, true) == PowerOnAlarm::InvalidClock);
+    CHECK(rtc::check_power_on(now + 60u, rtc::kCeilingEpoch + 1u, true) == PowerOnAlarm::InvalidClock);
+    CHECK(rtc::check_power_on(now, now, true) == PowerOnAlarm::Past);
+    CHECK(rtc::check_power_on(now - 1u, now, true) == PowerOnAlarm::Past);
+    CHECK(rtc::check_power_on(now + 1u, now, true) == PowerOnAlarm::Ready);
+    return true;
+}
+
 static bool battery_low() {
     using rtc::Battery;
     CHECK(rtc::battery_state(true, 0, 1300000, true) == Battery::Low);
@@ -669,6 +731,9 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "rtc_property_policy")) return rtc_property_policy() ? 0 : 1;
     if (!std::strcmp(argv[1], "rtc_far_ahead_is_invalid")) return rtc_far_ahead_is_invalid() ? 0 : 1;
     if (!std::strcmp(argv[1], "rtc_jump_guard")) return rtc_jump_guard() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_calendar_to_epoch")) return rtc_calendar_to_epoch() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_wake_counter")) return rtc_wake_counter() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_power_on_check")) return rtc_power_on_check() ? 0 : 1;
     if (!std::strcmp(argv[1], "nvme_smart_decode")) return nvme_smart_decode() ? 0 : 1;
     if (!std::strcmp(argv[1], "nvme_smart_refresh")) return nvme_smart_refresh() ? 0 : 1;
     if (!std::strcmp(argv[1], "sd_cid_decode")) return sd_cid_decode() ? 0 : 1;
