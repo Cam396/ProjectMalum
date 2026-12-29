@@ -20,7 +20,7 @@ struct done {
     uint32_t error, unused;
 };
 #define WORDS_PER_STREAM 10u
-_Static_assert(MALUM_DRM_CHAIN_MAX * WORDS_PER_STREAM * 8u <= DONE_AT, "the calls fit");
+_Static_assert(MALUM_DRM_CHAIN_MAX *WORDS_PER_STREAM * 8u <= DONE_AT, "the calls fit");
 _Static_assert(DONE_AT + MALUM_DRM_CHAIN_MAX * sizeof(struct done) <= CHAIN_BYTES, "the notes fit");
 
 /* Encodings from Mesa's src/panfrost/genxml/v10.xml. */

@@ -484,7 +484,7 @@ void mali_decode_inline_sampler(uint64_t bits, struct mfcs_sampler *out) {
     out->mag_linear = (uint8_t)((bits >> 9) & 1u);
     out->min_linear = (uint8_t)((bits >> 11) & 1u);
     out->mip = (uint8_t)((bits >> 13) & 3u);
-    out->normalized = (uint8_t)!((bits >> 15) & 1u);
+    out->normalized = (uint8_t) !((bits >> 15) & 1u);
     out->compare = cmp[(bits >> 16) & 15u];
     out->max_aniso = (uint8_t)(((bits >> 20) & 15u) + 1u);
     out->lod_clamp = 1u;

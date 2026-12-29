@@ -198,7 +198,7 @@ static void rv_show_commit(MalumV3DCommandBuffer *cb) {
     struct mali_picture p = rv_picture(t);
     if (cb->_cpuWrotePresent) p.gpu_clean = 0u;
     if (cb->_rvErr[0]) __atomic_store_n(&cb->_renderTicket.failed, 1u, __ATOMIC_RELEASE);
-    mali_picture_commit(&p, [t retain], [cb retain], &cb->_renderTicket.failed, &kShow);
+    mali_picture_commit(&p, [t retain], [cb retain], &cb -> _renderTicket.failed, &kShow);
     ++gMalumPresentSeq;
     mfcs_perf_take(NULL);
     rv_ws_wait_frame();
