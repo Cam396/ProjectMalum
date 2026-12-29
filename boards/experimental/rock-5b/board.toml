@@ -13,6 +13,8 @@ sources = [
     "rk3588_apple_usb.cpp",
     "rk3588_apple_usb_dma.cpp",
     "rk3588_dwmmc.cpp",
+    "rk3588_eth_registry.cpp",
+    "rk3588_rtl8125.cpp",
     "rk3588_usb2_hid.cpp",
     "rk3588_usb2_ohci.cpp",
     "rk3588_entry.cpp",
@@ -23,5 +25,6 @@ fast = [
     "rk3588_apple_usb.cpp",
     "rk3588_apple_usb_dma.cpp",
     "rk3588_dwmmc.cpp",
+    "rk3588_rtl8125.cpp",
     "rk3588_usb2_ohci.cpp",
 ]
