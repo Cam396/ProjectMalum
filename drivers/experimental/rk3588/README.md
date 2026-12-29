@@ -27,6 +27,10 @@ Orange Pi 5 Plus's TF-A lets that pass, the Orange Pi 5's vendor TF-A v2.3 reset
 **U-Boot's device tree.** The loader copies it to `0x42000000`, between the EL2 stub and the kernel's memory, and the drivers read a board's own values there:
 the MAC address, the serial number and Ethernet's transmit delay. If U-Boot passes none, Ethernet stays off and says why.
 
+**RAM.** The kernel gets one block. A board either takes a fixed 2.7 GiB below 4 GiB, or sets `dynamic_ram` in its `Board`: then the loader reads the RAM
+and what the firmware has reserved from U-Boot's device tree, and takes the RAM above 4 GiB if there is enough, else what is below. From `0x42200000` to the
+kernel's memory below 4 GiB nothing is used by macOS on any board: that is for devices that only have 32-bit addresses, such as Ethernet.
+
 ## Where the details come from
 
 | What | From |
@@ -44,7 +48,7 @@ but for none of them.
 
 ## Not there yet
 
-- The other seven cores, and RAM above 4 GiB (the kernel has 2.7 GiB)
+- The other seven cores, and on a board without `dynamic_ram` everything above 2.7 GiB
 - A clock chip: the kernel waits about a minute for one and starts in 1970
 - Programs with 4 KiB pages, as x86 ones have, on this core. The EL1 shim (`core/kernel/malum_el1_shim.c`) makes a changed instruction visible with `IC IVAU` of
   the kernel's own address, and a Cortex-A55's instruction cache is indexed by virtual address. With macOS's 16 KiB pages both addresses have the same index: on
