@@ -225,7 +225,7 @@ bool g_two_direct = false; /* malum_dual_direct: draw directly with two displays
  * turn it off again (issue #69). The picture goes out with 8 bits per color, although CTA-861-G (table 14, note 5)
  * allows the colors of BT.2020 only with 10 or 12. */
 bool g_hdr = false;
-bool g_hdr_ten_bits = false; /* malum_hdr=3: with 10, not seen to work on a monitor yet */
+bool g_hdr_ten_bits = false; /* malum_hdr=3: with 10. Right rate on an M28U, colors washed out */
 SurfaceDisplays g_surface_displays{};
 IOLock *g_dual_lock = nullptr;
 uintptr_t g_dual_owner = 0;
