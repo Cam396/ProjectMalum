@@ -19,7 +19,7 @@ import source_tree
 TESTS = Path(__file__).resolve().parent
 KEXT = source_tree.KEXT
 FULL = os.environ.get("MALUM_NVME_QEMU") == "full"
-MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN, LONGER, SLOW = range(1, 11)
+MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN, LONGER, SLOW, LATE = range(1, 12)
 START_DRIVE, SECOND_DRIVE, GOING_DOWN = range(1, 4)
 FIRST, REGION, TABLES, DISK, CPUS, UNIT = 1 << 20, 8 << 20, 128 << 20, 256 << 20, 8, 512
 MASK = (1 << 64) - 1
@@ -57,7 +57,7 @@ class TestNvmeQemu(unittest.TestCase):
         subprocess.run([sys.executable, KEXT / "gen_vma2_kpi.py", "--synthetic", "--out-dir", out],
                        check=True, capture_output=True)
         files = {name: (KEXT / name).read_text() for name in ("nvme_bcm2712.cpp", "nvme_drive_code.hpp",
-                                                              "quiesce_policy.hpp")}
+                                                              "nvme_smart_uc.hpp", "quiesce_policy.hpp")}
         for old, new in (STOP, *changes):
             assert sum(text.count(old) for text in files.values()) == 1, old
             files = {name: text.replace(old, new) for name, text in files.items()}
@@ -179,6 +179,14 @@ class TestNvmeQemu(unittest.TestCase):
                 self.check_disk(disk)
                 self.passes(AGAIN, disk)
 
+    def test_health_log_that_takes_long(self):
+        disk = self.disk()
+        n = self.passes(LATE, disk, seed=34)
+        self.assertEqual((n["resets"], n["errors"], n["failed"]), (0, 0, 0))
+        self.assertGreater(n["slowest_ms"], 2900)  # the others had to wait for it
+        self.check_disk(disk)
+        self.passes(AGAIN, disk)
+
     def test_drive_that_stops_answering(self):
         for scenario in (DEAD, GONE, SILENT, STUBBORN):
             for irq in (0, 1) if FULL else (0,):
@@ -237,6 +245,8 @@ class TestNvmeQemu(unittest.TestCase):
                 SLOW, "slow reset: .* online=0", [("kNvmeGoneUs = 1000000u", "kNvmeGoneUs = 0u")]),
             "all ones counted across breaks": (
                 SLOW, "slow reset: .* online=0", [("            counting = false;\n", "")]),
+            "a second for the health log": (
+                LATE, "executing reset recovery", [("kHealthTimeoutUs = 5000000ULL", "kHealthTimeoutUs = 1000000ULL")]),
             "a second for every reset": (
                 SLOW, "slow reset: .* online=0",
                 [("wait_us = static_cast<uint64_t>(d.timeout_ms) * 1000ULL", "wait_us = 1000000u + 0u * d.timeout_ms")]),

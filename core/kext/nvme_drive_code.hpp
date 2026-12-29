@@ -1482,7 +1482,7 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     smart_cmd.nsid = 0xFFFFFFFFu;
     smart_cmd.prp1 = platform::phys_to_dma(d.scratch_dma.phys);
     smart_cmd.cdw10 = 0x02u | (127u << 16);
-    if (submit_sync_cmd(d, d.admin_q, smart_cmd, 1000000ULL)) {
+    if (submit_sync_cmd(d, d.admin_q, smart_cmd, smart::kHealthTimeoutUs)) {
         if (admin_uncertain()) return false;
         platform::dsb_ld();
         smart::snapshot(d.health.bytes, d.scratch_dma.as<const volatile uint8_t>());
@@ -2947,7 +2947,8 @@ bool register_nvme() noexcept {
                 {
                     platform::ScopedIoLock guard(d->lock);
                     if (!d->online) return kIOReturnOffline;
-                    if (!sample_health_locked(*d, 500000ULL, refreshed)) return kIOReturnIOError;
+                    if (!sample_health_locked(*d, smart::kHealthTimeoutUs, refreshed))
+                        return kIOReturnIOError;
                     summary = d->info.smart;
                     if (out_buf && copy_size > 0u) {
                         const uint32_t n = copy_size > smart::kHealthSize ? smart::kHealthSize : copy_size;
@@ -3040,7 +3041,7 @@ void poll_smart(uint32_t now_ms) noexcept {
     bool ok = false;
     {
         platform::ScopedIoLock guard(g_nvme->lock);
-        ok = submit_admin_cmd_locked(*g_nvme, smart_cmd, 1000000ULL);
+        ok = submit_admin_cmd_locked(*g_nvme, smart_cmd, smart::kHealthTimeoutUs);
         if (ok) {
             platform::dsb_ld();
             smart::snapshot(g_nvme->health.bytes, g_nvme->scratch_dma.as<const volatile uint8_t>());

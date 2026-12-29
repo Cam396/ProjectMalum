@@ -468,6 +468,11 @@ uintptr_t kpi_ml_static_ptovirt(uint64_t pa) {
     CHECK(pa >= kGiB && pa < kGiB + kRamBytes, pa, 0ULL, 0ULL);
     return pa | kWindow;
 }
+uint32_t g_properties;
+bool kpi_IORegistryEntry_setPropU64(void *, const char *name, uint64_t, unsigned int) {
+    g_properties += name[0] == 'S'; /* SMART... */
+    return true;
+}
 /* The doorbells, mapped for posted writes. The emulated drive can't tell the difference. */
 uintptr_t kpi_io_map(uint64_t pa, uint64_t size, uint32_t, uint32_t, uint32_t) {
     return kpi_ml_io_map(pa, size);
@@ -862,6 +867,7 @@ enum : uint32_t {
     Stubborn = 8u, /* the same as Silent, but at first it can't be stopped: until then no request may end */
     Longer = 9u,   /* the same as Hiccup, but so long that the reset fails as well: the next one works */
     Slow = 10u,    /* it takes long to reset, and once it reads all ones again and again meanwhile */
+    Late = 11u,    /* it needs 3 s for its health log, which is no reason to reset it */
 };
 /* g_config.start: what the driver is told after root is resolved. 0: nothing, and all CPUs use the drive. */
 enum : uint32_t {
@@ -872,7 +878,8 @@ enum : uint32_t {
 uint64_t g_offline_us; /* when the drive was given up */
 /* The drive loses commands and comes back, so reads and writes still have to work. */
 bool comes_back() {
-    return g_config.scenario == Hiccup || g_config.scenario == Longer || g_config.scenario == Slow;
+    return g_config.scenario == Hiccup || g_config.scenario == Longer || g_config.scenario == Slow ||
+           g_config.scenario == Late;
 }
 
 struct Result {
@@ -1062,7 +1069,7 @@ struct Worker {
                 const auto count = static_cast<uint32_t>(extents[e].blockCount * per);
                 if (count && !settle(unit, count, 0u)) return false;
             }
-        } else if (g_config.scenario != Stubborn) { /* see disturb() */
+        } else if (g_config.scenario != Stubborn && g_config.scenario != Late) { /* see disturb() */
             bool on = false;
             const IOReturn st = blk_getWriteCache(nullptr, &on); /* an admin command in between */
             /* The driver doesn't repeat a question that the drive never heard; macOS gets an error. */
@@ -1152,6 +1159,40 @@ void slow_reset(bool blinks) {
     wait_ms(1000u);
 }
 
+/* The health check of every minute, by the last CPU: it asks when g_ask says so. */
+uint32_t g_ask;
+void health_checks() {
+    static uint8_t provider[4096];
+    g_prov_inst = provider;
+    for (uint32_t asked = 0u; !__atomic_load_n(&g_worker[0].stop, __ATOMIC_ACQUIRE);) {
+        if (__atomic_load_n(&g_ask, __ATOMIC_ACQUIRE) == asked) {
+            wait_ms(1u);
+            continue;
+        }
+        const uint64_t hours = g_properties;
+        poll_smart(++asked * 100000u);
+        CHECK(g_properties > hours, asked, 0ULL, 0ULL); /* it was answered */
+    }
+}
+/* The drive hears nothing until 3 s after it was asked for its health log, then everything at once. */
+void late_answer() {
+    auto *tails = reinterpret_cast<volatile uint32_t *>(g_nowhere);
+    constexpr uint32_t kNone = 0xffffffffu, kDoorbells = 4u; /* SQ 0, CQ 0, SQ 1, CQ 1 */
+    for (uint32_t i = 0; i < kDoorbells; ++i)
+        __atomic_store_n(&tails[i], kNone, __ATOMIC_RELEASE);
+    doorbells(false);
+    __atomic_add_fetch(&g_ask, 1u, __ATOMIC_ACQ_REL);
+    for (uint32_t ms = 0; __atomic_load_n(&tails[0], __ATOMIC_ACQUIRE) == kNone && ms < 2000u; ++ms)
+        wait_ms(1u);
+    CHECK(__atomic_load_n(&tails[0], __ATOMIC_ACQUIRE) != kNone, FAIL0);
+    wait_ms(3000u);
+    /* The health check has the lock, so nobody else is at the doorbells. */
+    doorbells(true);
+    for (uint32_t i = 0; i < kDoorbells; ++i)
+        if (tails[i] != kNone) reg(kBar + kPage + 4u * i, tails[i]);
+    wait_ms(1000u);
+}
+
 /* The tables of generations go onto the disk through the driver as well, for the next start and the host. */
 void tables(bool write) {
     Worker me(0u);
@@ -1171,6 +1212,7 @@ void work(uint32_t id) {
     const uint32_t scenario = g_config.scenario, rounds = g_config.rounds;
     if (scenario == Again) return me.verify_all();
     if (scenario == Bad) return;
+    if (scenario == Late && id == kCpus - 1u) return health_checks();
     const bool failures = scenario != Mixed && !comes_back(); /* resets are the driver's business */
     for (uint32_t i = 0;
          scenario == Mixed ? i < rounds : !__atomic_load_n(&g_worker[0].stop, __ATOMIC_ACQUIRE); ++i)
@@ -1261,6 +1303,9 @@ void disturb() {
     } else if (scenario == Slow) {
         slow_reset(true);
         slow_reset(false);
+    } else if (scenario == Late) {
+        late_answer();
+        late_answer();
     } else {
         const uint32_t resets = g_nvme->resets;
         if (scenario == Gone) *reinterpret_cast<volatile uint32_t *>(g_registers + kLink) = 0u;
