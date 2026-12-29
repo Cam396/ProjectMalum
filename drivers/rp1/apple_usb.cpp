@@ -4,6 +4,8 @@
  *   - AppleVirtualPlatformPCIE config accessors   -> malum_apple_usb_cfg_*      (emulated config space)
  *   - ...InterruptResolver::resolvePCIInterrupt     -> malum_apple_usb_resolve_irq
  *   - AppleUSBXHCIPCI::start                        -> malum_apple_usb_xhcipci_start_hook
+ *   - AppleUSBXHCIEndpoint::transferEvent           -> malum_apple_usb_transfer_hook (wake while falling asleep)
+ *   - IOUSBHostDevice::internalDeviceRequest        -> malum_apple_usb_request_hook  (HID SET_IDLE -> 0)
  *   - IODMACommand setSpecification/prepare/complete -> malum_apple_usb_{setspec,prepare,complete}_hook
  *   - IOMemoryDescriptor::performOperation          -> malum_apple_usb_perfop_hook (real incoherent-IO ops)
  *   - USB kexts' GOT imports of OutputHost64, getPhysicalAddress and the DMA buffer allocator
@@ -12,7 +14,9 @@
  *
  * Interrupts (phase 2), the bounded controller handoff, fail-closed start and DMA-buffer handling follow
  * Pectin PR #19 (github.com/Cosmo/pectin, 0fdb947) by Cosmo, which adapted this file for Pectin; MIT.
- * Level-triggered MSI-X with the IACK after the event rings (malum_usb_level) is from Pectin 4133f41. */
+ * Level-triggered MSI-X with the IACK after the event rings (malum_usb_level) is from Pectin 4133f41.
+ * USB wake from sleep (always-on power parent, EWE masking, SET_IDLE duration, early wake) follows
+ * Pectin commit 2eafac81b; MIT. */
 
 #include "apple_usb.hpp"
 
@@ -21,6 +25,8 @@
 #include "malum_platform.hpp"
 #include "rp1_endpoint.hpp"
 #include "rp1_msi.hpp"
+#include "sleep_pi5.hpp"
+#include "usb_sleep.hpp"
 #include "vma2_kpi.hpp"
 #include "xhci_handoff.hpp"
 
@@ -40,6 +46,9 @@ uint64_t kpi_AppleUSBHostDMABufferMemoryDescriptor_getPhysicalSegment(void *md, 
 malum::IOReturn kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts(void *resolver, void *nub,
                                                                                   uint32_t *vectors,
                                                                                   uint32_t count);
+/* Checked from .text.malum_hooks assembly: 1 only when malum_sleep=1 is active, and 1 while falling asleep. */
+uint8_t malum_apple_usb_sleep_active = 0u;
+uint8_t malum_apple_usb_falling_asleep = 0u;
 }
 
 namespace malum::apple_usb {
@@ -93,6 +102,10 @@ MmioRegion g_gicd;
 
 enum InitState : uint32_t { kIdle, kStarting, kReady, kFailed };
 uint32_t g_init_state;
+bool g_sleep_hook_added;
+bool g_sleep_attempted;
+bool g_sleep_ready;
+bool g_early_wake;
 
 enum class Mode { off, msi, poll };
 
@@ -262,6 +275,70 @@ bool bring_up(Mode mode) {
     return true;
 }
 
+bool usb_sleep_ready(sleep::Kind kind) noexcept {
+    if (kind != sleep::Kind::Light) {
+        klog("[MALUM-AUSB] sleep not ready: unsupported sleep kind %u\n", static_cast<uint32_t>(kind));
+        return false;
+    }
+    if (!__atomic_load_n(&g_sleep_ready, __ATOMIC_ACQUIRE)) {
+        klog("[MALUM-AUSB] sleep not ready: power parent or wake interrupt not set up\n");
+        return false;
+    }
+    return true;
+}
+
+/* Frame-counter wrap events arrive every ~2 s and would end every sleep. */
+void usb_will_sleep(sleep::Kind) noexcept {
+    __atomic_store_n(&malum_apple_usb_falling_asleep, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_early_wake, false, __ATOMIC_RELEASE);
+    for (uint32_t c = 0; c < kFunctions; ++c) {
+        if (!g_hc[c].online) continue;
+        xhci::host::report_wraps(g_hc[c].mmio, g_hc[c].op_off, false);
+    }
+    __atomic_store_n(&malum_apple_usb_falling_asleep, 1u, __ATOMIC_RELEASE);
+}
+
+void usb_did_wake(sleep::Kind, sleep::Reason) noexcept {
+    __atomic_store_n(&malum_apple_usb_falling_asleep, 0u, __ATOMIC_RELEASE);
+    for (uint32_t c = 0; c < kFunctions; ++c) {
+        if (!g_hc[c].online) continue;
+        xhci::host::report_wraps(g_hc[c].mmio, g_hc[c].op_off, true);
+    }
+    if (__atomic_exchange_n(&g_early_wake, false, __ATOMIC_ACQ_REL))
+        klog("[MALUM-AUSB] early interrupt-endpoint transfer ended sleep\n");
+}
+
+void register_sleep_hook() noexcept {
+    if (__atomic_exchange_n(&g_sleep_hook_added, true, __ATOMIC_ACQ_REL)) return;
+    const sleep::Hook hook = {"apple-usb", usb_sleep_ready, usb_will_sleep, usb_did_wake};
+    if (!sleep::add_hook(hook)) klog("[MALUM-AUSB] could not register sleep hook\n");
+}
+
+/* Keep the PCI bridge powered in sleep and register every online controller's SPI as a wake source. */
+void wake_with_usb(void *provider) noexcept {
+    if (!sleep::requested()) return;
+    if (__atomic_exchange_n(&g_sleep_attempted, true, __ATOMIC_ACQ_REL)) return;
+    register_sleep_hook();
+    bool ready = StaysOn::keep(static_cast<IOService *>(provider));
+    if (!ready) klog("[MALUM-AUSB] could not keep PCI bridge powered in sleep\n");
+    for (uint32_t c = 0; ready && c < kFunctions; ++c) {
+        if (!g_hc[c].online) continue;
+        if (!g_hc[c].msi) {
+            klog("[MALUM-AUSB] xHCI%u is polled (no MSI-X); USB cannot wake from sleep\n", c);
+            ready = false;
+            break;
+        }
+        if (!sleep::add_wake_spi(kControllers[c].intid())) {
+            klog("[MALUM-AUSB] failed to register xHCI%u INTID %u as wake source\n", c,
+                 kControllers[c].intid());
+            ready = false;
+            break;
+        }
+    }
+    __atomic_store_n(&g_sleep_ready, ready, __ATOMIC_RELEASE);
+    klog("[MALUM-AUSB] USB %s\n", ready ? "stays on in sleep and ends it" : "does not end sleep");
+}
+
 /* AppleUSBXHCIPCI::start only walks the nub's existing IOInterruptSpecifiers; nothing on this platform
  * fills them for a legacy INTx device (IOPCIBridge's ResolvePCIInterrupt platform call never reaches the
  * vma2 resolver here). Publish them the way the resolver would. setDeviceInterrupts ignores `this`
@@ -363,6 +440,10 @@ uint64_t lost_interrupts(unsigned c) noexcept {
     return c < kFunctions && g_hc[c].online && g_hc[c].msi ? g_hc[c].pends : ~0ULL;
 }
 
+void register_sleep() noexcept {
+    if (selected() && sleep::requested()) register_sleep_hook();
+}
+
 } // namespace malum::apple_usb
 
 using namespace malum;
@@ -435,6 +516,8 @@ extern "C" MALUM_HOOK bool malum_apple_usb_prestart(void *self, void *provider) 
     if (__atomic_compare_exchange_n(&g_init_state, &expected, kStarting, false, __ATOMIC_ACQ_REL,
                                     __ATOMIC_ACQUIRE)) {
         const Mode mode = parse_mode();
+        if (mode != Mode::off && sleep::requested())
+            __atomic_store_n(&malum_apple_usb_sleep_active, 1u, __ATOMIC_RELEASE);
         klog("[MALUM-AUSB] Apple USB stack on RP1, %s interrupts (msi frame %p)\n",
              mode == Mode::poll ? "polled" : "MSI-X", static_cast<const void *>(malum_apple_usb_msi_frame));
         const bool ok = mode != Mode::off && bring_up(mode);
@@ -445,8 +528,33 @@ extern "C" MALUM_HOOK bool malum_apple_usb_prestart(void *self, void *provider) 
     }
     if (__atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE) != kReady || !g_hc[c].online) return false;
     if (!publish_interrupt(provider, addr.dev, static_cast<uint32_t>(c))) return false;
+    wake_with_usb(provider);
     __atomic_store_n(&g_hc[c].owner, self, __ATOMIC_RELEASE);
     return true;
+}
+
+/* Completed transfer of a non-stream endpoint while falling asleep. macOS suspends HID drivers
+ * before the cores enter EL2 sleep; a report received in that window would otherwise be consumed
+ * without re-arming the endpoint, so end the upcoming sleep immediately via set_wake_time(now).
+ * Using set_wake_time instead of GICD_ISPENDR avoids XNU taking and clearing a pending SPI before
+ * SYSTEM_SUSPEND runs. */
+extern "C" MALUM_HOOK void malum_apple_usb_transfer(const void *endpoint, const uint32_t *event) {
+    if (!endpoint || !event || !__atomic_load_n(&malum_apple_usb_falling_asleep, __ATOMIC_ACQUIRE)) return;
+    /* AppleUSBXHCIEndpoint fields pinned at build time by apple_usb_patches.check_endpoint_layout():
+     * +24 (fields[3]) = AppleUSBXHCI *controller, +56 (fields[7]) = xHCI endpoint context. */
+    const auto *fields = static_cast<void *const *>(endpoint);
+    const void *controller = fields[3];
+    const auto *context = static_cast<const uint32_t *>(fields[7]);
+    if (!context || !xhci::host::device_report(context, event)) return;
+    for (uint32_t c = 0; c < kFunctions; ++c) {
+        if (__atomic_load_n(&g_hc[c].owner, __ATOMIC_ACQUIRE) == controller) {
+            uint64_t now = 0;
+            __asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
+            sleep::set_wake_time(now ? now : 1ULL);
+            __atomic_store_n(&g_early_wake, true, __ATOMIC_RELEASE);
+            return;
+        }
+    }
 }
 
 /* After AppleUSBXHCI::interruptOccurred has drained the event rings: let RP1 send the next message. It sends one
@@ -588,6 +696,42 @@ __asm__(
     "1:\n"
     "  ldp  x29, x30, [sp], #32\n"
     "  ret\n"
+    "\n"
+    /* IOUSBHostDevice::internalDeviceRequest(client, request, ...). When sleep is requested,
+     * rewrite HID SET_IDLE (bmRequestType 0x21, bRequest 0x0a) duration byte [x2, #3] to 0
+     * ("only on change", HID 1.11 section 7.2.4) so periodic keyboard reports do not wake the Pi. */
+    ".globl malum_apple_usb_request_hook\n"
+    "malum_apple_usb_request_hook:\n"
+    "  adrp x9, malum_apple_usb_sleep_active\n"
+    "  add  x9, x9, :lo12:malum_apple_usb_sleep_active\n"
+    "  ldarb w9, [x9]\n"
+    "  cbz  w9, 1f\n"
+    "  cbz  x2, 1f\n"
+    "  ldr  w9, [x2]\n"
+    "  mov  w10, #0x0a21\n"
+    "  cmp  w10, w9, uxth\n"
+    "  b.ne 1f\n"
+    "  strb wzr, [x2, #3]\n"
+    "1:\n"
+    "  b    kpi_IOUSBHostDevice_internalDeviceRequest + 4\n"
+    "\n"
+    /* AppleUSBXHCIEndpoint::transferEvent(event, ...). Fast-path skips stack traffic while awake. */
+    ".globl malum_apple_usb_transfer_hook\n"
+    "malum_apple_usb_transfer_hook:\n"
+    "  adrp x9, malum_apple_usb_falling_asleep\n"
+    "  add  x9, x9, :lo12:malum_apple_usb_falling_asleep\n"
+    "  ldarb w9, [x9]\n"
+    "  cbz  w9, 1f\n"
+    "  stp  x29, x30, [sp, #-48]!\n"
+    "  mov  x29, sp\n"
+    "  stp  x0, x1, [sp, #16]\n"
+    "  str  x2, [sp, #32]\n"
+    "  bl   malum_apple_usb_transfer\n"
+    "  ldp  x0, x1, [sp, #16]\n"
+    "  ldr  x2, [sp, #32]\n"
+    "  ldp  x29, x30, [sp], #48\n"
+    "1:\n"
+    "  b    kpi_AppleUSBXHCIEndpoint_transferEvent + 4\n"
     "\n"
     /* AppleUSBXHCI::interruptOccurred(source, count): Apple's body, then the RP1 acknowledge. */
     ".globl malum_apple_usb_interrupt_hook\n"

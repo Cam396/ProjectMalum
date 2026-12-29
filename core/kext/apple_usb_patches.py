@@ -19,6 +19,8 @@ LDR_W8_X0_104 = 0xB9406808  # first instruction of IODMACommand::complete (fActi
 STR_X1_X19_80 = 0xF9002A61  # setSpecification: fOutSeg = outSegFunc
 LDR_X9_X0_80 = 0xF9402809  # prepare: reads fOutSeg
 LDR_W8_X19_168 = 0xB940AA68  # resolveLegacyInterrupts: reads IOPCIDevice::space
+STR_X1_X0_24 = 0xF9000C01  # AppleUSBXHCIEndpoint::initWithParameters: stores controller at +24
+STR_X0_X19_56 = 0xF9001E60  # AppleUSBXHCIEndpoint::initWithParameters: stores endpoint context at +56
 PERFORM_OPERATION = "__ZN18IOMemoryDescriptor16performOperationEjyy"
 # performOperation's kIOMemoryIncoherentIOFlush/Store path: `cmp w1, #2; b.ne; dsb sy; mov w0, #0`.
 PERFOP_NOOP = [0x7100083F, 0x540000A1, 0xD5033F9F, 0x52800000]
@@ -41,6 +43,16 @@ DMA_BUFFER_IN_TASK = "__ZN37AppleUSBHostDMABufferMemoryDescriptor17inTaskWithOpt
 XHCI = "com.apple.driver.usb.AppleUSBXHCI"
 XHCI_PCI = "com.apple.driver.usb.AppleUSBXHCIPCI"
 HOST_FAMILY = "com.apple.iokit.IOUSBHostFamily"
+
+TRANSFER_EVENT = "__ZN20AppleUSBXHCIEndpoint13transferEventEPN15StandardUSBXHCI18StandardUSBXHCITRBEy"
+ENDPOINT_INIT = (
+    "__ZN20AppleUSBXHCIEndpoint18initWithParametersEP12AppleUSBXHCIP18AppleUSBXHCIDevice"
+    "P23AppleUSBXHCICommandRingPKN11StandardUSB18EndpointDescriptorEPKNS6_23ConfigurationDescriptorE"
+)
+INTERNAL_DEVICE_REQUEST = (
+    "__ZN15IOUSBHostDevice21internalDeviceRequestEP9IOServiceRN11StandardUSB13DeviceRequestEPv"
+    "P18IOMemoryDescriptorRjP19IOUSBHostCompletionj"
+)
 
 
 @dataclass(frozen=True)
@@ -78,6 +90,9 @@ BRANCH_PATCHES = (
     BranchPatch("__ZN15AppleUSBXHCIPCI5startEP9IOService", (BTI_C, PACIBSP), "malum_apple_usb_xhcipci_start_hook"),
     BranchPatch("__ZN12AppleUSBXHCI17interruptOccurredEP22IOInterruptEventSourcei", (BTI_C, PACIBSP),
                 "malum_apple_usb_interrupt_hook"),
+    BranchPatch(TRANSFER_EVENT, (BTI_C,), "malum_apple_usb_transfer_hook"),
+    # Every control request of a kernel or DriverKit driver passes through here.
+    BranchPatch(INTERNAL_DEVICE_REQUEST, (BTI_C,), "malum_apple_usb_request_hook"),
     # Ops 1/2 (incoherent IO flush/store) are a bare dsb on this kernel; the hook does real maintenance.
     BranchPatch(PERFORM_OPERATION, (PACIBSP,), "malum_apple_usb_perfop_hook"),
     # Virtual, so no GOT slot: AppleUSBXHCITDPool::getTD takes TRB addresses from it.
@@ -202,6 +217,13 @@ def check_pcidevice_layout(kc: bytes, resolve_legacy: int, set_device_interrupts
         raise RuntimeError("setDeviceInterrupts prologue changed; re-check that it ignores this")
 
 
+def check_endpoint_layout(kc: bytes, init: int) -> None:
+    """Verify the two AppleUSBXHCIEndpoint fields (+24 controller, +56 context) read by the transfer hook."""
+    words = {u32(kc, init + i) for i in range(0, 0x200, 4)}
+    if not {STR_X1_X0_24, STR_X0_X19_56} <= words:
+        raise RuntimeError("AppleUSBXHCIEndpoint has another layout in this kernelcache")
+
+
 def check_perfop_noop(kc: bytes, perform_operation: int) -> None:
     """The performOperation hook replaces the incoherent-IO ops. Only do that while the kernel's own version
     of them is the coherent-platform no-op; a kernel that really maintains caches there needs a fresh look."""
@@ -215,6 +237,7 @@ def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_s
     """Patch kc in place. ref is the unmodified reference kernelcache, used for the layout check."""
     check_iodmacommand_layout(ref, set_spec, syms["__ZN12IODMACommand7prepareEyybb"])
     check_pcidevice_layout(ref, syms[RESOLVE_LEGACY], syms[SET_DEVICE_INTERRUPTS])
+    check_endpoint_layout(ref, syms[ENDPOINT_INIT])
     check_perfop_noop(ref, syms[PERFORM_OPERATION])
     log: list[str] = []
 

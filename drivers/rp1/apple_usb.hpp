@@ -14,4 +14,7 @@ bool selected() noexcept;
 /* Interrupts of xHCI `c` that never arrived and that the watchdog raised by hand. ~0 without MSI-X. */
 uint64_t lost_interrupts(unsigned c) noexcept;
 
+/* Register the sleep hook when Apple USB and malum_sleep=1 are both active. Idempotent. */
+void register_sleep() noexcept;
+
 } // namespace malum::apple_usb

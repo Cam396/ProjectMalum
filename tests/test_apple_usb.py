@@ -163,6 +163,12 @@ class TestAppleUsbHost(unittest.TestCase):
     def test_msix_routing(self) -> None:
         self.run_case("msix_routing")
 
+    def test_sleep_reports(self) -> None:
+        self.run_case("sleep_reports")
+
+    def test_sleep_wraps(self) -> None:
+        self.run_case("sleep_wraps")
+
 
 class TestAppleUsbPatches(unittest.TestCase):
     def test_branch_encoding(self) -> None:
@@ -170,6 +176,31 @@ class TestAppleUsbPatches(unittest.TestCase):
             self.assertEqual(patches.b_target(pc, patches.enc_b(pc, target)), target)
         with self.assertRaises(ValueError):
             patches.enc_b(0, 1 << 28)
+
+    def test_endpoint_layout(self) -> None:
+        kc = bytearray(0x2000)
+        init_va = patches.VIRT_BASE + 0x1000
+        # Valid initWithParameters containing both controller (+24) and context (+56) stores.
+        struct.pack_into("<IIII", kc, 0x1000, patches.BTI_C, patches.STR_X1_X0_24, 0xD503201F,
+                         patches.STR_X0_X19_56)
+        patches.check_endpoint_layout(kc, init_va)
+
+        # Missing controller store at +24 must fail the build check.
+        bad_ctrl = bytearray(kc)
+        struct.pack_into("<I", bad_ctrl, 0x1004, 0xD503201F)
+        with self.assertRaises(RuntimeError):
+            patches.check_endpoint_layout(bad_ctrl, init_va)
+
+        # Missing endpoint context store at +56 must fail the build check.
+        bad_ctx = bytearray(kc)
+        struct.pack_into("<I", bad_ctx, 0x100C, 0xD503201F)
+        with self.assertRaises(RuntimeError):
+            patches.check_endpoint_layout(bad_ctx, init_va)
+
+    def test_sleep_patch_table(self) -> None:
+        by_target = {p.target: p for p in patches.BRANCH_PATCHES}
+        self.assertEqual(by_target[patches.TRANSFER_EVENT].hook, "malum_apple_usb_transfer_hook")
+        self.assertEqual(by_target[patches.INTERNAL_DEVICE_REQUEST].hook, "malum_apple_usb_request_hook")
 
     def test_got_slots(self) -> None:
         kc = bytearray(0x4000)

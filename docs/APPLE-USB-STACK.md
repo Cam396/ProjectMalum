@@ -237,12 +237,35 @@ patches to an already patched kernelcache is accepted.
 | `IODMACommand::prepare` | `pacibsp` | `b …_prepare_hook` → `+4` |
 | `IODMACommand::complete` | `ldr w8, [x0, #104]` | `b …_complete_hook` (replays it) → `+4` |
 | `AppleUSBXHCIPCI::start` | `bti c` / `pacibsp` | `b …_xhcipci_start_hook` → `+4` |
+| `AppleUSBXHCIEndpoint::transferEvent` (build checks controller/context offsets in `initWithParameters`) | `bti c` | `b …_transfer_hook` → `+4` |
+| `IOUSBHostDevice::internalDeviceRequest` | `bti c` | `b …_request_hook` → `+4` |
 | `AppleUSBHostDMABufferMemoryDescriptor::getPhysicalSegment` | `bti c` | `b …_dmabuf_segment_hook` → `+4` |
 | `IOMemoryDescriptor::performOperation` (build checks ops 1/2 are still a bare `dsb sy`) | `pacibsp` | `b …_perfop_hook`: ops 1/2 → `…_incoherent_io`, others → `+4` |
 | `dmb ish` in the six functions under Cache coherency (count checked per function) | `dmb ish` | `dmb sy` |
 | GOT slots in the table above | the import's address | the wrapper's address |
 
 `bti` and `pacibsp` are hints and do nothing on the Cortex-A76, so skipping them is safe.
+
+## Sleep (`malum_sleep=1`)
+
+When `malum_sleep=1` is set (gated behind `malum::sleep::requested()`, ported from Pectin `2eafac81b`), the
+USB stack registers a `malum::sleep::Hook` so a USB keyboard or mouse can wake the Pi 5:
+
+- **Always-on power parent (`usb_sleep.hpp`):** `MalumUSBPower` attaches as a second power parent of
+  `AppleVirtualPlatformPCIE` (`IOService::addPowerChild`) that always reports power on, keeping the bridge
+  and both xHCI controllers awake through macOS power transitions.
+- **Wake sources:** Every online MSI-X controller registers its GIC SPI (`191` / `196`) via
+  `malum::sleep::add_wake_spi`. Polled mode (`malum_usb=apple-poll`) has no hardware wake wire while cores
+  are parked, so `ready()` reports `false` and logs why.
+- **Frame-wrap masking:** `will_sleep()` clears `USBCMD.EWE` (and `did_wake()` restores it) so the ~2-second
+  microframe counter wrap does not raise a spurious wake interrupt.
+- **HID `SET_IDLE`:** `malum_apple_usb_request_hook` rewrites HID `SET_IDLE` (`0x21`/`0x0a`, HID 1.11 §7.2.4)
+  duration to `0` ("only on change") while `malum_sleep=1` is active, preventing periodic idle reports from
+  waking the system. Without `malum_sleep=1`, requests pass through untouched.
+- **Early wake while falling asleep:** Between `will_sleep()` and `did_wake()`,
+  `malum_apple_usb_transfer_hook` inspects completed interrupt-IN transfers (`device_report`) and calls
+  `malum::sleep::set_wake_time(now)` so EL2 exits `SYSTEM_SUSPEND` immediately if a key or mouse event arrived
+  while XNU was still winding down.
 
 ## Reading a boot log
 

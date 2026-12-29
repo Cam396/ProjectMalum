@@ -156,6 +156,19 @@ struct OSMetaClass;
 struct OSDictionary;
 struct IORegistryPlane;
 struct IOService;
+/* Darwin IOKit/pwr_mgt/IOPMpowerState.h (ARM64 LP64: 12 unsigned long fields = 0x60 bytes). */
+struct IOPMPowerState {
+    uint64_t version;
+    uint64_t capabilityFlags;
+    uint64_t outputPowerCharacter;
+    uint64_t inputPowerRequirement;
+    uint64_t staticPower;
+    uint64_t stateOrder;
+    uint64_t powerDomain;
+    uint64_t capabilityFlags2;
+    uint64_t unused[4];
+};
+static_assert(sizeof(IOPMPowerState) == 0x60u);
 using IOInterruptHandlerFn = void (*)(OSObject *, void *, IOService *, int);
 struct IOUserClient;
 struct IOMemoryDescriptor;
@@ -305,6 +318,12 @@ struct PE_Video {
 malum::IOService *kpi_IOService_getResourceService(void);
 malum::IOService *kpi_IOService_getPlatform(void);
 malum::IOService *kpi_IOService_getPMRootDomain(void);
+malum::IOService *kpi_IOService_getProvider(const malum::IOService *self);
+void kpi_IOService_PMinit(malum::IOService *self);
+malum::IOReturn kpi_IOService_registerPowerDriver(malum::IOService *self, malum::IOService *driver,
+                                                  malum::IOPMPowerState *states, unsigned long count);
+void kpi_IOService_makeUsable(malum::IOService *self);
+malum::IOReturn kpi_IOService_addPowerChild(malum::IOService *parent, malum::IOService *child);
 void kpi_IOPMrootDomain_publishFeature(malum::IOService *root, const char *feature, uint32_t where,
                                        uint32_t *id);
 void *kpi_registerPrioritySleepWakeInterest(

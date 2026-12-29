@@ -169,6 +169,7 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
 
             uint32_t ms_v3d = 0u, ms_eth = 0u, ms_fan = 0u, ms_usb = 0u, ms_wifi = 0u;
             stages.apple_usb = malum::apple_usb::selected();
+            if (stages.apple_usb) malum::apple_usb::register_sleep();
 
             auto run_v3d = [&]() noexcept {
                 const uint64_t ts = malum::now_usec();

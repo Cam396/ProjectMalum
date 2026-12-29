@@ -1,6 +1,7 @@
 #pragma once
-/* Bounded xHCI handoff from firmware for the RP1 DWC3 controllers (Apple USB path).
- * Ported from Pectin (github.com/Cosmo/pectin, PR #19 0fdb947) by Cosmo; MIT, used with permission. */
+/* Bounded xHCI handoff from firmware and sleep helpers for the RP1 DWC3 controllers (Apple USB path).
+ * Ported from Pectin PR #19 (0fdb947) and 2eafac81b (github.com/Cosmo/pectin, MIT, Copyright (c) 2026
+ * pectin contributors). */
 #include <stdint.h>
 
 namespace malum::xhci::host {
@@ -39,6 +40,25 @@ template <class IO> Capabilities probe(IO &io) noexcept {
     caps.runtime = io.rd32(0x18) & ~31u;
     caps.interrupters = (io.rd32(4) >> 8) & 0x7ff;
     return caps;
+}
+
+/* Whether a device delivered data on an interrupt-IN endpoint (keyboards, mice; disks use bulk).
+ * Endpoint context: xHCI 1.1 section 6.2.3 (EP Type = 7); transfer event: section 6.4.2.1. */
+inline bool device_report(const volatile uint32_t *context, const volatile uint32_t *event) noexcept {
+    if (!context || !event) return false;
+    constexpr uint32_t interrupt_in = 7u, success = 1u, short_packet = 13u;
+    const uint32_t code = event[2] >> 24;
+    return ((context[1] >> 3) & 7u) == interrupt_in && (code == success || code == short_packet);
+}
+
+/* Toggle USBCMD.EWE (xHCI 1.1 section 5.4.1). Left on, a running controller reports each wrap of
+ * its frame counter every ~2 s, which would end every sleep. Read back to flush the posted write. */
+template <class IO> void report_wraps(IO &io, uint32_t command, bool on) noexcept {
+    constexpr uint32_t wrap_event_enable = 1u << 10;
+    const auto previous = io.rd32(command);
+    if (previous == ~0u) return;
+    io.wr32(command, on ? (previous | wrap_event_enable) : (previous & ~wrap_event_enable));
+    (void)io.rd32(command);
 }
 
 template <class IO, class Delay> struct Controller {

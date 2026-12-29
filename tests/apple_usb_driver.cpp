@@ -233,6 +233,52 @@ void test_msix_routing() {
     CHECK(!program(table, apbs, mip, 64, 1, 1, Trigger::edge)); // source already enabled by someone else
 }
 
+void test_sleep_reports() {
+    using namespace malum::xhci::host;
+    // Interrupt-IN endpoint (EPType = 7 in context dword 1 bits 5:3), Transfer Event (cc = 1 or 13).
+    uint32_t intr_in[8]{};
+    intr_in[1] = 7u << 3;
+    uint32_t ok_ev[4] = {0, 0, 1u << 24, 32u << 10};    // Success (cc=1)
+    uint32_t short_ev[4] = {0, 0, 13u << 24, 32u << 10}; // Short Packet (cc=13)
+    CHECK(device_report(intr_in, ok_ev));
+    CHECK(device_report(intr_in, short_ev));
+
+    // Null pointers must return false.
+    CHECK(!device_report(nullptr, ok_ev));
+    CHECK(!device_report(intr_in, nullptr));
+
+    // Non-interrupt-IN endpoint types must not wake (e.g. Bulk IN = 6, Interrupt OUT = 3, Control = 4).
+    for (uint32_t ep_type : {0u, 1u, 2u, 3u, 4u, 5u, 6u}) {
+        uint32_t ctx[8]{};
+        ctx[1] = ep_type << 3;
+        CHECK(!device_report(ctx, ok_ev));
+    }
+
+    // Non-data completion codes (e.g. Stopped = 26, USB Transaction Error = 4, Missed Service = 23).
+    for (uint32_t cc : {0u, 4u, 6u, 23u, 26u, 27u}) {
+        uint32_t bad_cc[4] = {0, 0, cc << 24, 32u << 10};
+        CHECK(!device_report(intr_in, bad_cc));
+    }
+}
+
+void test_sleep_wraps() {
+    using namespace malum::xhci::host;
+    XhciRegs io;
+    constexpr uint32_t cmd_off = 0x40u;
+    io.at(cmd_off) = 0x405u; // Run/Stop | INTE | EWE (bit 10)
+    report_wraps(io, cmd_off, false);
+    CHECK(io.at(cmd_off) == 0x005u);
+    CHECK(io.writes == 1u && io.calls == 2u); // read, write, readback to flush posted write
+    report_wraps(io, cmd_off, true);
+    CHECK(io.at(cmd_off) == 0x405u);
+    CHECK(io.writes == 2u && io.calls == 4u);
+
+    // Controller absent (all-ones readback): must not write.
+    io.at(cmd_off) = ~0u;
+    report_wraps(io, cmd_off, false);
+    CHECK(io.writes == 2u && io.calls == 5u);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -242,5 +288,7 @@ int main(int argc, char **argv) {
     if (which == "all" || which == "handoff") test_handoff();
     if (which == "all" || which == "message_window") test_message_window();
     if (which == "all" || which == "msix_routing") test_msix_routing();
+    if (which == "all" || which == "sleep_reports") test_sleep_reports();
+    if (which == "all" || which == "sleep_wraps") test_sleep_wraps();
     return g_failures ? 1 : 0;
 }
