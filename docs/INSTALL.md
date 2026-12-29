@@ -31,8 +31,8 @@ curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh
 from that card alone. Nobody has told us yet how it goes with a card made on a Mac, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
-**On Linux it's newer still, so treat it as experimental.** Two people have told us that their Pi 5 starts from what it made,
-both with v0.3.5: [one](https://github.com/Cam396/ProjectMalum/issues/109) ran it in Raspberry Pi OS on an 8 GB Pi 5, which took about an hour, and [one](https://github.com/Cam396/ProjectMalum/issues/54) on a Linux PC,
+**On Linux it's newer still, so treat it as experimental.** Two people have told us that their Pi starts from what it made:
+[one](https://github.com/Cam396/ProjectMalum/issues/109) ran v0.3.5 in Raspberry Pi OS on an 8 GB Pi 5, which took about an hour, and [one](https://github.com/Cam396/ProjectMalum/issues/54) on a Linux PC,
 which took 30 minutes. We have only started such an image with the kernel coming over the network. It needs Debian 13,
 Raspberry Pi OS based on it, or another Linux with `clang`, `liblzfse` and `openssl`. The drive that Linux runs from can't be used: on a Pi that runs Raspberry Pi OS
 from its card, give the installer a second card in a USB reader and swap the cards afterwards.
