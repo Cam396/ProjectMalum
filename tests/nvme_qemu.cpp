@@ -1026,9 +1026,11 @@ struct Worker {
     }
 };
 
+/* By the clock, as the driver does: on a busy PC, 1500 delays of 1 ms take much longer than 1.5 s. */
 void wait_ms(uint32_t ms) {
-    for (uint32_t i = 0; i < ms; ++i)
-        kpi_IODelay(1000u);
+    const uint64_t start = now_usec();
+    while (now_usec() - start < ms * 1000ull)
+        kpi_IODelay(100u);
 }
 /* What the drive's PCI Command register allows: bit 1 its registers, bit 2 its access to memory. */
 void allow(uint32_t bits) {
