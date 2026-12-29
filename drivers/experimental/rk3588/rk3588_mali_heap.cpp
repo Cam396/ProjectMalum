@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* RK3588 ARM Mali-G610 per-client kernel tiler heap manager.
  *
  * Wraps TilerHeapPool<KernelHeapAlloc> with macOS High-DRAM IOBufferMemoryDescriptor chunks,

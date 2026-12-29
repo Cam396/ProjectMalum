@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #ifdef MALUM_RK3588_MALI_METAL
 /* The end of a command buffer of WindowServer, without its main thread: one queue waits for the GPU and says that the
  * command buffer is done, and a second one runs the completed handlers. WindowServer's code in them may wait for a lock

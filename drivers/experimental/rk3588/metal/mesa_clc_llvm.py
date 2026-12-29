@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Minimal mesa_clc replacement for native macOS builds using Homebrew LLVM's SPIR-V backend.
 
 Compiles Mesa's internal OpenCL-C precomp helper shaders (src/panfrost/libpan/*.cl) into a

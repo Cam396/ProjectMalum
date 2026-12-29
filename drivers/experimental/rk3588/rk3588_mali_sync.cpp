@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #include "rk3588_mali_csf_proto.hpp"
 #include "rk3588_mali_sync.hpp"
 #include "rk3588_mali_queue.hpp"

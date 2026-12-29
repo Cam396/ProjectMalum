@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* CSF request fields from Panthor v6.14 (MIT option), instructions from Mesa 26.3.2 v10.xml. */
 #include <stddef.h>

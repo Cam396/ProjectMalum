@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: MIT
 # Native macOS arm64 build of Mesa 26.3.2 Gallium Panfrost (Panthor CSF kmod) for RK3588 Mali-G610.
 # Writes exclusively to build/graphics/out-mali/ so Pi 5's build/graphics/mesa and build/graphics/out/
 # stay untouched.

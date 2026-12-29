@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test: MaliScheduler<Model, N> + TilerHeapPool<MockAlloc> against a hostile multi-slot model GPU.
  *
  * Verifies:

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #include "rk3588_mali_sync.hpp"
 using namespace malum::rk3588_mali;
 #define CHECK(cond)                                                                                          \

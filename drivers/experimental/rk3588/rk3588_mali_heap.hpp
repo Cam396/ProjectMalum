@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Valhall v10 (Mali-G610) per-client kernel tiler heap pool.
  * Chunk header and next pointer format, Panthor v6.14 (MIT option)

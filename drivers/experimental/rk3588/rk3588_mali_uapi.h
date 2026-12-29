@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Mali-G610 IOKit ABI v3. Selectors 0x105 through 0x108 are retired. */
 #include <stdint.h>

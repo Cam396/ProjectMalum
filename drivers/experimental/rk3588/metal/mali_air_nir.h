@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Adapter preparing NIR emitted by malum-air2v3d (mf_air_to_nir) for Mesa Gallium Panfrost
  * (ARM Mali-G610 / Valhall v10).

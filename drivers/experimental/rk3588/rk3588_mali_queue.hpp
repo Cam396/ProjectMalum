@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Multi-slot Mali-G610 CSF scheduler: isolates clients across hardware AS1..AS7 & CSG0..CSG6.
  *
