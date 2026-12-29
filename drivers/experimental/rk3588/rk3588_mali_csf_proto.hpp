@@ -4,6 +4,8 @@
 #include <stdint.h>
 
 namespace malum::rk3588_mali {
+inline constexpr uint32_t kMaxClientAs = 128u;
+inline constexpr uint32_t kMaliPageSize = 4096u;
 
 /* Client AS GPU VAs: Panthor reserves [0, 1<<47) for userspace VM_BIND, so all kernel-managed
  * objects (ring, sync fence, tiler heap contexts, heap chunks, legacy FB) live in the upper half
