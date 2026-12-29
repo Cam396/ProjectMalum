@@ -333,7 +333,8 @@ class Rk3588RamTests(unittest.TestCase):
     def test_board_sizes_4_8_16_32gb(self) -> None:
         # The 16 GB banks are what U-Boot reports on an Orange Pi 5.
         # 4, 8, and 32 GB bank ends are explicit guesses (not observed on physical hardware).
-        common_rsv = [(0x0011_0000, 0x001F_0000), (0x0840_0000, 0x0A40_0000), (0x1000_0000, 0x2000_0000)]
+        # ramoops and CMA, in both the Orange Pi 5 boot log and its device tree.
+        common_rsv = [(0x0011_0000, 0x001F_0000), (0x1000_0000, 0x2000_0000)]
         cases = [
             # (label, banks, reserved, want_high, want_base, want_size, want_bank_end)
             ("4GB guessed low [0x200000,0xf0000000) up to MMIO boundary",
@@ -342,7 +343,7 @@ class Rk3588RamTests(unittest.TestCase):
             ("4GB guessed low [0x200000,0xe8000000) below ceiling",
              [(0x0020_0000, 0xE800_0000)], common_rsv,
              0, 0x42F0_4000, 0xE800_0000 - 0x42F0_4000, 0xE800_0000),
-            ("4GB guessed low with firmware reservation at 0xe0000000",
+            ("4GB guessed low with synthetic reservation at 0xe0001000",
              [(0x0020_0000, 0xF000_0000)], [*common_rsv, (0xE000_1000, 0xE100_0000)],
              0, 0x42F0_4000, 0xE000_0000 - 0x42F0_4000, 0xF000_0000),
             ("8GB guessed high [0x100000000,0x1fc000000)",

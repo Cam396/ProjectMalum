@@ -42,9 +42,9 @@ kernel's memory below 4 GiB nothing is used by macOS on any board: that is for d
 | Registers, descriptors, clocks, resets, pins and start order of GMAC1, and its power | Rockchip's RK3588 TRM Part 1 V1.0, with page numbers in the code and in [docs/clean-room/rk3588-gmac.md](../../../docs/clean-room/rk3588-gmac.md). An earlier version had them from Linux and U-Boot. This one was written again from the manual, without the earlier code |
 | Which pins GMAC1 uses, the PHY's reset and its timing | The Orange Pi 5's device tree, as U-Boot loads it |
 | RGMII, its delays and the PHY's status | [docs/clean-room/rk3588-gmac.md](../../../docs/clean-room/rk3588-gmac.md): the TRM, the YT8531's datasheet, and measurements on an Orange Pi 5 |
+| `rk3588_ram.c` | Gemini followed `boards/raspberry-pi-5/boot/stage1_ram.c` and a design based on Apple's published XNU and the kernel image. Its session log shows no Linux or U-Boot source opened. Claude connected it to the loader and reserved memory for drivers. Claude had read GPL drivers for other parts of the chip but no memory code. Codex revised the RAM checks without those sources. |
 
-No code, table or order of steps is from a GPL driver. The author of the files other than Ethernet's, an AI model (Claude) working for the board's owner, has read GPL drivers for other parts of this chip,
-but for none of them.
+No code, table or order of steps is from a GPL driver. Claude wrote the other files except Ethernet's and had read no GPL drivers for the parts they cover.
 
 ## Not there yet
 
