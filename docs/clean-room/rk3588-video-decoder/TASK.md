@@ -6,6 +6,16 @@ For a writer who has not seen the code that this replaces. Read [RULES.md](RULES
 below comes from the manual, with its page, from measurements on an Orange Pi 5 Plus, marked **[M]**, or is a wish of the software around it, marked **[S]**.
 Nothing is here because one of those drivers does it that way.
 
+> **Added on 29 December 2026, after the delivery, at the review of [#113](https://github.com/Cam396/ProjectMalum/pull/113).** The sentence above is not true of four facts, which the writer got as
+> measurements. They are facts about the hardware, but the describer knew them first from these files:
+>
+> - **Address bits 32 and 33 in bits 8 and 9 of an entry, and that the table's register takes the same form:** known from Linux's `rockchip-iommu.c` (GPL-2.0), confirmed on the board. The layout of the
+>   manual's figure was tried afterwards, to see whether it works as well. It does not
+> - **The speeds:** the targets are from Linux's `rk3588-base.dtsi` ("GPL-2.0+ or MIT"): 800 MHz for the bus, 600 for the core and "ca", 1000 for "hevc_ca". Which PLLs can feed them was first
+>   looked up in `clk-rk3588.c` (GPL-2.0), and is in the manual as well, pp. 86-89. 750 and 594 MHz are half of what CPLL and GPLL have. That they work is measured
+> - **What the boot loader leaves GPLL and CPLL at:** known from U-Boot's clock header for this chip (GPL-2.0+). Read on the board on 29 December with the manual's registers and formula (pp. 54-57, 359):
+>   GPLL has m 198, p 2, s 1, k 0, which is 1188 MHz; CPLL has m 250, p 2, s 1, k 0, which is 1500 MHz
+
 **The manual**, [R]: Rockchip RK3588 TRM Part 1, V1.0, 9 March 2022. Page numbers are the printed ones.
 
 ## What it is for

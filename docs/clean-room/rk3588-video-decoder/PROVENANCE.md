@@ -1,5 +1,10 @@
 # Where the code comes from
 
+**As the writer delivered it, but for this paragraph.** Changed after the delivery, on 29 December 2026, by the describer, as the review of
+[#113](https://github.com/Cam396/ProjectMalum/pull/113) asked: in `rk3588_iommu.hpp`, `table_entry()` and `page_entry()` return 0 for addresses from 2^34 on, and `start()` returns false for such
+a table before it touches the unit. `test_addresses_too_high()` in the test is new. No other line of code is different, apart from clang-format.
+"TASK.md **[M]**" below: for address bits 32 and 33, the table's register and the speeds see the note at the top of [TASK.md](TASK.md).
+
 Written on 29 December 2026 by Claude (Anthropic, model Claude Opus 5.6), as the writer in the sense of `RULES.md`.
 Files: `rk3588_iommu.hpp`, `rk3588_vdec_power.hpp`, `rk3588_vdec_test.cpp`.
 

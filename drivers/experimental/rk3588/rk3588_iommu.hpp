@@ -28,13 +28,17 @@ constexpr uint32_t pack(uint64_t pa) noexcept {
 }
 } // namespace word
 
+/* Where the addresses end that a word can name [M]. */
+inline constexpr uint64_t address_end = uint64_t{1} << 34;
+
 /* One word of a first-level table, for the second-level table at `pa`; one of a second-level table, for the
- * page at `pa`. `pa` is a multiple of 4096 below 2^34. */
+ * page at `pa`. `pa` is a multiple of 4096 below 2^34. For any other address the word is 0, "not present": with its
+ * upper bits dropped it would name somebody else's memory. */
 constexpr uint32_t table_entry(uint64_t pa) noexcept {
-    return word::pack(pa) | word::present;
+    return pa < address_end ? word::pack(pa) | word::present : 0;
 }
 constexpr uint32_t page_entry(uint64_t pa) noexcept {
-    return word::pack(pa) | word::may_read | word::may_write | word::present;
+    return pa < address_end ? word::pack(pa) | word::may_read | word::may_write | word::present : 0;
 }
 /* `pa` again, of either */
 constexpr uint64_t entry_address(uint32_t entry) noexcept {
@@ -82,7 +86,7 @@ template <class Registers> void forget(Registers &regs, uint32_t at) noexcept {
 
 /* The unit whose registers begin at `at` uses the first-level table at `pa` from now on. It may be in use
  * already, with another table, or fresh from a reset. No access of the device is going on. False: it did not do
- * as it was told, within a millisecond for each thing that is waited for.
+ * as it was told, within a millisecond for each thing that is waited for, or `pa` is 2^34 or more.
  *
  * p. 541, at RKVDEC_MMU_DTE_ADDR: the table's address "is only can be written when MMU state is disable or page
  * fault or mmu enable stall state". So: a unit whose paging is off takes it at once. One that is in use is
@@ -91,7 +95,9 @@ template <class Registers> void forget(Registers &regs, uint32_t at) noexcept {
  * new table: it is reset, which leaves its paging off. */
 template <class Registers, class Env>
 bool start(Registers &regs, uint32_t at, uint64_t pa, Env &env) noexcept {
-    constexpr uint32_t patience_us = 1000;                                        /* TASK.md, section 1 */
+    const uint32_t table = table_entry(pa);
+    if (!table) return false;              /* no word for this address: nothing is touched */
+    constexpr uint32_t patience_us = 1000; /* TASK.md, section 1 */
     const auto tell = [&](uint32_t what) { regs.wr32(at + reg::command, what); }; /* p. 542 */
     const auto becomes = [&](uint32_t bits,
                              uint32_t value) { /* p. 541 */
@@ -116,7 +122,6 @@ bool start(Registers &regs, uint32_t at, uint64_t pa, Env &env) noexcept {
     /* p. 541. The register has 32 bits; it takes the word that a first-level entry for this address would be [M].
      * Read back, because a reset that is still going on could swallow it. Bits 31:12 only: whether the low
      * bits can be read again, the manual does not say (QUESTIONS.md, 2). */
-    const uint32_t table = table_entry(pa);
     regs.wr32(at + reg::first_table, table);
     if (!env.wait(patience_us,
                   [&] { return ((regs.rd32(at + reg::first_table) ^ table) & word::low_address) == 0; }))

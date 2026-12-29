@@ -208,6 +208,28 @@ static void prepare(Mmu &m, Before before, uint64_t fresh_table) {
     if (before == Before::stalled) m.stalled = true;
 }
 
+/* Added after the delivery (PROVENANCE.md): an address that no word can name must not become another one. */
+static void test_addresses_too_high() {
+    using namespace malum::iommu;
+    scene = "addresses from 2^34 on";
+    static_assert(table_entry(0x400000000) == 0 && page_entry(0x400000000) == 0);
+    for (int bit = 34; bit < 64; ++bit)
+        for (uint64_t low : {uint64_t{0}, uint64_t{0x1000}, uint64_t{0x3FFFFF000}}) {
+            const uint64_t pa = uint64_t{1} << bit | low;
+            CHECK(table_entry(pa) == 0 && page_entry(pa) == 0);
+        }
+    for (Before before : all_before) {
+        Mmu m;
+        Clock<Mmu> env{m};
+        prepare(m, before, 0x20000);
+        const uint32_t table = m.table;
+        const bool paging = m.paging, stalled = m.stalled, faulted = m.faulted;
+        CHECK(!start(m, Mmu::base, 0x400000000, env));
+        CHECK(m.table == table && m.paging == paging && m.stalled == stalled && m.faulted == faulted);
+        CHECK(m.wrong.empty());
+    }
+}
+
 static void test_start() {
     for (uint64_t table : {uint64_t{0x20000}, uint64_t{0x100000000}, uint64_t{0x3FFFFF000}})
         for (Before before : all_before) {
@@ -700,6 +722,7 @@ static void test_restart() {
 
 int main() {
     test_entries();
+    test_addresses_too_high();
     test_start();
     test_start_after_error();
     test_fault();
