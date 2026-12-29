@@ -458,11 +458,16 @@ bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_
 
 bool wait_csts_ready(NvmeDriver &d, bool expect_ready) noexcept {
     const uint64_t wait_us = static_cast<uint64_t>(d.timeout_ms) * 1000ULL;
-    return platform::wait_us_until(wait_us, 100u, [&]() noexcept {
+    quiesce::NvmeGone gone;
+    bool reached = false;
+    (void)platform::wait_us_until(wait_us, 100u, [&]() noexcept {
         const uint32_t csts = d.bar0.rd32(kRegCsts);
+        if (gone(csts, now_usec())) return true;
         if (expect_ready && (csts & (1u << 1))) return false; /* CSTS.CFS */
-        return ((csts & 1u) != 0u) == expect_ready;
+        reached = ((csts & 1u) != 0u) == expect_ready;
+        return reached;
     });
+    return reached;
 }
 
 /* Ends the controller's access to host memory. Needed before memory it knows about is freed when it did not
@@ -2543,10 +2548,13 @@ bool shutdown_notify() noexcept {
     const uint64_t t0 = now_usec();
     d.bar0.wr32(kRegCc, quiesce::nvme_cc_with_shutdown(d.bar0.rd32(kRegCc)));
     platform::dsb_sy();
-    const bool done =
-        platform::wait_us_until(static_cast<uint64_t>(timeout_ms) * 1000ULL, 1000u, [&]() noexcept {
-            return quiesce::nvme_shutdown_complete(d.bar0.rd32(kRegCsts));
-        });
+    quiesce::NvmeGone gone;
+    bool done = false;
+    (void)platform::wait_us_until(static_cast<uint64_t>(timeout_ms) * 1000ULL, 1000u, [&]() noexcept {
+        const uint32_t now = d.bar0.rd32(kRegCsts);
+        done = quiesce::nvme_shutdown_complete(now);
+        return done || gone(now, now_usec());
+    });
     const uint32_t took_ms = static_cast<uint32_t>((now_usec() - t0) / 1000ULL);
     reap_io_locked(d);
     if (done) {

@@ -19,7 +19,7 @@ import source_tree
 TESTS = Path(__file__).resolve().parent
 KEXT = source_tree.KEXT
 FULL = os.environ.get("MALUM_NVME_QEMU") == "full"
-MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN, LONGER = range(1, 10)
+MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN, LONGER, SLOW = range(1, 11)
 FIRST, REGION, TABLES, DISK, CPUS, UNIT = 1 << 20, 8 << 20, 128 << 20, 256 << 20, 8, 512
 MASK = (1 << 64) - 1
 # The test drives the driver itself, so the start ends before IOKit, with the drive online.
@@ -55,7 +55,8 @@ class TestNvmeQemu(unittest.TestCase):
         out.mkdir()
         subprocess.run([sys.executable, KEXT / "gen_vma2_kpi.py", "--synthetic", "--out-dir", out],
                        check=True, capture_output=True)
-        files = {name: (KEXT / name).read_text() for name in ("nvme_bcm2712.cpp", "nvme_drive_code.hpp")}
+        files = {name: (KEXT / name).read_text() for name in ("nvme_bcm2712.cpp", "nvme_drive_code.hpp",
+                                                              "quiesce_policy.hpp")}
         for old, new in (STOP, *changes):
             assert sum(text.count(old) for text in files.values()) == 1, old
             files = {name: text.replace(old, new) for name, text in files.items()}
@@ -168,6 +169,15 @@ class TestNvmeQemu(unittest.TestCase):
                 self.check_disk(disk)
                 self.passes(AGAIN, disk)
 
+    def test_drive_that_resets_slowly(self):
+        for irq in (0, 1) if FULL else (0,):
+            with self.subTest(irq=irq):
+                disk = self.disk()
+                n = self.passes(SLOW, disk, seed=33, irq=irq)
+                self.assertEqual(n["resets"], 2)
+                self.check_disk(disk)
+                self.passes(AGAIN, disk)
+
     def test_drive_that_stops_answering(self):
         for scenario in (DEAD, GONE, SILENT, STUBBORN):
             for irq in (0, 1) if FULL else (0,):
@@ -212,6 +222,16 @@ class TestNvmeQemu(unittest.TestCase):
                 HICCUP, not_done, [("(!is_write || aborted(d, win_slot[k]))", "!is_write")]),
             "offline after one reset that failed": (
                 LONGER, "marking offline", [("kTries = 3u", "kTries = 1u")]),
+            "a drive that's gone gets all of CAP.TO": (
+                GONE, r"FAIL line \d+: gave_up_ms",
+                [("        if (gone(csts, now_usec())) return true;\n", "(void)gone;")]),
+            "offline at the first look that reads all ones": (
+                SLOW, "slow reset: .* online=0", [("kNvmeGoneUs = 1000000u", "kNvmeGoneUs = 0u")]),
+            "all ones counted across breaks": (
+                SLOW, "slow reset: .* online=0", [("            counting = false;\n", "")]),
+            "a second for every reset": (
+                SLOW, "slow reset: .* online=0",
+                [("wait_us = static_cast<uint64_t>(d.timeout_ms) * 1000ULL", "wait_us = 1000000u + 0u * d.timeout_ms")]),
             "a slot given back before its command ended": (
                 MIXED, wrong_data,
                 [("        bool ok = await_io(d, win_slot[k], 5000000ULL, lowqd_read_bytes);\n",

@@ -322,7 +322,10 @@ void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *t) {
 bool kpi_ml_set_interrupts_enabled(bool on) {
     return interrupts(on);
 }
+/* How often a wait for CSTS.RDY, the driver's only one in steps of 100 us, looked again. CPU 0 has its own waits. */
+uint32_t g_looks;
 void kpi_IODelay(unsigned us) {
+    if (us == 100u && cpu() != 0u) __atomic_add_fetch(&g_looks, 1u, __ATOMIC_ACQ_REL);
     const uint64_t end = ticks() + us * (hertz() / 1000000u);
     while (ticks() < end) {
         if (us < 50u) continue;
@@ -373,7 +376,8 @@ struct Lock {
 } g_locks[8];
 uint32_t g_locks_used;
 IOLock *kpi_IOLockAlloc() {
-    g_locks[g_locks_used].owner = ~0u; /* 0 is a CPU: it would find itself in a lock that another one just took */
+    g_locks[g_locks_used].owner =
+        ~0u; /* 0 is a CPU: it would find itself in a lock that another one just took */
     return reinterpret_cast<IOLock *>(&g_locks[g_locks_used++]);
 }
 void kpi_IOLockFree(IOLock *) {}
@@ -621,6 +625,7 @@ void on_fault() {
 /* ---- Page tables: 1 GiB blocks, and 4 KiB pages for the request buffers ---- */
 alignas(4096) uint64_t g_l1[512], g_l2[512], g_l3[kCpus * 4u][512], g_bar_l2[512], g_bar_l3[512];
 alignas(4096) uint8_t g_nowhere[4096];
+alignas(4096) uint32_t g_pretended[1024]; /* what the driver sees as the drive's registers in Slow */
 uint32_t g_shuffle[kCpus * kBufferBytes / kPage];
 constexpr uint64_t kPagesOfBuffers = sizeof(g_shuffle) / 4u;
 
@@ -816,10 +821,11 @@ enum : uint32_t {
     Silent = 7u,   /* the same as Dead, but it doesn't say that something is wrong */
     Stubborn = 8u, /* the same as Silent, but at first it can't be stopped: until then no request may end */
     Longer = 9u,   /* the same as Hiccup, but so long that the reset fails as well: the next one works */
+    Slow = 10u,    /* it takes long to reset, and once it reads all ones again and again meanwhile */
 };
 /* The drive loses commands and comes back, so reads and writes still have to work. */
 bool comes_back() {
-    return g_config.scenario == Hiccup || g_config.scenario == Longer;
+    return g_config.scenario == Hiccup || g_config.scenario == Longer || g_config.scenario == Slow;
 }
 
 struct Result {
@@ -1037,11 +1043,66 @@ void wait_ms(uint32_t ms) {
 void allow(uint32_t bits) {
     reg(kEcamDrive + 4u, (reg(kEcamDrive + 4u) & 0xffffu & ~6u) | bits);
 }
+void map_bar_page(uint32_t i, uint64_t page) {
+    __atomic_store_n(&g_bar_l3[i], page | (g_bar_l3[i] & ~0xfffffff000ULL), __ATOMIC_RELEASE);
+    __asm__ volatile("dsb ish\ntlbi vmalle1is\ndsb ish\nisb" ::: "memory");
+}
 /* Whether the driver's doorbells reach the drive. If not, it never hears of the commands. */
 void doorbells(bool arrive) {
-    const uint64_t page = arrive ? kBar + kPage : reinterpret_cast<uint64_t>(g_nowhere);
-    __atomic_store_n(&g_bar_l3[1], page | (g_bar_l3[1] & ~0xfffffff000ULL), __ATOMIC_RELEASE);
-    __asm__ volatile("dsb ish\ntlbi vmalle1is\ndsb ish\nisb" ::: "memory");
+    map_bar_page(1u, arrive ? kBar + kPage : reinterpret_cast<uint64_t>(g_nowhere));
+}
+void pretend(uint32_t at, uint32_t v) {
+    __atomic_store_n(&g_pretended[at / 4u], v, __ATOMIC_RELEASE);
+}
+/* Until the driver has certainly read CSTS since the call. */
+void driver_looks() {
+    const uint32_t looks = __atomic_load_n(&g_looks, __ATOMIC_ACQUIRE);
+    const uint64_t start = now_usec();
+    while (is_online() && __atomic_load_n(&g_looks, __ATOMIC_ACQUIRE) - looks < 2u) {
+        if (now_usec() - start < 10000000u) {
+            kpi_IODelay(20u);
+            continue;
+        }
+        klog("FAIL: the driver doesn't wait for CSTS\n");
+        leave(1u);
+    }
+}
+/* The driver resets the drive, but until this is done it talks to a page of RAM. */
+void slow_reset(bool blinks) {
+    const uint32_t resets = g_nvme->resets, done = g_nvme->reset_complete_gen;
+    for (uint32_t at = 0u; at < 0x40u; at += 4u)
+        pretend(at, reg(kBar + at));
+    doorbells(false);
+    map_bar_page(0u, reinterpret_cast<uint64_t>(g_pretended));
+    const uint64_t lost = now_usec();
+    while ((__atomic_load_n(&g_pretended[kRegCc / 4u], __ATOMIC_ACQUIRE) & 1u) &&
+           now_usec() - lost < 30000000u)
+        kpi_IODelay(20u);
+    CHECK(g_nvme->resets == resets + 1u, g_nvme->resets, resets, 0ULL);
+    const uint64_t start = now_usec();
+    pretend(kRegAqa, 0u); /* no second try, or that would hide a wait that gave up */
+    /* All ones for 1.5 s in all, but never for a second without a break. */
+    for (uint32_t i = 0; blinks && i < 15u && is_online(); ++i) {
+        pretend(kRegCsts, 0xffffffffu);
+        wait_ms(100u);
+        driver_looks();
+        pretend(kRegCsts, 1u);
+        driver_looks();
+    }
+    /* Most of the 7.5 s that QEMU's drive asks for in CAP.TO. */
+    while (is_online() && now_usec() - start < 5000000u)
+        wait_ms(1u);
+    klog("slow reset: %llu ms, online=%u\n", (now_usec() - start) / 1000u, is_online() ? 1u : 0u);
+    CHECK(is_online() && g_nvme->reset_complete_gen == done, FAIL0);
+    reg(kBar + kRegCc, 0u);
+    while (reg(kBar + kRegCsts) & 1u)
+        wait_ms(1u);
+    doorbells(true);
+    map_bar_page(0u, kBar);
+    for (uint32_t ms = 0; g_nvme->reset_complete_gen == done && is_online() && ms < 10000u; ++ms)
+        wait_ms(1u);
+    CHECK(is_online() && g_nvme->resets == resets + 1u, g_nvme->resets, resets, 0ULL);
+    wait_ms(1000u);
 }
 
 /* The tables of generations go onto the disk through the driver as well, for the next start and the host. */
@@ -1150,7 +1211,11 @@ void disturb() {
             CHECK(is_online() && g_nvme->resets == resets + 1u, g_nvme->resets, resets, 0ULL);
             wait_ms(1000u);
         }
+    } else if (scenario == Slow) {
+        slow_reset(true);
+        slow_reset(false);
     } else {
+        const uint32_t resets = g_nvme->resets;
         if (scenario == Gone) *reinterpret_cast<volatile uint32_t *>(g_registers + kLink) = 0u;
         __atomic_store_n(&g_stubborn, scenario == Stubborn, __ATOMIC_RELEASE);
         if (scenario == Silent || scenario == Stubborn)
@@ -1161,13 +1226,19 @@ void disturb() {
          * that commands are certainly lost, nobody asks for one in Stubborn. */
         InFlight before{};
         const uint64_t start = now_usec();
+        uint64_t reset = 0u;
         while (is_online() && now_usec() - start < 60000000u) {
             const InFlight f = InFlight::now();
             if (is_online()) before = f; /* it goes offline before any command may end */
+            if (!reset && g_nvme->resets != resets) reset = now_usec();
             wait_ms(1u);
         }
-        klog("offline after %llu ms\n", (now_usec() - start) / 1000u);
+        const uint64_t end = now_usec(), gave_up_ms = (end - (reset ? reset : end)) / 1000u;
+        klog("offline after %llu ms, %llu ms after the reset began\n", (end - start) / 1000u, gave_up_ms);
         CHECK(!is_online(), FAIL0);
+        /* The reset of a drive that's gone ends after about a second and not after the 7.5 s of CAP.TO. The exact
+         * limit is in nvme_gone_drive_driver.cpp; this one is wide enough for a busy PC. */
+        if (scenario == Gone) CHECK(gave_up_ms > 500u && gave_up_ms < 5000u, gave_up_ms, 0ULL, 0ULL);
         if (scenario == Stubborn) {
             only_answered_ones_end(before);
             __atomic_store_n(&g_stubborn, false, __ATOMIC_RELEASE);

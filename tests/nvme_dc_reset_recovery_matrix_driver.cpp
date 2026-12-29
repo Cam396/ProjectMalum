@@ -36,12 +36,14 @@
 #include "nvme_smart.hpp"
 #include "nvme_smart_uc.hpp"
 #include "nvme_tail_chunk.hpp"
+#include "quiesce_policy.hpp"
 
 namespace msix = malum::nvme::msix;
 namespace slots = malum::nvme::slots;
 namespace lowqd = malum::nvme::lowqd;
 namespace smart = malum::nvme::smart;
 namespace tail = malum::nvme::tail;
+namespace quiesce = malum::quiesce;
 namespace hmb = malum::nvme::hmb;
 namespace w2 = malum::nvme::w2;
 using malum::DeviceDone;
