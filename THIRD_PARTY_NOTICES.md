@@ -215,6 +215,13 @@ so anyone who shares one must follow those terms.
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`drivers/v3d71/metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
 
+### Experimental RK3588 graphics
+
+The Mali-G610 IOKit ABI and CSF helpers in `drivers/experimental/rk3588/` retain parts of
+0x6e3078's Project Malum work (5322ce30, MIT, see [LICENSE](LICENSE)). The scheduler and
+heap use Panthor v6.14 field definitions (MIT option) and Mesa 26.3.2 Valhall encodings.
+The firmware and platform initialization are excluded.
+
 ## License map for scanners
 
 [`REUSE.toml`](REUSE.toml) records the license of every tracked file that is not
