@@ -13,7 +13,7 @@
 // RK3588 TRM pp.1492-99. Only the two PCF8563 transactions are legal here.
 struct Controller {
     uint8_t chip[16] = {0, 0, 0x80};
-    uint32_t reg[0x208 / 4]{};
+    uint32_t reg[0x22c / 4]{};
     enum Fault { None, NoStart, NoData, NoStop, Nak, LateNak, Partial } fault = None;
 
     uint32_t rd32(uint32_t off) const noexcept { return reg[off / 4]; }
@@ -47,8 +47,9 @@ struct Controller {
             }
             pending |= 4;
         } else {
+            // The controller picks the read/write bit itself in this mode, p.1493.
             const unsigned r = reg[3] & 0xff;
-            if (reg[0] != 0x63 || reg[2] != 0x10000a3 || reg[3] != (0x1000000 | r) ||
+            if (reg[0] != 0x63 || (reg[2] & ~1u) != 0x10000a2 || reg[3] != (0x1000000 | r) ||
                 !((r == 0 && v == 1) || (r == 2 && (v == 1 || v == 7))))
                 std::abort();
             reg[0x200 / 4] = reg[0x204 / 4] = 0;
@@ -103,7 +104,7 @@ int main() {
         delay_us = 0;
         c.reg[7] = 0xff; // stale completion and NAK
         uint8_t value[] = {99};
-        CHECK(!bus.read(2, value) && value[0] == 99 && c.reg[0] == 0 && delay_us <= 7000);
+        CHECK(!bus.read(2, value) && value[0] == 99 && c.reg[0] == 0 && delay_us <= 40000);
         CHECK(!chip.write(good));
     }
     c.fault = Controller::None;

@@ -8,30 +8,14 @@
 namespace malum::rtc {
 namespace {
 
-// RK3588 TRM Part 1 V1.0 pp.17-19. All three are ALIVE (PD_BUS), p.1097.
-constexpr uint64_t kBusIoc = 0xfd5f8000u, kCru = 0xfd7c0000u, kI2c6 = 0xfec80000u;
-constexpr uint32_t kGpio4B = 0x88, kM3 = 0x00ff0099;       // pp.1003-04: B0 SDA, B1 SCL
-constexpr uint32_t kSelect38 = 0x398, kSource = 1u << 11;  // pp.72-73: zero selects 200 MHz
-constexpr uint32_t kGate10 = 0x828, kGate11 = 0x82c;       // pp.119-20
-constexpr uint32_t kReset10 = 0xa28, kReset11 = 0xa2c;     // pp.172-73
-constexpr uint32_t kBus = 1u << 13, kController = 1u << 5; // pp.119-20,172-73
-
 using Bus = i2c::Master<MmioRegion, kpi_IODelay>;
 Bus g_bus{};
 Hym8563<Bus> g_chip{g_bus};
 
 bool connect() noexcept {
     MmioRegion ioc, cru;
-    if (!ioc.map(kBusIoc, 0x1000u) || !cru.map(kCru, 0x1000u) || !g_bus.regs.map(kI2c6, 0x1000u))
-        return false;
-    ioc.wr32(kGpio4B, kM3);
-    if ((ioc.rd32(kGpio4B) & 0xff) != (kM3 & 0xff)) return false;
-    const auto clear = [&cru](uint32_t reg, uint32_t bit) {
-        cru.wr32(reg, bit << 16);
-        return !(cru.rd32(reg) & bit);
-    };
-    if (!clear(kSelect38, kSource) || !clear(kGate10, kBus) || !clear(kGate11, kController) ||
-        !clear(kReset10, kBus) || !clear(kReset11, kController))
+    if (!ioc.map(i2c::kBusIocPhys, 0x1000u) || !cru.map(i2c::kCruPhys, 0x1000u) ||
+        !g_bus.regs.map(i2c::kI2c6Phys, 0x1000u) || !i2c::connect_i2c6(ioc, cru))
         return false;
     g_bus.init();
     return true;
