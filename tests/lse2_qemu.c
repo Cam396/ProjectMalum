@@ -27,7 +27,7 @@ extern const uint64_t fake_phys_base, fake_phys_size;
 #include "malum_el1_shim.c"
 
 #define PAGE 4096ull
-#define USER 0x10000000ull /* page n of user memory is at USER + n * PAGE */
+#define USER 0x10000000ull     /* page n of user memory is at USER + n * PAGE */
 #define LIBRARY 0x180000000ull /* what is at 0 is here too: LIBRARY + USER is in the shared cache's range */
 #define CODE 0u
 #define DATA 1u  /* and 2 */
@@ -174,7 +174,8 @@ void fake_user_abort(arm_saved_state64_t *ss, uint64_t esr, uint64_t far, uint32
     (void)ss;
     if (esr >> 26 != 0x24u || (esr & 0x3fu) != code || type != ((esr >> 6 & 1u) ? 3u : 1u))
         end_run(BROKEN, 1);
-    if (!vm_fault(far, type == 3u)) end_run(SIG_SEGV, far);
+    /* As XNU: it looks the page up without the tag, and reports the address with it. */
+    if (!vm_fault(far & ~(0xffull << 56), type == 3u)) end_run(SIG_SEGV, far);
 }
 int fake_align_fault(arm_saved_state64_t *ss, int *kr) {
     (void)ss;
@@ -420,9 +421,11 @@ static void test_pages(void) {
     static arm_saved_state64_t ss;
     static const uint32_t offs[2] = {1, 7}; /* inside 8 bytes (up to 4), across them */
     for (uint32_t i = 0; i < form_count; ++i) {
-        for (uint32_t o = 0; o < 2u; ++o) {
+        for (uint32_t o = 0; o < 4u; ++o) {
             const struct form *f = &forms[i];
-            const uint64_t at = USER + DATA * PAGE + offs[o];
+            const uint32_t off = offs[o & 1u];
+            /* With a tag every other time: the signal has the address as the program used it. */
+            const uint64_t at = (USER + DATA * PAGE + off) | (o & 2u ? 0x5aull << 56 : 0u);
             const int still = may_not_change(f);
 
             fresh(NONE, SEGV);
@@ -432,6 +435,7 @@ static void test_pages(void) {
             check(one(f, at, &ss) == DONE && (still || changed(phys[DATA]) == (int)f->stores), "paged in");
             fresh(RO, SEGV);
             check(one(f, at, &ss) == (f->stores ? SIG_SEGV : DONE) && !changed(phys[DATA]), "read-only");
+            check(!f->stores || self()->far == at, "read-only, the address");
             fresh(RO, COPY);
             memset(copy_page, 0, 64);
             check(one(f, at, &ss) == DONE && !changed(phys[DATA]), "copy-on-write");
@@ -441,7 +445,7 @@ static void test_pages(void) {
             check(one(f, at, &ss) == SIG_BUS && self()->passed == 1u && !changed(phys[DATA]), "uncached");
 
             /* The page changes after the check and before the compare-and-swap. */
-            const uint32_t swaps = f->stores || (offs[o] & 7u) + f->bytes > 8u;
+            const uint32_t swaps = f->stores || (off & 7u) + f->bytes > 8u;
             fresh(RW, SEGV);
             race_page = DATA, race_rights = NONE, race_fault = SEGV, race_armed = 1;
             check(one(f, at, &ss) == (swaps ? SIG_SEGV : DONE) && race_armed != swaps && !changed(phys[DATA]),
