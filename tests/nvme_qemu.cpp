@@ -1125,7 +1125,8 @@ void disturb() {
              * too and nothing has to be reset: then the next outage counts. */
             doorbells(false);
             wait_ms(300u);
-            CHECK(g_nvme->io.in_flight() > 0u, FAIL0);
+            /* No look at io.in_flight(): if a question for a setting is lost first, the others wait at the lock and
+             * nothing is in flight. An outage that hits nothing causes no reset, and then it doesn't count. */
             doorbells(true);
             for (uint32_t ms = 0; g_nvme->resets == resets && ms < 7000u; ++ms)
                 wait_ms(1u);
@@ -1140,7 +1141,8 @@ void disturb() {
                 wait_ms(1u);
             /* The first reset gives up 1 s after it has asked for a setting. There is time until the third does. */
             wait_ms(1500u);
-            CHECK(g_nvme->reset_complete_gen == done && g_nvme->io.in_flight() > 0u, FAIL0);
+            CHECK(g_nvme->reset_complete_gen == done && g_nvme->resets == resets + 1u, g_nvme->resets, resets,
+                  0ULL);
             doorbells(true);
             for (uint32_t ms = 0; g_nvme->reset_complete_gen == done && is_online() && ms < 10000u; ++ms)
                 wait_ms(1u);
