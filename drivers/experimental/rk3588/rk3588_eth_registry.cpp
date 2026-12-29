@@ -253,6 +253,8 @@ bool register_io_ethernet_registry(ifnet_t ifp, const uint8_t mac[6]) noexcept {
     kpi_IORegistryEntry_setPropU64(eth, "IOMaxTransferUnit", 1500ULL, 32u);
     (void)set_mac_prop(eth, mac);
     kpi_IORegistryEntry_setPropBool(eth, "IOBuiltin", true);
+    /* Programs look for this property to find the machine's own MAC address, isPrimary() isn't enough. */
+    kpi_IORegistryEntry_setPropBool(eth, "IOPrimaryInterface", true);
     if (!attach_service(ctrl, resources)) return drop_both();
     if (!attach_service(eth, ctrl)) {
         kpi_IOService_detach(ctrl, resources);

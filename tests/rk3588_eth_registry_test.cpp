@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -33,7 +34,7 @@ std::map<void *, std::map<std::string, uint64_t>> g_numbers;
 std::vector<void *> g_published;
 std::string g_mac;
 int g_classes = 0, g_family = 0;
-bool g_attach = true, g_start = true, fail_interface = false;
+bool g_attach = true, g_start = true, g_primary = false, fail_interface = false;
 int allocations = 0, attachments = 0;
 void *controller, *interface;
 
@@ -94,7 +95,8 @@ void kpi_IORegistryEntry_setName(void *, const char *, const IORegistryPlane *) 
 bool kpi_IORegistryEntry_setPropStr(void *, const char *, const char *) {
     return true;
 }
-bool kpi_IORegistryEntry_setPropBool(void *, const char *, bool) {
+bool kpi_IORegistryEntry_setPropBool(void *self, const char *key, bool value) {
+    if (self == interface && !std::strcmp(key, "IOPrimaryInterface")) g_primary = value;
     return true;
 }
 bool kpi_IORegistryEntry_setPropU64(void *self, const char *key, uint64_t value, uint32_t) {
@@ -213,6 +215,7 @@ int main(int argc, char **argv) {
 
     CHECK(register_io_ethernet_registry(ifp, first));
     CHECK(g_published.size() == 2 && g_classes == 2 && g_mac == std::string("\2\0\0\0\0\1", 6));
+    CHECK(g_primary);
     if (g_published.size() != 2) return 1;
     void *controller = g_published[0], *en0 = g_published[1];
     CHECK(g_numbers[controller]["IOLinkStatus"] == 1 && g_numbers[controller]["IOLinkSpeed"] == 0);

@@ -108,8 +108,8 @@ inline constexpr uint32_t kArenaBytes = kRxBufOffset + kRing * kBuffer;
 /* GMAC MAC registers (TRM 25.4.1-25.4.2). */
 inline constexpr uint32_t kMacConfig = 0x0000u;       /* p.1602 */
 inline constexpr uint32_t kMacPacketFilter = 0x0008u; /* p.1610 */
-inline constexpr uint32_t kMacQ0TxFlowCtrl = 0x0070u; /* p.1624 */
-inline constexpr uint32_t kMacRxFlowCtrl = 0x0090u;   /* p.1626 */
+inline constexpr uint32_t kMacQ0TxFlowCtrl = 0x0070u; /* p.1623 */
+inline constexpr uint32_t kMacRxFlowCtrl = 0x0090u;   /* p.1625 */
 inline constexpr uint32_t kMacRxQCtrl0 = 0x00A0u;     /* p.1627 */
 inline constexpr uint32_t kMacIntrEnable = 0x00B4u;   /* p.1635 */
 inline constexpr uint32_t kVersion = 0x0110u;         /* GMAC_MAC_Version, p.1651 */
@@ -119,7 +119,7 @@ inline constexpr uint32_t kMacMdioAddr = 0x0200u;     /* p.1662 */
 inline constexpr uint32_t kMacMdioData = 0x0204u;     /* p.1665 */
 inline constexpr uint32_t kMacAddr0High = 0x0300u;    /* p.1668 */
 inline constexpr uint32_t kMacAddr0Low = 0x0304u;     /* p.1669 */
-inline constexpr uint32_t kMmcControl = 0x0700u;      /* p.1670 */
+inline constexpr uint32_t kMmcControl = 0x0700u;      /* p.1669 */
 
 /* GMAC_MAC_Configuration bits (pp.1605-1608). */
 inline constexpr uint32_t kMacRe = 1u << 0;
@@ -164,7 +164,7 @@ inline constexpr uint32_t kMtlRxRqsShift = 20u;
 /* GMAC DMA registers (pp.1740-1761). */
 inline constexpr uint32_t kDmaMode = 0x1000u;          /* p.1740 */
 inline constexpr uint32_t kDmaSysBusMode = 0x1004u;    /* p.1742 */
-inline constexpr uint32_t kDmaCh0Control = 0x1100u;    /* p.1746 */
+inline constexpr uint32_t kDmaCh0Control = 0x1100u;    /* p.1747 */
 inline constexpr uint32_t kDmaCh0TxControl = 0x1104u;  /* p.1747 */
 inline constexpr uint32_t kDmaCh0RxControl = 0x1108u;  /* p.1749 */
 inline constexpr uint32_t kDmaCh0TxListAddr = 0x1114u; /* p.1751 */
