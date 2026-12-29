@@ -114,13 +114,14 @@ int main(int argc, char **argv) {
         int fmt;
         uint32_t bpp;
         float white, top; /* of the picture: 1 is white */
-        bool window;
+        bool window, moved; /* moved: first copied to another desktop buffer */
     } cases[] = {{"BGRA8, 200 nits", MFWS_FMT_BGRA8, 4, 200, 1, false},
                  {"BGRA8, 100 nits", MFWS_FMT_BGRA8, 4, 100, 1, false},
                  {"BGR10_XR, 200 nits", MFWS_FMT_XR10, 4, 200, 1, false},
                  {"RGBA16F, 200 nits", MFWS_FMT_RGBA16F_RAW, 8, 200, 1, false},
                  {"RGBA16F up to 4.4 times white", MFWS_FMT_RGBA16F_RAW, 8, 100, 1.9f, false},
-                 {"sRGB window in an RGBA16F desktop", MFWS_FMT_BGRA8, 4, 200, 1, true}};
+                 {"sRGB window in an RGBA16F desktop", MFWS_FMT_BGRA8, 4, 200, 1, true},
+                 {"RGBA16F up to 4.4 times white, moved", MFWS_FMT_RGBA16F_RAW, 8, 100, 1.9f, false, true}};
     int failed = 0;
     for (unsigned k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
         struct mf_bo *src = mf_bo_create(&dev, N * N * cases[k].bpp, "desktop");
@@ -147,10 +148,10 @@ int main(int argc, char **argv) {
         struct mfws_surface picture = surf(src, cases[k].bpp, cases[k].fmt);
         float params[MFWS_CPROG_FLOATS];
         int queued = 1;
-        if (cases[k].window) {
+        if (cases[k].window || cases[k].moved) {
             struct mfws_draw w = draw(MFWS_OP_IMG, picture, surf(desktop, 8, MFWS_FMT_RGBA16F));
             w.unbounded = 1;
-            window_colors(&w.tex[0], params);
+            if (cases[k].window) window_colors(&w.tex[0], params);
             queued = mfws_draw(conn, &w);
             mfws_flush();
             picture = surf(desktop, 8, MFWS_FMT_RGBA16F_RAW);
