@@ -11,6 +11,11 @@ namespace malum::wol {
 namespace {
 
 constexpr uint64_t kPsciSystemReset = 0x84000009ull;
+constexpr const char kFeature[] = "WakeOnMagicPacket";
+constexpr uint32_t kOnAnyPower = 7u;      /* AC, battery, UPS */
+constexpr unsigned long kWakeOnLan = 4ul; /* kPMEthernetWakeOnLANSettings */
+
+using GetAggressivenessFn = IOReturn (*)(IOService *self, unsigned long type, unsigned long *value);
 
 MmioRegion g_notes[2];
 uint8_t g_mac[6];
@@ -34,7 +39,25 @@ void prepare() noexcept {
         return;
     }
     g_ready = true;
+    /* Without a driver that can do it, powerd reports the switch as off. */
+    if (IOService *root = kpi_IOService_getPMRootDomain())
+        kpi_IOPMrootDomain_publishFeature(root, kFeature, kOnAnyPower, nullptr);
     klog("[malum:wol] on: after a shutdown the Pi listens for a magic packet\n");
+}
+
+void look_at_switch() noexcept {
+    IOService *root = g_ready ? kpi_IOService_getPMRootDomain() : nullptr;
+    if (!root) return;
+    unsigned long value = 0;
+    auto *vt = *reinterpret_cast<uint64_t **>(root);
+    const IOReturn result =
+        reinterpret_cast<GetAggressivenessFn>(vt[kpi::kSlotGetAggressiveness])(root, kWakeOnLan, &value);
+    if (switched_off(result, value)) {
+        g_ready = false;
+        klog("[malum:wol] \"Wake for network access\" is off: turning the Pi off\n");
+    } else {
+        klog("[malum:wol] \"Wake for network access\": %lu (0x%x)\n", value, static_cast<uint32_t>(result));
+    }
 }
 
 void before_power_off() noexcept {

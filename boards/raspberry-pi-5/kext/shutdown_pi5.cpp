@@ -131,6 +131,7 @@ extern "C" void malum_halt_hook(uint32_t reboot) {
     /* With interrupts masked this is not reboot(2): do not take locks, just let the Pi go down. */
     if (!(daif & 0x80u) && __atomic_load_n(&shutdown::g_registered, __ATOMIC_ACQUIRE))
         shutdown::quiesce_all(reboot ? quiesce::kPeRestartCpu : quiesce::kPeHaltCpu);
+    if (!(daif & 0x80u) && !reboot) wol::look_at_switch();
     watchdog::stop(); /* last: it covers the flushes above */
     if (!(daif & 0x80u) && !reboot) wol::before_power_off();
 }

@@ -28,6 +28,9 @@ Every shutdown listens, also `shutdown -h` in Terminal. A restart is an ordinary
 kernel panic. It needs a network cable; Wi-Fi can't do it. If the cable is pulled and comes back, the Pi goes on listening.
 If the Ethernet port or the power button can't be used, the Pi turns off.
 
+"Wake for network access" in System Settings > Energy switches it off for as long as you like: "Shut Down" then turns the Pi
+off as it does without `malum_wol`, and no packet starts it. Without `malum_wol=1` the switch doesn't turn Wake on LAN on.
+
 The address is in System Settings > Network > Ethernet > Details > Hardware. From another Mac or a PC, any Wake on LAN
 program works. The serial console says what happens:
 
