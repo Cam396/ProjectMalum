@@ -250,8 +250,9 @@ class TestNvmeQemu(unittest.TestCase):
             "a second for every reset": (
                 SLOW, "slow reset: .* online=0",
                 [("wait_us = static_cast<uint64_t>(d.timeout_ms) * 1000ULL", "wait_us = 1000000u + 0u * d.timeout_ms")]),
+            # The next command in that slot gets the wrong data or the wrong answer, or the drive's answer fits none.
             "a slot given back before its command ended": (
-                MIXED, wrong_data,
+                MIXED, f"{wrong_data}|{not_done}|executing reset recovery",
                 [("        bool ok = await_io(d, win_slot[k], 5000000ULL, lowqd_read_bytes);\n",
                   "        bool ok = win_cnt[k] == 7u || await_io(d, win_slot[k], 5000000ULL, lowqd_read_bytes);\n")]),
             "a buffer of a type that has no addresses to ask for": (
