@@ -91,10 +91,17 @@ void option() {
     CHECK(!wanted("malum_wol=1", "malum_wol=2") && wanted("malum_wol=2", "malum_wol=1"));
 }
 
+void energy_switch() {
+    using malum::wol::switched_off;
+    constexpr int kIOReturnInvalid = static_cast<int>(0xe0000001u); // powerd never set it
+    CHECK(switched_off(0, 0) && !switched_off(0, 1) && !switched_off(kIOReturnInvalid, 0));
+}
+
 } // namespace
 
 int main() {
     option();
+    energy_switch();
     note();
     search();
 }
