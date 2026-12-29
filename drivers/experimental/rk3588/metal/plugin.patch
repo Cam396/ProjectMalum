@@ -1,0 +1,1464 @@
+--- a/drivers/v3d71/metal/plugin/app_encoder.inc
++++ b/drivers/v3d71/metal/plugin/app_encoder.inc
+@@ -486,7 +486,7 @@
+         [self rvFail:err];
+     } else if (!w || !h) {
+         [self rvFail:"render pass without attachments or size"];
+-    } else if (!mfcs_init(gDev.conn)) {
++    } else if (!mfrp_backend_available(gDev.conn)) {
+         [self rvFail:"render pass: V3D back end unavailable"];
+     } else {
+         const int async = rv_async_passes();
+@@ -1513,6 +1513,13 @@
+         mfrp_pass_abort(p);
+         return NO;
+     }
++#ifdef MALUM_RK3588_MALI_METAL
++    if (_mir.failed) {
++        mfrp_pass_abort(p);
++        [self rvFail:"out of memory for the mirrored buffers"];
++        return NO;
++    }
++#endif
+     char err[360];
+     uint64_t us = 0;
+     const int async = rv_async_passes();
+--- a/drivers/v3d71/metal/plugin/blit_encoder.inc
++++ b/drivers/v3d71/metal/plugin/blit_encoder.inc
+@@ -150,6 +150,7 @@
+                  (unsigned long)dstOff, (unsigned long)size, (unsigned long)dst->_length);
+     } else {
+         mfws_flush();
++#ifndef MALUM_RK3588_MALI_METAL
+         if (src->_boHandle && dst->_boHandle && src->_gpuVa && dst->_gpuVa) {
+             const uint32_t from = src->_gpuVa + (uint32_t)srcOff, to = dst->_gpuVa + (uint32_t)dstOff;
+             const uint32_t pixels = (uint32_t)(size >> 2);
+@@ -192,6 +193,7 @@
+             }
+         }
+         rv_cb_wait_tfu(_cb);
++#endif
+         (void)rv_blit_copy_rows(_cb, dst, dstOff, 0, src, srcOff, 0, size, 1, why, sizeof(why));
+     }
+     if (why[0]) rv_blit_fail(_cb, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", why);
+@@ -266,6 +268,7 @@
+         const NSUInteger bpp = malum_bpp(dst->_pixelFormat);
+         BOOL done = NO;
+         mfws_flush();
++#ifndef MALUM_RK3588_MALI_METAL
+         MalumTfuImage tsrc, tdst;
+         MalumTfuCopy plan;
+         if (sl == 0 && dl == 0 && rv_img0(src, ss, so, sz) && rv_img0(dst, ds, do_, sz) && so.x == 0 &&
+@@ -316,6 +319,7 @@
+             }
+         }
+         rv_cb_wait_tfu(_cb);
++#endif
+         /* image by image (array slice / cube face, or depth planes of 3D textures): the rows of
+          * image k of a level are rows k * height.. of that level */
+         done = YES;
+--- a/drivers/v3d71/metal/plugin/blit_kernels.inc
++++ b/drivers/v3d71/metal/plugin/blit_kernels.inc
+@@ -198,6 +198,9 @@
+                                                              deallocator:nil];
+         b->_boHandle = t->_boHandle; /* not owned: _isNoCopy, no _conn */
+         b->_gpuVa = t->_gpuVa;
++#ifdef MALUM_RK3588_MALI_METAL
++        b->_blitSurfaceID = rv_surface_alias(t);
++#endif
+         *off = base + at;
+         return b;
+     }
+--- a/drivers/v3d71/metal/plugin/buffers.inc
++++ b/drivers/v3d71/metal/plugin/buffers.inc
+@@ -6,7 +6,7 @@
+ /* FREE_BO drops the kernel handle but cannot remove the user's IOKit
+  * mapping. Unmap with the original memory type and address first. */
+ static void rv_unmap_owned_bo(mach_port_t conn, uint32_t handle, mach_vm_address_t addr) {
+-    kern_return_t kr = IOConnectUnmapMemory64(conn, handle, mach_task_self(), addr);
++    kern_return_t kr = rv_unmap_bo(conn, handle, addr);
+     if (kr != KERN_SUCCESS) {
+         char msg[128];
+         snprintf(msg, sizeof(msg), "V3D unmap failed for BO %u (0x%x)", handle, (unsigned)kr);
+@@ -59,16 +59,14 @@
+     if (rv_create_bo(gDev.conn, bytes, out3)) {
+         mach_vm_address_t addr = 0;
+         mach_vm_size_t sz = 0;
+-        if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,
+-                                 kIOMapAnywhere | 0x300u) == KERN_SUCCESS &&
++        if (rv_map_bo(gDev.conn, (uint32_t)out3[0], &addr, &sz) == KERN_SUCCESS &&
+             addr && sz >= bytes) {
+             if (t->_csMirH) {
+                 /* the compute mirror it ran from meanwhile is not needed any more */
+                 mfrp_wait_resource(t->_csMirH);
+                 mfcs_invalidate_bo(t->_csMirH);
+                 if (t->_csMirMap)
+-                    IOConnectUnmapMemory64(gDev.conn, t->_csMirH, mach_task_self(),
+-                                           (mach_vm_address_t)(uintptr_t)t->_csMirMap);
++                    rv_unmap_bo(gDev.conn, t->_csMirH, (mach_vm_address_t)(uintptr_t)t->_csMirMap);
+                 uint64_t fh = t->_csMirH;
+                 IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1,
+                                           NULL, NULL);
+@@ -95,7 +93,7 @@
+                 malum_public_log(m);
+             }
+         } else {
+-            if (addr) IOConnectUnmapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), addr);
++            if (addr) rv_unmap_bo(gDev.conn, (uint32_t)out3[0], addr);
+             uint64_t fh = out3[0];
+             IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
+                                       NULL);
+@@ -104,13 +102,10 @@
+     rv_heap_unlock(&gRvRebackLock);
+     return t->_gpuVa;
+ }
+-/* The CPU's view of a buffer, mapped when first asked for; NULL if there is none. */
+-static void *rv_buf_cpu(MalumV3DBuffer *b) {
+-    if (b && b->_iosurface && (gIsWindowServer || rv_async_passes())) mfrp_desktop_barrier();
+-    if (b) mfrp_wait_cpu(b->_boHandle, 1);
++static void *rv_buf_map(MalumV3DBuffer *b) {
+     if (!b || b->_contents || (!b->_rvNoMap && !b->_rvHeap)) return b ? b->_contents : NULL;
+     if (b->_rvHeap) {
+-        uint8_t *base = (uint8_t *)rv_buf_cpu(b->_rvHeap->_back);
++        uint8_t *base = (uint8_t *)rv_buf_map(b->_rvHeap->_back);
+         if (base) b->_contents = base + b->_rvHeapOff;
+         return b->_contents;
+     }
+@@ -118,8 +113,7 @@
+     if (!b->_contents) {
+         mach_vm_address_t addr = 0;
+         mach_vm_size_t sz = 0;
+-        if (IOConnectMapMemory64(b->_conn, b->_boHandle, mach_task_self(), &addr, &sz,
+-                                 kIOMapAnywhere | 0x300u) == KERN_SUCCESS &&
++        if (rv_map_bo(b->_conn, b->_boHandle, &addr, &sz) == KERN_SUCCESS &&
+             addr) {
+             /* jobs before this one ran without cache maintenance: start from memory */
+             uint64_t sh = b->_boHandle;
+@@ -132,6 +126,23 @@
+     }
+     rv_heap_unlock(&gRvMapLock);
+     return b->_contents;
++}
++/* The CPU's view of a buffer, mapped when first asked for; NULL if there is none. */
++static void *rv_buf_cpu(MalumV3DBuffer *b) {
++    if (b && b->_iosurface && (gIsWindowServer || rv_async_passes())) mfrp_desktop_barrier();
++    if (b) mfrp_wait_cpu(b->_boHandle, 1);
++    return rv_buf_map(b);
++}
++/* The same for the client, which by Metal's rules doesn't change what an unfinished command buffer reads:
++ * only what the GPU writes is waited for. */
++static void *rv_buf_client(MalumV3DBuffer *b) {
++#ifdef MALUM_RK3588_MALI_METAL
++    if (b && b->_boHandle && !b->_iosurface) {
++        mfrp_wait_queued_access(b->_boHandle, 0, 0);
++        return rv_buf_map(b);
++    }
++#endif
++    return rv_buf_cpu(b);
+ }
+ extern BOOL class_addMethod(id cls, SEL name, void *imp, const char *types);
+ @interface NSObject (MalumResolve)
+@@ -168,6 +179,60 @@
+ static int rv_set_owner(uint32_t identity) {
+     return identity ? 0 : (int)0xE00002C2u;
+ }
++#ifdef MALUM_RK3588_MALI_METAL
++/* Every living newBufferWithBytesNoCopy buffer. The GPU uses its memory in place where the kernel allows it, and
++ * otherwise a mirror (rv_buf_gpu). Queued work is ordered by handle, so memory never gets a second one: a buffer that
++ * overlaps another gets a mirror too. It can't share the handle, because the client may have put other
++ * memory at the address of a buffer that it no longer uses. */
++static rv_lock_t gRvClientLock;
++static MalumV3DBuffer *gRvClients;
++static BOOL rv_client_overlap(const MalumV3DBuffer *a, const MalumV3DBuffer *b) {
++    const uintptr_t x = (uintptr_t)a->_contents, y = (uintptr_t)b->_contents;
++    return x < y ? y - x < a->_length : x - y < b->_length;
++}
++static void rv_client_import(MalumV3DBuffer *b) {
++    if (!(gDev.useHwBo || gDev.isWindowServer) || !gDev.conn) return;
++    rv_heap_lock(&gRvClientLock);
++    for (const MalumV3DBuffer *o = gRvClients; o && !b->_rvClientOverlaps; o = o->_rvNextClient)
++        b->_rvClientOverlaps = rv_client_overlap(o, b);
++    if (!b->_rvClientOverlaps) {
++        const uint64_t in[2] = {(uintptr_t)b->_contents, b->_length};
++        uint64_t handle = 0;
++        uint32_t n = 1;
++        if (IOConnectCallScalarMethod(gDev.conn, MALUM_MALI_BO_IMPORT_MEMORY, in, 2, &handle, &n) == KERN_SUCCESS) {
++            b->_conn = gDev.conn;
++            b->_boHandle = b->_gpuVa = (uint32_t)handle; /* as MALUM_CREATE_BUFFER */
++        }
++    }
++    b->_rvNextClient = gRvClients;
++    gRvClients = b;
++    b->_rvClientListed = YES;
++    rv_heap_unlock(&gRvClientLock);
++}
++static void rv_client_forget(MalumV3DBuffer *b) {
++    if (!b->_rvClientListed) return;
++    rv_heap_lock(&gRvClientLock);
++    MalumV3DBuffer **link = &gRvClients;
++    while (*link != b) link = &(*link)->_rvNextClient;
++    *link = b->_rvNextClient;
++    rv_heap_unlock(&gRvClientLock);
++}
++/* Before the mirror of `b` is filled: what the GPU still writes to the same memory through other buffers. Waits
++ * without the lock, which -dealloc needs on the thread that retires the work. */
++static void rv_client_settle(const MalumV3DBuffer *b) {
++    if (!b->_rvClientOverlaps) return;
++    for (uint32_t done = 0;;) {
++        uint32_t next = 0;
++        rv_heap_lock(&gRvClientLock);
++        for (const MalumV3DBuffer *o = gRvClients; o; o = o->_rvNextClient)
++            if (o->_boHandle > done && (!next || o->_boHandle < next) && rv_client_overlap(o, b)) next = o->_boHandle;
++        rv_heap_unlock(&gRvClientLock);
++        if (!next) return;
++        mfrp_wait_queued_access(next, 0, 0);
++        done = next;
++    }
++}
++#endif
+ @implementation MalumV3DBuffer
+ - (uint64_t)globalTraceObjectID {
+     return (uint64_t)(uintptr_t)self;
+@@ -185,7 +250,13 @@
+     self = [super init];
+     if (!self) return nil;
+     _device = dev; _conn = conn; _length = len ? len : 4096;
+-    if (gDev.useHwBo && _conn) {
++#ifdef MALUM_RK3588_MALI_METAL
++    /* WindowServer too: a mirror would have to wait for the passes that still read its last contents */
++    const BOOL inBo = gDev.useHwBo || gDev.isWindowServer;
++#else
++    const BOOL inBo = gDev.useHwBo;
++#endif
++    if (inBo && _conn) {
+         uint64_t out3[3] = {0, 0, 0};
+         if (rv_create_bo(_conn, _length, out3)) {
+             _boHandle = (uint32_t)out3[0]; _gpuVa = (uint32_t)out3[1];
+@@ -195,7 +266,7 @@
+                 return self;
+             }
+             mach_vm_address_t addr = 0; mach_vm_size_t sz = 0;
+-            if (IOConnectMapMemory64(_conn, _boHandle, mach_task_self(), &addr, &sz, kIOMapAnywhere | 0x300u) == KERN_SUCCESS && addr) {
++            if (rv_map_bo(_conn, _boHandle, &addr, &sz) == KERN_SUCCESS && addr) {
+                 _ownedBoMap = addr;
+                 _contents = (void *)(uintptr_t)addr;
+                 rv_note_alloc((int64_t)_length);
+@@ -237,9 +308,9 @@
+     if (!_isNoCopy && !_iosurface && (_boHandle || _contents)) rv_note_alloc(-(int64_t)_length);
+     if (_mirHandle) {
+         mfrp_wait_resource(_mirHandle);
++        mfcs_invalidate_bo(_mirHandle);
+         if (_mirMap)
+-            IOConnectUnmapMemory64(gDev.conn, _mirHandle, mach_task_self(),
+-                                   (mach_vm_address_t)(uintptr_t)_mirMap);
++            rv_unmap_bo(gDev.conn, _mirHandle, (mach_vm_address_t)(uintptr_t)_mirMap);
+         uint64_t fh = _mirHandle;
+         IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
+                                   NULL);
+@@ -250,6 +321,9 @@
+     if (_iosurface) {
+         /* the surface's memory: drop the V3D import, unlock, release; nothing to free */
+         if (_boHandle && _conn) {
++#ifdef MALUM_RK3588_MALI_METAL
++            mfrp_wait_resource(_boHandle); /* the invalidate after its jobs must not reach the handle's next owner */
++#endif
+             mfcs_invalidate_bo(_boHandle);
+             uint64_t fh = _boHandle;
+             IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
+@@ -265,6 +339,15 @@
+         return;
+     }
+     if (_isNoCopy) {
++#ifdef MALUM_RK3588_MALI_METAL
++        if (_boHandle && _conn) {
++            mfrp_wait_resource(_boHandle);
++            mfcs_invalidate_bo(_boHandle);
++            uint64_t fh = _boHandle;
++            IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
++        }
++        rv_client_forget(self);
++#endif
+         if (_deallocator) {
+             struct malum_block_literal *b = (struct malum_block_literal *)_deallocator;
+             uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
+@@ -275,6 +358,7 @@
+         _contents = NULL;
+     } else if (_boHandle && _conn) {
+         mfrp_wait_resource(_boHandle);
++        mfcs_invalidate_bo(_boHandle);
+         if (_ownedBoMap) rv_unmap_owned_bo(_conn, _boHandle, _ownedBoMap);
+         uint64_t fh = _boHandle;
+         IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
+@@ -285,7 +369,7 @@
+     [super dealloc];
+ }
+ - (void *)contents {
+-    return rv_buf_cpu(self);
++    return rv_buf_client(self);
+ }
+ - (NSUInteger)length { return _length; }
+ - (uint64_t)gpuAddress { return _gpuVa ? (uint64_t)_gpuVa : (uint64_t)(uintptr_t)_contents; }
+@@ -405,7 +489,8 @@
+                               NSUInteger ul);
+ 
+ /* GPU memory of a buffer. A buffer normally is a BO. One without (newBufferWithBytesNoCopy:
+- * wraps memory the application owns, e.g. a constant table in a framework's binary; or a
++ * wraps memory the application owns, e.g. a constant table in a framework's binary, which on Mali
++ * the kernel refused to map for the GPU, see rv_client_import; or a
+  * host allocation when no BO could be made) gets a mirror BO: the contents are copied into it
+  * before every GPU job that uses the buffer (rv_buf_upload) and what the job changed is copied
+  * back after it (rv_buf_writeback). Returns NO when the buffer has no GPU memory. */
+@@ -436,18 +521,20 @@
+         return YES;
+     }
+     if (!b->_contents || !b->_length) return NO;
++#ifdef MALUM_RK3588_MALI_METAL
++    rv_client_settle(b);
++#endif
+     rv_mir_lock();
+     {
+-        /* WindowServer's buffers live in host memory (useHwBo is off there: its compositor reads
+-         * them on the CPU), so a GPU job that binds one - a QuartzCore pass run from its AIR,
++        /* On V3D WindowServer's buffers live in host memory (useHwBo is off there: its compositor
++         * reads them on the CPU), so a GPU job that binds one - a QuartzCore pass run from its AIR,
+          * a CoreImage kernel - needs the mirror as much as an application's buffer does */
+         if (!b->_mirHandle && (gDev.useHwBo || gDev.isWindowServer) && gDev.conn) {
+             uint64_t out3[3] = {0, 0, 0};
+             if (rv_create_bo(gDev.conn, b->_length, out3)) {
+                 mach_vm_address_t addr = 0;
+                 mach_vm_size_t sz = 0;
+-                if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,
+-                                         kIOMapAnywhere | 0x300u) == KERN_SUCCESS &&
++                if (rv_map_bo(gDev.conn, (uint32_t)out3[0], &addr, &sz) == KERN_SUCCESS &&
+                     addr && sz >= b->_length) {
+                     b->_mirHandle = (uint32_t)out3[0];
+                     b->_mirVa = (uint32_t)out3[1];
+@@ -464,7 +551,7 @@
+                         }
+                     }
+                 } else {
+-                    if (addr) IOConnectUnmapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), addr);
++                    if (addr) rv_unmap_bo(gDev.conn, (uint32_t)out3[0], addr);
+                     uint64_t fh = out3[0];
+                     IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh,
+                                               1, NULL, NULL);
+@@ -477,13 +564,20 @@
+     rv_mir_unlock();
+     return *handle != 0;
+ }
++static inline void rv_mirror_publish(MalumV3DBuffer *b) {
++#ifndef MALUM_RK3588_MALI_METAL
++    uint64_t sh = b->_mirHandle;
++    IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
++#else
++    (void)b; /* mali_sync_pre_submit() cleans every buffer of a job, and only jobs read mirrors */
++#endif
++}
+ static void rv_buf_upload(MalumV3DBuffer *b) {
+     if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
+     rv_mir_lock();
+     memcpy(b->_mirMap, b->_contents, b->_length);
+     rv_mir_unlock();
+-    uint64_t sh = b->_mirHandle;
+-    IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
++    rv_mirror_publish(b);
+ }
+ /* The same for a pass that may queue behind earlier ones (asyncpass). A mirror a queued pass
+  * still reads (only passes that do not write their mirrors queue) keeps its bytes when host
+@@ -584,10 +678,11 @@
+     struct rv_mirror_fetch *fx;
+     NSUInteger nfx, capfx;
+     uint8_t ranged;
++    uint8_t failed; /* out of memory: a mirrored buffer of the job is missing here, so the job must not run */
+     uint8_t exact; /* rng of the entries from 'exactFrom' on is what was uploaded, all the pass reads */
+     NSUInteger exactFrom;
+ };
+-/* b's entry, added if new (-1: not mirrored, or out of memory) */
++/* b's entry, added if new (-1: not mirrored, or out of memory, which sets ms->failed) */
+ static NSInteger rv_mirror_slot(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
+     if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return -1;
+     for (NSUInteger i = 0; i < ms->n; ++i)
+@@ -595,11 +690,11 @@
+     if (ms->n == ms->cap) {
+         NSUInteger cap = ms->cap ? ms->cap * 2 : 8;
+         MalumV3DBuffer **nb = realloc(ms->b, cap * sizeof(*nb));
+-        if (!nb) return -1;
++        if (!nb) return ms->failed = 1, -1;
+         ms->b = nb;
+         if (ms->ranged) {
+             MalumByteRange *nr = realloc(ms->rng, cap * sizeof(*nr));
+-            if (!nr) return -1;
++            if (!nr) return ms->failed = 1, -1;
+             ms->rng = nr;
+         }
+         ms->cap = cap;
+@@ -617,15 +712,16 @@
+ static void rv_mirror_note(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
+     if (b) (void)rv_mirror_note_range(ms, b, malum_range_clip(0, b->_length, b->_length));
+ }
++/* For a ranged set: the bytes noted for each buffer. */
+ static void rv_mirror_upload(struct rv_mirror_set *ms) {
+     /* a queued render pass may still read one of the mirrors (asyncpass) */
++#ifdef MALUM_RK3588_MALI_METAL
++    const int ordered = 1;
++#else
+     const int ordered = rv_async_passes() && !rv_ws_mirror_queue();
+-    for (NSUInteger i = 0; i < ms->n; ++i) {
+-        if (ordered)
+-            rv_buf_upload_ordered(ms->b[i]);
+-        else
+-            rv_buf_upload(ms->b[i]);
+-    }
++#endif
++    for (NSUInteger i = 0; i < ms->n; ++i)
++        if (rv_buf_upload_range_ordered(ms->b[i], ms->rng[i], ordered)) rv_mirror_publish(ms->b[i]);
+ }
+ /* Render passes can submit during a draw as well as at barriers. Prepare only
+  * newly retained mirrors: uploading again could overwrite a prior GPU store.
+@@ -633,7 +729,11 @@
+  * lock and the kernel cache-sync selector, never the Metal backend. */
+ static void rv_mirror_prepare_render(void *ctx) {
+     struct rv_mirror_set *ms = ctx;
++#ifdef MALUM_RK3588_MALI_METAL
++    const int ordered = 1;
++#else
+     const int ordered = rv_async_passes();
++#endif
+     for (; ms->uploaded < ms->n; ++ms->uploaded) {
+         if (ordered)
+             rv_buf_upload_ordered(ms->b[ms->uploaded]);
+--- a/drivers/v3d71/metal/plugin/command_buffer.inc
++++ b/drivers/v3d71/metal/plugin/command_buffer.inc
+@@ -337,6 +337,17 @@
+                 const NSUInteger pf = tex->_pixelFormat;
+                 if (gIsWindowServer && !rv_off_word("targets"))
+                     e->_planes = rv_ws_more_targets(e, atts) || pf == 20u || pf == 30u || pf == 60u;
++#ifdef MALUM_RK3588_MALI_METAL
++                if (gIsWindowServer && !e->_targets && (loadAct == 2 || loadAct == 0) &&
++                    malum_tex_ensure_gpu_va(tex) && tex->_boHandle) {
++                    e->_targets = 1;
++                    e->_loads[0] = (uint8_t)loadAct;
++                    e->_clears[0][0] = cc.red;
++                    e->_clears[0][1] = cc.green;
++                    e->_clears[0][2] = cc.blue;
++                    e->_clears[0][3] = cc.alpha;
++                }
++#endif
+                 if (e->_targets) {
+                     /* the clears of all attachments belong to the pass (rv_ws_air_pass_open) */
+                 } else if (!e->_hwPassActive && loadAct == 2 /* MTLLoadActionClear */) {
+@@ -627,8 +638,7 @@
+         return nil;
+     mach_vm_address_t addr = 0;
+     mach_vm_size_t sz = 0;
+-    if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,
+-                             kIOMapAnywhere | 0x300u) != KERN_SUCCESS ||
++    if (rv_map_bo(gDev.conn, (uint32_t)out3[0], &addr, &sz) != KERN_SUCCESS ||
+         !addr) {
+         uint64_t fh = out3[0];
+         IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
+@@ -1171,5 +1181,6 @@
+  * MALUM_SCANOUT_HELD: another client owns the display, so this frame is not shown. */
+ enum { MALUM_SCANOUT_HELD = -2 };
++#ifndef MALUM_RK3588_MALI_METAL
+ static int malum_scanout_acquire(uint32_t *outVa, uint8_t **outCpu, uint32_t *outHandle) {
+     if (outHandle) *outHandle = 0u;
+     if (gDisplay.flipState < 0 || !gDev.conn || !gDisplay.gpuVa) return -1;
+@@ -1212,6 +1223,8 @@
+     if (outHandle) *outHandle = handle;
+     return (int)out[0];
+ }
++
++#endif
+ 
+ // Only WindowServer tracks live HDMI changes. A size mismatch shortens the polling interval.
+ static void malum_follow(MalumDisplay *display, BOOL sizeMismatch) {
+@@ -1237,6 +1250,7 @@
+     malum_follow(&gDisplay, sizeMismatch);
+ }
+ 
++#ifndef MALUM_RK3588_MALI_METAL
+ static int64_t malum_scanout_flip(int idx) {
+     uint64_t in = (uint64_t)idx, out[1] = {0};
+     uint32_t oc = 1;
+@@ -1257,6 +1271,7 @@
+     }
+     return -1;
+ }
++#endif
+ 
+ static inline void malum_present_fit_rect(NSUInteger srcW, NSUInteger srcH, uint32_t fbW, uint32_t fbH,
+                                           uint32_t *outX, uint32_t *outY, uint32_t *outW, uint32_t *outH) {
+@@ -1306,12 +1321,21 @@
+     return logFd;
+ }
+ 
++#include "late_completion.inc"
++
+ - (void)commit {
+     /* The scanout converter may read another import of the same IOSurface. It joins the compositor's open
+      * job, so the passes folded into that job are finished after it is queued. */
+     const BOOL queue = rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent;
+     const BOOL folded = queue || (gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE));
+-    const BOOL appAsync = !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() &&
++#ifdef MALUM_RK3588_MALI_METAL
++    mali_batch_commit(&_renderTicket);
++    const BOOL hand = rv_can_hand(self);
++    if (!hand) rv_handed_wait();
++#else
++    const BOOL hand = NO;
++#endif
++    const BOOL appAsync = !hand && !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() &&
+                           !rv_cb_defers(self) && !_cpuWrotePresent && !gDisplay.cpu[0] &&
+                           (__atomic_load_n(&_renderTicket.outstanding, __ATOMIC_ACQUIRE) != 0 ||
+                            __atomic_load_n(&_renderTicket.kept, __ATOMIC_ACQUIRE) != 0);
+@@ -1319,7 +1343,7 @@
+         /* Stage-2 async -commit: kick off any passmerge-kept passes now without stalling;
+          * rv_app_overlap_finish will retire the ticket, present drawables, and run handlers. */
+         mfrp_flush_kept(&_renderTicket);
+-    } else if (queue) {
++    } else if (queue || hand) {
+         /* rv_render_barrier: below, or once the display's job has run (rv_overlap_finish) */
+     } else if (folded) {
+         mfrp_draw_barrier();
+@@ -1345,8 +1369,15 @@
+                                         _presentTex->_height != gDisplay.mode.height));
+     // With two outputs, IOMobileFramebuffer SwapSubmit carries the
+     // authoritative IOSurface and display ID and performs the hardware flip.
++#ifdef MALUM_RK3588_MALI_METAL
++    // Here too, and the show thread flips (rv_show_swaps).
++    BOOL doPresent = NO;
++    rv_show_start(_device);
++    rv_show_commit(self);
++#else
+     BOOL doPresent = (!gDev.displayDirectedSwaps && gDisplay.cpu[0] && _presentTex &&
+                       _presentTex->_contents && _presentTex->_width && _presentTex->_height);
++#endif
+     if (doPresent) {
+         static uint64_t gLastHighRankTick = 0;
+         static NSUInteger gPendR1W = 0, gPendR1H = 0;
+@@ -1375,20 +1406,32 @@
+     if (doPresent)
+         malum_present_fit_rect(_presentTex->_width, _presentTex->_height, gDisplay.mode.width,
+                                gDisplay.mode.height, &fitX, &fitY, &fitW, &fitH);
+-    /* Acquire the tear-free scanout backbuffer before encoding the format-conversion/scale pass
+-     * so we can render directly into the HVS backbuffer and eliminate the 5.7 ms scanout TFU copy. */
++#ifdef MALUM_RK3588_MALI_METAL
++    if (hand) {
++        if (rv_hand_over(self)) return;
++        rv_handed_wait();
++        mfrp_desktop_barrier();
++        rv_render_barrier(self);
++    }
++#endif
++    /* Reserve the destination before encoding the format conversion or touching either CPU plane. */
+     uint32_t scanVa = gDisplay.gpuVa;
+     uint8_t *scanCpu = gDisplay.cpu[0];
++    const double timingAcquire = timingFd >= 0 ? rv_host_seconds() : 0.0;
++#ifdef MALUM_RK3588_MALI_METAL
++    const int scanIdx = -1;
++#else
+     uint32_t scanHandle = gDisplay.handle;
+-    const double timingAcquire = timingFd >= 0 ? rv_host_seconds() : 0.0;
+     const int scanIdx =
+         (doPresent && gIsWindowServer) ? malum_scanout_acquire(&scanVa, &scanCpu, &scanHandle) : -1;
++#endif
+     const double timingAcquired = timingFd >= 0 ? rv_host_seconds() : 0.0;
+     /* not shown: the next commit brings a newer picture and asks again */
+     const BOOL held = scanIdx == MALUM_SCANOUT_HELD;
+     if (held) doPresent = NO;
+     int directPresented = 0;
+     MalumV3DTexture *gpuStage = nil;
++#ifndef MALUM_RK3588_MALI_METAL
+     if (doPresent && gDisplay.gpuVa && mfws_enabled() && (gDisplay.mode.pitch & 3u) == 0) {
+         NSUInteger ppf = _presentTex->_pixelFormat;
+         BOOL sameSize =
+@@ -1441,6 +1484,7 @@
+             }
+         }
+     }
++#endif
+     const double timingBeforeFinalFlush = timingFd >= 0 ? rv_host_seconds() : 0.0;
+     /* the conversion may join the open job (onepass), so it comes before the flush */
+     uint64_t overlapJob = 0;
+@@ -1551,10 +1595,14 @@
+             }
+         }
+         int cpuPresented = 0;
++        static uint32_t gCpuFit[MALUM_DISPLAY_BUFFERS][4];
++        uint32_t *cf = gCpuFit[scanIdx > 0 ? scanIdx : 0];
++#ifdef MALUM_RK3588_MALI_METAL
++        if (_rvErr[0]) scanCpu = NULL;
++        // A failed pass may also have overwritten the previous letterbox.
++        if (directPresented || _rvErr[0]) cf[2] = 0;
++#endif
+         if (!directPresented && !tfuPresented && scanCpu) {
+-            /* letterbox bars are cleared once per buffer and fit rectangle */
+-            static uint32_t gCpuFit[MALUM_DISPLAY_BUFFERS][4];
+-            uint32_t *cf = gCpuFit[scanIdx > 0 ? scanIdx : 0];
+             if ((fitX != 0u || fitY != 0u || fitW != gDisplay.mode.width || fitH != gDisplay.mode.height) &&
+                 (fitX != cf[0] || fitY != cf[1] || fitW != cf[2] || fitH != cf[3])) {
+                 size_t clrLen = (size_t)gDisplay.mode.height * (size_t)gDisplay.mode.pitch;
+@@ -1577,10 +1625,12 @@
+          * show the new frame from the next display frame start on */
+         const double timingCopied = timingFd >= 0 ? rv_host_seconds() : 0.0;
+         int64_t flipFrame = -1;
++#ifndef MALUM_RK3588_MALI_METAL
+         if (scanIdx >= 0 && (directPresented || tfuPresented || cpuPresented)) {
+             __sync_synchronize();
+             flipFrame = malum_scanout_flip(scanIdx);
+         }
++#endif
+         if (gIsWindowServer) rv_ws_wait_frame();
+         if (gIsWindowServer && !MALUM_GRAPHICS_DIAGNOSTICS) mfcs_perf_take(NULL);
+         if (gIsWindowServer && MALUM_GRAPHICS_DIAGNOSTICS) {
+--- a/drivers/v3d71/metal/plugin/compute_encoder.inc
++++ b/drivers/v3d71/metal/plugin/compute_encoder.inc
+@@ -38,10 +38,9 @@
+         if (!rv_create_bo(gDev.conn, len, out3)) return NO;
+         mach_vm_address_t addr = 0;
+         mach_vm_size_t sz = 0;
+-        if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,
+-                                 kIOMapAnywhere | 0x300u) != KERN_SUCCESS ||
++        if (rv_map_bo(gDev.conn, (uint32_t)out3[0], &addr, &sz) != KERN_SUCCESS ||
+             !addr || sz < len) {
+-            if (addr) IOConnectUnmapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), addr);
++            if (addr) rv_unmap_bo(gDev.conn, (uint32_t)out3[0], addr);
+             uint64_t fh = out3[0];
+             IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
+                                       NULL);
+@@ -290,6 +289,11 @@
+  * Returns YES when the kernel may instead queue behind that work (csqueue): every texture is in GPU
+  * memory already (no host mirror to fill now) and no buffer is the application's own memory. */
+ - (BOOL)rvFlushForDispatch {
++#ifdef MALUM_RK3588_MALI_METAL
++    /* The owner orders cache maintenance with the preceding render passes.
++     * Only a CPU mirror upload needs a producer-side resource wait. */
++    return rv_ws_cs_queue() && !_usesIndirect;
++#else
+     BOOL queue = rv_ws_cs_queue() && !_usesIndirect;
+     for (int i = 0; i < 16 && queue; ++i) {
+         MalumV3DTexture *r = rv_tex_root(_boundTexs[i]);
+@@ -344,12 +348,13 @@
+         mfws_flush();
+     }
+     return queue;
++#endif
+ }
+ /* Run an AIR kernel (mfcs): resolve the bound resources to GPU memory and dispatch on the
+  * CSD; the job has finished and the caches are synchronised when this returns. */
+ - (void)rvDispatchAir:(MTLSize)grid threadsPerThreadgroup:(MTLSize)tg threads:(const MTLSize *)threads {
+     struct mfcs_bindings *b = calloc(1, sizeof(*b));
+-    struct rv_mirror_set mir = {0};
++    struct rv_mirror_set mir = {.ranged = 1};
+     uint32_t texMir = 0; /* bit i: texture i runs from its host-memory mirror */
+     char emsg[320];
+     emsg[0] = 0;
+@@ -381,18 +386,27 @@
+             b->buffers[i].bytes_len = (uint32_t)_csBytesLen[i];
+         } else if (_boundBufs[i]) {
+             MalumV3DBuffer *bb = _boundBufs[i];
++            const uint64_t reads = mfcs_pipeline_buffer_reads((struct mfcs_pipeline *)_pso->_mfcs, (unsigned)i);
++            if (!reads) continue; /* bound for another kernel of the encoder */
+             uint32_t bh = 0, bva = 0;
+             if (!rv_buf_gpu(bb, &bh, &bva)) {
+                 snprintf(emsg, sizeof(emsg), "buffer %d (%lu bytes) has no GPU memory", i,
+                          (unsigned long)bb->_length);
+                 goto fail;
+             }
+-            rv_mirror_note(&mir, bb);
++            const BOOL sized = reads != UINT64_MAX;
++            const MalumByteRange r = sized ? malum_arg_range(_boundOffs[i], reads, bb->_length)
++                                           : malum_range_clip(0, bb->_length, bb->_length);
++            (void)rv_mirror_note_range(&mir, bb, r);
++#ifdef MALUM_RK3588_MALI_METAL
++            b->buffers[i].surface_id = bb->_iosurface ? IOSurfaceGetID(bb->_iosurface) : bb->_blitSurfaceID;
++#endif
+             b->buffers[i].handle = bh;
+             b->buffers[i].owned_bo = rv_owned_buffer(bb);
+             b->buffers[i].va = bva;
+             b->buffers[i].offset = (uint32_t)_boundOffs[i];
+             if (i < 2) b->buffers[i].touch_bytes = _rvTouch[i];
++            if (sized && !malum_range_is_empty(r)) b->buffers[i].touch_bytes = (uint32_t)(r.hi - r.lo);
+             b->buffers[i].size = _boundOffs[i] < bb->_length ? (uint32_t)(bb->_length - _boundOffs[i]) : 0;
+         }
+     }
+@@ -464,6 +478,12 @@
+         }
+         rv_bind_plane(mt, rv_tex_root(t)->_pixelFormat);
+     }
++#ifdef MALUM_RK3588_MALI_METAL
++    if (mir.failed) {
++        snprintf(emsg, sizeof(emsg), "out of memory for the mirrored buffers");
++        goto fail;
++    }
++#endif
+     b->imageblock_width = (uint32_t)_ibWidth;
+     b->imageblock_height = (uint32_t)_ibHeight;
+     for (int i = 0; i < MFCS_MAX_TG_BUFFERS; ++i)
+@@ -484,6 +504,10 @@
+             gthreads[1] = (uint32_t)threads->height;
+             gthreads[2] = (uint32_t)threads->depth;
+         }
++#ifdef MALUM_RK3588_MALI_METAL
++        if (texMir) b->ticket = NULL;
++        if (b->ticket && !mir.n) b->queue_behind = MALI_QUEUE_GPU_BUFFERS;
++#endif
+         rv_mirror_upload(&mir);
+         const double t0 = rv_host_seconds();
+         int ok = mfcs_dispatch((struct mfcs_pipeline *)_pso->_mfcs, b, tgs, tpg, threads ? gthreads : NULL,
+@@ -496,7 +520,10 @@
+             if (!gIsWindowServer && tgs[0] && tgs[1] && tgs[2] &&
+                 !__atomic_exchange_n(&firstCompute, 1, __ATOMIC_RELAXED))
+                 malum_public_log("V3D app compute dispatch completed");
+-            if (!b->queued) rv_mirror_writeback(&mir); /* (a queued one writes no buffers) */
++            /* A buffer of which a part was uploaded is only read, and its mirror is stale elsewhere. A queued
++             * kernel never needs mirror writeback. */
++            for (NSUInteger i = 0; !b->queued && i < mir.n; ++i)
++                if (!mir.rng[i].lo && mir.rng[i].hi == mir.b[i]->_length) rv_buf_writeback(mir.b[i]);
+             rv_mirror_free(&mir);
+             const uint32_t wmask = mfcs_pipeline_tex_write_mask((struct mfcs_pipeline *)_pso->_mfcs);
+             for (int i = 0; i < 16; ++i) {
+--- a/drivers/v3d71/metal/plugin/desktop_air.inc
++++ b/drivers/v3d71/metal/plugin/desktop_air.inc
+@@ -49,7 +49,11 @@
+     static uint64_t sNext = 0;
+     if (sEnv < 0) {
+         const char *e = getenv("MALUM_WS_AIR");
++#ifdef MALUM_RK3588_MALI_METAL
++        sEnv = !e ? 2 : e[0] == '0' ? 0 : rv_contains(e, "1") ? 1 : 2;
++#else
+         sEnv = !e ? 1 : e[0] == '0' ? 0 : rv_contains(e, "2m") ? 2 : 1;
++#endif
+     }
+     const uint64_t now = rv_uptime_ns();
+     if (MALUM_GRAPHICS_DIAGNOSTICS && now >= sNext) {
+@@ -377,16 +381,23 @@
+     mfrp_set_fold(&ops);
+     mfrp_set_compile_note(rv_ws_compile_note);
+ }
++extern int pthread_main_np(void);
+ static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
+     RvWsAir *w = (RvWsAir *)pso->_rvAir;
+     char err[360];
+-    if (!mfcs_init(gDev.conn)) {
++    if (!mfrp_backend_available(gDev.conn)) {
+         snprintf(w->why, sizeof(w->why), "V3D back end unavailable");
+         pso->_rvAirState = -1;
+     } else {
+         /* the AIR is translated on the compile thread, not here on WindowServer's thread:
+          * fixed_frag_lph_cpf takes seconds per specialisation on the Pi. Pipelines with the same description are one mfrp pipeline. */
++#ifdef MALUM_RK3588_MALI_METAL
++        /* QuartzCore makes a specialised pipeline on a queue of its own and draws with the generic one until
++         * this returns. Return early there and the next frame compiles the shader on WindowServer's thread. */
++        w->d.defer_translation = pthread_main_np() != 0;
++#else
+         w->d.defer_translation = 1;
++#endif
+         rv_ws_fold_setup();
+         struct mfrp_pipeline *mp = mfrp_pipeline_create(&w->d, err, sizeof(err));
+         if (mp) {
+@@ -713,20 +724,21 @@
+         const uint64_t copied = malum_range_is_empty(done[i]) ? 0 : done[i].hi - done[i].lo;
+         gRvAirStat.mirCopied += copied;
+         gRvAirStat.mirSkipped += b->_length - copied;
+-        if (!wrote[i]) continue;
+-        uint64_t sh = b->_mirHandle;
+-        IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+-    }
+-    if (ordered) {
+-        memcpy(ms->rng + from, done + from, (ms->n - from) * sizeof(*done));
+-        ms->exact = 1;
+-        ms->exactFrom = from;
+-    }
++        if (wrote[i]) rv_mirror_publish(b);
++    }
++    memcpy(ms->rng + from, done + from, (ms->n - from) * sizeof(*done));
++    ms->exact = 1;
++    ms->exactFrom = from;
+     ms->uploaded = ms->n;
+     free(done);
+ }
+ static void rv_ws_air_upload(struct rv_mirror_set *ms, int ranged) {
++#ifdef MALUM_RK3588_MALI_METAL
++    // The replay thread may still read the previous contents of this mirror.
++    rv_mirror_upload_ranged(ms, ranged, 1);
++#else
+     rv_mirror_upload_ranged(ms, ranged, 0);
++#endif
+ }
+ /* Records what one recorded AIR draw can read of each mirrored buffer it uses (mir) in the
+  * pass's set. Reads follow mfrp_buffer_reads: a pointer argument the translation bounds reads up
+@@ -1189,6 +1201,9 @@
+         struct mfrp_attachment *ca = &pd.color[i];
+         ca->pixel_format = (uint32_t)t->_pixelFormat;
+         ca->handle = m->handle;
++#ifdef MALUM_RK3588_MALI_METAL
++        ca->alias = m->surface_id ? m->surface_id : m->alias;
++#endif
+         ca->va = m->va;
+         ca->offset = m->offset;
+         ca->width = m->width;
+@@ -1204,6 +1219,9 @@
+     mfrp_set_bin_window(gIsWindowServer && !e->_planes && !rv_off_word("airwin"));
+     e->_airPass = mfrp_pass_begin(&pd, err, errSize);
+     if (!e->_airPass) return NO;
++#ifdef MALUM_RK3588_MALI_METAL
++    if (gIsWindowServer && !e->_planes) mali_batch_prepare(e->_airPass);
++#endif
+     memset(e->_loads, 1, sizeof(e->_loads));
+     e->_airDst = [dst retain];
+     return YES;
+@@ -1219,7 +1237,7 @@
+     rv_app_tex(&mt, e->_colorTex, NULL);
+     mfrp_desktop_barrier();
+     mfws_flush();
+-    if (!mfcs_init(gDev.conn) || !rv_ws_air_pass_open(e, &mt, err, sizeof(err)))
++    if (!mfrp_backend_available(gDev.conn) || !rv_ws_air_pass_open(e, &mt, err, sizeof(err)))
+         rv_ws_air_log("%u colour attachments not cleared: %s", e->_targets,
+                       err[0] ? err : "V3D back end unavailable");
+     memset(e->_loads, 1, sizeof(e->_loads)); /* once, also when it failed */
+@@ -1246,6 +1264,11 @@
+             if (!rv_ws_mirror_queue()) mfrp_wait_draw(b->_mirHandle);
+         }
+         rv_ws_air_upload(e->_airMir, gIsWindowServer && !rv_off_word("mirrange"));
++#ifdef MALUM_RK3588_MALI_METAL
++        /* only what was uploaded needs a cache clean */
++        for (NSUInteger i = e->_airMir->exactFrom; e->_airMir->exact && i < e->_airMir->n; ++i)
++            mfrp_pass_note_range(pass, e->_airMir->b[i]->_mirHandle, e->_airMir->rng[i].lo, e->_airMir->rng[i].hi);
++#endif
+     }
+     if (gIsWindowServer && dst && dst->_width >= 1280 && dst->_height >= 720 && !rv_off_word("airbbox"))
+         mfrp_ws_bound_draws(pass, rv_ws_air_uploaded, e->_airMir);
+@@ -1257,10 +1280,26 @@
+                                 root->_boHandle && IOSurfaceGetID(root->_iosurface);
+     if (root && e->_cb && !e->_planes && !root->_parentBuf &&
+         (trackedSurface || (!root->_iosurface && (gIsWindowServer || !e->_airMir || !e->_airMir->n))))
+-        mfrp_enqueue(pass, &e->_cb->_renderTicket);
++    {
++#ifdef MALUM_RK3588_MALI_METAL
++        if (gIsWindowServer)
++            mali_batch_enqueue(pass, &e->_cb->_renderTicket);
++        else
++#endif
++            mfrp_enqueue(pass, &e->_cb->_renderTicket);
++    }
+     if (gIsWindowServer)
+         mfrp_set_async(rv_ws_pass_order()); /* the copies made at its end (rp_copy_shadows) */
+-    const int ok = rv_end_color_pass(pass, root, &stored, &us, err, sizeof(err));
++    int ok = 0;
++#ifdef MALUM_RK3588_MALI_METAL
++    if (e->_airMir && e->_airMir->failed) {
++        /* as a pass that the back end can't record */
++        snprintf(err, sizeof(err), "out of memory for the mirrored buffers");
++        mfrp_pass_abort(pass);
++        if (e->_cb) __atomic_store_n(&e->_cb->_renderTicket.failed, 1u, __ATOMIC_RELEASE);
++    } else
++#endif
++        ok = rv_end_color_pass(pass, root, &stored, &us, err, sizeof(err));
+     if (e->_airMir) {
+         if (ok && !gIsWindowServer) rv_mirror_writeback(e->_airMir);
+         rv_mirror_free(e->_airMir);
+@@ -1439,6 +1478,13 @@
+         if (surface) dr.index.surface_id = IOSurfaceGetID(surface);
+         dr.base_vertex = (int32_t)bv;
+     }
++#ifdef MALUM_RK3588_MALI_METAL
++    if (mir.failed) {
++        rv_mirror_free(&mir);
++        rv_ws_air_decline(pso, "out of memory for the mirrored buffers");
++        return NO;
++    }
++#endif
+     /* Avoid a full-screen UIF copy per small backdrop. Keep a live A/B
+      * switch. Both variants execute QuartzCore AIR on V3D. Its argument
+      * named texture0 is at air.location_index 3 (RV_VS_QC_SPC). */
+@@ -1478,8 +1524,14 @@
+      * A draw without a built-in renderer must not disappear on a cold cache. Nor is glass drawn by the
+      * approximation meanwhile: WindowServer redraws only what is damaged, so a menu or the Dock kept that
+      * look until something else changed there. "glassdefer" in malum_off: the approximation, as before. */
++#ifdef MALUM_RK3588_MALI_METAL
++    /* Keep the real shader even on first use. mali_batch_prepare lets recording
++     * overlap the translation until the pass needs the binding map. */
++    const BOOL waitCompile = YES;
++#else
+     const BOOL waitCompile =
+         w->needsShader || dynamicShader || e->_planes || (w->glass && !rv_off_word("glassdefer"));
++#endif
+     const int ready = waitCompile ? 1 : mfrp_draw_ready(&st, err, sizeof(err));
+     if (ready < 0) {
+         rv_mirror_free(&mir);
+--- a/drivers/v3d71/metal/plugin/desktop_encoder.inc
++++ b/drivers/v3d71/metal/plugin/desktop_encoder.inc
+@@ -1733,7 +1733,7 @@
+ - (void)setVertexBuffer:(MalumV3DBuffer *)buf offset:(NSUInteger)off atIndex:(NSUInteger)idx {
+     if (idx < 16) {
+         malum_assign_retained((id *)&_vbufs[idx], buf, "MalumV3DBuffer");
+-        if (_vbufs[idx]) rv_buf_cpu(_vbufs[idx]); /* this encoder reads vertices on the CPU */
++        if (_vbufs[idx]) rv_buf_client(_vbufs[idx]); /* this encoder reads vertices on the CPU */
+         _voffs[idx] = off;
+         if (idx < 8) _vertexData[idx].length = 0;
+     }
+@@ -1750,7 +1750,7 @@
+ - (void)setFragmentBuffer:(MalumV3DBuffer *)buf offset:(NSUInteger)off atIndex:(NSUInteger)idx {
+     if (idx < 16) {
+         malum_assign_retained((id *)&_fbufs[idx], buf, "MalumV3DBuffer");
+-        if (_fbufs[idx]) rv_buf_cpu(_fbufs[idx]);
++        if (_fbufs[idx]) rv_buf_client(_fbufs[idx]);
+         _foffs[idx] = off;
+         if (idx < 12) _fragmentData[idx].length = 0;
+     }
+--- a/drivers/v3d71/metal/plugin/device.inc
++++ b/drivers/v3d71/metal/plugin/device.inc
+@@ -123,7 +123,11 @@
+         /* one background compile at a time in WindowServer, set before its first pipeline (a
+          * compile uses up to three threads: fragment, coordinate and vertex shader, at utility
+          * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. */
++#ifdef MALUM_RK3588_MALI_METAL
++        mfrp_set_compile_threads(2);
++#else
+         mfrp_set_compile_threads(1);
++#endif
+         /* render passes and the compositor share the kernel queue (rv_ws_ordered) */
+         mfrp_set_foreign_wait(mfws_wait_queued);
+         mfws_set_pre_flush(rv_ws_pre_flush);
+@@ -140,9 +144,27 @@
+     if (!self) return nil;
+     mach_port_t conn = gDev.conn;
+     const BOOL opening = !conn;
+-    if (opening && IOServiceOpen(port, mach_task_self(), 0, &conn) != KERN_SUCCESS) {
+-        [self release];
+-        return nil;
++#ifdef MALUM_RK3588_MALI_METAL
++    const uint32_t openType = MALUM_MALI_CLIENT_TYPE;
++#else
++    const uint32_t openType = 0u;
++#endif
++    if (opening) {
++        const kern_return_t openKr = IOServiceOpen(port, mach_task_self(), openType, &conn);
++        if (openKr != KERN_SUCCESS) {
++#ifdef MALUM_RK3588_MALI_METAL
++            static int sAbiOpenLogged = 0;
++            if (!__atomic_exchange_n(&sAbiOpenLogged, 1, __ATOMIC_RELAXED)) {
++                char msg[128];
++                snprintf(msg, sizeof(msg),
++                         "RavynRk3588Metal: IOServiceOpen(type=0x%08x ABI v%u) refused (kr=0x%x)",
++                         openType, (unsigned)MALUM_MALI_ABI_VERSION, (unsigned)openKr);
++                malum_public_log(msg);
++            }
++#endif
++            [self release];
++            return nil;
++        }
+     }
+     MalumGpuInfo info;
+     if (!malum_probe_gpu(conn, &info)) {
+@@ -150,6 +172,28 @@
+         [self release];
+         return nil;
+     }
++#ifdef MALUM_RK3588_MALI_METAL
++    {
++        MalumMaliInfo minfo;
++        size_t msz = sizeof(minfo);
++        memset(&minfo, 0, sizeof(minfo));
++        const kern_return_t mkr =
++            IOConnectCallStructMethod(conn, MALUM_MALI_GET_INFO, NULL, 0, &minfo, &msz);
++        if (mkr != KERN_SUCCESS || msz < sizeof(minfo) || minfo.abi_version != MALUM_MALI_ABI_VERSION) {
++            static int sAbiInfoLogged = 0;
++            if (!__atomic_exchange_n(&sAbiInfoLogged, 1, __ATOMIC_RELAXED)) {
++                char msg[128];
++                snprintf(msg, sizeof(msg),
++                         "RavynRk3588Metal: Mali ABI mismatch (kr=0x%x got v%u need v%u)",
++                         (unsigned)mkr, (unsigned)minfo.abi_version, (unsigned)MALUM_MALI_ABI_VERSION);
++                malum_public_log(msg);
++            }
++            if (opening) IOServiceClose(conn);
++            [self release];
++            return nil;
++        }
++    }
++#endif
+     gDev.accelPort = port;
+     gDev.conn = conn;
+     IORegistryEntryGetRegistryEntryID(port, &gDev.registryID);
+@@ -183,6 +227,9 @@
+         MALUM_TRACE("Mapped display %ux%u pitch=%u size=%u gpuVa=0x%x", gDisplay.mode.width,
+                     gDisplay.mode.height, gDisplay.mode.pitch, gDisplay.mode.size, gDisplay.gpuVa);
+     }
++#ifdef MALUM_RK3588_MALI_METAL
++    rv_show_start(self);
++#endif
+     return self;
+ }
+ /* MTLCopyDeviceForRegistryID asks the accelerator for the outermost device. Without this the
+@@ -219,6 +266,11 @@
+     if (!sArch) sArch = [[MalumV3DArchitecture alloc] init];
+     return sArch;
+ }
++#ifdef MALUM_RK3588_MALI_METAL
++- (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
++- (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G610"]; }
++- (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G610 MP4 (RK3588 CSF)"]; }
++#else
+ - (NSString *)vendorName { return [NSString stringWithUTF8String:"Broadcom"]; }
+ - (NSString *)familyName { return [NSString stringWithUTF8String:"VideoCore VII"]; }
+ - (NSString *)productName {
+@@ -228,6 +280,7 @@
+              gDev.iprev);
+     return [NSString stringWithUTF8String:name];
+ }
++#endif
+ /* Such an attachment can be cleared and tested but not loaded or stored here (rp_zs_attachment), and an
+  * application that is told YES takes it for its depth buffers: ANGLE does for every WebGL context with
+  * depth and stencil. Told NO it takes Depth32Float_Stencil8, which does all of it. WindowServer keeps
+@@ -313,7 +366,14 @@
+                                                                                 : 512UL * 1024UL * 1024UL;
+ }
+ - (NSUInteger)currentAllocatedSize { return (NSUInteger)gDev.allocatedBytes; }
++#ifdef MALUM_RK3588_MALI_METAL
++- (MTLSize)maxThreadsPerThreadgroup {
++    NSUInteger n = mfcs_pipeline_max_threads(NULL);
++    return (MTLSize){n, n, n};
++}
++#else
+ - (MTLSize)maxThreadsPerThreadgroup { MTLSize s = {1024, 1024, 1024}; return s; }
++#endif
+ /* Memory the GPU works in: system RAM (no VRAM), bounded by V3D's 32-bit MMU address space;
+  * 3/4 of RAM is left to the GPU like on other unified-memory Macs. */
+ - (uint64_t)sharedMemorySize {
+@@ -383,7 +443,11 @@
+ /* V3D's tile buffer holds 1 or 4 samples per pixel (TILE_RENDERING_MODE_CFG multisample_mode_4x);
+  * 4x textures, render passes, resolves, sample masks, per-sample shading and texture2d_ms reads */
+ - (BOOL)supportsTextureSampleCount:(NSUInteger)count {
++#ifdef MALUM_RK3588_MALI_METAL
++    return count == 1; /* the staging path has no Metal multisample layout conversion */
++#else
+     return count == 1 || count == 4;
++#endif
+ }
+ /* The encoder and pipeline accept one view. V3D has no multiview support. */
+ - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count {
+@@ -440,7 +504,14 @@
+                    deallocator:(id)dealloc {
+     (void)options;
+     if (!ptr || !length) return [self newBufferWithLength:(length ? length : 4096) options:options];
+-    return [[MalumV3DBuffer alloc] initNoCopyWithDevice:self bytes:ptr length:length deallocator:dealloc];
++    MalumV3DBuffer *b = [[MalumV3DBuffer alloc] initNoCopyWithDevice:self
++                                                               bytes:ptr
++                                                              length:length
++                                                         deallocator:dealloc];
++#ifdef MALUM_RK3588_MALI_METAL
++    if (b) rv_client_import(b);
++#endif
++    return b;
+ }
+ /* Every pair of sizes once, outside the trace limit of MALUM_TRACE. Diagnostic builds also write them to a
+  * file of their own, started anew by each WindowServer. */
+@@ -570,6 +641,12 @@
+         [desc respondsToSelector:@selector(mipmapLevelCount)] ? [desc mipmapLevelCount] : 1u;
+     if (tt == 8u)
+         snprintf(buf, n, "texture type 8: multisample arrays are not supported");
++#ifdef MALUM_RK3588_MALI_METAL
++    else if (pf == 260u || pf == 261u)
++        snprintf(buf, n, "Mali cannot import combined depth/stencil planes");
++    else if (tt == 4u || sc > 1u)
++        snprintf(buf, n, "Mali does not support multisample texture storage");
++#endif
+     else if ((tt == 4u || sc > 1u) && gDev.isWindowServer)
+         snprintf(buf, n,
+                  "texture type %lu, sample count %lu: WindowServer's compositor renders single-sampled (4x "
+@@ -732,6 +809,12 @@
+     tex->_rvLevels = levels > 1 ? levels : 1;
+     tex->_allocationBytes = total;
+     bytes = total; /* _bytesLen describes a single level-zero image */
++#ifdef MALUM_RK3588_MALI_METAL
++    int wantHwBo =
++        gDev.useHwBo || side > 1 || (imgs0 > 1 && bytes <= 64u * 1024u * 1024u) ||
++        (gIsWindowServer && bytes <= 40u * 1024u * 1024u &&
++         ((rv_msg_u(desc, @selector(usage), 0) & 4u) || (w >= 4 && h >= 4)));
++#else
+     int wantHwBo =
+         gDev.useHwBo || side > 1 || (imgs0 > 1 && bytes <= 64u * 1024u * 1024u) ||
+         (gIsWindowServer &&
+@@ -743,6 +826,7 @@
+           /* RG8, R16 and RG16 that are drawn into: chroma and 10-bit planes on their way into a recording */
+           ((pf == 30u || pf == 20u || pf == 60u) && (rv_msg_u(desc, @selector(usage), 0) & 4u) && w >= 8 &&
+            h >= 8 && bytes <= 40u * 1024u * 1024u)));
++#endif
+     if (wantHwBo && gDev.conn) {
+         uint64_t out3[3] = {0, 0, 0};
+         if (rv_create_bo(gDev.conn, bytes, out3)) {
+@@ -750,8 +834,7 @@
+             tex->_gpuVa = (uint32_t)out3[1];
+             mach_vm_address_t addr = 0;
+             mach_vm_size_t sz = 0;
+-            if (IOConnectMapMemory64(gDev.conn, tex->_boHandle, mach_task_self(), &addr, &sz,
+-                                     kIOMapAnywhere | 0x300u) == KERN_SUCCESS &&
++            if (rv_map_bo(gDev.conn, tex->_boHandle, &addr, &sz) == KERN_SUCCESS &&
+                 addr) {
+                 tex->_ownedBoMap = addr;
+                 tex->_contents = (void *)(uintptr_t)addr;
+@@ -1300,7 +1383,7 @@
+                  d.vs_name, d.fs_name, rt_over, (unsigned)MFRP_MAX_RTS);
+     } else if (!linked_ok) {
+         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, why);
+-    } else if (!mfcs_init(gDev.conn)) {
++    } else if (!mfrp_backend_available(gDev.conn)) {
+         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): V3D back end unavailable", d.vs_name,
+                  d.fs_name);
+     } else {
+@@ -1822,7 +1905,11 @@
+     return 128;
+ }
+ - (NSUInteger)maxTotalComputeThreadsPerThreadgroup {
++#ifdef MALUM_RK3588_MALI_METAL
++    return mfcs_pipeline_max_threads(NULL);
++#else
+     return 1024;
++#endif
+ }
+ - (NSUInteger)maxComputeThreadgroupMemoryAlignmentBytes {
+     return 16;
+--- a/drivers/v3d71/metal/plugin/objects.inc
++++ b/drivers/v3d71/metal/plugin/objects.inc
+@@ -17,6 +17,12 @@
+     NSString *_label;
+     /* GPU mirror of a buffer without a BO of its own (see rv_buf_gpu) */
+     uint32_t _mirHandle, _mirVa;
++#ifdef MALUM_RK3588_MALI_METAL
++    uint32_t _blitSurfaceID; /* borrowed texture import, no IOSurface lock to release */
++    /* newBufferWithBytesNoCopy (rv_client_import) */
++    MalumV3DBuffer *_rvNextClient;
++    BOOL _rvClientListed, _rvClientOverlaps;
++#endif
+     void *_mirMap;
+     mach_vm_size_t _mirMapLen;
+     /* newBufferWithIOSurface: the surface's memory (locked while the buffer lives); _boHandle /
+@@ -103,6 +109,8 @@
+     uint8_t _gpuNeedsCpuSync;
+     uint32_t _lastIosurfSeed;
+     uint64_t _contentGen;
++    uint64_t _cleanedGen; /* rv_tex_cleaned: the content whose CPU writes are in the memory of _cleanedHandle */
++    uint32_t _cleanedHandle;
+     /* 8-bit Y'CbCr storage (pixel formats 240/241/501/562 and 500/502/503, see rv_ycc_describe):
+      * _rvYccOrder 0 = not Y'CbCr, 1 = Cb Y'0 Cr Y'1 ('2vuy'), 2 = Y'0 Cb Y'1 Cr ('yuvs'),
+      * 3 = two planes (Y' plane, then Cb Cr plane: _alphaContents / _alphaPitch / _alphaLen with
+@@ -383,12 +391,35 @@
+         r->_gpuNeedsCpuSync = 0;
+     }
+ }
++#ifdef MALUM_RK3588_MALI_METAL
++/* mali/drm/malum_drm_mali.c */
++extern int malum_drm_bo_sync(uint32_t kernel_handle, uint64_t offset, uint64_t length, uint32_t sync_op);
++/* A texture that the CPU wrote stays "not clean" until the GPU writes it, and every job that samples such a texture
++ * writes all its cache lines back again: up to 1 ms for the desktop picture. Once for each content is enough, and it
++ * happens here. An application's IOSurface keeps the clean in every job, as its other textures don't share this
++ * generation. */
++static inline int rv_tex_cleaned(MalumV3DTexture *r) {
++    if (!r->_boHandle || (!gIsWindowServer && r->_iosurface)) return 0;
++    if (!r->_contentGen) r->_contentGen = ++gMalumTexGen;
++    if (r->_cleanedGen == r->_contentGen && r->_cleanedHandle == r->_boHandle) return 1;
++    const uint64_t gen = r->_contentGen;
++    if (malum_drm_bo_sync(r->_boHandle, 0, 0, MALUM_MALI_SYNC_CLEAN_FOR_GPU)) return 0;
++    r->_cleanedGen = gen;
++    r->_cleanedHandle = r->_boHandle;
++    return 1;
++}
++#endif
+ static inline int rv_tex_is_gpu_clean(MalumV3DTexture *t) {
+-    if (!gIsWindowServer || !t) return 0;
+-    MalumV3DTexture *r = rv_tex_root(t);
++    MalumV3DTexture *r = t ? rv_tex_root(t) : nil;
+     if (!r || r->_parentBuf) return 0;
++#ifndef MALUM_RK3588_MALI_METAL
++    if (!gIsWindowServer) return 0;
+     rv_tex_refresh_iosurf(r);
+     return r->_cpuDirty == 0;
++#else
++    rv_tex_refresh_iosurf(r);
++    return (gIsWindowServer && r->_cpuDirty == 0) || rv_tex_cleaned(r);
++#endif
+ }
+ static inline uint64_t rv_tex_gen(MalumV3DTexture *t) {
+     if (!t) return 0;
+--- a/drivers/v3d71/metal/plugin/pipeline_classify.inc
++++ b/drivers/v3d71/metal/plugin/pipeline_classify.inc
+@@ -145,7 +145,11 @@
+ /* deepqueue: jobs and passes of a whole frame may wait to be retired. "deepqueue" in malum_off: 4 and 3 as
+  * before (mfws.c checks the word itself). */
+ static void rv_ws_queue_depth(void) {
++#ifdef MALUM_RK3588_MALI_METAL
++    mfrp_set_depth(64); /* a picture has about 55, and nobody waits for its end */
++#else
+     mfrp_set_depth(rv_off_word("deepqueue") ? 3 : 9);
++#endif
+     mf_iokit_seq_cache = !rv_off_word("seqcache");
+     mf_iokit_wait_room = !rv_off_word("queueroom");
+ }
+--- a/drivers/v3d71/metal/plugin/runtime.inc
++++ b/drivers/v3d71/metal/plugin/runtime.inc
+@@ -73,6 +73,27 @@
+     mach_port_t task, mach_vm_address_t *addr, mach_vm_size_t *sz, uint32_t opts);
+ extern kern_return_t IOConnectUnmapMemory64(mach_port_t conn, uint32_t memType, mach_port_t intoTask,
+                                             mach_vm_address_t atAddress);
++#ifdef MALUM_RK3588_MALI_METAL
++/* mali/drm/malum_drm_map.c: Mesa maps the same buffers, and IOKit has one mapping for both */
++extern kern_return_t malum_bo_map(mach_port_t conn, uint32_t handle, uint32_t options, mach_vm_address_t *at,
++                                  mach_vm_size_t *size);
++extern kern_return_t malum_bo_unmap(mach_port_t conn, uint32_t handle, int keep);
++#endif
++static kern_return_t rv_map_bo(mach_port_t conn, uint32_t handle, mach_vm_address_t *at, mach_vm_size_t *size) {
++#ifdef MALUM_RK3588_MALI_METAL
++    return malum_bo_map(conn, handle, kIOMapAnywhere | 0x300u, at, size);
++#else
++    return IOConnectMapMemory64(conn, handle, mach_task_self(), at, size, kIOMapAnywhere | 0x300u);
++#endif
++}
++static kern_return_t rv_unmap_bo(mach_port_t conn, uint32_t handle, mach_vm_address_t at) {
++#ifdef MALUM_RK3588_MALI_METAL
++    (void)at;
++    return malum_bo_unmap(conn, handle, 0);
++#else
++    return IOConnectUnmapMemory64(conn, handle, mach_task_self(), at);
++#endif
++}
+ extern uint32_t IOSurfaceGetID(void *surface);
+ extern uint32_t IOSurfaceGetSeed(void *surface);
+ extern void IOSurfaceIncrementUseCount(void *surface);
+@@ -128,7 +149,12 @@
+ extern void *method_getImplementation(void *m);
+ extern void *method_setImplementation(void *m, void *imp);
+ extern SEL sel_registerName(const char *name);
+-#include "mfcs.h"       /* Metal compute pipelines from AIR on V3D (CSD) */
++#include "mfcs.h"       /* Metal compute/render pipelines from AIR (V3D or RK3588 Mali-G610 Gallium) */
++#define mfrp_backend_available(conn) mfcs_init(conn)
++#ifdef MALUM_RK3588_MALI_METAL
++#include "mali_gallium_present.h"
++#include "mali_batch.h"
++#endif
+ #include "air_stitch.h" /* AIR reflection ([[stitchable]] functions, function constants) */
+ extern void *_os_log_default_sym __asm__("__os_log_default");
+ extern void _os_log_impl(void *dso, void *log, uint8_t type, const char *format, uint8_t *buf, uint32_t size);
+--- a/drivers/v3d71/metal/plugin/surfaces.inc
++++ b/drivers/v3d71/metal/plugin/surfaces.inc
+@@ -71,7 +71,11 @@
+     if (!gMalumMfbSvc) {
+         if (gMalumMfbTried >= 8) return;
+         ++gMalumMfbTried;
++#if defined(MALUM_RK3588_MALI_METAL)
++        void *m = IOServiceMatching("RavynRk3588MobileFramebuffer");
++#else
+         void *m = IOServiceMatching("MalumPi5MobileFramebuffer");
++#endif
+         if (m) gMalumMfbSvc = IOServiceGetMatchingService(0u, m);
+         if (!gMalumMfbSvc) {
+             m = IOServiceMatching("IOMobileFramebuffer");
+@@ -541,7 +545,11 @@
+     return (uint64_t)(uintptr_t)self;
+ }
+ - (NSString *)name {
++#ifdef MALUM_RK3588_MALI_METAL
++    return [NSString stringWithUTF8String:"arm_mali_g610"];
++#else
+     return [NSString stringWithUTF8String:"broadcom_v3d71"];
++#endif
+ }
+ @end
+ 
+--- a/drivers/v3d71/metal/plugin/textures.inc
++++ b/drivers/v3d71/metal/plugin/textures.inc
+@@ -26,9 +26,11 @@
+         /* a view owns only its registration, label and kernel mirror; the storage is the root's */
+         retire_texture(self);
+         if (_csMirH && _conn) {
++#ifdef MALUM_RK3588_MALI_METAL
++            mfrp_wait_resource(_csMirH);
++#endif
+             if (_csMirMap)
+-                IOConnectUnmapMemory64(_conn, _csMirH, mach_task_self(),
+-                                       (mach_vm_address_t)(uintptr_t)_csMirMap);
++                rv_unmap_bo(_conn, _csMirH, (mach_vm_address_t)(uintptr_t)_csMirMap);
+             mfcs_invalidate_bo(_csMirH); /* its jobs, and the tiled copies kept under its handle */
+             uint64_t fh = _csMirH;
+             IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
+@@ -58,7 +60,7 @@
+         mfrp_wait_resource(_csMirH);
+         mfcs_invalidate_bo(_csMirH);
+         if (_csMirMap)
+-            IOConnectUnmapMemory64(_conn, _csMirH, mach_task_self(), (mach_vm_address_t)(uintptr_t)_csMirMap);
++            rv_unmap_bo(_conn, _csMirH, (mach_vm_address_t)(uintptr_t)_csMirMap);
+         uint64_t fh = _csMirH;
+         IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
+         _csMirH = 0;
+--- a/drivers/v3d71/metal/plugin/ycbcr_target.inc
++++ b/drivers/v3d71/metal/plugin/ycbcr_target.inc
+@@ -15,18 +15,21 @@
+     if (!t || t->_viewOf || !t->_iosurface || t->_ioPlane || !t->_alphaContents) return NULL;
+     return malum_ycbcr_format(IOSurfaceGetPixelFormat(t->_iosurface), t->_pixelFormat);
+ }
+-/* A picture is 16 MB at 1080p, and a recording needs one per frame: keep the last for a few seconds. */
++/* A picture is 16 MB at 1080p, and a recording needs one per frame: keep the last for a few seconds.
++ * lent: the encoders using it. source, seed: the surface whose colours it holds, 0 for none. */
+ static struct {
+     rv_lock_t lock;
+     MalumV3DTexture *picture;
+-    BOOL lent;
++    unsigned lent;
+     unsigned uses;
++    uint32_t source, seed;
+ } gRvYcc;
+ static MalumV3DTexture *rv_ycc_picture(MalumV3DMTLDevice *dev, NSUInteger w, NSUInteger h) {
+     os_unfair_lock_lock(&gRvYcc.lock);
+     MalumV3DTexture *p = gRvYcc.lent ? nil : gRvYcc.picture;
+     if (p && p->_width == w && p->_height == h) {
+-        gRvYcc.lent = YES;
++        gRvYcc.lent = 1;
++        gRvYcc.source = 0;
+         ++gRvYcc.uses;
+         [p retain];
+         os_unfair_lock_unlock(&gRvYcc.lock);
+@@ -56,7 +59,8 @@
+     if (!gRvYcc.lent) {
+         [gRvYcc.picture release];
+         gRvYcc.picture = [p retain];
+-        gRvYcc.lent = YES;
++        gRvYcc.lent = 1;
++        gRvYcc.source = 0;
+         ++gRvYcc.uses;
+     }
+     os_unfair_lock_unlock(&gRvYcc.lock);
+@@ -70,6 +74,7 @@
+     if (!gRvYcc.lent && gRvYcc.uses == (unsigned)(uintptr_t)uses) {
+         old = gRvYcc.picture;
+         gRvYcc.picture = nil;
++        gRvYcc.source = 0;
+     }
+     os_unfair_lock_unlock(&gRvYcc.lock);
+     [old release];
+@@ -78,7 +83,7 @@
+     os_unfair_lock_lock(&gRvYcc.lock);
+     const BOOL kept = p == gRvYcc.picture;
+     const unsigned uses = gRvYcc.uses;
+-    if (kept) gRvYcc.lent = NO;
++    if (kept) --gRvYcc.lent;
+     os_unfair_lock_unlock(&gRvYcc.lock);
+     if (!kept) return;
+     dispatch_after_f(dispatch_time(0, 3000000000), dispatch_get_global_queue(0, 0), (void *)(uintptr_t)uses,
+@@ -204,18 +209,41 @@
+     [e->_ycc release];
+     e->_ycc = nil;
+ }
+-/* A Y'CbCr surface that a draw into a recording reads (SkyLight copies between such surfaces): its colours, each
+- * pixel with its own chroma sample, in a picture that lives as long as the encoder. */
++/* The kept picture if it already holds these colours: a still wallpaper is converted once, not per frame. */
++static MalumV3DTexture *rv_ycc_converted(uint32_t source, uint32_t seed) {
++    os_unfair_lock_lock(&gRvYcc.lock);
++    MalumV3DTexture *p = source && gRvYcc.source == source && gRvYcc.seed == seed ? gRvYcc.picture : nil;
++    if (p) {
++        ++gRvYcc.lent;
++        ++gRvYcc.uses;
++        [p retain];
++    }
++    os_unfair_lock_unlock(&gRvYcc.lock);
++    return p;
++}
++/* A Y'CbCr surface that a draw reads: its colours, each pixel with its own chroma sample, in a picture that
++ * lives as long as the encoder. Needed by a draw into a recording (SkyLight copies between such surfaces) and,
++ * where there is no mfws compositor to sample the planes (Mali), by every draw. */
+ static MalumV3DTexture *rv_ycc_source(MalumV3DRenderCommandEncoder *e, MalumV3DTexture *t) {
+-    if (!e->_planes || !e->_cb || !rv_ycc_on() || !rv_ycc_format(t)) return t;
++    if ((!e->_planes && mfws_enabled()) || !e->_cb || !rv_ycc_on() || !rv_ycc_format(t)) return t;
+     if (e->_yccSourceOf == t) return e->_yccSource;
+     if (e->_yccSource) return t; /* one is all SkyLight needs */
+-    MalumV3DTexture *p = rv_ycc_picture(t->_device, t->_width, t->_height);
+-    if (!p) return t;
+-    if (!rv_ycc_run(e->_cb, RV_BUILTIN_YCC_LOAD, t, p, YES)) {
+-        rv_ycc_give_back(p);
+-        [p release];
+-        return t;
++    const uint32_t source = IOSurfaceGetID(t->_iosurface), seed = IOSurfaceGetSeed(t->_iosurface);
++    MalumV3DTexture *p = rv_ycc_converted(source, seed);
++    if (!p) {
++        p = rv_ycc_picture(t->_device, t->_width, t->_height);
++        if (!p) return t;
++        if (!rv_ycc_run(e->_cb, RV_BUILTIN_YCC_LOAD, t, p, YES)) {
++            rv_ycc_give_back(p);
++            [p release];
++            return t;
++        }
++        os_unfair_lock_lock(&gRvYcc.lock);
++        if (p == gRvYcc.picture) {
++            gRvYcc.source = source;
++            gRvYcc.seed = seed;
++        }
++        os_unfair_lock_unlock(&gRvYcc.lock);
+     }
+     e->_yccSource = p;
+     e->_yccSourceOf = t; /* the encoder's texture table keeps it, or its last draw is recorded */
+--- a/drivers/v3d71/metal/renderer/display.h
++++ b/drivers/v3d71/metal/renderer/display.h
+@@ -1,5 +1,8 @@
+ #pragma once
+ #include "context.h"
++#ifdef MALUM_RK3588_MALI_METAL
++#include "rk3588_mali_uapi.h"
++#endif
+ 
+ typedef struct {
+     uint64_t generation;
+@@ -51,8 +54,13 @@
+                                        MalumDisplayMode mode) {
+     mach_vm_address_t address = 0;
+     mach_vm_size_t size = 0;
+-    const int status = IOConnectMapMemory64(connection, (index ? MALUM_FB_SECOND : MALUM_FB_PRIMARY) + plane,
+-                                            mach_task_self(), &address, &size, kIOMapAnywhere);
++#ifdef MALUM_RK3588_MALI_METAL
++    if (index || plane > 1) return NULL;
++    const unsigned type = MALUM_MALI_MAP_PLANE0 + plane;
++#else
++    const unsigned type = (index ? MALUM_FB_SECOND : MALUM_FB_PRIMARY) + plane;
++#endif
++    const int status = IOConnectMapMemory64(connection, type, mach_task_self(), &address, &size, kIOMapAnywhere);
+     uint8_t *cpu = (uint8_t *)(uintptr_t)address;
+     return status == KERN_SUCCESS && size >= (uint64_t)mode.pitch * mode.height ? cpu : NULL;
+ }
+@@ -95,13 +103,17 @@
+     uint8_t *cpu = malum_map_plane(connection, display->index, 0, next);
+     if (!cpu) return MalumDisplayRetry;
+ 
++    uint64_t gpu[3] = {0};
++#ifdef MALUM_RK3588_MALI_METAL
++    const bool mapped = false; // Panthor VM_BIND uses per-plane BOs, never a fixed front-buffer VA.
++#else
+     const uint64_t which = display->index;
+-    uint64_t gpu[3] = {0};
+     uint32_t count = 3;
+     const bool mapped =
+         IOConnectCallScalarMethod(connection, MALUM_FRAMEBUFFER_VA, &which, 1, gpu, &count) == KERN_SUCCESS &&
+         count == 3 && gpu[0] && gpu[0] <= UINT32_MAX && gpu[1] && gpu[1] <= UINT32_MAX &&
+         gpu[2] >= (uint64_t)next.pitch * next.height;
++#endif
+     if (!malum_display_mode(connection, display->index, &observed) || !malum_same_mode(observed, next))
+         return MalumDisplayRetry;
+ 
+--- a/drivers/v3d71/metal/v3d/iokit_probe.h
++++ b/drivers/v3d71/metal/v3d/iokit_probe.h
+@@ -6,8 +6,16 @@
+ static inline int malum_probe_gpu(mach_port_t connection, MalumGpuInfo *info) {
+     size_t size = sizeof(*info);
+     if (IOConnectCallStructMethod(connection, MALUM_GPU_INFO, NULL, 0, info, &size) != KERN_SUCCESS ||
+-        size != sizeof(*info) || info->ver != 71 || !info->iprev || !info->total_qpus)
++        size != sizeof(*info))
+         return 0;
++#if defined(MALUM_RK3588_MALI_METAL)
++    /* RK3588 exposes board_rev=0x3588 with zero V3D hardware; Mali-G610 is queried via MALUM_MALI_GET_INFO. */
++    if (info->board_rev != 0x3588u || info->ver != 0u || info->iprev != 0u || info->total_qpus != 0u)
++        return 0;
++#else
++    if (info->ver != 71 || !info->iprev || !info->total_qpus)
++        return 0;
++#endif
+     uint64_t stats[MALUM_QUEUE_WORDS];
+     uint32_t count = MALUM_QUEUE_WORDS;
+     return IOConnectCallScalarMethod(connection, MALUM_QUERY_QUEUE, NULL, 0, stats, &count) == KERN_SUCCESS &&
