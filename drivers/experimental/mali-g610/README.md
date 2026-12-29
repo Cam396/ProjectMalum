@@ -5,8 +5,8 @@ boot-args.
 
 ## What it does
 
-Switches on the GPU's power and clock (GPLL / 12, the voltage stays as U-Boot set it), resets it, reads
-its ID, powers the L2 cache and connects its three interrupts. It can't run anything yet.
+Loads Arm's firmware into 10 MiB that the loader keeps free, starts the GPU's microcontroller and pings
+it. Work for the GPU can't be submitted yet.
 
 ## Where it comes from
 
