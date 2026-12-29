@@ -42,6 +42,27 @@ class Layout(unittest.TestCase):
         self.assertEqual((there["kGicdBytes"], there["kFirmwareFdtPhys"], there["kFirmwareFdtMaxBytes"]), (data.GICD[1], data.FDT_PA, data.FDT_MAX))
         self.assertEqual(there["kDmaPhys"], data.DMA_PA)
         self.assertTrue(data.FDT_PA + data.FDT_MAX <= data.DMA_PA and data.DMA_PA + there["kDmaBytes"] <= data.PHYS_BASE)
+        self.assertEqual(there["kLowRamEnd"], data.LOW_RAM_END)
+        self.assertEqual((there["kPcie3Window"], there["kPcie3WindowBytes"]), data.PCIE3_WINDOW)
+
+    def test_drive_address(self) -> None:
+        self.assertEqual(data.drive_address("0xf0300000"), 0xF030_0000)
+        for wrong in ("0xf0308000", "0xf0100000", "0xf1000000", "0", "0xffffffffffffffff", "disk"):
+            with self.assertRaises(ValueError, msg=wrong):
+                data.drive_address(wrong)
+
+    def test_the_link_as_the_pcie_port_tells_it(self) -> None:
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            raise unittest.SkipTest("no host C++ compiler")
+        with tempfile.TemporaryDirectory() as directory:
+            driver = Path(directory) / "driver"
+            subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{CHIP}", ROOT / "tests/pcie_link_rk3588_driver.cpp",
+                            "-o", driver], check=True)
+            self.assertEqual(subprocess.run([driver], capture_output=True, text=True, timeout=30).stdout, "ok\n")
+
+    def test_the_drive_is_read_only(self) -> None:
+        self.assertIn("inline constexpr bool kReadOnly = true;", (CHIP / "nvme_rk3588.cpp").read_text())
 
     def test_kernel_is_where_its_addresses_say(self) -> None:
         self.assertEqual(data.KC_PA - data.PHYS_BASE, timer.VIRT_BASE - data.VIRT_BASE)
@@ -155,6 +176,9 @@ class Patches(unittest.TestCase):
         self.assertEqual(tree.children["/device-tree/cpus"], ["/device-tree/cpus/cpu0"])
         self.assertEqual(tree.get("/device-tree/product", "product-name"), b"A board\0")
         self.assertFalse(set(tree.nodes) & {f"/device-tree/arm-io/{name}" for name in data.NOT_THERE})
+        self.assertNotIn("root-matching", tree.nodes["/device-tree/chosen"])
+        tree = DeviceTree(data.device_tree(pack.DEVICE_TREE.read_bytes(), data.Board("A board", "LPDDR5"), 32, from_drive=True))
+        self.assertEqual(tree.get("/device-tree/chosen", "root-matching"), data.FROM_SYSTEM_VOLUME)
 
 
 @unittest.skipUnless(GCC, "needs aarch64-linux-gnu-gcc")

@@ -25,6 +25,8 @@ UART2 = (0xFEB5_0000, 0x1000)
 GICD = (0xFE60_0000, 0x1_0000)
 GICR = (0xFE68_0000, 0x10_0000)  # eight cores, 128 KiB each
 GIC_ITS = (0xFE64_0000, 0x2_0000)
+PCIE3_WINDOW = (0xF020_0000, 0xE0_0000)  # where the controller with four lanes passes accesses on
+BAR0_BYTES = 0x1_0000  # of an NVMe drive, as much as the driver maps
 ARM_IO = (0xF000_0000, 0x1000_0000)
 TIMER_HZ = 24_000_000
 A55_HZ = 1_800_000_000  # only what the kernel says; the core runs as the boot loader has set it
@@ -68,6 +70,14 @@ class LayoutError(ValueError):
     pass
 
 
+def drive_address(text: str) -> int:
+    """BAR0 of an NVMe drive as nvme_rk3588.cpp takes it"""
+    address, (first, size) = int(text, 0), PCIE3_WINDOW
+    if address % BAR0_BYTES or not first <= address <= first + size - BAR0_BYTES:
+        raise ValueError(f"{address:#x} is not in the PCIe controller's window, {first:#x} to {first + size:#x}, or not at a multiple of {BAR0_BYTES:#x}")
+    return address
+
+
 def kernel_entry(phys_base: int = PHYS_BASE) -> int:
     return KERNEL_ENTRY_VA - VIRT_BASE + phys_base
 
@@ -87,8 +97,13 @@ def _remove(dt: DeviceTree, path: str) -> None:
         dt.children.pop(path, None)
 
 
+# The kernel starts from the volume with this role, whatever its number (xnu, IOFindBSDRoot()).
+FROM_SYSTEM_VOLUME = (b"<dict><key>IOProviderClass</key><string>AppleAPFSVolume</string><key>IOPropertyMatch</key>"
+                      b"<dict><key>Role</key><array><string>System</string></array></dict></dict>\x00")
+
+
 def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
-                        ramdisk_bytes: int = 0) -> tuple[bytes, dict[str, int]]:
+                        ramdisk_bytes: int = 0, from_drive: bool = False) -> tuple[bytes, dict[str, int]]:
     dt = DeviceTree(stock)
     dt.resolve_placeholders()
     chosen = "/device-tree/chosen"
@@ -115,6 +130,8 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
         dt.put(chosen, "boot-ramdmg-size", struct.pack("<Q", ramdisk_bytes))
         dt.put(chosen, "boot-ramdmg-extents", struct.pack("<QQ", RD_PA, ramdisk_bytes))
         dt.put(chosen, "apfs-preboot-uuid", PREBOOT_UUID)
+    if from_drive:
+        dt.put(chosen, "root-matching", FROM_SYSTEM_VOLUME)
 
     product = "/device-tree/product"
     dt.set(product, "product-name", board.name.encode() + b"\x00")
@@ -152,8 +169,8 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
     return blob, offsets
 
 
-def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0) -> bytes:
-    return device_tree_indexed(stock, board, trustcache_bytes, ramdisk_bytes)[0]
+def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0, from_drive: bool = False) -> bytes:
+    return device_tree_indexed(stock, board, trustcache_bytes, ramdisk_bytes, from_drive)[0]
 
 
 def boot_args(device_tree_bytes: int, ramdisk_bytes: int = 0, extra: str = "") -> bytes:
