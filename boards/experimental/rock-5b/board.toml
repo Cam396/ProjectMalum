@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Minimal serial-boot kext definition for Radxa ROCK 5B (Rockchip RK3588).
+# See docs/BOARDS.md for the fields and the staged experimental board bring-up order.
+name = "Radxa ROCK 5B"
+owner = "0x6e3078"
+drivers = ["experimental/rk3588"]
+boot = "u-boot-booti"
+
+sources = [
+    "osmetaclass_lock.cpp",
+    "rk3588_entry.cpp",
+]
+
+small = [
+    "osmetaclass_lock.cpp",
+    "rk3588_entry.cpp",
+]
