@@ -82,6 +82,12 @@ static inline int lse2_inside(uint64_t va, uint32_t bytes) {
     return (va & (bytes - 1u)) != 0ULL && (va & 15u) + bytes <= 16u && va < (1ULL << 47);
 }
 
+/* Over the end of 16 aligned bytes. An Apple chip then raises the alignment fault before it looks at the page tables: it
+ * is the same for missing, protected and kernel memory (tried on an M1). */
+static inline int lse2_across(uint64_t va, uint32_t bytes) {
+    return (va & 15u) + bytes > 16u;
+}
+
 static inline uint64_t lse2_result(const struct lse2_access *a, uint64_t was, uint64_t operand,
                                    uint64_t swap) {
     const uint32_t up = 64u - 8u * a->bytes; /* compare at the top of the register, where the sign is */

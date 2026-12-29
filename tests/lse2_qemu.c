@@ -378,13 +378,12 @@ static void test_forms(void) {
                 self()->passed = 0;
                 const uint64_t how = run(&a);
                 if (across && !aligned) {
-                    if (!unscaled(f))
-                        check(how == SIG_BUS && self()->passed == 1u && a.pc == USER, "across 16 bytes");
+                    check(how == SIG_BUS && self()->passed == 1u && a.pc == USER, "across 16 bytes");
+                    check(self()->far == (rn == 31u ? at : at | tag), "across 16 bytes: the address");
                 } else {
                     check(how == DONE && self()->passed == 0u, "form does not run");
                     check(same_registers(&a, &b, rn), "registers");
                 }
-                if (across && unscaled(f)) continue; /* byte by byte, as before */
                 int same = 1;
                 for (uint32_t k = 0; k < 32u; ++k)
                     same &= mem[k] == want[k];
@@ -464,6 +463,87 @@ static void test_pages(void) {
     fresh(RW, SEGV);
 }
 
+/* Across 16 bytes the alignment fault comes before everything that the page tables have to say, as on an M1. */
+static void test_across(void) {
+    static arm_saved_state64_t ss;
+    static const uint32_t first[4] = {NONE, RO, RW, UNCACHED};
+    for (uint32_t i = 0; i < form_count; ++i) {
+        const struct form *f = &forms[i];
+        for (uint32_t n = 0; n < 16u; ++n) {
+            const uint32_t over =
+                1u + (uint32_t)(rnd() % (f->bytes - 1u)); /* this many bytes on the far side */
+            const uint64_t tag = n & 8u ? 0x5aull << 56 : 0u;
+            const uint64_t at = (USER + (DATA + 1u) * PAGE - (n & 4u ? 0u : 512u) - over) | tag;
+            fresh(first[n & 3u], LAZY); /* nothing may be paged in either */
+            map(DATA + 1u, phys[DATA + 1u], n & 1u ? NONE : RO);
+            memset(phys[DATA], 0x11, PAGE);
+            memset(phys[DATA + 1u], 0x11, PAGE);
+            const uint64_t how = one(f, at, &ss);
+            check(how == SIG_BUS && self()->far == at && self()->passed == 1u && ss.pc == USER,
+                  "across 16 bytes, whatever the pages are");
+            check(get_reg(&ss, RT) == 0x2222222222222222ull && on_fault[DATA] == LAZY, "across, registers");
+            int same = 1;
+            for (uint32_t k = 0; k < PAGE; ++k)
+                same &= phys[DATA][k] == 0x11u && phys[DATA + 1u][k] == 0x11u;
+            check(same, "across 16 bytes, memory");
+        }
+        if (!unscaled(f)) continue;
+        /* Addresses that are not the program's: the same across 16 bytes. Inside them there is no memory. */
+        static const uint64_t others[] = {0xfffffe0008d80000ull, 0x0000800000000000ull,
+                                          0x5a00800000000000ull};
+        for (uint32_t k = 0; k < sizeof others / sizeof *others; ++k) {
+            check(one(f, others[k] + 15u, &ss) == SIG_BUS && self()->far == others[k] + 15u,
+                  "kernel address, across");
+            check(one(f, others[k] + 1u, &ss) == SIG_SEGV && self()->far == others[k] + 1u &&
+                      self()->passed == 0u,
+                  "kernel address, inside");
+        }
+    }
+    fresh(RW, SEGV);
+}
+
+/* Threads of Rosetta: byte by byte, and nothing is stored if a page is missing. */
+static void test_across_translated(void) {
+    static arm_saved_state64_t ss;
+    self()->translated = self()->bound = 1;
+    for (uint32_t i = 0; i < form_count; ++i) {
+        const struct form *f = &forms[i];
+        if (!unscaled(f)) continue;
+        for (uint32_t over = 1; over < f->bytes; ++over) {
+            for (uint32_t end = 0; end < 2u; ++end) { /* 1: over the end of the page */
+                const uint64_t at = USER + (DATA + 1u) * PAGE - (end ? 0u : 512u) - over;
+                fresh(RW, SEGV);
+                uint8_t *const low = &phys[DATA][PAGE - (end ? 0u : 512u) - over];
+                uint8_t *const high = end ? phys[DATA + 1u] : low + over;
+                memset(phys[DATA + 1u], 0x11, 64);
+                const uint32_t code[2] = {f->insn, 0xd4000001u};
+                set_code(code, 2);
+                random_state(&ss);
+                set_reg(&ss, RN, at);
+                set_reg(&ss, RT, 0x8877665544332211ull);
+                memset(phys[DATA], 0x11, PAGE);
+                self()->passed = 0;
+                check(run(&ss) == DONE && self()->passed == 0u, "translated, across 16 bytes");
+                for (uint32_t b = 0; b < f->bytes; ++b) {
+                    const uint8_t is = b < over ? low[b] : high[b - over];
+                    check(is == (f->stores ? 0x11u * (b + 1u) : 0x11u), "translated, across: memory");
+                }
+                if (!f->stores)
+                    check(get_reg(&ss, RT) == (~0ull >> (64u - 8u * f->bytes) & 0x1111111111111111ull),
+                          "translated, across: value");
+                if (!end) continue;
+                map(DATA + 1u, phys[DATA + 1u], NONE); /* nothing is stored if the second page is missing */
+                memset(phys[DATA], 0x11, PAGE);
+                check(one(f, at, &ss) == SIG_SEGV && self()->far == USER + (DATA + 1u) * PAGE &&
+                          low[0] == 0x11u,
+                      "translated, across: no second page");
+            }
+        }
+    }
+    self()->translated = self()->bound = 0;
+    fresh(RW, SEGV);
+}
+
 /* An aligned LDAPUR or STLUR is emulated through the kernel's alias of the page. A device has none. */
 static void test_device(void) {
     static arm_saved_state64_t ss;
@@ -478,8 +558,10 @@ static void test_device(void) {
         /* the last bytes of RAM, then a device */
         map(DATA, (const void *)(RAM + fake_phys_size - PAGE), RW);
         map(DATA + 1u, (const void *)FLASH, UNCACHED);
+        self()->translated = self()->bound = 1; /* a native program gets SIGBUS before that */
         check(one(&forms[i], USER + (DATA + 1u) * PAGE - 1u, &ss) == SIG_ILL && !illegal,
               "RAM, then a device");
+        self()->translated = self()->bound = 0;
         illegal = 0;
     }
     fresh(RW, SEGV);
@@ -881,6 +963,9 @@ void test_main(void) {
     print("forms\n");
     test_pages();
     print("pages\n");
+    test_across();
+    test_across_translated();
+    print("across 16 bytes\n");
     test_device();
     test_uncached();
     test_passed_on();
