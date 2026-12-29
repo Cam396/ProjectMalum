@@ -5,6 +5,7 @@ What the boards with Rockchip's RK3588 share. So far it is enough for a kernel t
 | File | What it does |
 |---|---|
 | `malum_platform.hpp` | Where the devices are |
+| `rk3588_entry.cpp`, `rk3588_board.hpp` | Where our code starts in the kernel. It calls the board's own file in `kext/`, which starts and stops the drivers |
 | `boot/rk3588_pack.py` | Makes the boot image, one file for U-Boot's `booti`. Each board has a small script that calls it |
 | `boot/rk3588_start.S`, `rk3588_loader.c` | The first code in the image: copies the parts to where they belong |
 | `boot/rk3588_el2.S`, `rk3588_el2.c` | The EL2 stub: answers what Apple's kernel asks of a hypervisor, and passes PSCI on to TF-A |
