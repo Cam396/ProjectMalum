@@ -406,6 +406,8 @@ def hpke_unwrap(private_pem: bytes, enc: bytes, wrapped: bytes) -> bytes:
 
 def aea_key(header: bytes) -> bytes:
     """Unwrap the AEA profile 1 symmetric key named by the archive's auth data."""
+    if len(header) < 12:
+        raise MediaError("not an AEA profile 1 archive")
     magic, profile, auth_len = struct.unpack_from("<4sII", header)
     if magic != b"AEA1" or profile & 0xFFFFFF != 1 or len(header) < 12 + auth_len:
         raise MediaError("not an AEA profile 1 archive")

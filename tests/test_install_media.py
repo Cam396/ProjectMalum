@@ -64,6 +64,8 @@ class TestAeaHeader(unittest.TestCase):
             media.aea_key(b"AEA1" + (2).to_bytes(4, "little") + (0).to_bytes(4, "little"))
         with self.assertRaises(media.MediaError):
             media.aea_key(b"XXXX" + bytes(8))
+        with self.assertRaises(media.MediaError):
+            media.aea_key(b"AEA1")
 
     def test_fcs_url_must_be_https(self) -> None:
         with self.assertRaises(ValueError):
