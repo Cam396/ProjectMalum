@@ -272,6 +272,10 @@ IOReturn pm_setting_changed(OSObject *, const OSSymbol *type, OSObject *value, u
 
 uint32_t g_armed_rel = 0u;
 uint32_t g_armed_cal = 0u;
+uint64_t g_armed_cal_ct = 0u; /* the counter value that g_armed_cal stands for */
+
+/* A date that came while macOS was going to sleep still wakes it. An older one passed while it was awake. */
+constexpr uint64_t kJustDueSeconds = 30u;
 
 void sleep_will_sleep(sleep::Kind) noexcept {
     const uint32_t rel = __atomic_load_n(&g_wake_relative_sec, __ATOMIC_ACQUIRE);
@@ -285,12 +289,14 @@ void sleep_will_sleep(sleep::Kind) noexcept {
     const uint64_t now_ct = read_cntpct();
     if (wait_secs == 0u) {
         if (cal != 0u && rel == 0u) {
-            /* Due before sleep began: arm immediate wake and consume so later sleeps do not re-fire. */
+            /* Used up either way, so later sleeps do not see it again. */
             uint32_t exp = cal;
             __atomic_compare_exchange_n(&g_wake_epoch, &exp, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
             g_armed_cal = 0u;
-            sleep::set_wake_time(now_ct ? now_ct : 1ULL);
-            klog("[PI5-RTC] scheduled wake epoch=%u due (now=%lu), arming immediate wake\n", cal, now_sec);
+            const bool just_due = static_cast<uint64_t>(now_sec) - cal <= kJustDueSeconds;
+            sleep::set_wake_time(!just_due ? 0ULL : now_ct ? now_ct : 1ULL);
+            klog("[PI5-RTC] scheduled wake epoch=%u %s (now=%lu)\n", cal,
+                 just_due ? "is due, waking at once" : "already passed, no wake timer", now_sec);
             return;
         }
         sleep::set_wake_time(0u);
@@ -302,6 +308,7 @@ void sleep_will_sleep(sleep::Kind) noexcept {
         const uint64_t sub = (static_cast<uint64_t>(now_us) * freq) / 1000000ULL;
         if (target_ct > sub && target_ct - sub >= now_ct) target_ct -= sub;
     }
+    g_armed_cal_ct = target_ct;
     sleep::set_wake_time(target_ct);
     if (target_ct != 0u) {
         klog("[PI5-RTC] armed sleep wake in %llu s (cntpct=0x%llx -> 0x%llx, frq=%llu Hz)\n",
@@ -320,9 +327,11 @@ void sleep_did_wake(sleep::Kind, sleep::Reason reason) noexcept {
     } else {
         if (g_armed_rel != 0u) {
             uint32_t exp = g_armed_rel;
-            __atomic_compare_exchange_n(&g_wake_relative_sec, &exp, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+            __atomic_compare_exchange_n(&g_wake_relative_sec, &exp, 0u, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_RELAXED);
         }
-        if (g_armed_cal != 0u && reason == sleep::Reason::Time) {
+        /* Early USB input ends a sleep as Reason::Time too: only a date that has come is used up. */
+        if (g_armed_cal != 0u && g_armed_cal_ct != 0u && read_cntpct() >= g_armed_cal_ct) {
             uint32_t exp = g_armed_cal;
             __atomic_compare_exchange_n(&g_wake_epoch, &exp, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
         }

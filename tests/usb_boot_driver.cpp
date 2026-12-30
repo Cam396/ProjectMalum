@@ -234,7 +234,8 @@ bool kpi_IORegistryEntry_setPropU64(void *, const char *, uint64_t, unsigned int
     return true;
 }
 // A volume's parent is its partition: the address of that field stands for the registry entry ID.
-malum::IORegistryEntry *kpi_IORegistryEntry_copyParentEntry(const void *self, const malum::IORegistryPlane *) {
+malum::IORegistryEntry *kpi_IORegistryEntry_copyParentEntry(const void *self,
+                                                            const malum::IORegistryPlane *) {
     for (Volume &v : g_volumes)
         if (self == &v) return reinterpret_cast<malum::IORegistryEntry *>(&v.partition);
     return nullptr;
@@ -342,9 +343,8 @@ void *kpi_IOService_getMatchingServices(malum::OSDictionary *) {
     return g_volumes.empty() ? nullptr : &g_iterator;
 }
 malum::OSObject *kpi_OSCollectionIterator_getNextObject(void *) {
-    return g_next_volume < g_volumes.size()
-               ? reinterpret_cast<malum::OSObject *>(&g_volumes[g_next_volume++])
-               : nullptr;
+    return g_next_volume < g_volumes.size() ? reinterpret_cast<malum::OSObject *>(&g_volumes[g_next_volume++])
+                                            : nullptr;
 }
 uint64_t kpi_IORegistryEntry_getRegistryEntryID(void *self) {
     for (const Volume &v : g_volumes)
@@ -1028,6 +1028,8 @@ void test_bootdev_cmdline_early() {
     fdt.end_node();
     fdt.end_node();
 
+    /* A first look that fails must not be the last one. */
+    assert(std::strcmp(malum::bootdev::firmware_cmdline(), "") == 0);
     void *buf = nullptr;
     set_fdt_blob(fdt.finish(), buf);
     /* Must read /chosen/bootargs before bootdev::init() so early clock hooks see malum_sleep=1. */

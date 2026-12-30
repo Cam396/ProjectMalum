@@ -186,8 +186,7 @@ const char *store_cmdline(const uint8_t *s, uint32_t len) noexcept {
         buf = heap;
     }
     const char *expected = nullptr;
-    if (__atomic_compare_exchange_n(&g_cmdline, &expected, buf, false, __ATOMIC_ACQ_REL,
-                                    __ATOMIC_ACQUIRE)) {
+    if (__atomic_compare_exchange_n(&g_cmdline, &expected, buf, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         return buf;
     }
     if (heap) kpi_IOFreeData(heap, len + 1u);
@@ -421,7 +420,10 @@ const char *read_firmware_fdt() noexcept {
     uint8_t *copy = nullptr;
     uint32_t size = 0;
     const char *why = copy_firmware_fdt(copy, size);
-    if (why) return why;
+    if (why) {
+        (void)store_cmdline(nullptr, 0u);
+        return why;
+    }
     why = walk_fdt(copy, size);
     release_firmware_fdt(copy, size);
     if (!why) {
@@ -702,7 +704,7 @@ const char *firmware_cmdline() noexcept {
     if (const char *s = __atomic_load_n(&g_cmdline, __ATOMIC_ACQUIRE)) return s;
     uint8_t *copy = nullptr;
     uint32_t size = 0;
-    if (copy_firmware_fdt(copy, size)) return store_cmdline(nullptr, 0u);
+    if (copy_firmware_fdt(copy, size)) return ""; /* not kept: init() tries again and decides */
     const auto v = firmware::Tree{copy, size}.get("/chosen", "bootargs");
     const char *s = store_cmdline(v.bytes, v.size);
     release_firmware_fdt(copy, size);

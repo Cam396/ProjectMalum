@@ -315,11 +315,23 @@ int main(int argc, char **argv) {
         CHECK(g_last_wake_time == 0u);
         g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Button);
 
-        /* Fired future calendar wake is consumed on Reason::Time wake. */
+        /* A date that passed long ago, while macOS was awake, doesn't end the next sleep. */
+        CHECK(send_date("WakeByCalendarDate", wake_date) == kIOReturnSuccess);
+        g_cal_secs = 1798464299UL + 3600UL;
+        g_hook.will_sleep(sleep::Kind::Light);
+        CHECK(g_last_wake_time == 0u);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Button);
+
+        /* Early USB input ends a sleep as Reason::Time: the date is still to come, so it stays. */
         g_cal_secs = 1798460000UL;
         CHECK(send_date("WakeByCalendarDate", wake_date) == kIOReturnSuccess);
         g_hook.will_sleep(sleep::Kind::Light);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Time);
+
+        /* A future calendar wake that has come is used up. */
+        g_hook.will_sleep(sleep::Kind::Light);
         CHECK(g_last_wake_time == 5000ULL + 4299ULL * 54000000ULL);
+        g_cntpct = 5000ULL + 4299ULL * 54000000ULL;
         g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Time);
         g_cal_secs = 1798464300UL;
         g_hook.will_sleep(sleep::Kind::Light);
