@@ -48,7 +48,7 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 
 ## Not there yet
 
-- Writing to the drive, and its interrupt
+- Writing to the drive, and its interrupt. Until then only a shell: the rest of macOS needs to write
 - More than 32 cores: the kernel's arrays have to be moved
 - A clock: the kernel reads 1970
 - USB, network, and everything with a picture

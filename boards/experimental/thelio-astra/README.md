@@ -1,6 +1,7 @@
 # System76 Thelio Astra
 
-Experimental, and **not started on the machine yet**: the loader, the EL2 stub and the packer have only run together in QEMU, with a small test program in the kernel's place.
+Experimental. On the machine it has started once so far: 32 cores, the NVMe drive and macOS's first process (`launchd`) came up on the serial console. `launchd` then stopped,
+because it couldn't add a volume to the write-protected drive. Since then the kernel starts with `-s`, for a shell instead; that hasn't run on the machine yet.
 They are made from the parts that start macOS on this machine in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). What this board shares with others
 that have an Ampere Altra is in [`drivers/experimental/altra/`](../../../drivers/experimental/altra/README.md).
 
@@ -15,7 +16,7 @@ that have an Ampere Altra is in [`drivers/experimental/altra/`](../../../drivers
 
 ## Build
 
-Describe the machine first, on it, in Linux. `lspci -D | grep -i nvme` lists the drives; take the one with macOS on it:
+Describe the machine first, on it, in Linux, in a copy of this repository. `lspci -D | grep -i nvme` lists the drives; take the one with macOS on it:
 
 ```bash
 sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 > machine.json
@@ -36,6 +37,10 @@ python3 boards/experimental/thelio-astra/boot/pack_thelio_astra.py
 boards/experimental/thelio-astra/boot/build_loader.sh
 ```
 
+By default the kernel starts from the first volume with the role System. If the drive has more than one, such as a Base System next to macOS, add
+`--volume` with the volume's UUID (`diskutil info` on a Mac shows it). `--trustcache` adds one of Apple's lists of programs that may run; the
+system's own are among the files that `core/kernel/fetch_macos27_rootfs.py` gets.
+
 That makes `payload.bin` and `MalumAltra.efi` in `build/work/thelio-astra/`. Apple's kernel is in the payload, so don't give it to others.
 
 ## Start
@@ -48,3 +53,4 @@ sudo efibootmgr --create-only --disk /dev/nvme1n1 --part 1 --label Malum --loade
 ```
 
 `sudo efibootmgr --bootnext` with the number that this shows starts it at the next restart only. After that, or if the machine is switched off and on, Linux is back.
+macOS's shell comes up on the serial console, as root.

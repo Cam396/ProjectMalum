@@ -139,8 +139,27 @@ class Payload(unittest.TestCase):
         self.assertTrue(line.endswith(" cpus=32 malum=1"), line)
         self.assertIn(" malum_nvme_dc_ivac=0 ", line)
         self.assertIn(b" rd=disk1s1 -s\0", data.boot_args(data.Layout.of(ASTRA, 64, 1), 0, 1))
+        self.assertIn(b" cpus=1 -s\0", data.boot_args(at, 0, 1, from_drive=True))
         with self.assertRaisesRegex(data.LayoutError, "room for 1023"):
             data.boot_args(at, 0, 1, "x" * 1024)
+
+    def test_volume(self) -> None:
+        self.assertIn(b"<key>Role</key><array><string>System</string></array>", data.start_from())
+        self.assertIn(b"<key>UUID</key><string>0A1B2C3D-0000-4000-8000-000000000001</string>",
+                      data.start_from("0a1b2c3d-0000-4000-8000-000000000001"))
+        with self.assertRaisesRegex(data.LayoutError, "not the UUID"):
+            data.start_from("disk4s1")
+
+    def test_trustcache(self) -> None:
+        first = struct.pack("<I16sI", 1, b"u" * 16, 2) + b"b" * 20 + b"\2\0" + b"c" * 20 + b"\2\0"
+        second = struct.pack("<I16sI", 2, b"v" * 16, 2) + b"a" * 20 + b"\2\0\7\0" + b"b" * 20 + b"\2\0\7\0"
+        self.assertEqual(pack.trustcache([]), struct.pack("<III16xI", 1, 8, 2, 0))
+        self.assertEqual(pack.trustcache([second]), struct.pack("<II", 1, 8) + second)
+        self.assertEqual(pack.trustcache([first, second]), struct.pack("<III16sI", 1, 8, 2, b"u" * 16, 3)
+                         + b"".join(letter * 20 + b"\2\0\0\0" for letter in (b"a", b"b", b"c")))
+        for wrong in (b"", first[:-1], b"\3" + first[1:]):
+            with self.assertRaisesRegex(pack.PackError, "not a trust cache"):
+                pack.trustcache([wrong])
 
     def test_header(self) -> None:
         text = (CHIP / "boot/altra_payload.h").read_text()
@@ -204,7 +223,7 @@ class Payload(unittest.TestCase):
         at = data.Layout.of(ASTRA, 64)
         tree = DeviceTree(data.device_tree(pack.DEVICE_TREE.read_bytes(), "A machine", ASTRA, at, 32, 32, from_drive=True))
         self.assertEqual(len(tree.children["/device-tree/cpus"]), 32)
-        self.assertEqual(tree.get("/device-tree/chosen", "root-matching"), data.FROM_SYSTEM_VOLUME)
+        self.assertEqual(tree.get("/device-tree/chosen", "root-matching"), data.start_from())
         self.assertEqual(tree.get("/device-tree/defaults", "malum-altra-nvme"), DRIVE.place())
         self.assertEqual(struct.unpack("<QQ", tree.get("/device-tree/arm-io/uart0", "reg")), (ASTRA.uart - ASTRA.io, 0x1000))
         self.assertFalse(set(tree.nodes) & {f"/device-tree/arm-io/{name}" for name in data.NOT_THERE})

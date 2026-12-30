@@ -65,15 +65,20 @@ def build_el2(machine: data.Machine, at: data.Layout, work: Path, entry: int | N
     return binary.read_bytes()
 
 
-def trustcache(raw: bytes | None) -> bytes:
-    """The programs that the kernel lets run, as iBoot passes them: a table of one list. Without a RAM disk an empty list."""
-    if raw is None:
-        raw = struct.pack("<I16sI", 1, bytes(16), 0)
-    if raw[:1] == b"\x30":  # as it comes from Apple
-        raw = unwrap_im4p(raw)
-    if len(raw) < 24 or struct.unpack_from("<I", raw)[0] not in (1, 2):
-        raise PackError("not a trust cache of version 1 or 2")
-    return struct.pack("<II", 1, 8) + raw
+def trustcache(files: list[bytes]) -> bytes:
+    """The programs that the kernel lets run, as iBoot passes them: a table of one list, because the kernel leaves out later ones."""
+    lists = [unwrap_im4p(raw) if raw[:1] == b"\x30" else raw for raw in files]
+    programs, sizes = {}, {1: 22, 2: 24}
+    for one in lists:
+        version, count = struct.unpack_from("<I16xI", one) if len(one) >= 24 else (0, 0)
+        if version not in sizes or len(one) != 24 + count * sizes[version]:
+            raise PackError("not a trust cache of version 1 or 2")
+        for at in range(24, len(one), sizes[version]):
+            # Without the launch constraint in the last two bytes: a copied system doesn't meet them all.
+            programs.setdefault(one[at:at + 20], one[at:at + 22] + bytes(2))
+    if len(lists) == 1:
+        return struct.pack("<II", 1, 8) + lists[0]
+    return struct.pack("<III16sI", 1, 8, 2, lists[0][4:20] if lists else b"", len(programs)) + b"".join(v for _, v in sorted(programs.items()))
 
 
 def pack(machine: data.Machine, at: data.Layout, pieces: list[Piece]) -> bytes:
@@ -99,15 +104,18 @@ def pack(machine: data.Machine, at: data.Layout, pieces: list[Piece]) -> bytes:
 
 
 def make_payload(name: str, machine: data.Machine, kernel: bytes, stock_tree: bytes, work: Path, *, cpus: int, ram_gib: int,
-                 ramdisk: bytes = b"", trusted: bytes | None = None, extra_args: str = "") -> bytes:
+                 ramdisk: bytes = b"", trusted: list[bytes] | None = None, volume: str = "", extra_args: str = "") -> bytes:
     if len(kernel) < KERNEL_BYTES:
         raise PackError(f"the kernel has {len(kernel)} bytes, and macOS 27.2.1 (26B131) at least {KERNEL_BYTES}: the file is cut off")
-    at, trust = data.Layout.of(machine, ram_gib, len(ramdisk)), trustcache(trusted)
-    tree = data.device_tree(stock_tree, name, machine, at, cpus, len(trust), from_drive=machine.nvme is not None and not ramdisk)
+    at, trust = data.Layout.of(machine, ram_gib, len(ramdisk)), trustcache(trusted or [])
+    from_drive = machine.nvme is not None and not ramdisk
+    if volume and not from_drive:
+        raise PackError("--volume is for a start from the NVMe drive")
+    tree = data.device_tree(stock_tree, name, machine, at, cpus, len(trust), from_drive, volume)
     pieces = [Piece("the clock", at.rtc, bytes(data.RTC_BYTES)), Piece("the EL2 stub", at.el2, build_el2(machine, at, work)),
               Piece("the trust cache", at.trustcache, trust), Piece("the kernel", at.kernel, altra_kernel.patch(kernel)),
               Piece("the device tree", at.device_tree, tree),
-              Piece("boot_args", at.boot_args, data.boot_args(at, len(tree), cpus, extra_args))]
+              Piece("boot_args", at.boot_args, data.boot_args(at, len(tree), cpus, extra_args, from_drive))]
     if ramdisk:
         pieces.append(Piece("the RAM disk", at.ramdisk, ramdisk))
     return pack(machine, at, pieces)
@@ -121,14 +129,16 @@ def main(name: str, folder: str, argv: list[str] | None = None) -> int:
                     help="with Malum's drivers in it, from core/kext/build_malum_kext.py (default: %(default)s)")
     ap.add_argument("--device-tree", type=Path, default=DEVICE_TREE)
     ap.add_argument("--ramdisk", type=Path, help="Apple's RAM disk, for a shell")
-    ap.add_argument("--trustcache", type=Path, help="the RAM disk's, as Apple gives it")
+    ap.add_argument("--trustcache", type=Path, action="append", default=[],
+                    help="of the RAM disk or of the system on the drive, as Apple gives it; can be repeated")
+    ap.add_argument("--volume", default="", metavar="UUID", help="the APFS volume to start from (default: the first with the role System)")
     ap.add_argument("--cpus", type=int, help=f"default: all, but at most {data.MOST_CPUS}")
     ap.add_argument("--ram", type=int, metavar="GIB", help="default: the largest block of RAM, but at most 256")
     ap.add_argument("--extra-args", default="", help="more boot-args")
     ap.add_argument("--out", type=Path, default=Path(f"build/work/{folder}/payload.bin"))
     args = ap.parse_args(argv)
-    if (args.ramdisk is None) != (args.trustcache is None):
-        ap.error("--ramdisk and --trustcache belong together")
+    if args.ramdisk and not args.trustcache:
+        ap.error("--ramdisk needs its --trustcache")
     try:
         machine = data.Machine.from_json(args.machine.read_text())
         with tempfile.TemporaryDirectory() as work:
@@ -136,7 +146,7 @@ def main(name: str, folder: str, argv: list[str] | None = None) -> int:
                                    cpus=min(data.MOST_CPUS, len(machine.frames)) if args.cpus is None else args.cpus,
                                    ram_gib=min(256, machine.ram_bytes // data.GIB) if args.ram is None else args.ram,
                                    ramdisk=args.ramdisk.read_bytes() if args.ramdisk else b"",
-                                   trusted=args.trustcache.read_bytes() if args.trustcache else None, extra_args=args.extra_args)
+                                   trusted=[p.read_bytes() for p in args.trustcache], volume=args.volume, extra_args=args.extra_args)
     except (OSError, ValueError) as error:
         raise SystemExit(f"{Path(sys.argv[0]).name}: {error}") from None
     args.out.parent.mkdir(parents=True, exist_ok=True)

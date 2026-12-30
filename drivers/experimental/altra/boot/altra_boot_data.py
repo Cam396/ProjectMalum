@@ -10,6 +10,7 @@ import json
 import os
 import struct
 import sys
+import uuid
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
@@ -33,13 +34,21 @@ NOT_THERE = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx"
 # malum_nvme_dc_ivac=0: PCI Express snoops the caches here, so the driver must not throw away lines that it has not written back.
 BOOT_ARGS = "debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw fips_mode=64 malum_nvme_dc_ivac=0"
 PREBOOT_UUID = b"D10C5F4D-49C2-499F-96A2-16C7463AC473\0"  # of the APFS volume group on Apple's RAM disk
-# The kernel starts from the volume with this role, whatever its number (xnu, IOFindBSDRoot()).
-FROM_SYSTEM_VOLUME = (b"<dict><key>IOProviderClass</key><string>AppleAPFSVolume</string><key>IOPropertyMatch</key>"
-                      b"<dict><key>Role</key><array><string>System</string></array></dict></dict>\0")
+ANY_SYSTEM_VOLUME = "<key>Role</key><array><string>System</string></array>"
 
 
 class LayoutError(ValueError):
     pass
+
+
+def start_from(volume: str = "") -> bytes:
+    """The APFS volume that the kernel starts from, by its UUID or else by its role, whatever its number (xnu, IOFindBSDRoot())."""
+    try:
+        which = f"<key>UUID</key><string>{str(uuid.UUID(volume)).upper()}</string>" if volume else ANY_SYSTEM_VOLUME
+    except ValueError:
+        raise LayoutError(f"{volume} is not the UUID of a volume") from None
+    return ("<dict><key>IOProviderClass</key><string>AppleAPFSVolume</string><key>IOPropertyMatch</key>"
+            f"<dict>{which}</dict></dict>").encode() + b"\0"
 
 
 def config_offset(bdf: str) -> int:
@@ -172,7 +181,7 @@ def _cpus(dt: DeviceTree, frames: tuple[int, ...], timer_hz: int) -> None:
 
 
 def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int, trustcache_bytes: int,
-                from_drive: bool = False) -> bytes:
+                from_drive: bool = False, volume: str = "") -> bytes:
     if from_drive and not machine.nvme:
         raise LayoutError("the machine's file names no NVMe drive")
     dt = DeviceTree(stock)
@@ -200,7 +209,7 @@ def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int
         dt.put(chosen, "boot-ramdmg-extents", struct.pack("<QQ", at.ramdisk, at.ramdisk_bytes))
         dt.put(chosen, "apfs-preboot-uuid", PREBOOT_UUID)
     if from_drive:
-        dt.put(chosen, "root-matching", FROM_SYSTEM_VOLUME)
+        dt.put(chosen, "root-matching", start_from(volume))
     if machine.nvme:
         dt.put("/device-tree/defaults", "malum-altra-nvme", machine.nvme.place())
 
@@ -226,9 +235,10 @@ def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int
     return blob
 
 
-def boot_args(at: Layout, device_tree_bytes: int, cpus: int, extra: str = "") -> bytes:
+def boot_args(at: Layout, device_tree_bytes: int, cpus: int, extra: str = "", from_drive: bool = False) -> bytes:
     """struct boot_args, revision 2, version 2 (xnu, pexpert/pexpert/arm64/boot.h), without a picture on the screen."""
-    parts = (BOOT_ARGS, f"cpus={cpus}", extra.strip(), "rd=disk1s1 -s" if at.ramdisk_bytes else "")
+    # -s: launchd starts a shell. Without it, it stops when it can't write to the drive.
+    parts = (BOOT_ARGS, f"cpus={cpus}", extra.strip(), "rd=disk1s1 -s" if at.ramdisk_bytes else "-s" if from_drive else "")
     line = " ".join(p for p in parts if p).encode()
     if len(line) > 1023:
         raise LayoutError(f"{len(line)} bytes of boot-args; there is room for 1023")
