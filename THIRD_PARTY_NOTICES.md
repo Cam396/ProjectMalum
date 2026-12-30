@@ -95,6 +95,14 @@ the [MIT license](licenses/pectin.txt). Keeping the queues in write-combined mem
 `nvme_drive_code.hpp`) follows
 [Pectin 4174ba3](https://github.com/Cosmo/pectin/commit/4174ba3b) by Cosmo, under the same license.
 
+## Pi 5 sleep and wake
+
+Parts of the light sleep follow [Pectin](https://github.com/Cosmo/pectin), copyright 2026 pectin contributors, under
+the [MIT license](licenses/pectin.txt): the parking and suspend code in `boards/raspberry-pi-5/boot/malum_el2.c` and
+`malum_sleep.h` and the handling of the sleep notices and of the power button after a wake (`sleep_pi5.cpp`,
+`pwrbtn_bcm2712.hpp`) from Pectin 759391f88; USB staying on (`usb_sleep.hpp`, `xhci_handoff.hpp`, `apple_usb.cpp`)
+from 2eafac81b; and the scheduled power-on alarm (`rtc_bcm2712.cpp`, `rtc_policy.hpp`) from b508a96be.
+
 ## Pi 5 system counter
 
 The EL3 armstub uses [Trusted Firmware-A v2.16.0](https://github.com/ARM-software/arm-trusted-firmware/tree/87cc230066271910096e025cf07376dba6c361d8)
