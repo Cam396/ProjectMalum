@@ -89,10 +89,11 @@ void read_link(NvmeDriver &d, bool clear) noexcept {
 void link(NvmeDriver &d, bool again) noexcept {
     if (!again) read_link(d, false);
     const auto &p = g_link.pi, &v = g_link.drive;
-    klog("[PI5-NVME] PCIe status=0x%08x; Pi: link 0x%04x dev 0x%04x corr 0x%08x uncorr 0x%08x; drive%s: link 0x%04x dev "
+    klog("[PI5-NVME] PCIe status=0x%08x; Pi: link 0x%04x dev 0x%04x corr 0x%08x uncorr 0x%08x; drive%s: link "
+         "0x%04x dev "
          "0x%04x corr 0x%08x uncorr 0x%08x; signal errors in %u of %u minutes\n",
-         g_link.status, p.link, p.device, p.correctable, p.uncorrectable, v.answered ? "" : " (no answer)", v.link,
-         v.device, v.correctable, v.uncorrectable, g_link.minutes_with_signal_errors, g_link.minutes);
+         g_link.status, p.link, p.device, p.correctable, p.uncorrectable, v.answered ? "" : " (no answer)",
+         v.link, v.device, v.correctable, v.uncorrectable, g_link.minutes_with_signal_errors, g_link.minutes);
 }
 
 /* The first look clears what training the link has left behind, and counts for nothing. */
@@ -108,7 +109,8 @@ void poll_link(NvmeDriver &d) noexcept {
         if (n <= 5u || n % 60u == 0u) link(d, true);
     }
     kpi_IORegistryEntry_setPropU64(g_prov_inst, "PCIeMinutes", g_link.minutes, 32u);
-    kpi_IORegistryEntry_setPropU64(g_prov_inst, "PCIeMinutesWithSignalErrors", g_link.minutes_with_signal_errors, 32u);
+    kpi_IORegistryEntry_setPropU64(g_prov_inst, "PCIeMinutesWithSignalErrors",
+                                   g_link.minutes_with_signal_errors, 32u);
 }
 
 } // namespace diag
