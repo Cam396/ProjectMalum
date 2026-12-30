@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "malum_sleep.h"
+#include "malum_sleep_power.h"
 #include "pi5_watchdog.h"
 
 #define GICD ((volatile uint32_t *)0x08000000UL)
@@ -26,10 +27,15 @@
 #define FAKE_DT_PA 0x482a0000ULL
 #define FAKE_DT_VA (FAKE_VIRT_BASE + (FAKE_DT_PA - FAKE_PHYS_BASE))
 
+#define FAKE_MBOX_MSG 0x48290048u /* its buffer below, channel 8 */
 struct fake_hw_regs {
     uint32_t gpio_data;
     uint32_t wdog_rstc;
     uint32_t wdog_cnt;
+    uint32_t pad;
+    uint32_t mbox[12];
+    uint32_t mbox_buf[64];
+    uint32_t fan[32];
 };
 
 struct fake_dt_prop_12 {
@@ -78,7 +84,12 @@ __attribute__((section(".fake_hw"), used)) volatile struct fake_hw_regs fake_hw 
     .gpio_data = SLEEP_GPIO_PWR_BIT,
     .wdog_rstc = 0u,
     .wdog_cnt = 0u,
+    .mbox = {FAKE_MBOX_MSG}, /* answers at once, but never says that it did anything */
+    .fan = {[SLEEP_FAN_RANGE / 4] = 255u, [SLEEP_FAN_DUTY / 4] = 102u},
 };
+_Static_assert(__builtin_offsetof(struct fake_hw_regs, mbox) == 0x10, "SLEEP_MBOX_PA");
+_Static_assert(__builtin_offsetof(struct fake_hw_regs, mbox_buf) == 0x40, "SLEEP_MBOX_BUF_PA");
+_Static_assert(__builtin_offsetof(struct fake_hw_regs, fan) == 0x140, "SLEEP_FAN_PWM_PA");
 
 __attribute__((section(".fake_dt"), used)) struct fake_dt_blob fake_dt = {
     .root_nprops = 1u,
@@ -299,6 +310,8 @@ static void run_sleep_phase1(uint64_t context) {
     const uint64_t elapsed = now() - suspended_at;
     CHECK(elapsed >= freq() / 12ULL, "deadline too early", elapsed);
     CHECK(fake_hw.wdog_cnt == PI5_WDOG_FULL, "wdog not refilled", fake_hw.wdog_cnt);
+    CHECK(fake_hw.mbox[SLEEP_MBOX_WRITE / 4] == FAKE_MBOX_MSG, "firmware not asked", 0);
+    CHECK(fake_hw.fan[SLEEP_FAN_DUTY / 4] == 102u && fake_hw.fan[0] == 0u, "fan touched", 0);
     const uint32_t other_bit = 1u << (OTHER_LINE % 32);
     CHECK((GICD[0x100 / 4 + OTHER_LINE / 32] & other_bit) != 0u, "other enable lost", 0);
     CHECK((GICD[0x200 / 4 + OTHER_LINE / 32] & other_bit) != 0u, "other pend lost", 0);

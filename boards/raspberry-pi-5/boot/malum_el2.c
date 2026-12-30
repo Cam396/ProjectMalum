@@ -22,6 +22,7 @@
 #include "tlb_pages.h"
 #ifdef TARGET_PI5
 #include "malum_sleep.h"
+#include "malum_sleep_power.h"
 #endif
 
 #ifdef TARGET_PI5
@@ -521,6 +522,7 @@ static int el2_suspend(TrapFrame *tf) {
         }
     }
     volatile uint32_t *gicd = (volatile uint32_t *)GICD_BASE;
+    volatile uint32_t *gicc = (volatile uint32_t *)GICC_BASE;
     const uint64_t hz = read_cntfrq(), wake_at = g_wake_at;
     struct sleep_button btn;
     sleep_button_init(&btn);
@@ -529,11 +531,22 @@ static int el2_suspend(TrapFrame *tf) {
 
     uart_puts("[EL2 sleep] suspend\n");
     el2_flush_xnu_smp_handoff();
+    gicc[0] &= ~3u; /* the distributor keeps what is pending; el2_setup_cpu() turns it on again */
     sleep_drop_sgis(gicd);
     /* Route IRQs/FIQs to EL2 (masked by PSTATE) so pending interrupts stay for EL1. */
     __asm__ volatile("msr hcr_el2, %0\nisb" ::"r"(HCR_RW | HCR_IMO | HCR_FMO));
     /* Event stream on bit 14 of the 24 MHz counter: ends WFE about every 1.37 ms. */
     __asm__ volatile("msr cnthctl_el2, %0\nisb" ::"r"(3ULL | (1ULL << 2) | (14ULL << 4)));
+
+    struct sleep_power power;
+    sleep_power_enter(&power, read_cntpct, hz);
+    if (power.arm_hz != 0u) {
+        uart_puts("[EL2 sleep] cpu ");
+        uart_dec(power.arm_hz / 1000000u);
+        uart_puts(" to ");
+        uart_dec(power.arm_low_hz / 1000000u);
+        uart_puts(" MHz\n");
+    }
 
     uint32_t reason = SLEEP_REASON_NEVER, wake_spi = 0u;
     for (;;) {
@@ -560,8 +573,10 @@ static int el2_suspend(TrapFrame *tf) {
             reason = SLEEP_REASON_BUTTON;
             break;
         }
+        sleep_power_step(&power);
         __asm__ volatile("dsb sy\nwfe" ::: "memory");
     }
+    sleep_power_leave(&power);
 
     g_wake_at = 0ULL;
     sleep_net_init(&g_wake_net);
@@ -752,6 +767,8 @@ void el2_handle_sync(TrapFrame *tf) {
                     tf->x[0] = PSCI_ALREADY_ON;
                 } else {
                     g_online[target] = 1u; /* also before sleep is armed */
+                    /* First: a parked core starts, with its caches off, as soon as it sees its entry. */
+                    el2_flush_xnu_smp_handoff();
 #endif
                     g_cpu_ctx[target] = ctx;
                     __asm__ volatile("dmb ishst" ::: "memory");
@@ -762,7 +779,6 @@ void el2_handle_sync(TrapFrame *tf) {
                                      "r"(&g_cpu_entry[target])
                                      : "memory");
 #ifdef TARGET_PI5
-                el2_flush_xnu_smp_handoff();
                 uint64_t psci_mpidr = target << MALUM_PSCI_AFF_SHIFT;
 #else
                 uint64_t psci_mpidr = target;

@@ -413,6 +413,20 @@ class TestSleepHost(unittest.TestCase):
             res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
             self.assertIn("sleep_host: PASS", res.stdout)
 
+    def test_low_power(self) -> None:
+        cc = shutil.which("clang") or shutil.which("gcc")
+        if not cc:
+            self.skipTest("no host C compiler")
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "sleep_power_host"
+            subprocess.run(
+                [cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined", *XLATE.includes,
+                 str(TESTS / "sleep_power_host.c"), "-o", str(exe)],
+                check=True,
+            )
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertIn("sleep_power_host: PASS", res.stdout, res.stderr)
+
 
 @unittest.skipUnless(shutil.which(AARCH64_CC) and shutil.which(QEMU), f"needs {AARCH64_CC} and {QEMU}")
 class TestEl2SleepQemu(unittest.TestCase):
@@ -431,6 +445,9 @@ class TestEl2SleepQemu(unittest.TestCase):
                 "-DSLEEP_GPIO_DATA_PA=0x48290000ULL",
                 "-DSLEEP_WDOG_RSTC_PA=0x48290004ULL",
                 "-DSLEEP_WDOG_PA=0x48290008ULL",
+                "-DSLEEP_MBOX_PA=0x48290010ULL",
+                "-DSLEEP_MBOX_BUF_PA=0x48290040ULL",
+                "-DSLEEP_FAN_PWM_PA=0x48290140ULL",
             ]
             payload_defs = [f'-DCMDLINE="{cmdline}"', f"-DEXPECT_SLEEP={expect_sleep}",
                             f"-DEXPECT_REFUSE={int('malum_sleep=0' in cmdline)}"]
