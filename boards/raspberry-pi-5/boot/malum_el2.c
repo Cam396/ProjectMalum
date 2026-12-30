@@ -535,8 +535,11 @@ static int el2_suspend(TrapFrame *tf) {
     sleep_drop_sgis(gicd);
     /* Route IRQs/FIQs to EL2 (masked by PSTATE) so pending interrupts stay for EL1. */
     __asm__ volatile("msr hcr_el2, %0\nisb" ::"r"(HCR_RW | HCR_IMO | HCR_FMO));
-    /* Event stream on bit 14 of the 24 MHz counter: ends WFE about every 1.37 ms. */
-    __asm__ volatile("msr cnthctl_el2, %0\nisb" ::"r"(3ULL | (1ULL << 2) | (14ULL << 4)));
+    /* Event stream on bit 14 of the 24 MHz counter: ends WFE about every 1.37 ms. XNU's own stream is many times
+     * faster and would end it just as well. */
+    uint64_t xnu_events = 0ULL;
+    __asm__ volatile("mrs %0, cntkctl_el1" : "=r"(xnu_events));
+    __asm__ volatile("msr cntkctl_el1, xzr\nmsr cnthctl_el2, %0\nisb" ::"r"(3ULL | (1ULL << 2) | (14ULL << 4)));
 
     struct sleep_power power;
     sleep_power_enter(&power, read_cntpct, hz);
@@ -577,6 +580,7 @@ static int el2_suspend(TrapFrame *tf) {
         __asm__ volatile("dsb sy\nwfe" ::: "memory");
     }
     sleep_power_leave(&power);
+    __asm__ volatile("msr cntkctl_el1, %0" ::"r"(xnu_events));
 
     g_wake_at = 0ULL;
     sleep_net_init(&g_wake_net);
