@@ -18,7 +18,9 @@ static struct {
     uint64_t clock;
 } fw;
 
-static uint64_t fake_now(void) { return fw.clock += 10u; }
+static uint64_t fake_now(void) {
+    return fw.clock += 10u;
+}
 
 static void answer(void) {
     if (fw.mute) return;
@@ -26,14 +28,18 @@ static void answer(void) {
     const uint32_t tag = fw.buf[2], id = fw.buf[5];
     assert(fw.buf[0] == 24u + fw.buf[3] && fw.buf[1] == 0u && fw.buf[(fw.buf[0] / 4u) - 1u] == 0u);
     uint32_t v = 0u;
-    if (tag == SLEEP_TAG_GET_TEMP) v = fw.temp;
-    else if (tag == SLEEP_TAG_GET_RATE) v = fw.rate[id];
-    else if (tag == SLEEP_TAG_GET_MIN) v = fw.min[id];
+    if (tag == SLEEP_TAG_GET_TEMP)
+        v = fw.temp;
+    else if (tag == SLEEP_TAG_GET_RATE)
+        v = fw.rate[id];
+    else if (tag == SLEEP_TAG_GET_MIN)
+        v = fw.min[id];
     else if (tag == SLEEP_TAG_SET_RATE) {
         assert(fw.buf[3] == 12u);
         v = fw.rate[id] = fw.buf[6] < fw.min[id] ? fw.min[id] : fw.buf[6];
         fw.sets++;
-    } else assert(!"unknown tag");
+    } else
+        assert(!"unknown tag");
     fw.buf[6] = v;
     if (fw.wrong_id) fw.buf[5] = id + 1u;
     fw.buf[1] = 0x80000000u;
@@ -51,7 +57,8 @@ static uint32_t sleep_rd32(uint64_t pa) {
         fw.queued--;
         return v;
     }
-    if (pa >= SLEEP_FAN_PWM_PA && pa < SLEEP_FAN_PWM_PA + sizeof(fw.fan)) return fw.fan[(pa - SLEEP_FAN_PWM_PA) / 4u];
+    if (pa >= SLEEP_FAN_PWM_PA && pa < SLEEP_FAN_PWM_PA + sizeof(fw.fan))
+        return fw.fan[(pa - SLEEP_FAN_PWM_PA) / 4u];
     assert(pa >= SLEEP_MBOX_BUF_PA && pa < SLEEP_MBOX_BUF_PA + sizeof(fw.buf));
     return fw.buf[(pa - SLEEP_MBOX_BUF_PA) / 4u];
 }
@@ -100,7 +107,8 @@ static void test_down_and_back(void) {
     assert(fw.rate[SLEEP_CLK_ARM] == 1500000000u && fw.rate[SLEEP_CLK_V3D] == 500000000u);
     assert(p.arm_low_hz == 1500000000u && DUTY == 0u && fw.updates == 1u);
     const uint32_t sets = fw.sets;
-    for (int i = 0; i < 5; ++i) step_at(&p, 45000u);
+    for (int i = 0; i < 5; ++i)
+        step_at(&p, 45000u);
     assert(fw.sets == sets && fw.updates == 1u); /* nothing repeated */
     sleep_power_leave(&p);
     assert(fw.rate[SLEEP_CLK_ARM] == 2400000000u && fw.rate[SLEEP_CLK_V3D] == 960000000u);
@@ -192,7 +200,8 @@ static void test_odd_boards(void) {
         DUTY = ranges[k];
         sleep_power_enter(&p, fake_now, HZ);
         step_at(&p, 80000u);
-        for (int i = 0; i < 4; ++i) step_at(&p, 0u);
+        for (int i = 0; i < 4; ++i)
+            step_at(&p, 0u);
         sleep_power_leave(&p);
         assert(fw.updates == 0u && fw.rate[SLEEP_CLK_ARM] == 2400000000u);
     }

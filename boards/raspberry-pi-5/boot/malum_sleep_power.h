@@ -50,9 +50,15 @@ enum {
 
 #ifndef SLEEP_POWER_IO /* the host test brings its own registers */
 #define SLEEP_POWER_IO
-static inline uint32_t sleep_rd32(uint64_t pa) { return *(volatile uint32_t *)(uintptr_t)pa; }
-static inline void sleep_wr32(uint64_t pa, uint32_t v) { *(volatile uint32_t *)(uintptr_t)pa = v; }
-static inline void sleep_barrier(void) { __asm__ volatile("dsb sy" ::: "memory"); }
+static inline uint32_t sleep_rd32(uint64_t pa) {
+    return *(volatile uint32_t *)(uintptr_t)pa;
+}
+static inline void sleep_wr32(uint64_t pa, uint32_t v) {
+    *(volatile uint32_t *)(uintptr_t)pa = v;
+}
+static inline void sleep_barrier(void) {
+    __asm__ volatile("dsb sy" ::: "memory");
+}
 #endif
 
 struct sleep_power {
@@ -85,7 +91,8 @@ static inline int sleep_mbox_call(const struct sleep_power *p) {
 }
 
 /* {id, value} in, {id, value} out. Returns the value, or 0 without a proper answer for this id. */
-static inline uint32_t sleep_property(const struct sleep_power *p, uint32_t tag, uint32_t id, uint32_t value) {
+static inline uint32_t sleep_property(const struct sleep_power *p, uint32_t tag, uint32_t id,
+                                      uint32_t value) {
     const uint32_t len = tag == SLEEP_TAG_SET_RATE ? 12u : 8u;
     sleep_wr32(SLEEP_MBOX_BUF_PA + 0ULL, 24u + len);
     sleep_wr32(SLEEP_MBOX_BUF_PA + 4ULL, 0u);

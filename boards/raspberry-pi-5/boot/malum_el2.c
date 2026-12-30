@@ -779,7 +779,7 @@ void el2_handle_sync(TrapFrame *tf) {
                                      "r"(&g_cpu_entry[target])
                                      : "memory");
 #ifdef TARGET_PI5
-                uint64_t psci_mpidr = target << MALUM_PSCI_AFF_SHIFT;
+                    uint64_t psci_mpidr = target << MALUM_PSCI_AFF_SHIFT;
 #else
                 uint64_t psci_mpidr = target;
 #endif

@@ -175,7 +175,7 @@ static _Noreturn void fail(const char *what, uint64_t v) {
     print(what);
     print(" 0x");
     for (int i = 60; i >= 0; i -= 4)
-        *UART = (uint32_t) "0123456789abcdef"[(v >> i) & 15u];
+        *UART = (uint32_t)"0123456789abcdef"[(v >> i) & 15u];
     print("\n");
     hvc(PSCI_SYSTEM_OFF, 0, 0, 0);
     for (;;)

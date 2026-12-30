@@ -26,7 +26,8 @@ void write_le32(uint8_t *p, uint32_t v) {
     p[3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
 }
 
-void set_ps(uint8_t *id, uint32_t idx, uint16_t mp, bool mps_100uw, bool nops, uint32_t enlat, uint32_t exlat) {
+void set_ps(uint8_t *id, uint32_t idx, uint16_t mp, bool mps_100uw, bool nops, uint32_t enlat,
+            uint32_t exlat) {
     uint8_t *d = id + kDescriptors + idx * kDescriptorBytes;
     std::memset(d, 0, kDescriptorBytes);
     write_le16(d + 0, mp);
@@ -93,8 +94,8 @@ void test_choose_several() {
     set_ps(id, 0u, 650u, false, false, 0u, 0u);
     set_ps(id, 1u, 450u, false, false, 0u, 0u);
     set_ps(id, 2u, 250u, false, false, 0u, 0u);
-    set_ps(id, 3u, 500u, true, true, 5000u, 10000u);  /* 50 mW, 15 ms */
-    set_ps(id, 4u, 25u, true, true, 20000u, 30000u);  /* 2.5 mW, 50 ms */
+    set_ps(id, 3u, 500u, true, true, 5000u, 10000u); /* 50 mW, 15 ms */
+    set_ps(id, 4u, 25u, true, true, 20000u, 30000u); /* 2.5 mW, 50 ms */
 
     /* Picks deepest eligible: PS4 */
     State s = choose(id, 1000000ULL);

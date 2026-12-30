@@ -155,7 +155,8 @@ class Session {
     template <class Ops> WakeOutcome did_wake(Ops &ops) noexcept {
         const uint8_t prev = sleeping_ps_;
         sleeping_ps_ = 0u;
-        if (prev == 0u || !ops.enabled()) return {Outcome::SkippedDisabled, prev, 0u, CmdStatus::Offline, 0u, 0u};
+        if (prev == 0u || !ops.enabled())
+            return {Outcome::SkippedDisabled, prev, 0u, CmdStatus::Offline, 0u, 0u};
         if (!ops.is_online()) return {Outcome::SetOffline, prev, 0u, CmdStatus::Offline, 0u, 0u};
         const CmdResult set_res = ops.set_power_state(0u);
         switch (set_res.status) {
@@ -167,7 +168,8 @@ class Session {
         case CmdStatus::Refused: {
             const CmdResult get_res = ops.get_power_state();
             const uint8_t actual = static_cast<uint8_t>(get_res.dw0 & kPsMask);
-            return {Outcome::SetRefused, prev, set_res.nvme_status, get_res.status, get_res.nvme_status, actual};
+            return {Outcome::SetRefused, prev,  set_res.nvme_status, get_res.status,
+                    get_res.nvme_status, actual};
         }
         case CmdStatus::Timeout:
             return {Outcome::SetTimeout, prev, set_res.nvme_status, CmdStatus::Offline, 0u, 0u};
