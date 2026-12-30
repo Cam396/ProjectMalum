@@ -66,6 +66,16 @@ On 29 December 2026, on a Pi 5 with 8 GB that loads its kernel over the network,
 
 `ssh` was only tried every few seconds, so the Pi was ready a little earlier than these times.
 
+On 30 December 2026 the same Pi did it again with the newer PCIe start-up code, and this time with the switch too:
+
+| What | Result |
+| --- | --- |
+| Shutdown until it listens | 40 s |
+| Magic packet, short press | it started, `ssh` answered at most 110 s and 103 s later |
+| "Wake for network access" off, then a shutdown | off: no link and nothing on the serial line. A short press was an ordinary start |
+| The switch back on, then a shutdown | listening after 40 s, and a magic packet started it |
+| Ordinary restart, and a restart without `malum_wol` | didn't listen |
+
 Not measured: the power at the plug (what runs on 5 V directly, like an NVMe drive on a HAT, isn't in the 4.06 W), and what
 the Pi uses when it is idle or off. That Pi's `config.txt` holds the CPU at 3100 MHz, also while it listens; other settings
 will give another number. Nobody was in the room, so the screen, the green light and the fan haven't been looked at. Not
