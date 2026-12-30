@@ -177,6 +177,8 @@ far_text = [
     "wifi_native_boot.cpp",
     "wifi_native.cpp",
     "clock_sleep_pi5.cpp",
+    "sleep_pi5.cpp",
+    "wake_on_lan_pi5.cpp",
     "nvme_sleep.cpp",
 ]
 

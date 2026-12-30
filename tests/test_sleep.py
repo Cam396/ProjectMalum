@@ -358,7 +358,7 @@ class TestSleep(unittest.TestCase):
         board = (PI / "board.toml").read_text()
         self.assertIn('("kpi_registerPrioritySleepWakeInterest", "_registerPrioritySleepWakeInterest")', gen)
         self.assertIn("kpi_registerPrioritySleepWakeInterest(", kpi)
-        self.assertEqual(board.count('"sleep_pi5.cpp"'), 2)
+        self.assertEqual(board.count('"sleep_pi5.cpp"'), 3)  # sources, small, far_text
 
 
 if __name__ == "__main__":
