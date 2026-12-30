@@ -308,8 +308,10 @@ void usb_did_wake(sleep::Kind, sleep::Reason) noexcept {
         if (!g_hc[c].online) continue;
         xhci::host::report_wraps(g_hc[c].mmio, g_hc[c].op_off, true);
     }
-    if (__atomic_exchange_n(&g_early_wake, false, __ATOMIC_ACQ_REL))
+    if (__atomic_exchange_n(&g_early_wake, false, __ATOMIC_ACQ_REL)) {
+        sleep::set_wake_time(0ULL);
         klog("[MALUM-AUSB] early interrupt-endpoint transfer ended sleep\n");
+    }
 }
 
 void register_sleep_hook() noexcept {

@@ -260,23 +260,31 @@ int main(int argc, char **argv) {
     CHECK(g_pm_cb != nullptr);
 
     if (mode == "with_sleep") {
-        CHECK(g_hook_added && g_hook.will_sleep != nullptr);
+        CHECK(g_hook_added && g_hook.will_sleep != nullptr && g_hook.did_wake != nullptr);
         CHECK(g_registered_settings.size() == 3u);
         CHECK(g_registered_settings[0] == "PowerByCalendarDate");
         CHECK(g_registered_settings[1] == "WakeByCalendarDate");
         CHECK(g_registered_settings[2] == "WakeRelativeToSleep");
 
-        /* pmset relative wake 90 -> will_sleep computes CNTPCT + 90 * 54 MHz and consumes it. */
+        /* pmset relative wake 90 -> cancelled sleep clears EL2 deadline and preserves relative wake. */
         CHECK(send_num("WakeRelativeToSleep", 90u) == kIOReturnSuccess);
         g_cntpct = 123456ULL;
         g_cntfrq = 54000000ULL;
         g_hook.will_sleep(sleep::Kind::Light);
         CHECK(g_set_wake_calls == 1);
         CHECK(g_last_wake_time == 123456ULL + 90ULL * 54000000ULL);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Never);
+        CHECK(g_last_wake_time == 0u);
+
+        /* Retry sleep after cancellation still arms the preserved 90 s wake; real wake consumes it. */
+        g_hook.will_sleep(sleep::Kind::Light);
+        CHECK(g_last_wake_time == 123456ULL + 90ULL * 54000000ULL);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Time);
 
         /* Second sleep without a new relative wake arms nothing (0). */
         g_hook.will_sleep(sleep::Kind::Light);
-        CHECK(g_set_wake_calls == 2 && g_last_wake_time == 0u);
+        CHECK(g_last_wake_time == 0u);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Button);
 
         /* Calendar wake: 2026-12-28 13:24:59 UTC == 1798464299 (4299 s after g_cal_secs=1798460000). */
         const rtc::CalendarDate wake_date{2026, 12, 28, 13, 24, 59, 0, {}};
@@ -286,19 +294,35 @@ int main(int argc, char **argv) {
         g_cntpct = 5000ULL;
         g_hook.will_sleep(sleep::Kind::Light);
         CHECK(g_last_wake_time == 5000ULL + 4299ULL * 54000000ULL - 27000000ULL);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Never);
+        CHECK(g_last_wake_time == 0u);
         g_cal_us = 0u;
 
-        /* Relative wake overrides calendar wake. */
+        /* Relative wake overrides calendar wake; real wake consumes relative wake only. */
         CHECK(send_num("WakeRelativeToSleep", 15u) == kIOReturnSuccess);
         g_hook.will_sleep(sleep::Kind::Light);
         CHECK(g_last_wake_time == 5000ULL + 15ULL * 54000000ULL);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Time);
 
         /* Due calendar wake arms immediate wake (now_ct) and consumes g_wake_epoch. */
         g_cal_secs = 1798464299UL;
         g_hook.will_sleep(sleep::Kind::Light);
         CHECK(g_last_wake_time == 5000ULL);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Time);
         g_hook.will_sleep(sleep::Kind::Light);
         CHECK(g_last_wake_time == 0u);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Button);
+
+        /* Fired future calendar wake is consumed on Reason::Time wake. */
+        g_cal_secs = 1798460000UL;
+        CHECK(send_date("WakeByCalendarDate", wake_date) == kIOReturnSuccess);
+        g_hook.will_sleep(sleep::Kind::Light);
+        CHECK(g_last_wake_time == 5000ULL + 4299ULL * 54000000ULL);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Time);
+        g_cal_secs = 1798464300UL;
+        g_hook.will_sleep(sleep::Kind::Light);
+        CHECK(g_last_wake_time == 0u);
+        g_hook.did_wake(sleep::Kind::Light, sleep::Reason::Button);
 
         /* Cancellation (all zero) succeeds and clears wake. */
         CHECK(send_date("WakeByCalendarDate", wake_date) == kIOReturnSuccess);

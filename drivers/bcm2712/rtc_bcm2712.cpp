@@ -263,9 +263,14 @@ IOReturn pm_setting_changed(OSObject *, const OSSymbol *type, OSObject *value, u
     return kIOReturnUnsupported;
 }
 
+uint32_t g_armed_rel = 0u;
+uint32_t g_armed_cal = 0u;
+
 void sleep_will_sleep(sleep::Kind) noexcept {
-    const uint32_t rel = __atomic_exchange_n(&g_wake_relative_sec, 0u, __ATOMIC_ACQ_REL);
+    const uint32_t rel = __atomic_load_n(&g_wake_relative_sec, __ATOMIC_ACQUIRE);
     const uint32_t cal = __atomic_load_n(&g_wake_epoch, __ATOMIC_ACQUIRE);
+    g_armed_rel = rel;
+    g_armed_cal = (rel == 0u) ? cal : 0u;
     unsigned long now_sec = 0ul;
     uint32_t now_us = 0u;
     kpi_clock_get_calendar_microtime(&now_sec, &now_us);
@@ -276,6 +281,7 @@ void sleep_will_sleep(sleep::Kind) noexcept {
             /* Due before sleep began: arm immediate wake and consume so later sleeps do not re-fire. */
             uint32_t exp = cal;
             __atomic_compare_exchange_n(&g_wake_epoch, &exp, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+            g_armed_cal = 0u;
             sleep::set_wake_time(now_ct ? now_ct : 1ULL);
             klog("[PI5-RTC] scheduled wake epoch=%u due (now=%lu), arming immediate wake\n", cal, now_sec);
             return;
@@ -300,12 +306,30 @@ void sleep_will_sleep(sleep::Kind) noexcept {
     }
 }
 
+void sleep_did_wake(sleep::Kind, sleep::Reason reason) noexcept {
+    if (reason == sleep::Reason::Never) {
+        /* Cancelled before suspend: disarm EL2 deadline and preserve pending wake settings. */
+        sleep::set_wake_time(0u);
+    } else {
+        if (g_armed_rel != 0u) {
+            uint32_t exp = g_armed_rel;
+            __atomic_compare_exchange_n(&g_wake_relative_sec, &exp, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        }
+        if (g_armed_cal != 0u && reason == sleep::Reason::Time) {
+            uint32_t exp = g_armed_cal;
+            __atomic_compare_exchange_n(&g_wake_epoch, &exp, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        }
+    }
+    g_armed_rel = 0u;
+    g_armed_cal = 0u;
+}
+
 void register_schedule(IOService *svc) noexcept {
     static constexpr sleep::Hook kSleepHook = {
         "rtc",
         nullptr,
         sleep_will_sleep,
-        nullptr,
+        sleep_did_wake,
     };
     static const OSSymbol *settings[4]{};
     if (!sleep::requested()) return; /* scheduled wake and start are both part of malum_sleep=1 */
