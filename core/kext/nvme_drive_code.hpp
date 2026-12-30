@@ -396,7 +396,7 @@ void cleanup_driver(NvmeDriver *drv, DeviceDone done) noexcept {
 }
 
 bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_us,
-                     uint32_t *dw0_out = nullptr) noexcept {
+                     uint32_t *dw0_out = nullptr, uint16_t *status_out = nullptr) noexcept {
     if constexpr (chip::kReadOnly) {
         if (!read_only::may_run(q.qid == 0u, cmd.opc, cmd.cdw10)) return false;
     }
@@ -447,6 +447,7 @@ bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_
     ring_cq_doorbell(d, q);
 
     if (dw0_out) *dw0_out = dw0;
+    if (status_out) *status_out = status_code;
     if (cqe_cid != cid) __atomic_store_n(&d.needs_reset, true, __ATOMIC_RELEASE);
     if (cqe_cid != cid || status_code != 0u) {
         (void)__atomic_add_fetch(&d.io_errors, 1ULL, __ATOMIC_RELAXED);
@@ -1380,11 +1381,14 @@ void drain_io(NvmeDriver &d, uint64_t timeout_us) noexcept {
 }
 
 bool submit_admin_cmd_locked(NvmeDriver &d, const NvmeSqe &cmd, uint64_t timeout_us,
-                             uint32_t *dw0_out = nullptr) noexcept {
+                             uint32_t *dw0_out = nullptr, uint16_t *status_out = nullptr,
+                             bool *timeout_out = nullptr) noexcept {
+    if (timeout_out) *timeout_out = false;
     if (!driver_online(d)) return false;
     if (__atomic_load_n(&d.needs_reset, __ATOMIC_ACQUIRE) && !nvme_recover_controller_locked(d)) return false;
-    const bool ok = submit_sync_cmd(d, d.admin_q, cmd, timeout_us, dw0_out);
+    const bool ok = submit_sync_cmd(d, d.admin_q, cmd, timeout_us, dw0_out, status_out);
     if (__atomic_load_n(&d.needs_reset, __ATOMIC_ACQUIRE) || (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u) {
+        if (timeout_out) *timeout_out = true;
         __atomic_store_n(&d.needs_reset, true, __ATOMIC_RELEASE);
         (void)nvme_recover_controller_locked(d);
         return false;
@@ -2489,6 +2493,39 @@ bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept {
 
 bool flush_cache() noexcept {
     return blk_doSynchronizeCache(nullptr) == kIOReturnSuccess;
+}
+
+inline constexpr uint64_t kAdminFeatureTimeoutUs = 1000000ULL;
+
+const uint8_t *identify_controller() noexcept {
+    NvmeDriver *dp = __atomic_load_n(&g_nvme, __ATOMIC_ACQUIRE);
+    if (!dp || !driver_online(*dp)) return nullptr;
+    return dp->controller_id;
+}
+
+uint64_t admin_cmd_timeout_us() noexcept {
+    return kAdminFeatureTimeoutUs;
+}
+
+nvme_sleep::CmdResult feature_cmd(bool set, uint32_t cdw10, uint32_t cdw11) noexcept {
+    NvmeDriver *dp = __atomic_load_n(&g_nvme, __ATOMIC_ACQUIRE);
+    if (!dp) return {nvme_sleep::CmdStatus::Offline, 0u, 0u};
+    platform::ScopedIoLock guard(dp->lock);
+    if (!driver_online(*dp)) return {nvme_sleep::CmdStatus::Offline, 0u, 0u};
+    const uint32_t csts = dp->bar0.rd32(kRegCsts);
+    if (csts == 0xFFFFFFFFu || (csts & 1u) == 0u) return {nvme_sleep::CmdStatus::Offline, 0u, 0u};
+    NvmeSqe cmd{};
+    cmd.opc = set ? kAdminSetFeatures : kAdminGetFeatures;
+    cmd.cdw10 = cdw10;
+    cmd.cdw11 = cdw11;
+    uint32_t dw0 = 0u;
+    uint16_t nvme_status = 0u;
+    bool timed_out = false;
+    if (submit_admin_cmd_locked(*dp, cmd, kAdminFeatureTimeoutUs, &dw0, &nvme_status, &timed_out))
+        return {nvme_sleep::CmdStatus::Ok, 0u, dw0};
+    if (timed_out) return {nvme_sleep::CmdStatus::Timeout, nvme_status, 0u};
+    if (!driver_online(*dp)) return {nvme_sleep::CmdStatus::Offline, 0u, 0u};
+    return {nvme_sleep::CmdStatus::Refused, nvme_status, 0u};
 }
 
 /* Normal shutdown notification before the board resets or powers off. Clearing `online` under the

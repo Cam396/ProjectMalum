@@ -24,6 +24,7 @@
 #include "malum_v3d_service.hpp"
 #include "netdisk.hpp"
 #include "nvme_drive.hpp"
+#include "nvme_sleep.hpp"
 #include "header_rp1.hpp"
 #include "pcie2_diag_log.hpp"
 #include "pwrbtn_bcm2712.hpp"
@@ -366,11 +367,8 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                         if (!ok) malum::klog("[malum:sleep] nvme cache flush failed\n");
                         return ok;
                     },
-                    [](Kind) noexcept {
-                        if (malum::nvme::is_online() && !malum::nvme::flush_cache())
-                            malum::klog("[malum:sleep] nvme cache flush failed\n");
-                    },
-                    nullptr,
+                    [](Kind) noexcept { malum::nvme_sleep::will_sleep(); },
+                    [](Kind, Reason) noexcept { malum::nvme_sleep::did_wake(); },
                 });
                 (void)malum::sleep::add_hook({
                     "sdhci",

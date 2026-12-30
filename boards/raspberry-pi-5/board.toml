@@ -22,6 +22,7 @@ sources = [
     "sdhci_bcm2712.cpp",
     "pcie_bcm2712.cpp",
     "nvme_bcm2712.cpp",
+    "nvme_sleep.cpp",
     "nvme_smart_uc.cpp",
     "v3d71_hw.cpp",
     "malum_v3d_service.cpp",
@@ -111,6 +112,7 @@ small = [
     "nvram_store.cpp",
     "apple_block_raw.cpp",
     "pcie_bcm2712.cpp",
+    "nvme_sleep.cpp",
     "nvme_smart_uc.cpp",
     "bluetooth_cyw43455.cpp",
     "wifi_sdio_bcm2712.cpp",
@@ -175,6 +177,7 @@ far_text = [
     "wifi_native_boot.cpp",
     "wifi_native.cpp",
     "clock_sleep_pi5.cpp",
+    "nvme_sleep.cpp",
 ]
 
 # Files whose zero-initialised data goes into RW2 instead of RW: the three largest users. Initialised data stays in RW.

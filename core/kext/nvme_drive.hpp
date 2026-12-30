@@ -3,6 +3,7 @@
  * that includes it. */
 
 #include "irq_wait.hpp"
+#include "nvme_sleep_policy.hpp"
 #include "nvme_smart.hpp"
 #include <stdint.h>
 
@@ -63,5 +64,10 @@ bool read_temperature_millic(uint32_t *out_millic) noexcept;
 bool shutdown_notify() noexcept;
 /* Flush the drive's volatile write cache (NVMe Flush command). Returns true on success. */
 bool flush_cache() noexcept;
+/* Thin entry points used by nvme_sleep.cpp (in RX2) to read Identify Controller and run
+ * Set/Get Features (NVMe Base Spec, Admin opcodes 09h/0Ah). */
+const uint8_t *identify_controller() noexcept;
+uint64_t admin_cmd_timeout_us() noexcept;
+nvme_sleep::CmdResult feature_cmd(bool set, uint32_t cdw10, uint32_t cdw11) noexcept;
 
 } // namespace malum::nvme
