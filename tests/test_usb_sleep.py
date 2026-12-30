@@ -43,31 +43,41 @@ class TestUsbSleep(unittest.TestCase):
         xhci_src = (KEXT / "xhci_rp1.cpp").read_text()
         constants = re.findall(
             r"^inline constexpr [^;]*k(?:NumControllers|MaxSlotsPerHc|MaxPortResetTries|HubSilentLimit|"
-            r"MaxHidDevs|RingTrbs|OpUsb|IrIman|IrImod|IrErdp|XhciMsi|Irq|Trb|Rp1Dma|OpPortSc)[^;]*;",
+            r"MaxHidDevs|RingTrbs|OpUsb|IrIman|IrImod|IrErdp|XhciMsi|Irq|Trb|Rp1Dma|OpPortSc|"
+            r"XhciTrbBoundary)[^;]*;",
             xhci_src,
             re.M,
         )
         types = "".join("[[maybe_unused]] " + c + "\n" for c in constants)
+        funcs = [
+            "bool poll_event(",
+            "void flush_erdp(",
+            "bool has_pending_event(",
+            "bool has_pending_hid_output(",
+            "uint64_t read_cntpct_nonzero(",
+            "void note_sleep_early_wake(",
+            "bool wait_event_type(",
+            "[[gnu::noinline]] bool pause_sleep_wake(",
+            "[[gnu::noinline]] void resume_sleep_wake(",
+            "struct SleepWakePause",
+            "BulkTransportCtx *connected_transport(",
+            "bool xhci_bulk_xfer(",
+            "void xhci_interrupt(",
+            "void stop_controller_interrupt(",
+            "void stop_interrupts(",
+            "bool start_controller_interrupt(",
+            "bool start_interrupts(",
+            "bool wait_for_xhci_interrupt(",
+            "void xhci_worker_thread(",
+            "bool usb_sleep_ready(",
+            "void usb_will_sleep(",
+            "void usb_did_wake(",
+            "void register_sleep(",
+        ]
         code = "".join(
-            cut(xhci_src, f)
-            for f in [
-                "bool poll_event(",
-                "void flush_erdp(",
-                "bool has_pending_event(",
-                "bool has_pending_hid_output(",
-                "uint64_t read_cntpct_nonzero(",
-                "void xhci_interrupt(",
-                "void stop_controller_interrupt(",
-                "void stop_interrupts(",
-                "bool start_controller_interrupt(",
-                "bool start_interrupts(",
-                "bool wait_for_xhci_interrupt(",
-                "void xhci_worker_thread(",
-                "bool usb_sleep_ready(",
-                "void usb_will_sleep(",
-                "void usb_did_wake(",
-                "void register_sleep(",
-            ]
+            cut(xhci_src, f, "\n};\n" if f.startswith("struct ") else "\n}\n")
+            for f in funcs
+            if re.search(re.escape(f) + r"[^;{]*\{", xhci_src)
         )
         code = re.sub(r"__asm__ volatile\([^;]*\);", ";", code)
         code = code.replace(

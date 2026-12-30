@@ -228,6 +228,7 @@ struct XhciController {
     volatile uint32_t irq_empty;
     volatile uint32_t irq_pending;
     bool sleep_armed;
+    bool sleep_wake_paused;
     bool sleep_started_irq;
     bool sleep_saved_ewe;
     bool sleep_early_wake;
@@ -864,6 +865,13 @@ void send_hid_output_reports_locked(XhciController &hc) noexcept {
     }
 }
 
+uint64_t read_cntpct_nonzero() noexcept;
+
+void note_sleep_early_wake(XhciController &hc) noexcept {
+    if (!__atomic_exchange_n(&hc.sleep_early_wake, true, __ATOMIC_ACQ_REL))
+        sleep::set_wake_time(read_cntpct_nonzero());
+}
+
 bool wait_event_type(XhciController &hc, uint32_t want_type, uint32_t timeout_ms, Trb &out_evt,
                      uint8_t match_slot = 0u, uint8_t match_ep = 0u) noexcept {
     const uint64_t start = now_usec();
@@ -886,6 +894,8 @@ bool wait_event_type(XhciController &hc, uint32_t want_type, uint32_t timeout_ms
                 }
             }
             if (etype == kTrbXferEvt) dispatch_hid_xfer_event_locked(hc, ev);
+            if (hc.sleep_wake_paused && (etype == kTrbXferEvt || etype == kTrbPortStatusChgEvt))
+                note_sleep_early_wake(hc);
         } else {
             if (erdp_dirty) {
                 flush_erdp(hc);
@@ -1054,6 +1064,54 @@ BulkTransportCtx *connected_transport(const usb_stor::BulkDeviceConfig &port) no
     return b && b->active && b->hc_idx == port.hc_idx && b->slot_id == port.slot_id ? b : nullptr;
 }
 
+/* Pause sleep wake arming while a host-initiated disk transfer runs under hc.lock so its own
+ * completion interrupt does not abort sleep, while preserving any real wake event that arrives. */
+[[gnu::noinline]] bool pause_sleep_wake(XhciController &hc) noexcept {
+    if (!__atomic_exchange_n(&hc.sleep_armed, false, __ATOMIC_ACQ_REL)) return false;
+    hc.sleep_wake_paused = true;
+    ir_wr32(hc, kIrIman, kIrImanIp);
+    (void)ir_rd32(hc, kIrIman);
+    return true;
+}
+
+[[gnu::noinline]] void resume_sleep_wake(XhciController &hc) noexcept {
+    hc.sleep_wake_paused = false;
+    if (!hc.online) return;
+    Trb ev{};
+    while (poll_event(hc, ev)) {
+        const uint32_t etype = (ev.ctrl >> 10) & 0x3Fu;
+        if (etype == kTrbXferEvt) dispatch_hid_xfer_event_locked(hc, ev);
+        if (etype == kTrbXferEvt || etype == kTrbPortStatusChgEvt) note_sleep_early_wake(hc);
+    }
+    flush_erdp(hc);
+    op_wr32(hc, kOpUsbSts, kOpUsbStsEint);
+    __atomic_store_n(&hc.sleep_armed, true, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&hc.sleep_early_wake, __ATOMIC_ACQUIRE)) {
+        ir_wr32(hc, kIrIman, kIrImanIp);
+        (void)ir_rd32(hc, kIrIman);
+    } else {
+        ir_wr32(hc, kIrIman, kIrImanIp | kIrImanIe);
+        (void)ir_rd32(hc, kIrIman);
+        if (has_pending_event(hc)) {
+            ir_wr32(hc, kIrIman, kIrImanIp);
+            (void)ir_rd32(hc, kIrIman);
+            note_sleep_early_wake(hc);
+        }
+    }
+    if (hc.irq_level) rp1::msi::acknowledge(kXhciMsiLines[hc.idx]);
+}
+
+struct SleepWakePause {
+    XhciController &hc;
+    bool paused;
+    explicit SleepWakePause(XhciController &c) noexcept
+        : hc(c), paused(__builtin_expect(__atomic_load_n(&c.sleep_armed, __ATOMIC_ACQUIRE), 0) &&
+                        pause_sleep_wake(c)) {}
+    ~SleepWakePause() {
+        if (__builtin_expect(paused, 0)) resume_sleep_wake(hc);
+    }
+};
+
 bool xhci_bulk_xfer(const usb_stor::BulkDeviceConfig &port, bool dir_in, void *buf, uint32_t len,
                     uint32_t *got_out) noexcept {
     if (!g_usb || port.hc_idx >= kNumControllers) return false;
@@ -1061,6 +1119,7 @@ bool xhci_bulk_xfer(const usb_stor::BulkDeviceConfig &port, bool dir_in, void *b
     if (!hc.online) return false;
     platform::ScopedIoLock guard(hc.lock);
     if (!hc.online) return false; /* halted by quiesce() while we waited */
+    SleepWakePause sleep_pause(hc);
     auto *b = connected_transport(port);
     if (!b || !b->xfer_buf.va || len > b->xfer_buf.size) return false;
 
@@ -1186,6 +1245,8 @@ bool xhci_recover_bulk_stall(const usb_stor::BulkDeviceConfig &port, bool dir_in
     XhciController &hc = g_usb->hc[port.hc_idx];
     if (!hc.online) return false;
     platform::ScopedIoLock guard(hc.lock);
+    if (!hc.online) return false;
+    SleepWakePause sleep_pause(hc);
     auto *b = connected_transport(port);
     if (!b) return false;
     const uint8_t ep_addr = dir_in ? b->in_ep_addr : b->out_ep_addr;
@@ -1201,6 +1262,8 @@ bool xhci_bot_reset_recovery(const usb_stor::BulkDeviceConfig &port) noexcept {
     XhciController &hc = g_usb->hc[port.hc_idx];
     if (!hc.online) return false;
     platform::ScopedIoLock guard(hc.lock);
+    if (!hc.online) return false;
+    SleepWakePause sleep_pause(hc);
     auto *b = connected_transport(port);
     if (!b) return false;
 
@@ -1810,10 +1873,7 @@ void xhci_interrupt(OSObject *, void *refCon, IOService *, int) noexcept {
         /* An event arrived while falling asleep (or right as XNU resumed before did_wake).
          * Masking IMAN.IE above prevents a second MSI-X, so end the upcoming sleep immediately
          * via set_wake_time; did_wake clears wake_at if we already woke. */
-        if (real_evt) {
-            __atomic_store_n(&hc->sleep_early_wake, true, __ATOMIC_RELEASE);
-            sleep::set_wake_time(read_cntpct_nonzero());
-        }
+        if (real_evt) note_sleep_early_wake(*hc);
         return;
     }
     if (g_usb) {
@@ -2529,10 +2589,10 @@ void usb_did_wake(sleep::Kind, sleep::Reason) noexcept {
     if (!g_usb) return;
     for (uint32_t c = 0u; c < kNumControllers; ++c) {
         XhciController &hc = g_usb->hc[c];
+        platform::ScopedIoLock guard(hc.lock);
         const bool was_armed = __atomic_exchange_n(&hc.sleep_armed, false, __ATOMIC_ACQ_REL);
         if (__atomic_exchange_n(&hc.sleep_early_wake, false, __ATOMIC_ACQ_REL)) sleep::set_wake_time(0ULL);
         if (!was_armed && !hc.sleep_started_irq) continue;
-        platform::ScopedIoLock guard(hc.lock);
         if (was_armed && hc.online) {
             ir_wr32(hc, kIrIman, kIrImanIp);
             ir_wr32(hc, kIrImod, hc.sleep_saved_imod);

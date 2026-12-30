@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -37,6 +38,21 @@ inline constexpr int kThreadUnint = 0;
 inline constexpr int kThreadWaiting = 0;
 inline constexpr int kThreadTimedOut = 1;
 inline constexpr int kThreadAwakened = 0;
+
+namespace usb {
+inline constexpr uint32_t kCompSuccess = 1u;
+inline constexpr uint32_t kCompShortPkt = 13u;
+} // namespace usb
+
+namespace usb_stor {
+struct BulkDeviceConfig {
+    void *transport_ctx = nullptr;
+    uint8_t hc_idx = 0u;
+    uint8_t slot_id = 0u;
+    bool is_connected = true;
+    bool connected() const noexcept { return is_connected; }
+};
+} // namespace usb_stor
 } // namespace malum
 
 namespace malum::xhci {
@@ -78,10 +94,28 @@ struct FakeProbe {
     FakeReadiness readiness;
     bool resume() { return true; }
 };
+struct DmaBuffer {
+    uint8_t *va = nullptr;
+    uint64_t pa = 0u;
+    uint32_t size = 0u;
+};
+
 struct BulkTransportCtx {
     FakeProbe probe;
     bool active = false;
     uint8_t hc_idx = 0u;
+    uint8_t slot_id = 0u;
+    uint8_t in_dci = 0u;
+    uint8_t out_dci = 0u;
+    uint16_t in_mps = 512u;
+    uint16_t out_mps = 512u;
+    DmaPage in_ring{};
+    DmaPage out_ring{};
+    uint32_t in_enq = 0u;
+    uint32_t out_enq = 0u;
+    uint8_t in_pcs = 1u;
+    uint8_t out_pcs = 1u;
+    DmaBuffer xfer_buf{};
 };
 struct DeviceDone {};
 
@@ -119,6 +153,7 @@ struct XhciController {
     volatile uint32_t irq_empty = 0u;
     volatile uint32_t irq_pending = 0u;
     bool sleep_armed = false;
+    bool sleep_wake_paused = false;
     bool sleep_started_irq = false;
     bool sleep_saved_ewe = false;
     bool sleep_early_wake = false;
@@ -239,6 +274,11 @@ struct Harness {
     bool wakeup_pending = false;
     std::atomic<bool> stop_worker{false};
 
+    Trb bulk_rings[2][kRingTrbs]{};
+    uint8_t bulk_buf[4096]{};
+    uint64_t last_bulk_trb_dma = 0u;
+    std::function<void(XhciController &, uint8_t, uint8_t)> on_bulk_db;
+
     Harness() {
         for (bool &b : add_wake_spi_ok)
             b = true;
@@ -320,12 +360,14 @@ void MmioRegion::wr32(uint32_t off, uint32_t v) const {
     }
 }
 
-void post_event_trb(uint32_t c, uint32_t trb_type, bool raise_irq) {
-    Trb &slot = g_h->evt_rings[c][g_h->evt_enq[c]];
-    slot.p0 = 0u;
-    slot.p1 = 0u;
-    slot.status = 1u << 24;
-    slot.ctrl = (trb_type << 10) | (g_h->evt_pcs[c] & 1u);
+void post_event_trb_full(uint32_t c, uint32_t trb_type, uint8_t slot, uint8_t ep, uint64_t trb_dma,
+                         bool raise_irq) {
+    Trb &slot_trb = g_h->evt_rings[c][g_h->evt_enq[c]];
+    slot_trb.p0 = static_cast<uint32_t>(trb_dma & 0xFFFFFFFFULL);
+    slot_trb.p1 = static_cast<uint32_t>(trb_dma >> 32);
+    slot_trb.status = 1u << 24;
+    slot_trb.ctrl = (static_cast<uint32_t>(slot) << 24) | (static_cast<uint32_t>(ep) << 16) |
+                    (trb_type << 10) | (g_h->evt_pcs[c] & 1u);
     g_h->evt_enq[c]++;
     if (g_h->evt_enq[c] >= kRingTrbs) {
         g_h->evt_enq[c] = 0u;
@@ -340,6 +382,10 @@ void post_event_trb(uint32_t c, uint32_t trb_type, bool raise_irq) {
         g_h->handlers[c](&g_h->fake_nub, g_h->handler_refcons[c], &g_h->fake_nub,
                          static_cast<int>(kXhciMsiVectorBase + c));
     }
+}
+
+void post_event_trb(uint32_t c, uint32_t trb_type, bool raise_irq) {
+    post_event_trb_full(c, trb_type, 0u, 0u, 0u, raise_irq);
 }
 
 void klog(const char *fmt, ...) {
@@ -435,6 +481,26 @@ bool submit_cmd(XhciController &hc, uint32_t, uint32_t, uint32_t, uint32_t ctrl,
     return true;
 }
 
+void mem_copy(void *dst, const void *src, size_t n) {
+    std::memcpy(dst, src, n);
+}
+void cpu_cache_clean(const void *, size_t) {}
+void cpu_cache_clean_inv(const void *, size_t) {}
+void udelay(uint32_t) {}
+void ring_reserve(Trb *, uint64_t, uint32_t &, uint8_t &, uint32_t) {}
+uint64_t ring_push(Trb *, uint64_t ring_dma, uint32_t &enq, uint8_t &, uint32_t, uint32_t, uint32_t,
+                   uint32_t) {
+    const uint64_t dma = ring_dma + static_cast<uint64_t>(enq) * sizeof(Trb);
+    enq = (enq + 1u) % (kRingTrbs - 1u);
+    g_h->last_bulk_trb_dma = dma;
+    return dma;
+}
+void ring_db(XhciController &hc, uint8_t slot_id, uint8_t dci) {
+    if (g_h->on_bulk_db) g_h->on_bulk_db(hc, slot_id, dci);
+}
+bool resync_bulk_ep_locked(XhciController &, BulkTransportCtx &, bool) {
+    return false;
+}
 void dispatch_hid_xfer_event_locked(XhciController &, const Trb &) {
     g_h->hid_events_dispatched++;
 }
@@ -738,6 +804,110 @@ void test_partial_failure_rollback() {
     assert(!st.hc[0].irq_enabled && !st.hc[1].irq_enabled);
 }
 
+usb_stor::BulkDeviceConfig setup_bulk_disk(UsbDriverState &st, Harness &h) {
+    BulkTransportCtx &b = st.bulk[0];
+    b.active = true;
+    b.hc_idx = 0u;
+    b.slot_id = 3u;
+    b.in_dci = 5u;
+    b.out_dci = 4u;
+    b.in_mps = 512u;
+    b.out_mps = 512u;
+    b.in_ring.nc_va = h.bulk_rings[0];
+    b.in_ring.pa = 0x41000000ULL;
+    b.out_ring.nc_va = h.bulk_rings[1];
+    b.out_ring.pa = 0x41001000ULL;
+    b.xfer_buf.va = h.bulk_buf;
+    b.xfer_buf.pa = 0x42000000ULL;
+    b.xfer_buf.size = sizeof(h.bulk_buf);
+    usb_stor::BulkDeviceConfig port{};
+    port.transport_ctx = &b;
+    port.hc_idx = 0u;
+    port.slot_id = 3u;
+    port.is_connected = true;
+    return port;
+}
+
+/* 7. Host-initiated USB disk transfer between will_sleep and real sleep must NOT abort sleep,
+ *    and must leave wake interrupts armed so a later key press still wakes. */
+void test_bulk_xfer_during_sleep_does_not_abort() {
+    UsbDriverState st;
+    Harness h;
+    reset_env(st, h);
+    auto port = setup_bulk_disk(st, h);
+
+    usb_will_sleep(sleep::Kind::Light);
+    assert(h.set_wake_time_calls.load() == 0u);
+    assert(st.hc[0].sleep_armed && (h.hw[0].iman & kIrImanIe) != 0u);
+
+    h.on_bulk_db = [&](XhciController &hc, uint8_t slot, uint8_t dci) {
+        post_event_trb_full(hc.idx, kTrbXferEvt, slot, dci, h.last_bulk_trb_dma, true);
+    };
+    uint8_t data[31]{};
+    uint32_t got = 0u;
+    assert(xhci_bulk_xfer(port, false, data, sizeof(data), &got));
+    assert(got == sizeof(data));
+    assert(h.set_wake_time_calls.load() == 0u);
+    assert(!st.hc[0].sleep_early_wake);
+    assert(st.hc[0].sleep_armed && (h.hw[0].iman & kIrImanIe) != 0u);
+
+    /* A key press arriving after the disk transfer must still wake. */
+    post_event_trb_full(0u, kTrbXferEvt, 2u, 3u, 0u, true);
+    assert(h.set_wake_time_calls.load() == 1u);
+    assert(h.last_wake_time.load() != 0u);
+    assert(st.hc[0].sleep_early_wake);
+
+    usb_did_wake(sleep::Kind::Light, sleep::Reason::Time);
+    assert(h.last_wake_time.load() == 0u);
+}
+
+/* 8. A key press or device plug-in arriving while a post-will_sleep USB disk transfer runs
+ *    must still end sleep and never be lost, whether it lands before or after the bulk event. */
+void test_wake_events_during_bulk_xfer_are_not_lost() {
+    struct Case {
+        uint32_t ev_type;
+        uint8_t ev_slot;
+        uint8_t ev_ep;
+        bool before_bulk;
+    };
+    const Case cases[] = {
+        {kTrbXferEvt, 2u, 3u, true},           /* key press before bulk completion */
+        {kTrbXferEvt, 2u, 3u, false},          /* key press after bulk completion */
+        {kTrbPortStatusChgEvt, 0u, 0u, true},  /* device plug-in before bulk completion */
+        {kTrbPortStatusChgEvt, 0u, 0u, false}, /* device plug-in after bulk completion */
+    };
+    for (const Case &tc : cases) {
+        UsbDriverState st;
+        Harness h;
+        reset_env(st, h);
+        auto port = setup_bulk_disk(st, h);
+
+        usb_will_sleep(sleep::Kind::Light);
+        h.on_bulk_db = [&](XhciController &hc, uint8_t slot, uint8_t dci) {
+            if (tc.before_bulk) {
+                post_event_trb_full(hc.idx, tc.ev_type, tc.ev_slot, tc.ev_ep, 0u, true);
+                post_event_trb_full(hc.idx, kTrbXferEvt, slot, dci, h.last_bulk_trb_dma, true);
+            } else {
+                post_event_trb_full(hc.idx, kTrbXferEvt, slot, dci, h.last_bulk_trb_dma, true);
+                post_event_trb_full(hc.idx, tc.ev_type, tc.ev_slot, tc.ev_ep, 0u, true);
+            }
+        };
+        uint8_t data[31]{};
+        uint32_t got = 0u;
+        assert(xhci_bulk_xfer(port, false, data, sizeof(data), &got));
+        assert(got == sizeof(data));
+        assert(h.set_wake_time_calls.load() == 1u);
+        assert(h.last_wake_time.load() != 0u);
+        assert(st.hc[0].sleep_early_wake);
+        if (tc.ev_type == kTrbXferEvt) assert(h.hid_events_dispatched.load() == 1u);
+
+        usb_did_wake(sleep::Kind::Light, sleep::Reason::Time);
+        assert(h.last_wake_time.load() == 0u);
+        assert(!st.hc[0].sleep_early_wake);
+        assert(!st.hc[0].sleep_armed);
+    }
+}
+
 } // namespace malum::xhci
 
 /* ---- Separate host test for usb_stor::flush_all_caches() cut from usb_storage_rp1.cpp ---- */
@@ -899,6 +1069,8 @@ int main() {
     malum::xhci::test_concurrent_worker_does_not_disarm();
     malum::xhci::test_early_interrupt_while_falling_asleep();
     malum::xhci::test_partial_failure_rollback();
+    malum::xhci::test_bulk_xfer_during_sleep_does_not_abort();
+    malum::xhci::test_wake_events_during_bulk_xfer_are_not_lost();
     usb_stor_test::test_flush_all_caches();
     std::printf("usb sleep: PASS\n");
     return 0;

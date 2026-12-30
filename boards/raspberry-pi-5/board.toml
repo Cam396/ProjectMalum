@@ -180,6 +180,8 @@ far_text = [
     "sleep_pi5.cpp",
     "wake_on_lan_pi5.cpp",
     "nvme_sleep.cpp",
+    "sleep_pi5.cpp",
+    "wake_on_lan_pi5.cpp",
 ]
 
 # Files whose zero-initialised data goes into RW2 instead of RW: the three largest users. Initialised data stays in RW.
