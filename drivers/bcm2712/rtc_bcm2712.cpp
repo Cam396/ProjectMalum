@@ -270,15 +270,25 @@ void sleep_will_sleep(sleep::Kind) noexcept {
     uint32_t now_us = 0u;
     kpi_clock_get_calendar_microtime(&now_sec, &now_us);
     const uint64_t wait_secs = select_wake_seconds(rel, cal, static_cast<uint64_t>(now_sec));
+    const uint64_t now_ct = read_cntpct();
     if (wait_secs == 0u) {
+        if (cal != 0u && rel == 0u) {
+            /* Due before sleep began: arm immediate wake and consume so later sleeps do not re-fire. */
+            uint32_t exp = cal;
+            __atomic_compare_exchange_n(&g_wake_epoch, &exp, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+            sleep::set_wake_time(now_ct ? now_ct : 1ULL);
+            klog("[PI5-RTC] scheduled wake epoch=%u due (now=%lu), arming immediate wake\n", cal, now_sec);
+            return;
+        }
         sleep::set_wake_time(0u);
-        if (cal != 0u && rel == 0u)
-            klog("[PI5-RTC] scheduled wake epoch=%u already passed (now=%lu), no wake timer\n", cal, now_sec);
         return;
     }
-    const uint64_t now_ct = read_cntpct();
     const uint64_t freq = read_cntfrq();
-    const uint64_t target_ct = wake_counter(now_ct, freq, wait_secs);
+    uint64_t target_ct = wake_counter(now_ct, freq, wait_secs);
+    if (rel == 0u && target_ct != 0u && now_us < 1000000u && freq <= UINT64_MAX / 1000000ULL) {
+        const uint64_t sub = (static_cast<uint64_t>(now_us) * freq) / 1000000ULL;
+        if (target_ct > sub && target_ct - sub >= now_ct) target_ct -= sub;
+    }
     sleep::set_wake_time(target_ct);
     if (target_ct != 0u) {
         klog("[PI5-RTC] armed sleep wake in %llu s (cntpct=0x%llx -> 0x%llx, frq=%llu Hz)\n",

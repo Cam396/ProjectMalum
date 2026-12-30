@@ -282,21 +282,26 @@ int main(int argc, char **argv) {
         const rtc::CalendarDate wake_date{2026, 12, 28, 13, 24, 59, 0, {}};
         CHECK(send_date("WakeByCalendarDate", wake_date) == kIOReturnSuccess);
         g_cal_secs = 1798460000UL;
+        g_cal_us = 500000u;
         g_cntpct = 5000ULL;
         g_hook.will_sleep(sleep::Kind::Light);
-        CHECK(g_last_wake_time == 5000ULL + 4299ULL * 54000000ULL);
+        CHECK(g_last_wake_time == 5000ULL + 4299ULL * 54000000ULL - 27000000ULL);
+        g_cal_us = 0u;
 
         /* Relative wake overrides calendar wake. */
         CHECK(send_num("WakeRelativeToSleep", 15u) == kIOReturnSuccess);
         g_hook.will_sleep(sleep::Kind::Light);
         CHECK(g_last_wake_time == 5000ULL + 15ULL * 54000000ULL);
 
-        /* Past calendar wake arms 0. */
+        /* Due calendar wake arms immediate wake (now_ct) and consumes g_wake_epoch. */
         g_cal_secs = 1798464299UL;
+        g_hook.will_sleep(sleep::Kind::Light);
+        CHECK(g_last_wake_time == 5000ULL);
         g_hook.will_sleep(sleep::Kind::Light);
         CHECK(g_last_wake_time == 0u);
 
         /* Cancellation (all zero) succeeds and clears wake. */
+        CHECK(send_date("WakeByCalendarDate", wake_date) == kIOReturnSuccess);
         g_cal_secs = 1798460000UL;
         CHECK(send_date("WakeByCalendarDate", rtc::CalendarDate{}) == kIOReturnSuccess);
         g_hook.will_sleep(sleep::Kind::Light);
