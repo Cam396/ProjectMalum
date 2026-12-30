@@ -882,8 +882,7 @@ static BOOL rv_target_too_large(id desc) {
         rv_iosurface_refused(sid, "x420 needs R16Unorm luma or RG16Unorm chroma at level zero");
         return nil;
     }
-    /* Direct zero-copy userspace IOSurface mapping (plus lazy V3D MMU import via Selector 8
-     * in malum_tex_ensure_gpu_va) so both CPU and VideoCore VII share physical RAM zero-copy! */
+    /* Keep the CPU mapping locked. Import the surface lazily on first GPU use. */
     CFRetain(iosurface);
     uint32_t lockOpts = 0u;
     kern_return_t lkr = IOSurfaceLock(iosurface, 0u, NULL);
@@ -1944,7 +1943,8 @@ static void malum_warn_stub_library(void) {
     buf->_contents = base;
     buf->_length = sz;
     uint32_t h = 0, va = 0;
-    if (gDev.conn && malum_import(gDev.conn, IOSurfaceGetID(surf), &h, &va) && h && va) {
+    if (gDev.conn && malum_import(gDev.conn, IOSurfaceGetID(surf), &h, &va) && h &&
+        (MALUM_GPU_BINDS_BY_HANDLE || va)) {
         buf->_boHandle = h;
         buf->_gpuVa = va;
     } /* else rv_buf_gpu gives GPU jobs a mirror of the surface's memory */

@@ -88,7 +88,7 @@ static id rv_heap_buffer(MalumV3DHeap *h, NSUInteger length, BOOL placed, NSUInt
         b->_conn = back->_conn;
         b->_length = length ? length : 4;
         b->_boHandle = back->_boHandle;
-        b->_gpuVa = back->_gpuVa + (uint32_t)off;
+        b->_gpuVa = MALUM_GPU_BINDS_BY_HANDLE ? 0 : back->_gpuVa + (uint32_t)off;
         b->_rvHeap = [h retain];
         b->_rvHeapOff = off;
         /* a new BO is zero; memory of a heap holds whatever was there, as Metal says */

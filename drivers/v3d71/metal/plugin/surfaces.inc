@@ -306,13 +306,17 @@ static void malum_note_present_reject(MalumV3DTexture *t, const char *where) {
                       (unsigned)IOSurfaceGetID(t->_iosurface), gDisplay.mode.width, gDisplay.mode.height);
 }
 
+/* rv_tex_reback can set the handle on another thread: what it wrote before that must be visible too. */
+static inline uint32_t rv_tex_handle(const MalumV3DTexture *t) {
+    return MALUM_GPU_BINDS_BY_HANDLE ? __atomic_load_n(&t->_boHandle, __ATOMIC_ACQUIRE) : t->_boHandle;
+}
 static uint32_t rv_tex_reback(MalumV3DTexture *tex);
 static inline uint32_t malum_tex_ensure_gpu_va(MalumV3DTexture *tex) {
     if (!tex) return 0u;
-    if (tex->_gpuVa) return tex->_gpuVa;
+    if (malum_gpu_storage(rv_tex_handle(tex), tex->_gpuVa)) return tex->_gpuVa;
     if (tex->_viewOf) {
         tex->_gpuVa = malum_tex_ensure_gpu_va(tex->_viewOf);
-        tex->_boHandle = tex->_viewOf->_boHandle;
+        tex->_boHandle = rv_tex_handle(tex->_viewOf);
         return tex->_gpuVa;
     }
     if (tex->_rvTooLarge) return 0;
@@ -328,6 +332,11 @@ static inline uint32_t malum_tex_ensure_gpu_va(MalumV3DTexture *tex) {
     /* made in host memory because the kernel refused its BO: ask again */
     if (tex->_rvBoMissed) return rv_tex_reback(tex);
     return 0u;
+}
+
+static inline BOOL rv_tex_ensure_bo(MalumV3DTexture *t) {
+    const uint32_t va = malum_tex_ensure_gpu_va(t);
+    return t && malum_gpu_storage(rv_tex_handle(t), va);
 }
 
 /* Raster storage of mip level 'level' of a texture (level 0: _contents/_pitch). NO for a

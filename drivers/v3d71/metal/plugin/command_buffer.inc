@@ -340,7 +340,7 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
                 if (gIsWindowServer && !rv_off_word("targets"))
                     e->_planes = rv_ws_more_targets(e, atts) || pf == 20u || pf == 30u || pf == 60u;
                 if (!MALUM_GPU_HAS_COMPOSITOR && gIsWindowServer && !e->_targets &&
-                    (loadAct == 2 || loadAct == 0) && malum_tex_ensure_gpu_va(tex) && tex->_boHandle) {
+                    (loadAct == 2 || loadAct == 0) && rv_tex_ensure_bo(tex) && tex->_boHandle) {
                     e->_targets = 1;
                     e->_loads[0] = (uint8_t)loadAct;
                     e->_clears[0][0] = cc.red;
