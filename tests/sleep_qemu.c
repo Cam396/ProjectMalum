@@ -108,17 +108,38 @@ static volatile uint32_t done_no_sleep[4];
 static volatile uint32_t suspend_phase;
 static volatile uint64_t suspended_at;
 
+#define FAKE_NET_RING_LEN 16u
+#define FAKE_NET_DMA_MASK 0x1000000000ULL
+#define FAKE_NET_RBOF     2u
+
+struct fake_gem_desc {
+    uint32_t addr;
+    uint32_t ctrl;
+    uint32_t addrh;
+    uint32_t resvd;
+};
+
+static const uint8_t fake_net_mac[6] = {0x02u, 0x4du, 0x61u, 0x6cu, 0x75u, 0x6du};
+static struct fake_gem_desc fake_rx_ring[FAKE_NET_RING_LEN] __attribute__((aligned(16)));
+static struct fake_gem_desc fake_rx_snap[FAKE_NET_RING_LEN];
+static uint8_t fake_rx_bufs[FAKE_NET_RING_LEN][SLEEP_NET_BUF_SIZE] __attribute__((aligned(16)));
+
 struct hvc_res {
     uint64_t x0, x1, x2, x3;
 };
 
-static struct hvc_res hvc(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+static struct hvc_res hvc5(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
     register uint64_t x0 __asm__("x0") = a;
     register uint64_t x1 __asm__("x1") = b;
     register uint64_t x2 __asm__("x2") = c;
     register uint64_t x3 __asm__("x3") = d;
-    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)::"memory");
+    register uint64_t x4 __asm__("x4") = e;
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : "r"(x4) : "memory");
     return (struct hvc_res){x0, x1, x2, x3};
+}
+
+static struct hvc_res hvc(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    return hvc5(a, b, c, d, 0ULL);
 }
 
 static uint64_t now(void) {
@@ -297,6 +318,47 @@ static void run_sleep_phase1(uint64_t context) {
     fail("suspend 2 returned", 0);
 }
 
+static void setup_fake_net_ring(void) {
+    for (uint32_t i = 0u; i < FAKE_NET_RING_LEN; ++i) {
+        const uint64_t dma = (uint64_t)(uintptr_t)fake_rx_bufs[i] | FAKE_NET_DMA_MASK;
+        fake_rx_ring[i].addr  = ((uint32_t)dma & ~3u) | (i == FAKE_NET_RING_LEN - 1u ? 2u : 0u);
+        fake_rx_ring[i].ctrl  = 0u;
+        fake_rx_ring[i].addrh = (uint32_t)(dma >> 32);
+        fake_rx_ring[i].resvd = 0u;
+        for (uint32_t b = 0u; b < 256u; ++b) fake_rx_bufs[i][b] = 0u;
+    }
+
+    /* Slot 0: ordinary broadcast frame (not a magic packet), USED=1. */
+    uint8_t *b0 = fake_rx_bufs[0] + FAKE_NET_RBOF;
+    for (uint32_t i = 0u; i < 6u; ++i) b0[i] = 0xffu;
+    b0[12] = 0x08u;
+    b0[13] = 0x00u;
+    for (uint32_t i = 14u; i < 160u; ++i) b0[i] = (uint8_t)(i & 0x7fu);
+    fake_rx_ring[0].ctrl = SLEEP_NET_RX_WHOLE | 160u;
+    fake_rx_ring[0].addr |= SLEEP_NET_RX_USED;
+
+    /* Wrap slot (15): broadcast raw 0x0842 magic packet for fake_net_mac, USED=1. */
+    uint8_t *bw = fake_rx_bufs[FAKE_NET_RING_LEN - 1u] + FAKE_NET_RBOF;
+    for (uint32_t i = 0u; i < 6u; ++i) bw[i] = 0xffu;
+    bw[12] = 0x08u;
+    bw[13] = 0x42u;
+    for (uint32_t i = 0u; i < 6u; ++i) bw[14u + i] = 0xffu;
+    for (uint32_t r = 0u; r < 16u; ++r) {
+        for (uint32_t k = 0u; k < 6u; ++k) bw[20u + r * 6u + k] = fake_net_mac[k];
+    }
+    fake_rx_ring[FAKE_NET_RING_LEN - 1u].ctrl = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES);
+    fake_rx_ring[FAKE_NET_RING_LEN - 1u].addr |= SLEEP_NET_RX_USED;
+
+    for (uint32_t i = 0u; i < FAKE_NET_RING_LEN; ++i) {
+        fake_rx_snap[i].addr  = fake_rx_ring[i].addr;
+        fake_rx_snap[i].ctrl  = fake_rx_ring[i].ctrl;
+        fake_rx_snap[i].addrh = fake_rx_ring[i].addrh;
+        fake_rx_snap[i].resvd = fake_rx_ring[i].resvd;
+        __asm__ volatile("" ::: "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
 static void run_sleep_phase2(uint64_t context) {
     check_reset_state(context, CONTEXT + 2);
     CHECK(fake_hw.wdog_cnt == 0u, "unarmed wdog touched", fake_hw.wdog_cnt);
@@ -310,6 +372,55 @@ static void run_sleep_phase2(uint64_t context) {
 
     GICD[0x280 / 4 + WAKE_LINE / 32] = wake_bit;
     __asm__ volatile("dsb sy" ::: "memory");
+
+    /* WAKE_NET parameter validation: reject unaligned ring, zero len, multicast MAC. */
+    const uint64_t ring_pa  = (uint64_t)(uintptr_t)fake_rx_ring;
+    const uint64_t ring_cfg = sleep_net_pack_cfg(FAKE_NET_RING_LEN, FAKE_NET_RBOF);
+    const uint64_t mac_u64  = sleep_net_pack_mac(fake_net_mac);
+    CHECK(hvc5(MALUM_HVC_WAKE_NET, ring_pa + 4ULL, ring_cfg, mac_u64, FAKE_NET_DMA_MASK).x0 == (uint64_t)-2LL,
+          "wake_net unaligned", 0);
+    CHECK(hvc5(MALUM_HVC_WAKE_NET, ring_pa, 0ULL, mac_u64, FAKE_NET_DMA_MASK).x0 == (uint64_t)-2LL,
+          "wake_net zero len", 0);
+    CHECK(hvc5(MALUM_HVC_WAKE_NET, ring_pa, ring_cfg, mac_u64 | 1ULL, FAKE_NET_DMA_MASK).x0 == (uint64_t)-2LL,
+          "wake_net mcast mac", 0);
+
+    setup_fake_net_ring();
+    CHECK(hvc5(MALUM_HVC_WAKE_NET, ring_pa, ring_cfg, mac_u64, FAKE_NET_DMA_MASK).x0 == 0ULL,
+          "wake_net arm", 0);
+    suspend_phase = 3u;
+    hvc(PSCI_SYSTEM_SUSPEND64, (uint64_t)(uintptr_t)payload_start, CONTEXT + 3, 0);
+    fail("suspend 3 returned", 0);
+}
+
+static void run_sleep_phase3(uint64_t context) {
+    check_reset_state(context, CONTEXT + 3);
+    struct hvc_res info = hvc(MALUM_HVC_WAKE_INFO, 0, 0, 0);
+    CHECK(info.x0 == SLEEP_REASON_NETWORK, "reason net", info.x0);
+    CHECK(info.x1 == 0ULL, "intid net", info.x1);
+    CHECK(info.x2 == 3ULL, "count 3", info.x2);
+
+    /* EL2 must not consume or modify any RX descriptor. */
+    for (uint32_t i = 0u; i < FAKE_NET_RING_LEN; ++i) {
+        CHECK(fake_rx_ring[i].addr == fake_rx_snap[i].addr, "rx addr mutated", i);
+        CHECK(fake_rx_ring[i].ctrl == fake_rx_snap[i].ctrl, "rx ctrl mutated", i);
+        CHECK(fake_rx_ring[i].addrh == fake_rx_snap[i].addrh, "rx addrh mutated", i);
+        CHECK(fake_rx_ring[i].resvd == fake_rx_snap[i].resvd, "rx resvd mutated", i);
+    }
+
+    /* WAKE_NET is one-shot: disarming succeeds and next sleep without re-arming wakes on timer. */
+    CHECK(hvc5(MALUM_HVC_WAKE_NET, 0ULL, 0ULL, 0ULL, 0ULL).x0 == 0ULL, "wake_net disarm", 0);
+    CHECK(hvc(MALUM_HVC_WAKE_AT, now() + freq() / 50ULL, 0, 0).x0 == 0ULL, "wake_at 4", 0);
+    suspend_phase = 4u;
+    hvc(PSCI_SYSTEM_SUSPEND64, (uint64_t)(uintptr_t)payload_start, CONTEXT + 4, 0);
+    fail("suspend 4 returned", 0);
+}
+
+static void run_sleep_phase4(uint64_t context) {
+    check_reset_state(context, CONTEXT + 4);
+    struct hvc_res info = hvc(MALUM_HVC_WAKE_INFO, 0, 0, 0);
+    CHECK(info.x0 == SLEEP_REASON_TIME, "reason time 4", info.x0);
+    CHECK(info.x1 == 0ULL, "intid time 4", info.x1);
+    CHECK(info.x2 == 4ULL, "count 4", info.x2);
 
     for (uint64_t c = 1; c < 4; ++c) turn_on(c);
     print("\nsleep_qemu: PASS\n");
@@ -334,7 +445,9 @@ void payload_entry(uint64_t core, uint64_t context) {
     if (!EXPECT_SLEEP) run_no_sleep();
     if (suspend_phase == 0u) run_sleep_phase0();
     if (suspend_phase == 1u) run_sleep_phase1(context);
-    run_sleep_phase2(context);
+    if (suspend_phase == 2u) run_sleep_phase2(context);
+    if (suspend_phase == 3u) run_sleep_phase3(context);
+    run_sleep_phase4(context);
 }
 
 __asm__(".section .payload, \"ax\"\n"

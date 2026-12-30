@@ -9,6 +9,7 @@
 #define MALUM_SLEEP_H
 
 #include <stdint.h>
+#include "wol_packet.h"
 
 #define PSCI_CPU_OFF          0x84000002ULL
 #define PSCI_SYSTEM_SUSPEND64 0xc400000eULL
@@ -20,6 +21,7 @@
 #define MALUM_HVC_WAKE_AT      0x77770032ULL
 #define MALUM_HVC_WAKE_INFO    0x77770033ULL
 #define MALUM_HVC_SLEEP_KIND   0x77770034ULL
+#define MALUM_HVC_WAKE_NET     0x77770035ULL
 
 enum {
     SLEEP_KIND_NONE  = 0u,
@@ -234,6 +236,133 @@ static inline int sleep_dt_rename_disabled(uint8_t *dt, uint32_t dt_len) {
         }
     }
     return SLEEP_DT_RENAMED;
+}
+
+enum {
+    SLEEP_NET_MAX_RING    = 512u,
+    SLEEP_NET_SEEN_WORDS  = SLEEP_NET_MAX_RING / 32u,
+    SLEEP_NET_DESC_BYTES  = 16u,
+    SLEEP_NET_BUF_SIZE    = 2048u,
+    SLEEP_NET_MAX_RBOF    = 3u,
+    SLEEP_NET_RX_USED     = 1u << 0,
+    SLEEP_NET_RX_SOF      = 1u << 14,
+    SLEEP_NET_RX_EOF      = 1u << 15,
+    SLEEP_NET_RX_WHOLE    = SLEEP_NET_RX_SOF | SLEEP_NET_RX_EOF,
+    SLEEP_NET_RX_LEN_MASK = 0x1fffu,
+};
+
+struct sleep_net_cfg {
+    uint64_t ring_pa;
+    uint64_t dma_mask;
+    uint32_t ring_len;
+    uint32_t rbof;
+    uint8_t mac[6];
+    uint8_t enabled;
+    uint8_t pad;
+};
+
+struct sleep_net_state {
+    uint32_t seen[SLEEP_NET_SEEN_WORDS];
+};
+
+static inline void sleep_net_init(struct sleep_net_cfg *cfg) {
+    cfg->ring_pa  = 0ULL;
+    cfg->dma_mask = 0ULL;
+    cfg->ring_len = 0u;
+    cfg->rbof     = 0u;
+    for (uint32_t i = 0u; i < 6u; ++i) cfg->mac[i] = 0u;
+    cfg->enabled  = 0u;
+    cfg->pad      = 0u;
+}
+
+static inline void sleep_net_state_init(struct sleep_net_state *st) {
+    for (uint32_t i = 0u; i < SLEEP_NET_SEEN_WORDS; ++i) st->seen[i] = 0u;
+}
+
+static inline uint64_t sleep_net_pack_cfg(uint32_t ring_len, uint32_t rbof) {
+    return (uint64_t)(ring_len & 0xffffu) | ((uint64_t)(rbof & 3u) << 16);
+}
+
+static inline uint64_t sleep_net_pack_mac(const uint8_t mac[6]) {
+    return (uint64_t)mac[0] | ((uint64_t)mac[1] << 8) | ((uint64_t)mac[2] << 16) |
+           ((uint64_t)mac[3] << 24) | ((uint64_t)mac[4] << 32) | ((uint64_t)mac[5] << 40);
+}
+
+/* Arm or disarm (ring_pa == 0) read-only RX ring inspection for Wake on LAN during light sleep. */
+static inline int64_t sleep_net_set(struct sleep_net_cfg *cfg, uint64_t ring_pa, uint64_t ring_cfg,
+                                    uint64_t mac_u64, uint64_t dma_mask, uint64_t ram_start,
+                                    uint64_t ram_end) {
+    if (ring_pa == 0ULL) {
+        sleep_net_init(cfg);
+        return 0;
+    }
+    if ((ring_pa & 15ULL) != 0ULL) return -2;
+    if ((ring_cfg >> 18) != 0ULL || (mac_u64 >> 48) != 0ULL) return -2;
+    const uint32_t ring_len = (uint32_t)(ring_cfg & 0xffffu);
+    const uint32_t rbof     = (uint32_t)((ring_cfg >> 16) & 3u);
+    if (ring_len == 0u || ring_len > SLEEP_NET_MAX_RING || rbof > SLEEP_NET_MAX_RBOF) return -2;
+    const uint64_t ring_bytes = (uint64_t)ring_len * SLEEP_NET_DESC_BYTES;
+    if (ring_pa < ram_start || ring_pa >= ram_end || ring_bytes > ram_end - ring_pa) return -2;
+    uint8_t mac[6];
+    for (uint32_t i = 0u; i < 6u; ++i) mac[i] = (uint8_t)(mac_u64 >> (8u * i));
+    if (!wol_mac_ok(mac)) return -2;
+    cfg->ring_pa  = ring_pa;
+    cfg->dma_mask = dma_mask;
+    cfg->ring_len = ring_len;
+    cfg->rbof     = rbof;
+    for (uint32_t i = 0u; i < 6u; ++i) cfg->mac[i] = mac[i];
+    cfg->enabled  = 1u;
+    return 0;
+}
+
+/* Copy the frame from buf + rbof into an 8-byte aligned buffer so wol_find() never performs an
+ * unaligned 64-bit load when EL2 runs with the MMU off (Device-nGnRnE, strict alignment). */
+static inline int sleep_net_match_frame(const volatile uint8_t *buf, uint32_t rbof, uint32_t flen,
+                                        const uint8_t mac[6]) {
+    if (!buf || rbof > SLEEP_NET_MAX_RBOF) return 0;
+    if (flen < 14u + WOL_PACKET_BYTES || flen > SLEEP_NET_BUF_SIZE - rbof) return 0;
+    uint64_t aligned[SLEEP_NET_BUF_SIZE / 8u];
+    uint8_t *frame = (uint8_t *)aligned;
+    for (uint32_t i = 0u; i < flen; ++i) frame[i] = buf[rbof + i];
+    return wol_find(frame, flen, mac);
+}
+
+/* Inspect any newly received (USED=1, not yet seen) GEM 64-bit RX descriptors without modifying
+ * descriptors or frame buffers. Returns 1 if a magic packet for cfg->mac is found. */
+static inline int sleep_net_poll_ring(const struct sleep_net_cfg *cfg, struct sleep_net_state *st,
+                                      const volatile uint32_t *ring, uint64_t ram_start,
+                                      uint64_t ram_end,
+                                      const volatile uint8_t *(*pa_to_ptr)(uint64_t pa, void *ctx),
+                                      void *ctx) {
+    if (!cfg || !cfg->enabled || !st || !ring || !pa_to_ptr) return 0;
+    for (uint32_t i = 0u; i < cfg->ring_len; ++i) {
+        const uint32_t w   = i >> 5;
+        const uint32_t bit = 1u << (i & 31u);
+        if ((st->seen[w] & bit) != 0u) continue;
+        const volatile uint32_t *d = ring + i * 4u;
+        const uint32_t addr        = d[0];
+        if ((addr & SLEEP_NET_RX_USED) == 0u) continue;
+#if defined(__aarch64__)
+        __asm__ volatile("dmb ld" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+        const uint32_t ctrl  = d[1];
+        const uint32_t addrh = d[2];
+        st->seen[w] |= bit;
+        if ((ctrl & SLEEP_NET_RX_WHOLE) != SLEEP_NET_RX_WHOLE) continue;
+        const uint32_t flen = ctrl & SLEEP_NET_RX_LEN_MASK;
+        if (flen < 14u + WOL_PACKET_BYTES || flen > SLEEP_NET_BUF_SIZE - cfg->rbof) continue;
+        const uint64_t raw_pa = ((uint64_t)addrh << 32) | (uint64_t)(addr & ~3u);
+        const uint64_t buf_pa = raw_pa & ~cfg->dma_mask;
+        if (buf_pa < ram_start || buf_pa >= ram_end ||
+            (uint64_t)SLEEP_NET_BUF_SIZE > ram_end - buf_pa) {
+            continue;
+        }
+        const volatile uint8_t *buf = pa_to_ptr(buf_pa, ctx);
+        if (buf && sleep_net_match_frame(buf, cfg->rbof, flen, cfg->mac)) return 1;
+    }
+    return 0;
 }
 
 #endif

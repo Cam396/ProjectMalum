@@ -25,7 +25,27 @@ volatile uint32_t *words(const MmioRegion &note) noexcept {
     return reinterpret_cast<volatile uint32_t *>(note.raw());
 }
 
+bool read_switch(IOReturn &result, unsigned long &value) noexcept {
+    IOService *root = kpi_IOService_getPMRootDomain();
+    if (!root) return false;
+    value = 0;
+    auto *vt = *reinterpret_cast<uint64_t **>(root);
+    result = reinterpret_cast<GetAggressivenessFn>(vt[kpi::kSlotGetAggressiveness])(root, kWakeOnLan, &value);
+    return true;
+}
+
 } // namespace
+
+void publish_feature() noexcept {
+    if (IOService *root = kpi_IOService_getPMRootDomain())
+        kpi_IOPMrootDomain_publishFeature(root, kFeature, kOnAnyPower, nullptr);
+}
+
+bool wake_for_network_enabled() noexcept {
+    IOReturn result = 0;
+    unsigned long value = 0;
+    return read_switch(result, value) && wake_for_network_on(result, value);
+}
 
 void prepare() noexcept {
     if (!wanted(kpi_PE_boot_args(), bootdev::firmware_cmdline())) return;
@@ -40,18 +60,15 @@ void prepare() noexcept {
     }
     g_ready = true;
     /* Without a driver that can do it, powerd reports the switch as off. */
-    if (IOService *root = kpi_IOService_getPMRootDomain())
-        kpi_IOPMrootDomain_publishFeature(root, kFeature, kOnAnyPower, nullptr);
+    publish_feature();
     klog("[malum:wol] on: after a shutdown the Pi listens for a magic packet\n");
 }
 
 void look_at_switch() noexcept {
-    IOService *root = g_ready ? kpi_IOService_getPMRootDomain() : nullptr;
-    if (!root) return;
+    if (!g_ready) return;
+    IOReturn result = 0;
     unsigned long value = 0;
-    auto *vt = *reinterpret_cast<uint64_t **>(root);
-    const IOReturn result =
-        reinterpret_cast<GetAggressivenessFn>(vt[kpi::kSlotGetAggressiveness])(root, kWakeOnLan, &value);
+    if (!read_switch(result, value)) return;
     if (switched_off(result, value)) {
         g_ready = false;
         klog("[malum:wol] \"Wake for network access\" is off: turning the Pi off\n");

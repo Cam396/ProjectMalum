@@ -24,6 +24,18 @@ eth_tx::Counters get_tx_counters() noexcept;
 /* Halt/restart path only: stop GEM TX/RX DMA (THALT, then TE/RE off). */
 void quiesce() noexcept;
 
+struct SleepRing {
+    uint64_t ring_pa;
+    uint64_t dma_mask;
+    uint32_t ring_len;
+    uint32_t rbof;
+    uint8_t mac[6];
+};
+/* Tighten GEM RX filters (unicast + broadcast only) for light sleep and return the RX ring info. */
+bool enter_sleep_filter(SleepRing &out) noexcept;
+/* Restore multicast/promiscuous RX filters after light sleep or aborted sleep. */
+void leave_sleep_filter() noexcept;
+
 /* For the network disk (netdisk.hpp), which shares the port with en0. raw_prepare() reserves a
  * pool of transmit frames; from then on the hardware stays on while macOS takes en0 down, and
  * every received frame is offered to netdisk::receive() first. raw_tx() copies one complete

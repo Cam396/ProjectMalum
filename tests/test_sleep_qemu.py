@@ -223,12 +223,133 @@ static void test_dt_rename(void) {
     assert(sleep_dt_rename_disabled(empty, epos) == SLEEP_DT_NOT_FOUND);
 }
 
+struct host_net_mem {
+    uint64_t base_pa;
+    uint8_t *bufs;
+    uint32_t count;
+};
+
+static const volatile uint8_t *host_pa_to_ptr(uint64_t pa, void *ctx) {
+    const struct host_net_mem *m = (const struct host_net_mem *)ctx;
+    if (pa < m->base_pa) return NULL;
+    const uint64_t off = pa - m->base_pa;
+    if (off >= (uint64_t)m->count * SLEEP_NET_BUF_SIZE) return NULL;
+    return m->bufs + off;
+}
+
+static void fill_magic_frame(uint8_t *dst, const uint8_t mac[6], int udp) {
+    memset(dst, 0xff, 6);
+    memset(dst + 6, 0x02, 6);
+    if (!udp) {
+        dst[12] = 0x08u;
+        dst[13] = 0x42u;
+        memset(dst + 14, 0xff, 6);
+        for (uint32_t r = 0u; r < 16u; ++r) memcpy(dst + 20u + r * 6u, mac, 6);
+    } else {
+        dst[12] = 0x08u;
+        dst[13] = 0x00u;
+        memset(dst + 14, 0x45, 28);
+        memset(dst + 42, 0xff, 6);
+        for (uint32_t r = 0u; r < 16u; ++r) memcpy(dst + 48u + r * 6u, mac, 6);
+    }
+}
+
+static void test_wake_net(void) {
+    const uint64_t ram_start = 0x40000000ULL, ram_end = 0x400000000ULL;
+    const uint64_t dma_mask  = 0x1000000000ULL;
+    const uint8_t mac[6]     = {0x02u, 0x4du, 0x61u, 0x6cu, 0x75u, 0x6du};
+    const uint8_t other[6]   = {0x02u, 0x4du, 0x61u, 0x6cu, 0x75u, 0x6eu};
+    const uint8_t mcast[6]   = {0x01u, 0x00u, 0x5eu, 0x00u, 0x00u, 0x01u};
+    const uint8_t zero[6]    = {0, 0, 0, 0, 0, 0};
+
+    struct sleep_net_cfg cfg;
+    sleep_net_init(&cfg);
+    assert(!cfg.enabled);
+
+    const uint64_t ring_pa = 0x48000000ULL;
+    const uint64_t ok_cfg  = sleep_net_pack_cfg(16u, 2u);
+    const uint64_t ok_mac  = sleep_net_pack_mac(mac);
+
+    /* Reject malformed configs without enabling. */
+    assert(sleep_net_set(&cfg, ring_pa + 4ULL, ok_cfg, ok_mac, dma_mask, ram_start, ram_end) == -2);
+    assert(sleep_net_set(&cfg, ring_pa, 0ULL, ok_mac, dma_mask, ram_start, ram_end) == -2);
+    assert(sleep_net_set(&cfg, ring_pa, sleep_net_pack_cfg(513u, 2u), ok_mac, dma_mask, ram_start, ram_end) == -2);
+    assert(sleep_net_set(&cfg, ring_pa, ok_cfg | (1ULL << 18), ok_mac, dma_mask, ram_start, ram_end) == -2);
+    assert(sleep_net_set(&cfg, ring_pa, ok_cfg, ok_mac | (1ULL << 48), dma_mask, ram_start, ram_end) == -2);
+    assert(sleep_net_set(&cfg, ring_pa, ok_cfg, sleep_net_pack_mac(mcast), dma_mask, ram_start, ram_end) == -2);
+    assert(sleep_net_set(&cfg, ring_pa, ok_cfg, sleep_net_pack_mac(zero), dma_mask, ram_start, ram_end) == -2);
+    assert(sleep_net_set(&cfg, ram_start - 16ULL, ok_cfg, ok_mac, dma_mask, ram_start, ram_end) == -2);
+    assert(sleep_net_set(&cfg, ram_end - 16ULL, ok_cfg, ok_mac, dma_mask, ram_start, ram_end) == -2);
+    assert(!cfg.enabled);
+
+    /* Valid arm + disarm. */
+    assert(sleep_net_set(&cfg, ring_pa, ok_cfg, ok_mac, dma_mask, ram_start, ram_end) == 0);
+    assert(cfg.enabled && cfg.ring_len == 16u && cfg.rbof == 2u && cfg.dma_mask == dma_mask);
+    assert(memcmp(cfg.mac, mac, 6) == 0);
+    assert(sleep_net_set(&cfg, 0ULL, 0ULL, 0ULL, 0ULL, ram_start, ram_end) == 0);
+    assert(!cfg.enabled);
+
+    /* Re-arm for ring-walk tests. */
+    assert(sleep_net_set(&cfg, ring_pa, ok_cfg, ok_mac, dma_mask, ram_start, ram_end) == 0);
+    uint32_t ring[16 * 4];
+    uint32_t snap[16 * 4];
+    static uint8_t bufs[16 * SLEEP_NET_BUF_SIZE];
+    memset(bufs, 0, sizeof(bufs));
+    const uint64_t buf_base = 0x50000000ULL;
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        const uint64_t dma = (buf_base + (uint64_t)i * SLEEP_NET_BUF_SIZE) | dma_mask;
+        ring[i * 4 + 0] = ((uint32_t)dma & ~3u) | (i == 15u ? 2u : 0u);
+        ring[i * 4 + 1] = 0u;
+        ring[i * 4 + 2] = (uint32_t)(dma >> 32);
+        ring[i * 4 + 3] = 0u;
+    }
+    struct host_net_mem mem = {buf_base, bufs, 16u};
+    struct sleep_net_state st;
+    sleep_net_state_init(&st);
+
+    /* Empty ring does not wake. */
+    assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 0);
+
+    /* Slot 0: magic packet for another MAC -> no wake, marked seen. */
+    fill_magic_frame(bufs + 0 * SLEEP_NET_BUF_SIZE + 2u, other, 0);
+    ring[0 * 4 + 1] = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES);
+    ring[0 * 4 + 0] |= SLEEP_NET_RX_USED;
+
+    /* Slot 1: fragmented (SOF without EOF) -> skipped safely. */
+    fill_magic_frame(bufs + 1 * SLEEP_NET_BUF_SIZE + 2u, mac, 0);
+    ring[1 * 4 + 1] = SLEEP_NET_RX_SOF | (14u + WOL_PACKET_BYTES);
+    ring[1 * 4 + 0] |= SLEEP_NET_RX_USED;
+
+    /* Slot 2: out-of-RAM buffer PA -> skipped safely without dereference. */
+    ring[2 * 4 + 0] = 0x1000u | SLEEP_NET_RX_USED;
+    ring[2 * 4 + 1] = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES);
+    ring[2 * 4 + 2] = (uint32_t)(dma_mask >> 32);
+
+    /* Slot 3: too short (115 bytes) -> skipped. */
+    ring[3 * 4 + 1] = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES - 1u);
+    ring[3 * 4 + 0] |= SLEEP_NET_RX_USED;
+
+    memcpy(snap, ring, sizeof(ring));
+    assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 0);
+    assert(memcmp(ring, snap, sizeof(ring)) == 0); /* read-only: descriptors never mutated */
+    assert((st.seen[0] & 0x0fu) == 0x0fu);
+
+    /* Slot 15 (wrap slot): UDP magic packet for our MAC with rbof=2 -> wakes! */
+    fill_magic_frame(bufs + 15 * SLEEP_NET_BUF_SIZE + 2u, mac, 1);
+    ring[15 * 4 + 1] = SLEEP_NET_RX_WHOLE | (42u + WOL_PACKET_BYTES);
+    ring[15 * 4 + 0] |= SLEEP_NET_RX_USED;
+    memcpy(snap, ring, sizeof(ring));
+    assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 1);
+    assert(memcmp(ring, snap, sizeof(ring)) == 0);
+}
+
 int main(void) {
     test_kind_and_watchdog();
     test_spis_and_sgis();
     test_button();
     test_deadline_and_dt_addr();
     test_dt_rename();
+    test_wake_net();
     printf("sleep_host: PASS\n");
     return 0;
 }
@@ -308,9 +429,10 @@ class TestEl2SleepQemu(unittest.TestCase):
 
     def test_sleep_enabled(self) -> None:
         out = self.boot("serial=3 -v", 1)
-        self.assertEqual(out.count("[EL2 sleep] suspend"), 2, out)
+        self.assertEqual(out.count("[EL2 sleep] suspend"), 4, out)
         self.assertIn("[EL2 sleep] woken: time", out)
         self.assertIn("[EL2 sleep] woken: interrupt 40", out)
+        self.assertIn("[EL2 sleep] woken: network", out)
         # el2_choose_irq_mode must run only once per core, never again on wake.
         self.assertEqual(out.count("[EL2 IRQ] cpu="), 4, out)
 

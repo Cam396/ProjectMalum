@@ -191,6 +191,7 @@ static volatile uint32_t g_online[MAX_CPUS];
 static int g_sleep_allowed; /* no malum_sleep=0 in the packed command line */
 static int g_sleep_armed;   /* the kext asked for sleep; only then are CPU_OFF and suspend answered */
 static uint32_t g_wake_spis[SLEEP_SPI_WORDS];
+static struct sleep_net_cfg g_wake_net;
 static uint64_t g_wake_at;
 static uint32_t g_wake_reason;
 static uint32_t g_wake_intid;
@@ -492,6 +493,11 @@ static int el2_park(TrapFrame *tf) {
     return 1;
 }
 
+static const volatile uint8_t *el2_net_pa_to_ptr(uint64_t pa, void *ctx) {
+    (void)ctx;
+    return (const volatile uint8_t *)(uintptr_t)pa;
+}
+
 /* PSCI SYSTEM_SUSPEND on core 0: keep RAM and devices powered, poll wake sources with WFE. */
 static int el2_suspend(TrapFrame *tf) {
     const uint64_t cpu = el2_current_cpu();
@@ -507,6 +513,8 @@ static int el2_suspend(TrapFrame *tf) {
     const uint64_t hz = read_cntfrq(), wake_at = g_wake_at;
     struct sleep_button btn;
     sleep_button_init(&btn);
+    struct sleep_net_state net_st;
+    sleep_net_state_init(&net_st);
 
     uart_puts("[EL2 sleep] suspend\n");
     el2_flush_xnu_smp_handoff();
@@ -524,6 +532,13 @@ static int el2_suspend(TrapFrame *tf) {
         if (sleep_deadline_reached(wake_at, now)) { reason = SLEEP_REASON_TIME; break; }
         wake_spi = sleep_wake_spi(gicd, g_wake_spis);
         if (wake_spi != 0u) { reason = SLEEP_REASON_INTERRUPT; break; }
+        if (g_wake_net.enabled &&
+            sleep_net_poll_ring(&g_wake_net, &net_st,
+                                (const volatile uint32_t *)(uintptr_t)g_wake_net.ring_pa,
+                                0x40000000ULL, PI5_DRAM_END, el2_net_pa_to_ptr, (void *)0)) {
+            reason = SLEEP_REASON_NETWORK;
+            break;
+        }
         if (sleep_button_step(&btn, sleep_button_pressed(*(volatile uint32_t *)SLEEP_GPIO_DATA_PA),
                               now, hz)) {
             reason = SLEEP_REASON_BUTTON;
@@ -533,6 +548,7 @@ static int el2_suspend(TrapFrame *tf) {
     }
 
     g_wake_at = 0ULL;
+    sleep_net_init(&g_wake_net);
     g_wake_reason = reason;
     g_wake_intid = (reason == SLEEP_REASON_INTERRUPT) ? wake_spi : 0u;
     g_sleep_count++;
@@ -540,6 +556,7 @@ static int el2_suspend(TrapFrame *tf) {
     uart_puts("[EL2 sleep] woken: ");
     if (reason == SLEEP_REASON_BUTTON) uart_puts("button\n");
     else if (reason == SLEEP_REASON_INTERRUPT) { uart_puts("interrupt "); uart_dec(wake_spi); uart_puts("\n"); }
+    else if (reason == SLEEP_REASON_NETWORK) uart_puts("network\n");
     else uart_puts("time\n");
     tf->x[0] = el2_restart_at(tf, cpu, entry, context);
     return 1;
@@ -691,6 +708,9 @@ void el2_handle_sync(TrapFrame *tf) {
             tf->x[2] = g_sleep_count;
         } else if (fid == MALUM_HVC_SLEEP_KIND) {
             tf->x[0] = sleep_choose_kind(g_sleep_allowed);
+        } else if (fid == MALUM_HVC_WAKE_NET) {
+            tf->x[0] = (uint64_t)sleep_net_set(&g_wake_net, tf->x[1], tf->x[2], tf->x[3], tf->x[4],
+                                               0x40000000ULL, PI5_DRAM_END);
         } else if (g_sleep_armed && fid == PSCI_CPU_OFF) {
             if (el2_park(tf)) return;
         } else if (g_sleep_armed && fid == PSCI_SYSTEM_SUSPEND64) {
@@ -937,6 +957,7 @@ void el2_main(void) {
     g_sleep_allowed = !el2_cmdline_has("malum_sleep=0");
     g_sleep_armed = 0;
     for (uint32_t i = 0; i < SLEEP_SPI_WORDS; ++i) g_wake_spis[i] = 0u;
+    sleep_net_init(&g_wake_net);
     g_wake_at = 0ULL;
     g_wake_reason = SLEEP_REASON_NEVER;
     g_wake_intid = 0u;

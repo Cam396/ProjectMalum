@@ -18,6 +18,17 @@ constexpr bool switched_off(int result, unsigned long value) noexcept {
     return result == 0 && value == 0;
 }
 
+/* For light sleep (malum_sleep=1): only wake for network when powerd reports the switch is on. */
+constexpr bool wake_for_network_on(int result, unsigned long value) noexcept {
+    return result == 0 && value != 0;
+}
+
+/* Publish WakeOnMagicPacket on IOPMrootDomain so System Settings shows the switch. */
+void publish_feature() noexcept;
+
+/* True when System Settings > Energy > "Wake for network access" is currently on. */
+bool wake_for_network_enabled() noexcept;
+
 /* At startup, only if wanted: maps the place of the note, looks up the Ethernet address and tells macOS that this Mac can
  * wake for network access, so the switch is there without Wi-Fi too. */
 void prepare() noexcept;

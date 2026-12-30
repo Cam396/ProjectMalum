@@ -13,6 +13,17 @@ inline constexpr uint64_t kHvcWakeSpi = 0x77770031ULL;
 inline constexpr uint64_t kHvcWakeAt = 0x77770032ULL;
 inline constexpr uint64_t kHvcWakeInfo = 0x77770033ULL;
 inline constexpr uint64_t kHvcSleepKind = 0x77770034ULL;
+inline constexpr uint64_t kHvcWakeNet = 0x77770035ULL;
+
+constexpr uint64_t pack_wake_net_cfg(uint32_t ring_len, uint32_t rbof) noexcept {
+    return static_cast<uint64_t>(ring_len & 0xffffu) | (static_cast<uint64_t>(rbof & 3u) << 16);
+}
+
+constexpr uint64_t pack_wake_net_mac(const uint8_t mac[6]) noexcept {
+    return static_cast<uint64_t>(mac[0]) | (static_cast<uint64_t>(mac[1]) << 8) |
+           (static_cast<uint64_t>(mac[2]) << 16) | (static_cast<uint64_t>(mac[3]) << 24) |
+           (static_cast<uint64_t>(mac[4]) << 32) | (static_cast<uint64_t>(mac[5]) << 40);
+}
 
 /* GIC shared peripheral interrupt range accepted by WAKE_SPI. */
 inline constexpr uint32_t kMinWakeSpi = 32u;

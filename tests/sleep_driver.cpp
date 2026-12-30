@@ -94,6 +94,10 @@ void test_wake_spi_and_messages() {
     assert(sanitize_reason(4u) == 4u && !strcmp(reason_name(4u), "network"));
     assert(sanitize_reason(5u) == 0u && !strcmp(reason_name(99u), "never"));
     assert(sanitize_reason(~0ULL) == 0u);
+
+    const uint8_t mac[6] = {0x02u, 0x4du, 0x61u, 0x6cu, 0x75u, 0x6du};
+    assert(pack_wake_net_cfg(512u, 2u) == (512ULL | (2ULL << 16)));
+    assert(pack_wake_net_mac(mac) == 0x6d756c614d02ULL);
 }
 
 void test_hook_table() {

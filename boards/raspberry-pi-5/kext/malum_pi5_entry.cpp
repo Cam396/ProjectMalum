@@ -33,6 +33,7 @@
 #include "sdhci_bcm2712.hpp"
 #include "shutdown_pi5.hpp"
 #include "sleep_pi5.hpp"
+#include "sleep_policy.hpp"
 #include "smc_pi5.hpp"
 #include "status_bcm2712.hpp"
 #include "sysinfo_pi5.hpp"
@@ -101,6 +102,25 @@ static const addon_host kAddonHost = {
     .scanout_flip = addon_flip,
     .scanout_release = addon_release,
 };
+
+static uint64_t hvc_wake_net(uint64_t ring_pa, uint64_t ring_cfg, uint64_t mac_u64,
+                             uint64_t dma_mask) noexcept {
+#if defined(__aarch64__)
+    register uint64_t x0 __asm__("x0") = malum::sleep_policy::kHvcWakeNet;
+    register uint64_t x1 __asm__("x1") = ring_pa;
+    register uint64_t x2 __asm__("x2") = ring_cfg;
+    register uint64_t x3 __asm__("x3") = mac_u64;
+    register uint64_t x4 __asm__("x4") = dma_mask;
+    __asm__ volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4) : "memory");
+    return x0;
+#else
+    (void)ring_pa;
+    (void)ring_cfg;
+    (void)mac_u64;
+    (void)dma_mask;
+    return static_cast<uint64_t>(-1LL);
+#endif
+}
 
 static void start_addon() noexcept {
     const uint32_t entry = malum_addon_slot.entry;
@@ -378,6 +398,34 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                     nullptr,
                     nullptr,
                     [](Kind, Reason) noexcept { malum::watchdog::on_wake(); },
+                });
+                (void)malum::sleep::add_hook({
+                    "eth",
+                    [](Kind kind) noexcept -> bool {
+                        if (kind != Kind::Light) return false;
+                        malum::wol::publish_feature();
+                        return true;
+                    },
+                    [](Kind kind) noexcept {
+                        if (kind != Kind::Light) return;
+                        malum::eth::SleepRing ring{};
+                        if (!malum::wol::wake_for_network_enabled() ||
+                            !malum::eth::enter_sleep_filter(ring)) {
+                            (void)hvc_wake_net(0u, 0u, 0u, 0u);
+                            return;
+                        }
+                        if (hvc_wake_net(ring.ring_pa,
+                                         malum::sleep_policy::pack_wake_net_cfg(ring.ring_len, ring.rbof),
+                                         malum::sleep_policy::pack_wake_net_mac(ring.mac),
+                                         ring.dma_mask) != 0u) {
+                            malum::eth::leave_sleep_filter();
+                            malum::klog("[malum:sleep] eth wake rejected by EL2\n");
+                        }
+                    },
+                    [](Kind, Reason) noexcept {
+                        (void)hvc_wake_net(0u, 0u, 0u, 0u);
+                        malum::eth::leave_sleep_filter();
+                    },
                 });
             }
             malum::sleep::enable();

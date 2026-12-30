@@ -290,6 +290,7 @@ struct DriverState {
     bool link_up;
     bool mdio_fault;
     bool promisc;
+    bool sleep_filter; /* drop multicast and promiscuous frames during light sleep */
     bool running;
     bool stopped; /* by quiesce(), until the restart (tx_lock) */
     bool online;
@@ -429,15 +430,17 @@ void write_mac_hw(const uint8_t mac[6]) noexcept {
 }
 
 void apply_mac_link_config(uint32_t speed_mbps, bool fdx, bool promisc) noexcept {
+    const bool filtered = __atomic_load_n(&g_drv->sleep_filter, __ATOMIC_ACQUIRE);
     uint32_t ncfgr = kNcfgrPae | kNcfgrDrfcs | kNcfgrClkDiv128 | kNcfgrDbw128 | kNcfgrDcpf | kNcfgrRxcoen |
-                     kNcfgrRbof2 | kNcfgrMti | kNcfgrBig;
+                     kNcfgrRbof2 | kNcfgrBig;
+    if (!filtered) ncfgr |= kNcfgrMti;
     if (speed_mbps == 1000u) {
         ncfgr |= kNcfgrGbe;
     } else if (speed_mbps == 100u) {
         ncfgr |= kNcfgrSpd;
     }
     if (fdx) ncfgr |= kNcfgrFd;
-    if (promisc) ncfgr |= kNcfgrCaf;
+    if (promisc && !filtered) ncfgr |= kNcfgrCaf;
     g_drv->mmio.wr32(kRegNcfgr, ncfgr);
 }
 
@@ -1972,6 +1975,30 @@ void quiesce() noexcept {
     kpi_IOLockUnlock(g_drv->tx_lock);
     klog("[MALUM-ETH] quiesce: TX %s, NCR 0x%08x -> 0x%08x\n", idle ? "idle" : "still busy after 2 ms", ncr,
          ncr_after);
+}
+
+bool enter_sleep_filter(SleepRing &out) noexcept {
+    if (!g_drv || !g_drv->online || g_drv->stopped || !(g_drv->running || g_drv->raw_on) ||
+        !g_drv->rx_ring_pa)
+        return false;
+    __atomic_store_n(&g_drv->sleep_filter, true, __ATOMIC_RELEASE);
+    g_drv->mmio.wr32(kRegHrb, 0u);
+    g_drv->mmio.wr32(kRegHrt, 0u);
+    apply_mac_link_config(g_drv->speed_mbps, g_drv->full_duplex, g_drv->promisc);
+    (void)g_drv->mmio.rd32(kRegNcfgr);
+    out.ring_pa = g_drv->rx_ring_pa;
+    out.dma_mask = g_drv->dma_hi_mask;
+    out.ring_len = kRxRingSize;
+    out.rbof = kRxBufOffset;
+    mem_copy(out.mac, g_drv->mac, 6u);
+    return true;
+}
+
+void leave_sleep_filter() noexcept {
+    if (!g_drv || !__atomic_exchange_n(&g_drv->sleep_filter, false, __ATOMIC_ACQ_REL)) return;
+    g_drv->mmio.wr32(kRegHrb, 0xFFFFFFFFu);
+    g_drv->mmio.wr32(kRegHrt, 0xFFFFFFFFu);
+    apply_mac_link_config(g_drv->speed_mbps, g_drv->full_duplex, g_drv->promisc);
 }
 
 } // namespace malum::eth
