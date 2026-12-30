@@ -153,7 +153,7 @@ static void rv_composite_as_in_vm(void) {
         /* one background compile at a time in WindowServer, set before its first pipeline (a
          * compile uses up to three threads: fragment, coordinate and vertex shader, at utility
          * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. */
-        mfrp_set_compile_threads(1);
+        mfrp_set_compile_threads(MALUM_GPU_WS_COMPILE_THREADS);
         /* render passes and the compositor share the kernel queue (rv_ws_ordered) */
         if (MALUM_GPU_HAS_COMPOSITOR) {
             mfrp_set_foreign_wait(mfws_wait_queued);

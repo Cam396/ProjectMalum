@@ -28,6 +28,12 @@ enum {
     MALUM_GPU_ORDERED_MIRRORS = 0,
     // Whether client CPU access to a non-IOSurface BO waits only for queued GPU writes.
     MALUM_GPU_CLIENT_WAIT_WRITES_ONLY = 0,
+    // WindowServer background shader compile threads (V3D uses 1 on 4-core Pi 5).
+    MALUM_GPU_WS_COMPILE_THREADS = 1u,
+    // Whether the back end's owner thread orders compute cache sync with preceding render passes.
+    MALUM_GPU_BACKEND_ORDERS_CS_SYNC = 0,
+    // mfcs_bindings.queue_behind value when all compute buffers are GPU BOs without mirrors (0 = off).
+    MALUM_GPU_CS_QUEUE_GPU_BUFFERS = 0,
 };
 
 // Keep the Pi's placement expression intact, including the lazy usage query for
@@ -43,3 +49,20 @@ enum {
       (bytes) <= 4u * 1024u * 1024u) ||                                                                      \
      (((pf) == 30u || (pf) == 20u || (pf) == 60u) && ((usage) & 4u) && (w) >= 8 && (h) >= 8 &&               \
       (bytes) <= 40u * 1024u * 1024u))
+
+struct mfrp_pass;
+struct mfrp_ticket;
+extern void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket);
+
+// Multi-pass batching for desktop command buffers. V3D submits each pass on its own.
+static inline void malum_gpu_batch_prepare(struct mfrp_pass *pass) {
+    (void)pass;
+}
+
+static inline void malum_gpu_batch_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
+    mfrp_enqueue(pass, ticket);
+}
+
+static inline void malum_gpu_batch_commit(struct mfrp_ticket *ticket) {
+    (void)ticket;
+}
