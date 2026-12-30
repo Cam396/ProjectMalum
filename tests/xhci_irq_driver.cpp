@@ -517,6 +517,10 @@ void acknowledge(unsigned line) noexcept {
 } // namespace malum::rp1::msi
 
 namespace malum::xhci {
+void note_sleep_early_wake(XhciController &) {
+    assert(false); /* the tests here never sleep */
+}
+
 #include "xhci_irq.inc"
 
 void reset_env(UsbDriverState &st, Harness &h) {

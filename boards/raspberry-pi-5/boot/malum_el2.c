@@ -539,7 +539,8 @@ static int el2_suspend(TrapFrame *tf) {
      * faster and would end it just as well. */
     uint64_t xnu_events = 0ULL;
     __asm__ volatile("mrs %0, cntkctl_el1" : "=r"(xnu_events));
-    __asm__ volatile("msr cntkctl_el1, xzr\nmsr cnthctl_el2, %0\nisb" ::"r"(3ULL | (1ULL << 2) | (14ULL << 4)));
+    __asm__ volatile(
+        "msr cntkctl_el1, xzr\nmsr cnthctl_el2, %0\nisb" ::"r"(3ULL | (1ULL << 2) | (14ULL << 4)));
 
     struct sleep_power power;
     sleep_power_enter(&power, read_cntpct, hz);

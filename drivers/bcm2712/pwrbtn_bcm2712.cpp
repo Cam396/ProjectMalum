@@ -307,9 +307,8 @@ void on_wake(bool by_button) noexcept {
     }
     /* Do not downgrade a pending wake press from another did_wake hook in the same wake. */
     uint32_t cur = __atomic_load_n(&g_st->pm_state, __ATOMIC_ACQUIRE);
-    while (cur != kPmWokeButton &&
-           !__atomic_compare_exchange_n(&g_st->pm_state, &cur, kPmWokeOther, false, __ATOMIC_ACQ_REL,
-                                        __ATOMIC_ACQUIRE)) {
+    while (cur != kPmWokeButton && !__atomic_compare_exchange_n(&g_st->pm_state, &cur, kPmWokeOther, false,
+                                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
     }
 }
 

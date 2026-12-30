@@ -29,6 +29,7 @@ const char *g_case = "";
     } while (0)
 
 constexpr uint32_t kTrbSetup = 2u, kTrbData = 3u, kTrbStatus = 4u, kTrbXferEvt = 32u, kTrbCmdCompEvt = 33u;
+constexpr uint32_t kTrbPortStatusChgEvt = 34u;
 constexpr uint32_t kMaxSlotsPerHc = 16u, kMaxHidDevs = 2u, kMaxBulkDevs = 2u;
 constexpr uint64_t kNever = ~0ULL;
 
@@ -66,6 +67,7 @@ struct BulkTransportCtx {
     DmaBuffer xfer_buf;
 };
 struct XhciController {
+    bool sleep_wake_paused = false;
     uint8_t idx;
     uint32_t cmd_enq;
     uint8_t cmd_pcs;
@@ -149,6 +151,10 @@ void detach_slot(uint8_t, uint8_t) {}
 
 void reset_halted_ep_locked(XhciController &hc, uint8_t slot_id, uint8_t dci, uint64_t ring_pa, uint32_t enq,
                             uint8_t pcs) noexcept;
+
+void note_sleep_early_wake(XhciController &) {
+    CHECK(false); /* never while awake */
+}
 
 #include "xhci_commands.inc"
 
