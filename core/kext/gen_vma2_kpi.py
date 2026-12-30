@@ -52,6 +52,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_read_random", "_read_random"),
     ("kpi_absolutetime_to_nanoseconds", "_absolutetime_to_nanoseconds"),
     ("kpi_mach_absolute_time", "_mach_absolute_time"),
+    ("kpi_mach_continuous_time", "_mach_continuous_time"),
     ("kpi_IOCreateThread", "_IOCreateThread"),
     ("kpi_IOExitThread", "_IOExitThread"),
     ("kpi_current_thread", "_current_thread"),

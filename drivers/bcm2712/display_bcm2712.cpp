@@ -3305,18 +3305,21 @@ void frame_info_swap(DisplayState &d, const frameinfo::Swap *swap) noexcept {
     kpi_IOLockUnlock(d.fb_lock);
 }
 
-/* QuartzCore's IOMFBServer::frame_info_callback takes the time in the kernel's continuous time base, which
- * is the uptime on a machine that never sleeps. */
+/* QuartzCore's IOMFBServer::frame_info_callback takes the time in the kernel's continuous time base. */
 void frame_info_send(const DisplayState &d, const frameinfo::Swap &swap, uint64_t time,
                      uint64_t unsure) noexcept {
+    uint64_t up = 0ULL;
+    kpi_clock_get_uptime(&up);
+    const uint64_t cont = kpi_mach_continuous_time();
+    const uint64_t cont_time = frameinfo::to_continuous(time, up, cont);
     IOReturn rc = kIOReturnNotReady;
     uint32_t tags = 0u;
     kpi_IOLockLock(g_notify_lock);
     g_notify.for_frame_info(d.secondary, swap.client, [&](hotplug::NotifyClient<void> &to) {
         uint64_t a[frameinfo::kMaxArgs];
         tags = to.info.tags;
-        const uint32_t n = frameinfo::message(a, tags, swap.id, time, to.info.last, swap.requested);
-        if (time > to.info.last) to.info.last = time;
+        const uint32_t n = frameinfo::message(a, tags, swap.id, cont_time, to.info.last, swap.requested);
+        if (cont_time > to.info.last) to.info.last = cont_time;
         rc = kpi_IOUserClient_sendAsyncResult64WithOptions(to.info.ref, kIOReturnSuccess, a, n,
                                                            1u /* kIOUserNotifyOptionCanDrop */);
         const bool ok = rc == kIOReturnSuccess;

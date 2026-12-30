@@ -270,6 +270,7 @@ void kpi_clock_get_calendar_microtime(unsigned long *secs, uint32_t *microsecs);
 void kpi_read_random(void *buffer, uint32_t bytes);
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 uint64_t kpi_mach_absolute_time(void);
+uint64_t kpi_mach_continuous_time(void);
 void *kpi_IOCreateThread(malum::IOThreadFunc fn, void *arg);
 void kpi_IOExitThread(void);
 void *kpi_current_thread(void);

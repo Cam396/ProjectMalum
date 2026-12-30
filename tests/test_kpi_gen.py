@@ -66,6 +66,7 @@ class TestGenVma2Kpi(unittest.TestCase):
                 "kpi_vtable_IO80211InfraProtocol",
                 "kpi_SkywalkPool_allocatePacket",
                 "kpi_IORegistryEntry_fromPath",
+                "kpi_mach_continuous_time",
             ):
                 pattern = rf"PROVIDE\({re.escape(expected_kpi)}\s*=\s*0x[0-9a-fA-F]+\);"
                 self.assertRegex(ld_text, pattern, f"Missing Phase 2 KPI {expected_kpi}")

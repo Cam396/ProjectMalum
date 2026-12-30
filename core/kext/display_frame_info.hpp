@@ -20,6 +20,11 @@ inline constexpr char kTagNames[kTags][24] = {"Presentation_time", "Presentation
                                               "Requested_presentation"};
 inline constexpr uint32_t kMaxArgs = 2u + kTags;
 
+/* Shift an uptime frame timestamp into mach_continuous_time using a paired (uptime, continuous) reading. */
+inline uint64_t to_continuous(uint64_t time, uint64_t uptime, uint64_t continuous) noexcept {
+    return time + (continuous > uptime ? continuous - uptime : 0ULL);
+}
+
 /* The notification's arguments: tag mask, swap ID, then one 64-bit value for each tag, lowest bit first. */
 inline uint32_t message(uint64_t out[kMaxArgs], uint32_t mask, uint32_t swap, uint64_t time, uint64_t last,
                         uint64_t requested) noexcept {

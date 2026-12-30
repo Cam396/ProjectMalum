@@ -335,6 +335,39 @@ void messages() {
     assert(!strcmp(kTagNames[kTagRequested], "Requested_presentation"));
 }
 
+void continuous_time_after_sleep() {
+    uint64_t a[kMaxArgs];
+    uint64_t last = 0u;
+    const uint64_t t0 = 100u * kPeriod;
+    // Before sleep, continuous time equals uptime.
+    const uint64_t c0 = to_continuous(t0, t0 + 10u, t0 + 10u);
+    assert(c0 == t0);
+    assert(message(a, 7u, 1u, c0, last, c0) == 5u);
+    assert(a[2] == t0 && a[3] == 0u && a[4] == t0);
+    last = c0;
+
+    // After a 60 s sleep, mach_continuous_time leads uptime by `asleep`.
+    const uint64_t asleep = 3600u * kPeriod;
+    const uint64_t t1 = t0 + kPeriod;
+    const uint64_t up1 = t1 + 10u;
+    const uint64_t c1 = to_continuous(t1, up1, up1 + asleep);
+    assert(c1 == t1 + asleep);
+    assert(message(a, 7u, 2u, c1, last, c1) == 5u);
+    assert(a[2] == t1 + asleep && a[3] == kPeriod + asleep && a[4] == t1 + asleep);
+    last = c1;
+
+    // The next frame after wake advances by one period in continuous time.
+    const uint64_t t2 = t1 + kPeriod;
+    const uint64_t up2 = t2 + 10u;
+    const uint64_t c2 = to_continuous(t2, up2, up2 + asleep);
+    assert(c2 == t2 + asleep);
+    assert(message(a, 7u, 3u, c2, last, c2) == 5u);
+    assert(a[2] == t2 + asleep && a[3] == kPeriod);
+
+    // If uptime ever reads ahead of continuous time, do not underflow.
+    assert(to_continuous(t0, t0 + 20u, t0 + 10u) == t0);
+}
+
 struct Told {
     const void *uc;
     uint64_t callback;
@@ -434,6 +467,7 @@ int main() {
     a_failed_picture_is_told_with_a_frame_start();
     pointer_moves_do_not_push_a_picture_out();
     messages();
+    continuous_time_after_sleep();
     registrations();
     two_displays();
     puts("frame info: ok");
