@@ -11,6 +11,7 @@
 #include "boot_device.hpp"
 #include "sleep_policy.hpp"
 #include "vma2_kpi.hpp"
+#include "wake_on_lan_pi5.hpp"
 
 namespace malum::sleep {
 
@@ -111,6 +112,7 @@ void enable() noexcept {
     if (!want) return;
     if (outcome.enabled) {
         __atomic_store_n(&g_enabled, true, __ATOMIC_RELEASE);
+        wol::on_sleep_enabled();
         klog("[malum:sleep] on (light, %u hooks)\n", g_hooks.count());
     } else {
         g_kind = Kind::None;

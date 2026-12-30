@@ -20,6 +20,8 @@ using GetAggressivenessFn = IOReturn (*)(IOService *self, unsigned long type, un
 MmioRegion g_notes[2];
 uint8_t g_mac[6];
 bool g_ready = false;
+bool g_sleep_enabled = false;
+bool g_feature_published = false;
 
 volatile uint32_t *words(const MmioRegion &note) noexcept {
     return reinterpret_cast<volatile uint32_t *>(note.raw());
@@ -37,8 +39,23 @@ bool read_switch(IOReturn &result, unsigned long &value) noexcept {
 } // namespace
 
 void publish_feature() noexcept {
-    if (IOService *root = kpi_IOService_getPMRootDomain())
+    if (__atomic_exchange_n(&g_feature_published, true, __ATOMIC_ACQ_REL)) return;
+    if (IOService *root = kpi_IOService_getPMRootDomain()) {
         kpi_IOPMrootDomain_publishFeature(root, kFeature, kOnAnyPower, nullptr);
+    } else {
+        __atomic_store_n(&g_feature_published, false, __ATOMIC_RELEASE);
+    }
+}
+
+void on_sleep_enabled() noexcept {
+    __atomic_store_n(&g_sleep_enabled, true, __ATOMIC_RELEASE);
+    if (should_publish_for_sleep(true, eth::is_online())) publish_feature();
+}
+
+void on_ethernet_online() noexcept {
+    if (should_publish_for_sleep(__atomic_load_n(&g_sleep_enabled, __ATOMIC_ACQUIRE), eth::is_online())) {
+        publish_feature();
+    }
 }
 
 bool wake_for_network_enabled() noexcept {

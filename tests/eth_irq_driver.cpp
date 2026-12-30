@@ -156,6 +156,7 @@ struct DriverState {
     uint32_t tx_wait = 0u;
     uint32_t tx_waiters = 0u;
     MmioRegion mmio;
+    IOLock *rx_lock;
     IOLock *tx_lock;
     uint32_t phy_addr;
     ifnet_t ifp;
@@ -165,12 +166,12 @@ struct DriverState {
     mbuf_t rx_mbufs[kRxRingSize];
     TxSlotMeta tx_meta[kTxRingSize];
     uint32_t rx_tail, tx_head, tx_tail, tx_bytes, raw_used;
-    bool link_up, running, raw_on, tx_kick, worker_asleep, irq_on, irq_routed, isr_read_clears;
+    bool link_up, sleep_filter, running, raw_on, tx_kick, worker_asleep, irq_on, irq_routed, isr_read_clears;
     uint64_t tx_done, rx_packets, rx_drops, rate_start_us, wakeups, last_activity_us;
     uint32_t irq_hits, irq_status, irq_empty, irq_late;
     eth_tx::Counters tx_counters;
 };
-IOLock g_lock;
+IOLock g_lock, g_rx_lock;
 DriverState g_state, *g_drv = &g_state;
 
 mbuf g_mbuf;
@@ -291,6 +292,8 @@ void reset(const char *name) {
     g.masked = ~0u;
     g_state = {};
     g_lock = {};
+    g_rx_lock = {};
+    g_state.rx_lock = &g_rx_lock;
     g_state.tx_lock = &g_lock;
     g_state.ifp = &g_if;
     g_state.rx_ring = g_rx_ring;

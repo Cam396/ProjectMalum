@@ -92,12 +92,15 @@ void option() {
 }
 
 void energy_switch() {
+    using malum::wol::should_publish_for_sleep;
     using malum::wol::switched_off;
     using malum::wol::wake_for_network_on;
     constexpr int kIOReturnInvalid = static_cast<int>(0xe0000001u); // powerd never set it
     CHECK(switched_off(0, 0) && !switched_off(0, 1) && !switched_off(kIOReturnInvalid, 0));
     CHECK(!wake_for_network_on(0, 0) && wake_for_network_on(0, 1) &&
           !wake_for_network_on(kIOReturnInvalid, 0) && !wake_for_network_on(kIOReturnInvalid, 1));
+    CHECK(!should_publish_for_sleep(false, false) && !should_publish_for_sleep(false, true) &&
+          !should_publish_for_sleep(true, false) && should_publish_for_sleep(true, true));
 }
 
 } // namespace

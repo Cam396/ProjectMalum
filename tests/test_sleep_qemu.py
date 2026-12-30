@@ -292,55 +292,95 @@ static void test_wake_net(void) {
     /* Re-arm for ring-walk tests. */
     assert(sleep_net_set(&cfg, ring_pa, ok_cfg, ok_mac, dma_mask, ram_start, ram_end) == 0);
     uint32_t ring[16 * 4];
-    uint32_t snap[16 * 4];
+    uint32_t base_addr[16];
+    uint32_t base_addrh[16];
     static uint8_t bufs[16 * SLEEP_NET_BUF_SIZE];
     memset(bufs, 0, sizeof(bufs));
     const uint64_t buf_base = 0x50000000ULL;
     for (uint32_t i = 0u; i < 16u; ++i) {
         const uint64_t dma = (buf_base + (uint64_t)i * SLEEP_NET_BUF_SIZE) | dma_mask;
-        ring[i * 4 + 0] = ((uint32_t)dma & ~3u) | (i == 15u ? 2u : 0u);
-        ring[i * 4 + 1] = 0u;
-        ring[i * 4 + 2] = (uint32_t)(dma >> 32);
-        ring[i * 4 + 3] = 0u;
+        base_addr[i]       = ((uint32_t)dma & ~3u) | (i == 15u ? 2u : 0u);
+        base_addrh[i]      = (uint32_t)(dma >> 32);
+        ring[i * 4 + 0]    = base_addr[i];
+        ring[i * 4 + 1]    = 0u;
+        ring[i * 4 + 2]    = base_addrh[i];
+        ring[i * 4 + 3]    = 0u;
     }
     struct host_net_mem mem = {buf_base, bufs, 16u};
     struct sleep_net_state st;
     sleep_net_state_init(&st);
 
-    /* Empty ring does not wake. */
+    /* Empty ring does not wake and stays unsynced. */
     assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 0);
+    assert(!st.synced);
 
-    /* Slot 0: magic packet for another MAC -> no wake, marked seen. */
-    fill_magic_frame(bufs + 0 * SLEEP_NET_BUF_SIZE + 2u, other, 0);
+    /* Wrapped initial run at slots 14, 15, 0, 1: EL2 must find start slot 14 itself. */
+    /* Slot 14: magic packet for another MAC -> no wake, re-armed. */
+    fill_magic_frame(bufs + 14 * SLEEP_NET_BUF_SIZE + 2u, other, 0);
+    ring[14 * 4 + 1] = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES);
+    ring[14 * 4 + 0] |= SLEEP_NET_RX_USED;
+
+    /* Slot 15 (wrap slot): fragmented (SOF without EOF) -> skipped and re-armed with WRAP kept. */
+    fill_magic_frame(bufs + 15 * SLEEP_NET_BUF_SIZE + 2u, mac, 0);
+    ring[15 * 4 + 1] = SLEEP_NET_RX_SOF | (14u + WOL_PACKET_BYTES);
+    ring[15 * 4 + 0] |= SLEEP_NET_RX_USED;
+
+    /* Slot 0: out-of-RAM buffer PA -> skipped without dereference and re-armed. */
+    ring[0 * 4 + 0] = 0x1000u | SLEEP_NET_RX_USED;
     ring[0 * 4 + 1] = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES);
-    ring[0 * 4 + 0] |= SLEEP_NET_RX_USED;
+    ring[0 * 4 + 2] = (uint32_t)(dma_mask >> 32);
 
-    /* Slot 1: fragmented (SOF without EOF) -> skipped safely. */
-    fill_magic_frame(bufs + 1 * SLEEP_NET_BUF_SIZE + 2u, mac, 0);
-    ring[1 * 4 + 1] = SLEEP_NET_RX_SOF | (14u + WOL_PACKET_BYTES);
+    /* Slot 1: too short (115 bytes) -> skipped and re-armed. */
+    ring[1 * 4 + 1] = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES - 1u);
     ring[1 * 4 + 0] |= SLEEP_NET_RX_USED;
 
-    /* Slot 2: out-of-RAM buffer PA -> skipped safely without dereference. */
-    ring[2 * 4 + 0] = 0x1000u | SLEEP_NET_RX_USED;
-    ring[2 * 4 + 1] = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES);
-    ring[2 * 4 + 2] = (uint32_t)(dma_mask >> 32);
-
-    /* Slot 3: too short (115 bytes) -> skipped. */
-    ring[3 * 4 + 1] = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES - 1u);
-    ring[3 * 4 + 0] |= SLEEP_NET_RX_USED;
-
-    memcpy(snap, ring, sizeof(ring));
     assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 0);
-    assert(memcmp(ring, snap, sizeof(ring)) == 0); /* read-only: descriptors never mutated */
-    assert((st.seen[0] & 0x0fu) == 0x0fu);
+    assert(st.synced && st.head == 2u);
+    assert(ring[14 * 4 + 0] == base_addr[14] && ring[14 * 4 + 1] == 0u && ring[14 * 4 + 2] == base_addrh[14]);
+    assert(ring[15 * 4 + 0] == base_addr[15] && (ring[15 * 4 + 0] & 2u) == 2u && ring[15 * 4 + 1] == 0u);
+    assert((ring[0 * 4 + 0] & SLEEP_NET_RX_USED) == 0u && ring[0 * 4 + 1] == 0u);
+    assert(ring[1 * 4 + 0] == base_addr[1] && ring[1 * 4 + 1] == 0u);
 
-    /* Slot 15 (wrap slot): UDP magic packet for our MAC with rbof=2 -> wakes! */
-    fill_magic_frame(bufs + 15 * SLEEP_NET_BUF_SIZE + 2u, mac, 1);
-    ring[15 * 4 + 1] = SLEEP_NET_RX_WHOLE | (42u + WOL_PACKET_BYTES);
-    ring[15 * 4 + 0] |= SLEEP_NET_RX_USED;
-    memcpy(snap, ring, sizeof(ring));
+    /* Restore slot 0's valid buffer PA for the multi-wrap flood test. */
+    ring[0 * 4 + 0] = base_addr[0];
+    ring[0 * 4 + 2] = base_addrh[0];
+
+    /* Feed 40 non-matching frames (> 2x ring size of 16) in varying batches, then a magic packet. */
+    uint32_t mac_pos = 2u;
+    const uint32_t batches[] = {1u, 3u, 7u, 16u, 5u, 8u};
+    for (uint32_t b = 0u; b < sizeof(batches) / sizeof(batches[0]); ++b) {
+        for (uint32_t k = 0u; k < batches[b]; ++k) {
+            assert((ring[mac_pos * 4 + 0] & SLEEP_NET_RX_USED) == 0u);
+            fill_magic_frame(bufs + mac_pos * SLEEP_NET_BUF_SIZE + 2u, other, (int)(k & 1u));
+            ring[mac_pos * 4 + 1] = SLEEP_NET_RX_WHOLE | (42u + WOL_PACKET_BYTES);
+            ring[mac_pos * 4 + 0] |= SLEEP_NET_RX_USED;
+            mac_pos = (mac_pos + 1u) % 16u;
+        }
+        assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 0);
+        assert(st.head == mac_pos);
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            assert(ring[i * 4 + 0] == base_addr[i] && ring[i * 4 + 1] == 0u && ring[i * 4 + 2] == base_addrh[i]);
+        }
+    }
+
+    /* Next frame is a UDP magic packet for our MAC -> wakes! */
+    fill_magic_frame(bufs + mac_pos * SLEEP_NET_BUF_SIZE + 2u, mac, 1);
+    ring[mac_pos * 4 + 1] = SLEEP_NET_RX_WHOLE | (42u + WOL_PACKET_BYTES);
+    ring[mac_pos * 4 + 0] |= SLEEP_NET_RX_USED;
     assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 1);
-    assert(memcmp(ring, snap, sizeof(ring)) == 0);
+
+    /* Full ring (all 16 slots USED=1) at initial sync: starts at 0 and re-arms all 16. */
+    sleep_net_state_init(&st);
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        fill_magic_frame(bufs + i * SLEEP_NET_BUF_SIZE + 2u, other, 0);
+        ring[i * 4 + 1] = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES);
+        ring[i * 4 + 0] = base_addr[i] | SLEEP_NET_RX_USED;
+    }
+    assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 0);
+    assert(st.synced && st.head == 0u);
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        assert(ring[i * 4 + 0] == base_addr[i] && ring[i * 4 + 1] == 0u);
+    }
 }
 
 int main(void) {
@@ -429,7 +469,7 @@ class TestEl2SleepQemu(unittest.TestCase):
 
     def test_sleep_enabled(self) -> None:
         out = self.boot("serial=3 -v", 1)
-        self.assertEqual(out.count("[EL2 sleep] suspend"), 4, out)
+        self.assertEqual(out.count("[EL2 sleep] suspend"), 6, out)
         self.assertIn("[EL2 sleep] woken: time", out)
         self.assertIn("[EL2 sleep] woken: interrupt 40", out)
         self.assertIn("[EL2 sleep] woken: network", out)

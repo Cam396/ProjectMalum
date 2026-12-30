@@ -23,8 +23,16 @@ constexpr bool wake_for_network_on(int result, unsigned long value) noexcept {
     return result == 0 && value != 0;
 }
 
+/* Publish WakeOnMagicPacket for light sleep only when both sleep is enabled and Ethernet exists. */
+constexpr bool should_publish_for_sleep(bool sleep_enabled, bool eth_online) noexcept {
+    return sleep_enabled && eth_online;
+}
+
 /* Publish WakeOnMagicPacket on IOPMrootDomain so System Settings shows the switch. */
 void publish_feature() noexcept;
+/* Called once light sleep is enabled or Ethernet comes online; publishes once both hold. */
+void on_sleep_enabled() noexcept;
+void on_ethernet_online() noexcept;
 
 /* True when System Settings > Energy > "Wake for network access" is currently on. */
 bool wake_for_network_enabled() noexcept;

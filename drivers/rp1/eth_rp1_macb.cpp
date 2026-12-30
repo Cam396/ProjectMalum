@@ -253,6 +253,7 @@ struct TxFreeBatch {
 /* Heap-allocated driver state to keep static .bss tiny */
 struct DriverState {
     MmioRegion mmio;
+    IOLock *rx_lock;
     IOLock *tx_lock;
     IOLock *mdio_lock;
     uint32_t phy_addr; /* set by find_phy() */
@@ -754,7 +755,12 @@ void set_running(bool up) noexcept {
 /* Drain up to kNapiBatchMax ready RX frames in ONE batched ifnet_input_extended() call!
  * causes: what the interrupt has reported since the last call. */
 uint32_t poll_rx_batch(uint32_t causes) noexcept {
-    if (!(g_drv->running || g_drv->raw_on) || !g_drv->ifp) return 0u;
+    kpi_IOLockLock(g_drv->rx_lock);
+    if (__atomic_load_n(&g_drv->sleep_filter, __ATOMIC_ACQUIRE) ||
+        !(g_drv->running || g_drv->raw_on) || !g_drv->ifp) {
+        kpi_IOLockUnlock(g_drv->rx_lock);
+        return 0u;
+    }
 
     mbuf_t head = nullptr;
     mbuf_t tail = nullptr;
@@ -853,6 +859,7 @@ uint32_t poll_rx_batch(uint32_t causes) noexcept {
                  g_drv->mmio.rd32(kRegRbqp), g_drv->rx_tail);
         }
     }
+    kpi_IOLockUnlock(g_drv->rx_lock);
 
     if (head) {
         kpi_ifnet_input_extended(g_drv->ifp, head, tail, &stats);
@@ -1367,13 +1374,17 @@ bool wait_for_interrupt(uint64_t us) noexcept {
     kpi_clock_get_uptime(&at);
     kpi_nanoseconds_to_absolutetime(us * 1000ULL, &delta);
     if (kpi_assert_wait_deadline(&g_drv->irq_hits, kThreadUnint, at + delta) != kThreadWaiting) return false;
-    g_drv->mmio.wr32(kRegIer, kIntWanted);
+    kpi_IOLockLock(g_drv->rx_lock);
+    const bool sleeping = __atomic_load_n(&g_drv->sleep_filter, __ATOMIC_ACQUIRE);
+    if (!sleeping) g_drv->mmio.wr32(kRegIer, kIntWanted);
     __asm__ volatile("dsb sy" ::: "memory");
     /* A frame that came after the last look and before the enable: the interrupt should find it too. And an
      * interrupt from the round before whose handler ran late, after the last look: it has cleared the cause
      * and its wakeup found nobody asleep. */
-    if (((g_drv->running || g_drv->raw_on) && (g_drv->rx_ring[g_drv->rx_tail].addr & kRxAddrUsed)) ||
-        __atomic_load_n(&g_drv->irq_status, __ATOMIC_ACQUIRE))
+    const bool rx_ready = !sleeping && (g_drv->running || g_drv->raw_on) &&
+                          (g_drv->rx_ring[g_drv->rx_tail].addr & kRxAddrUsed);
+    kpi_IOLockUnlock(g_drv->rx_lock);
+    if (rx_ready || __atomic_load_n(&g_drv->irq_status, __ATOMIC_ACQUIRE))
         (void)kpi_thread_wakeup_prim(&g_drv->irq_hits, true, kThreadAwakened);
     const bool timed_out = kpi_thread_block(nullptr) == kThreadTimedOut;
     g_drv->mmio.wr32(kRegIdr, 0xFFFFFFFFu);
@@ -1649,9 +1660,10 @@ bool register_ethernet() noexcept {
     if (!g_drv) return false;
     mem_zero(g_drv, sizeof(DriverState));
 
+    g_drv->rx_lock = kpi_IOLockAlloc();
     g_drv->tx_lock = kpi_IOLockAlloc();
     g_drv->mdio_lock = kpi_IOLockAlloc();
-    if (!g_drv->tx_lock || !g_drv->mdio_lock) return false;
+    if (!g_drv->rx_lock || !g_drv->tx_lock || !g_drv->mdio_lock) return false;
 
     const uint64_t gem_phys = discover_rp1_gem_phys();
     if (!gem_phys) return false;
@@ -1977,11 +1989,42 @@ void quiesce() noexcept {
          ncr_after);
 }
 
+/* Restart the receive side from a clean state after EL2 watched the RX ring (caller holds rx_lock).
+ * Takes tx_lock around NCR updates so TX doorbells and set_running() cannot race RE off/on. */
+void restart_rx_locked() noexcept {
+    platform::ScopedIoLock tx_guard(g_drv->tx_lock);
+    const uint32_t ncr_off = g_drv->mmio.rd32(kRegNcr) & ~(kNcrRe | kNcrTstart | kNcrThalt);
+    g_drv->mmio.wr32(kRegNcr, ncr_off);
+    (void)g_drv->mmio.rd32(kRegNcr); /* push posted PCIe write so GEM stops RX DMA */
+
+    for (uint32_t i = 0u; i < kRxRingSize; ++i) {
+        mbuf_t m = g_drv->rx_mbufs[i];
+        if (!m) continue;
+        void *data = kpi_mbuf_data(m);
+        if (!data) continue;
+        cpu_cache_clean_inv(data, kRxBufSize);
+        arm_rx_desc(i, to_rp1_dma(kpi_mbuf_data_to_physical(data)));
+    }
+
+    const uint64_t rx_dma = to_rp1_dma(g_drv->rx_ring_pa);
+    g_drv->mmio.wr32(kRegRbqp, static_cast<uint32_t>(rx_dma & 0xFFFFFFFFULL));
+    g_drv->mmio.wr32(kRegRbqph, static_cast<uint32_t>(rx_dma >> 32));
+    g_drv->rx_tail = 0u;
+    g_drv->mmio.wr32(kRegRsr, 0x0Fu); /* clear BNA/REC/RXOVR/HRESP */
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    if (!g_drv->stopped && (g_drv->running || g_drv->raw_on)) {
+        g_drv->mmio.wr32(kRegNcr, ncr_off | kNcrRe);
+        (void)g_drv->mmio.rd32(kRegNcr);
+    }
+}
+
 bool enter_sleep_filter(SleepRing &out) noexcept {
-    if (!g_drv || !g_drv->online || g_drv->stopped || !(g_drv->running || g_drv->raw_on) ||
-        !g_drv->rx_ring_pa)
-        return false;
+    if (!g_drv || !g_drv->online || !g_drv->rx_lock) return false;
+    platform::ScopedIoLock rx_guard(g_drv->rx_lock);
+    if (g_drv->stopped || !(g_drv->running || g_drv->raw_on) || !g_drv->rx_ring_pa) return false;
     __atomic_store_n(&g_drv->sleep_filter, true, __ATOMIC_RELEASE);
+    g_drv->mmio.wr32(kRegIdr, 0xFFFFFFFFu);
     g_drv->mmio.wr32(kRegHrb, 0u);
     g_drv->mmio.wr32(kRegHrt, 0u);
     apply_mac_link_config(g_drv->speed_mbps, g_drv->full_duplex, g_drv->promisc);
@@ -1995,10 +2038,21 @@ bool enter_sleep_filter(SleepRing &out) noexcept {
 }
 
 void leave_sleep_filter() noexcept {
-    if (!g_drv || !__atomic_exchange_n(&g_drv->sleep_filter, false, __ATOMIC_ACQ_REL)) return;
-    g_drv->mmio.wr32(kRegHrb, 0xFFFFFFFFu);
-    g_drv->mmio.wr32(kRegHrt, 0xFFFFFFFFu);
-    apply_mac_link_config(g_drv->speed_mbps, g_drv->full_duplex, g_drv->promisc);
+    if (!g_drv || !g_drv->rx_lock) return;
+    bool woke = false;
+    {
+        platform::ScopedIoLock rx_guard(g_drv->rx_lock);
+        if (__atomic_load_n(&g_drv->sleep_filter, __ATOMIC_ACQUIRE)) {
+            restart_rx_locked();
+            g_drv->mmio.wr32(kRegHrb, 0xFFFFFFFFu);
+            g_drv->mmio.wr32(kRegHrt, 0xFFFFFFFFu);
+            __atomic_store_n(&g_drv->sleep_filter, false, __ATOMIC_RELEASE);
+            apply_mac_link_config(g_drv->speed_mbps, g_drv->full_duplex, g_drv->promisc);
+            (void)g_drv->mmio.rd32(kRegNcfgr);
+            woke = true;
+        }
+    }
+    if (woke) (void)kpi_thread_wakeup_prim(&g_drv->irq_hits, true, kThreadAwakened);
 }
 
 } // namespace malum::eth

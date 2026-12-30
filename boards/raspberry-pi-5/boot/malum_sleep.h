@@ -240,7 +240,6 @@ static inline int sleep_dt_rename_disabled(uint8_t *dt, uint32_t dt_len) {
 
 enum {
     SLEEP_NET_MAX_RING    = 512u,
-    SLEEP_NET_SEEN_WORDS  = SLEEP_NET_MAX_RING / 32u,
     SLEEP_NET_DESC_BYTES  = 16u,
     SLEEP_NET_BUF_SIZE    = 2048u,
     SLEEP_NET_MAX_RBOF    = 3u,
@@ -262,7 +261,8 @@ struct sleep_net_cfg {
 };
 
 struct sleep_net_state {
-    uint32_t seen[SLEEP_NET_SEEN_WORDS];
+    uint32_t head;
+    uint8_t synced;
 };
 
 static inline void sleep_net_init(struct sleep_net_cfg *cfg) {
@@ -276,7 +276,8 @@ static inline void sleep_net_init(struct sleep_net_cfg *cfg) {
 }
 
 static inline void sleep_net_state_init(struct sleep_net_state *st) {
-    for (uint32_t i = 0u; i < SLEEP_NET_SEEN_WORDS; ++i) st->seen[i] = 0u;
+    st->head   = 0u;
+    st->synced = 0u;
 }
 
 static inline uint64_t sleep_net_pack_cfg(uint32_t ring_len, uint32_t rbof) {
@@ -327,21 +328,62 @@ static inline int sleep_net_match_frame(const volatile uint8_t *buf, uint32_t rb
     return wol_find(frame, flen, mac);
 }
 
-/* Inspect any newly received (USED=1, not yet seen) GEM 64-bit RX descriptors without modifying
- * descriptors or frame buffers. Returns 1 if a magic packet for cfg->mac is found. */
+/* Find the oldest USED descriptor in ring order (first USED after a free slot, or 0 if full). */
+static inline int sleep_net_find_start(const volatile uint32_t *ring, uint32_t ring_len,
+                                       uint32_t *out) {
+    int any_used = 0;
+    for (uint32_t i = 0u; i < ring_len; ++i) {
+        if ((ring[i * 4u] & SLEEP_NET_RX_USED) == 0u) continue;
+        any_used = 1;
+        const uint32_t prev = (i == 0u) ? (ring_len - 1u) : (i - 1u);
+        if ((ring[prev * 4u] & SLEEP_NET_RX_USED) == 0u) {
+            *out = i;
+            return 1;
+        }
+    }
+    if (any_used) {
+        *out = 0u;
+        return 1;
+    }
+    return 0;
+}
+
+/* Give a non-matching RX descriptor back to the GEM: clear status, keep buffer address and wrap bit. */
+static inline void sleep_net_rearm_desc(volatile uint32_t *d, uint32_t addr) {
+    d[1] = 0u;
+    d[3] = 0u;
+#if defined(__aarch64__)
+    __asm__ volatile("dsb st" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+    d[0] = addr & ~SLEEP_NET_RX_USED;
+#if defined(__aarch64__)
+    __asm__ volatile("dsb st" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+}
+
+/* Inspect newly received (USED=1) GEM 64-bit RX descriptors in ring order, returning each
+ * non-matching descriptor to the MAC so watching never stops. Returns 1 on a magic packet. */
 static inline int sleep_net_poll_ring(const struct sleep_net_cfg *cfg, struct sleep_net_state *st,
-                                      const volatile uint32_t *ring, uint64_t ram_start,
+                                      volatile uint32_t *ring, uint64_t ram_start,
                                       uint64_t ram_end,
                                       const volatile uint8_t *(*pa_to_ptr)(uint64_t pa, void *ctx),
                                       void *ctx) {
     if (!cfg || !cfg->enabled || !st || !ring || !pa_to_ptr) return 0;
-    for (uint32_t i = 0u; i < cfg->ring_len; ++i) {
-        const uint32_t w   = i >> 5;
-        const uint32_t bit = 1u << (i & 31u);
-        if ((st->seen[w] & bit) != 0u) continue;
-        const volatile uint32_t *d = ring + i * 4u;
-        const uint32_t addr        = d[0];
-        if ((addr & SLEEP_NET_RX_USED) == 0u) continue;
+    if (!st->synced) {
+        uint32_t start = 0u;
+        if (!sleep_net_find_start(ring, cfg->ring_len, &start)) return 0;
+        st->head   = start;
+        st->synced = 1u;
+    }
+    for (uint32_t n = 0u; n < cfg->ring_len; ++n) {
+        const uint32_t i     = st->head;
+        volatile uint32_t *d = ring + i * 4u;
+        const uint32_t addr  = d[0];
+        if ((addr & SLEEP_NET_RX_USED) == 0u) break;
 #if defined(__aarch64__)
         __asm__ volatile("dmb ld" ::: "memory");
 #else
@@ -349,18 +391,20 @@ static inline int sleep_net_poll_ring(const struct sleep_net_cfg *cfg, struct sl
 #endif
         const uint32_t ctrl  = d[1];
         const uint32_t addrh = d[2];
-        st->seen[w] |= bit;
-        if ((ctrl & SLEEP_NET_RX_WHOLE) != SLEEP_NET_RX_WHOLE) continue;
-        const uint32_t flen = ctrl & SLEEP_NET_RX_LEN_MASK;
-        if (flen < 14u + WOL_PACKET_BYTES || flen > SLEEP_NET_BUF_SIZE - cfg->rbof) continue;
-        const uint64_t raw_pa = ((uint64_t)addrh << 32) | (uint64_t)(addr & ~3u);
-        const uint64_t buf_pa = raw_pa & ~cfg->dma_mask;
-        if (buf_pa < ram_start || buf_pa >= ram_end ||
-            (uint64_t)SLEEP_NET_BUF_SIZE > ram_end - buf_pa) {
-            continue;
+        if ((ctrl & SLEEP_NET_RX_WHOLE) == SLEEP_NET_RX_WHOLE) {
+            const uint32_t flen = ctrl & SLEEP_NET_RX_LEN_MASK;
+            if (flen >= 14u + WOL_PACKET_BYTES && flen <= SLEEP_NET_BUF_SIZE - cfg->rbof) {
+                const uint64_t raw_pa = ((uint64_t)addrh << 32) | (uint64_t)(addr & ~3u);
+                const uint64_t buf_pa = raw_pa & ~cfg->dma_mask;
+                if (buf_pa >= ram_start && buf_pa < ram_end &&
+                    (uint64_t)SLEEP_NET_BUF_SIZE <= ram_end - buf_pa) {
+                    const volatile uint8_t *buf = pa_to_ptr(buf_pa, ctx);
+                    if (buf && sleep_net_match_frame(buf, cfg->rbof, flen, cfg->mac)) return 1;
+                }
+            }
         }
-        const volatile uint8_t *buf = pa_to_ptr(buf_pa, ctx);
-        if (buf && sleep_net_match_frame(buf, cfg->rbof, flen, cfg->mac)) return 1;
+        sleep_net_rearm_desc(d, addr);
+        st->head = (i + 1u == cfg->ring_len) ? 0u : (i + 1u);
     }
     return 0;
 }

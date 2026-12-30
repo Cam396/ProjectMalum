@@ -202,6 +202,7 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                 uint64_t ts = malum::now_usec();
                 malum::klog("[MALUM-PI5] Stage 5: RP1 Cadence GEM Gigabit Ethernet (en0)...\n");
                 stages.ethernet = malum::eth::register_ethernet();
+                if (stages.ethernet) malum::wol::on_ethernet_online();
                 malum::netdisk::start();
                 ms_eth = elapsed_ms(ts);
 
@@ -267,6 +268,7 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                     [](void *) {
                         malum::klog("[MALUM-PI5] Stage 5 (async): RP1 Ethernet, fan, USB & header...\n");
                         stages.ethernet = malum::eth::register_ethernet();
+                        if (stages.ethernet) malum::wol::on_ethernet_online();
                         malum::netdisk::start();
                         stages.fan = malum::fan::init();
                         if (!stages.apple_usb) stages.usb = malum::xhci::register_usb();
@@ -401,11 +403,7 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                 });
                 (void)malum::sleep::add_hook({
                     "eth",
-                    [](Kind kind) noexcept -> bool {
-                        if (kind != Kind::Light) return false;
-                        malum::wol::publish_feature();
-                        return true;
-                    },
+                    [](Kind kind) noexcept -> bool { return kind == Kind::Light; },
                     [](Kind kind) noexcept {
                         if (kind != Kind::Light) return;
                         malum::eth::SleepRing ring{};

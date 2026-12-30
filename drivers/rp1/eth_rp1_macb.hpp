@@ -31,9 +31,9 @@ struct SleepRing {
     uint32_t rbof;
     uint8_t mac[6];
 };
-/* Tighten GEM RX filters (unicast + broadcast only) for light sleep and return the RX ring info. */
+/* Tighten GEM RX filters (unicast + broadcast only), pause driver RX, and return the RX ring info. */
 bool enter_sleep_filter(SleepRing &out) noexcept;
-/* Restore multicast/promiscuous RX filters after light sleep or aborted sleep. */
+/* Restart GEM RX from a clean state, restore filters, and resume driver RX after sleep or abort. */
 void leave_sleep_filter() noexcept;
 
 /* For the network disk (netdisk.hpp), which shares the port with en0. raw_prepare() reserves a

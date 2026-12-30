@@ -534,7 +534,7 @@ static int el2_suspend(TrapFrame *tf) {
         if (wake_spi != 0u) { reason = SLEEP_REASON_INTERRUPT; break; }
         if (g_wake_net.enabled &&
             sleep_net_poll_ring(&g_wake_net, &net_st,
-                                (const volatile uint32_t *)(uintptr_t)g_wake_net.ring_pa,
+                                (volatile uint32_t *)(uintptr_t)g_wake_net.ring_pa,
                                 0x40000000ULL, PI5_DRAM_END, el2_net_pa_to_ptr, (void *)0)) {
             reason = SLEEP_REASON_NETWORK;
             break;
