@@ -209,7 +209,11 @@ def _urllib_fetch(url: str, part: Path, total: int | None, label: str, tries: in
                         out.write(chunk)
                         if size:
                             meter.add(len(chunk))
-            return
+            got = part.stat().st_size if part.exists() else 0
+            need = total if total is not None else size
+            if need is None or got >= need:  # too much is for the checksum to refuse
+                return
+            last = OSError(f"short download: {got} of {need} bytes")
         except urllib.error.HTTPError as error:
             if error.code == 416 and total is not None and have == total:
                 return
