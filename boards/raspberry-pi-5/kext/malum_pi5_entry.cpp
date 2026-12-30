@@ -403,7 +403,12 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                 });
                 (void)malum::sleep::add_hook({
                     "eth",
-                    [](Kind kind) noexcept -> bool { return kind == Kind::Light; },
+                    [](Kind kind) noexcept -> bool {
+                        if (kind != Kind::Light) return false;
+                        if (!malum::eth::raw_active()) return true;
+                        malum::klog("[malum:sleep] the network disk is in use\n");
+                        return false;
+                    },
                     [](Kind kind) noexcept {
                         if (kind != Kind::Light) return;
                         malum::eth::SleepRing ring{};

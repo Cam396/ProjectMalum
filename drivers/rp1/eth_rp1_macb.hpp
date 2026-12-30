@@ -17,6 +17,8 @@ void update_ethernet_stub_mac(const uint8_t mac[6]) noexcept;
 bool board_mac(uint8_t out_mac[6]) noexcept;
 bool register_ethernet() noexcept;
 bool is_online() noexcept;
+/* True while the network disk uses the port. */
+bool raw_active() noexcept;
 void get_mac_address(uint8_t out_mac[6]) noexcept;
 void *get_ifnet() noexcept;
 uint64_t rp1_bar1_phys() noexcept;

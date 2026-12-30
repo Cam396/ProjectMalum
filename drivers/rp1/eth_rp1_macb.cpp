@@ -2019,6 +2019,10 @@ void restart_rx_locked() noexcept {
     }
 }
 
+bool raw_active() noexcept {
+    return g_drv && g_drv->raw_on;
+}
+
 bool enter_sleep_filter(SleepRing &out) noexcept {
     if (!g_drv || !g_drv->online || !g_drv->rx_lock) return false;
     platform::ScopedIoLock rx_guard(g_drv->rx_lock);

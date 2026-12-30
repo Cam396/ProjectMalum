@@ -269,6 +269,11 @@ int main() {
     assert(poll_rx_batch(0u) == 1u);
     assert(g_state.rx_tail == 1u && g_gem.input_packets == 1u);
 
+    /* The network disk uses the port: the sleep hook asks this and refuses. */
+    assert(!raw_active());
+    g_state.raw_on = true;
+    assert(raw_active());
+
     std::puts("eth sleep restart: PASS");
     return 0;
 }
@@ -308,6 +313,10 @@ class TestSleep(unittest.TestCase):
         self.assertIn("wol::on_sleep_enabled();", sleep_cpp)
         self.assertLess(sleep_cpp.index("if (outcome.enabled)"), sleep_cpp.index("wol::on_sleep_enabled();"))
 
+    def test_no_sleep_with_network_disk(self) -> None:
+        entry = (PI / "kext/malum_pi5_entry.cpp").read_text()
+        self.assertIn("if (!malum::eth::raw_active()) return true;", entry)
+
     def test_eth_sleep_ring_restart(self) -> None:
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
@@ -323,6 +332,7 @@ class TestSleep(unittest.TestCase):
             "uint32_t poll_rx_batch(",
             "bool wait_for_interrupt(",
             "void restart_rx_locked(",
+            "bool raw_active(",
             "bool enter_sleep_filter(",
             "void leave_sleep_filter(",
         ])
