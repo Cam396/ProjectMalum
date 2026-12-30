@@ -238,7 +238,7 @@ void test_sleep_reports() {
     // Interrupt-IN endpoint (EPType = 7 in context dword 1 bits 5:3), Transfer Event (cc = 1 or 13).
     uint32_t intr_in[8]{};
     intr_in[1] = 7u << 3;
-    uint32_t ok_ev[4] = {0, 0, 1u << 24, 32u << 10};    // Success (cc=1)
+    uint32_t ok_ev[4] = {0, 0, 1u << 24, 32u << 10};     // Success (cc=1)
     uint32_t short_ev[4] = {0, 0, 13u << 24, 32u << 10}; // Short Packet (cc=13)
     CHECK(device_report(intr_in, ok_ev));
     CHECK(device_report(intr_in, short_ev));

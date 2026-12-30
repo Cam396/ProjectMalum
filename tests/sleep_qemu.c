@@ -11,20 +11,20 @@
 #define GICD ((volatile uint32_t *)0x08000000UL)
 #define UART ((volatile uint32_t *)0x09000000UL)
 
-#define PSCI_FEATURES   0x8400000aULL
-#define PSCI_CPU_ON64   0xc4000003ULL
+#define PSCI_FEATURES 0x8400000aULL
+#define PSCI_CPU_ON64 0xc4000003ULL
 #define PSCI_SYSTEM_OFF 0x84000008ULL
 #define PSCI_SYSTEM_RST 0x84000009ULL
 
-#define WAKE_LINE  40u
+#define WAKE_LINE 40u
 #define OTHER_LINE 50u
-#define CYCLES     40u
-#define CONTEXT    0x1122334455667700ULL
+#define CYCLES 40u
+#define CONTEXT 0x1122334455667700ULL
 
 #define FAKE_VIRT_BASE 0xfffffe0007000000ULL
 #define FAKE_PHYS_BASE 0x44000000ULL
-#define FAKE_DT_PA     0x482a0000ULL
-#define FAKE_DT_VA     (FAKE_VIRT_BASE + (FAKE_DT_PA - FAKE_PHYS_BASE))
+#define FAKE_DT_PA 0x482a0000ULL
+#define FAKE_DT_VA (FAKE_VIRT_BASE + (FAKE_DT_PA - FAKE_PHYS_BASE))
 
 struct fake_hw_regs {
     uint32_t gpio_data;
@@ -77,27 +77,27 @@ _Static_assert(__builtin_offsetof(struct fake_boot_args, cmdline) == 0x6c, "Comm
 __attribute__((section(".fake_hw"), used)) volatile struct fake_hw_regs fake_hw = {
     .gpio_data = SLEEP_GPIO_PWR_BIT,
     .wdog_rstc = 0u,
-    .wdog_cnt  = 0u,
+    .wdog_cnt = 0u,
 };
 
 __attribute__((section(".fake_dt"), used)) struct fake_dt_blob fake_dt = {
-    .root_nprops    = 1u,
+    .root_nprops = 1u,
     .root_nchildren = 1u,
-    .root_name      = {.name = "name", .len = 12u, .val = "device-tree"},
-    .def_nprops     = 2u,
-    .def_nchildren  = 0u,
-    .def_name       = {.name = "name", .len = 9u, .val = "defaults"},
+    .root_name = {.name = "name", .len = 12u, .val = "device-tree"},
+    .def_nprops = 2u,
+    .def_nchildren = 0u,
+    .def_name = {.name = "name", .len = 9u, .val = "defaults"},
     .def_sleep_disabled = {.name = "sleep-disabled", .len = 4u, .val = {0, 0, 0, 0}},
 };
 
 __attribute__((section(".boot_args"), used)) struct fake_boot_args boot_args = {
-    .revision  = 2u,
-    .version   = 2u,
+    .revision = 2u,
+    .version = 2u,
     .virt_base = FAKE_VIRT_BASE,
     .phys_base = FAKE_PHYS_BASE,
-    .dt_va     = FAKE_DT_VA,
-    .dt_len    = (uint32_t)sizeof(struct fake_dt_blob),
-    .cmdline   = CMDLINE,
+    .dt_va = FAKE_DT_VA,
+    .dt_len = (uint32_t)sizeof(struct fake_dt_blob),
+    .cmdline = CMDLINE,
 };
 
 extern char payload_start[];
@@ -110,7 +110,7 @@ static volatile uint64_t suspended_at;
 
 #define FAKE_NET_RING_LEN 16u
 #define FAKE_NET_DMA_MASK 0x1000000000ULL
-#define FAKE_NET_RBOF     2u
+#define FAKE_NET_RBOF 2u
 
 struct fake_gem_desc {
     uint32_t addr;
@@ -155,22 +155,25 @@ static uint64_t freq(void) {
 }
 
 static void print(const char *s) {
-    for (; *s; ++s) *UART = (uint32_t)(unsigned char)*s;
+    for (; *s; ++s)
+        *UART = (uint32_t)(unsigned char)*s;
 }
 
 static _Noreturn void fail(const char *what, uint64_t v) {
     print("\nsleep_qemu: FAIL ");
     print(what);
     print(" 0x");
-    for (int i = 60; i >= 0; i -= 4) *UART = (uint32_t)"0123456789abcdef"[(v >> i) & 15u];
+    for (int i = 60; i >= 0; i -= 4)
+        *UART = (uint32_t) "0123456789abcdef"[(v >> i) & 15u];
     print("\n");
     hvc(PSCI_SYSTEM_OFF, 0, 0, 0);
-    for (;;) __asm__ volatile("wfi");
+    for (;;)
+        __asm__ volatile("wfi");
 }
 
-#define CHECK(cond, what, val) \
-    do {                       \
-        if (!(cond)) fail(what, (uint64_t)(val)); \
+#define CHECK(cond, what, val)                                                                               \
+    do {                                                                                                     \
+        if (!(cond)) fail(what, (uint64_t)(val));                                                            \
     } while (0)
 
 static void check_reset_state(uint64_t context, uint64_t expected) {
@@ -226,11 +229,13 @@ static void run_no_sleep(void) {
     for (uint64_t c = 1; c < 4; ++c) {
         turn_on(c);
         const uint64_t begin = now();
-        while (!done_no_sleep[c]) CHECK(now() - begin < 5ULL * freq(), "sec no_sleep", c);
+        while (!done_no_sleep[c])
+            CHECK(now() - begin < 5ULL * freq(), "sec no_sleep", c);
     }
     print("\nsleep_qemu: PASS\n");
     hvc(PSCI_SYSTEM_OFF, 0, 0, 0);
-    for (;;) __asm__ volatile("wfi");
+    for (;;)
+        __asm__ volatile("wfi");
 }
 
 static void run_sleep_phase0(void) {
@@ -253,7 +258,8 @@ static void run_sleep_phase0(void) {
     CHECK(hvc(PSCI_CPU_OFF, 0, 0, 0).x0 == PSCI_DENIED, "cpu0 off denied", 0);
 
     for (uint32_t i = 0; i < CYCLES; ++i) {
-        for (uint64_t c = 1; c < 4; ++c) turn_on(c);
+        for (uint64_t c = 1; c < 4; ++c)
+            turn_on(c);
     }
 
     stay_on[2] = 1u;
@@ -320,40 +326,46 @@ static void run_sleep_phase1(uint64_t context) {
 
 static void init_fake_net_ring(void) {
     for (uint32_t i = 0u; i < FAKE_NET_RING_LEN; ++i) {
-        const uint64_t dma    = (uint64_t)(uintptr_t)fake_rx_bufs[i] | FAKE_NET_DMA_MASK;
-        fake_rx_ring[i].addr  = ((uint32_t)dma & ~3u) | (i == FAKE_NET_RING_LEN - 1u ? 2u : 0u);
-        fake_rx_ring[i].ctrl  = 0u;
+        const uint64_t dma = (uint64_t)(uintptr_t)fake_rx_bufs[i] | FAKE_NET_DMA_MASK;
+        fake_rx_ring[i].addr = ((uint32_t)dma & ~3u) | (i == FAKE_NET_RING_LEN - 1u ? 2u : 0u);
+        fake_rx_ring[i].ctrl = 0u;
         fake_rx_ring[i].addrh = (uint32_t)(dma >> 32);
         fake_rx_ring[i].resvd = 0u;
-        fake_rx_snap[i].addr  = fake_rx_ring[i].addr;
-        fake_rx_snap[i].ctrl  = 0u;
+        fake_rx_snap[i].addr = fake_rx_ring[i].addr;
+        fake_rx_snap[i].ctrl = 0u;
         fake_rx_snap[i].addrh = fake_rx_ring[i].addrh;
         fake_rx_snap[i].resvd = 0u;
-        for (uint32_t b = 0u; b < 256u; ++b) fake_rx_bufs[i][b] = 0u;
+        for (uint32_t b = 0u; b < 256u; ++b)
+            fake_rx_bufs[i][b] = 0u;
     }
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
 static void put_non_magic(uint32_t slot, uint8_t tag) {
     uint8_t *b = fake_rx_bufs[slot] + FAKE_NET_RBOF;
-    for (uint32_t i = 0u; i < 6u; ++i) b[i] = 0xffu;
+    for (uint32_t i = 0u; i < 6u; ++i)
+        b[i] = 0xffu;
     b[12] = 0x08u;
     b[13] = 0x00u;
-    for (uint32_t i = 14u; i < 160u; ++i) b[i] = (uint8_t)((i + tag) & 0x7fu);
-    fake_rx_ring[slot].ctrl  = SLEEP_NET_RX_WHOLE | 160u;
+    for (uint32_t i = 14u; i < 160u; ++i)
+        b[i] = (uint8_t)((i + tag) & 0x7fu);
+    fake_rx_ring[slot].ctrl = SLEEP_NET_RX_WHOLE | 160u;
     fake_rx_ring[slot].addr |= SLEEP_NET_RX_USED;
 }
 
 static void put_magic(uint32_t slot) {
     uint8_t *b = fake_rx_bufs[slot] + FAKE_NET_RBOF;
-    for (uint32_t i = 0u; i < 6u; ++i) b[i] = 0xffu;
+    for (uint32_t i = 0u; i < 6u; ++i)
+        b[i] = 0xffu;
     b[12] = 0x08u;
     b[13] = 0x42u;
-    for (uint32_t i = 0u; i < 6u; ++i) b[14u + i] = 0xffu;
+    for (uint32_t i = 0u; i < 6u; ++i)
+        b[14u + i] = 0xffu;
     for (uint32_t r = 0u; r < 16u; ++r) {
-        for (uint32_t k = 0u; k < 6u; ++k) b[20u + r * 6u + k] = fake_net_mac[k];
+        for (uint32_t k = 0u; k < 6u; ++k)
+            b[20u + r * 6u + k] = fake_net_mac[k];
     }
-    fake_rx_ring[slot].ctrl  = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES);
+    fake_rx_ring[slot].ctrl = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES);
     fake_rx_ring[slot].addr |= SLEEP_NET_RX_USED;
 }
 
@@ -382,9 +394,9 @@ static void run_sleep_phase2(uint64_t context) {
     __asm__ volatile("dsb sy" ::: "memory");
 
     /* WAKE_NET parameter validation: reject unaligned ring, zero len, multicast MAC. */
-    const uint64_t ring_pa  = (uint64_t)(uintptr_t)fake_rx_ring;
+    const uint64_t ring_pa = (uint64_t)(uintptr_t)fake_rx_ring;
     const uint64_t ring_cfg = sleep_net_pack_cfg(FAKE_NET_RING_LEN, FAKE_NET_RBOF);
-    const uint64_t mac_u64  = sleep_net_pack_mac(fake_net_mac);
+    const uint64_t mac_u64 = sleep_net_pack_mac(fake_net_mac);
     CHECK(hvc5(MALUM_HVC_WAKE_NET, ring_pa + 4ULL, ring_cfg, mac_u64, FAKE_NET_DMA_MASK).x0 == (uint64_t)-2LL,
           "wake_net unaligned", 0);
     CHECK(hvc5(MALUM_HVC_WAKE_NET, ring_pa, 0ULL, mac_u64, FAKE_NET_DMA_MASK).x0 == (uint64_t)-2LL,
@@ -414,11 +426,12 @@ static void run_sleep_phase3(uint64_t context) {
     check_ring_rearmed(0u, FAKE_NET_RING_LEN);
 
     /* Round 2: all 16 slots filled with non-matching frames (total 31 so far). */
-    for (uint32_t i = 0u; i < FAKE_NET_RING_LEN; ++i) put_non_magic(i, (uint8_t)(0x20u + i));
+    for (uint32_t i = 0u; i < FAKE_NET_RING_LEN; ++i)
+        put_non_magic(i, (uint8_t)(0x20u + i));
     __asm__ volatile("dsb sy" ::: "memory");
-    const uint64_t ring_pa  = (uint64_t)(uintptr_t)fake_rx_ring;
+    const uint64_t ring_pa = (uint64_t)(uintptr_t)fake_rx_ring;
     const uint64_t ring_cfg = sleep_net_pack_cfg(FAKE_NET_RING_LEN, FAKE_NET_RBOF);
-    const uint64_t mac_u64  = sleep_net_pack_mac(fake_net_mac);
+    const uint64_t mac_u64 = sleep_net_pack_mac(fake_net_mac);
     CHECK(hvc5(MALUM_HVC_WAKE_NET, ring_pa, ring_cfg, mac_u64, FAKE_NET_DMA_MASK).x0 == 0ULL,
           "wake_net arm 2", 0);
     CHECK(hvc(MALUM_HVC_WAKE_AT, now() + freq() / 50ULL, 0, 0).x0 == 0ULL, "wake_at 4", 0);
@@ -435,12 +448,13 @@ static void run_sleep_phase4(uint64_t context) {
     check_ring_rearmed(0u, FAKE_NET_RING_LEN);
 
     /* Round 3: 5 more non-matching frames (36 total > 2x ring size 32) at slots 5..9, then magic at 10. */
-    for (uint32_t k = 0u; k < 5u; ++k) put_non_magic(5u + k, (uint8_t)(0x40u + k));
+    for (uint32_t k = 0u; k < 5u; ++k)
+        put_non_magic(5u + k, (uint8_t)(0x40u + k));
     put_magic(10u);
     __asm__ volatile("dsb sy" ::: "memory");
-    const uint64_t ring_pa  = (uint64_t)(uintptr_t)fake_rx_ring;
+    const uint64_t ring_pa = (uint64_t)(uintptr_t)fake_rx_ring;
     const uint64_t ring_cfg = sleep_net_pack_cfg(FAKE_NET_RING_LEN, FAKE_NET_RBOF);
-    const uint64_t mac_u64  = sleep_net_pack_mac(fake_net_mac);
+    const uint64_t mac_u64 = sleep_net_pack_mac(fake_net_mac);
     CHECK(hvc5(MALUM_HVC_WAKE_NET, ring_pa, ring_cfg, mac_u64, FAKE_NET_DMA_MASK).x0 == 0ULL,
           "wake_net arm 3", 0);
     suspend_phase = 5u;
@@ -471,10 +485,12 @@ static void run_sleep_phase6(uint64_t context) {
     CHECK(info.x1 == 0ULL, "intid time 6", info.x1);
     CHECK(info.x2 == 6ULL, "count 6", info.x2);
 
-    for (uint64_t c = 1; c < 4; ++c) turn_on(c);
+    for (uint64_t c = 1; c < 4; ++c)
+        turn_on(c);
     print("\nsleep_qemu: PASS\n");
     hvc(PSCI_SYSTEM_OFF, 0, 0, 0);
-    for (;;) __asm__ volatile("wfi");
+    for (;;)
+        __asm__ volatile("wfi");
 }
 
 void payload_entry(uint64_t core, uint64_t context) {
@@ -482,13 +498,15 @@ void payload_entry(uint64_t core, uint64_t context) {
         check_reset_state(context, CONTEXT + core);
         ++arrivals[core];
         if (EXPECT_SLEEP) {
-            while (stay_on[core]) __asm__ volatile("yield");
+            while (stay_on[core])
+                __asm__ volatile("yield");
             hvc(PSCI_CPU_OFF, 0, 0, 0);
             fail("cpu_off returned", core);
         } else {
             CHECK(hvc(PSCI_CPU_OFF, 0, 0, 0).x0 == (uint64_t)-1LL, "sec cpu_off off", core);
             done_no_sleep[core] = 1u;
-            for (;;) __asm__ volatile("wfi");
+            for (;;)
+                __asm__ volatile("wfi");
         }
     }
     if (!EXPECT_SLEEP) run_no_sleep();

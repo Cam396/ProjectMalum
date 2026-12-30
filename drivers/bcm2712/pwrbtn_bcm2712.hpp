@@ -189,8 +189,7 @@ struct WakePress {
     /* Run once per poll tick instead of deb.step() directly. Returns true once to report the
      * wake press and release. While wait_release is true, deb stays disarmed until a stable
      * release is observed, so out_edge is Edge::None for the physical wake hold/release. */
-    bool step(Debouncer &deb, bool pressed, uint64_t now_us, Edge &out_edge,
-              uint64_t *edge_us) noexcept {
+    bool step(Debouncer &deb, bool pressed, uint64_t now_us, Edge &out_edge, uint64_t *edge_us) noexcept {
         bool emit = false;
         if (emit_pending) {
             emit_pending = false;

@@ -200,10 +200,11 @@ const OSSymbol *kpi_OSSymbol_withCString(const char *cString) {
     return &g_symbols.back();
 }
 
-IOReturn kpi_IOPMrootDomain_registerPMSettingController(
-    IOService *root, const OSSymbol *settings[],
-    IOReturn (*changed)(OSObject *, const OSSymbol *, OSObject *, uintptr_t), OSObject *target,
-    uintptr_t refcon, OSObject **handle) {
+IOReturn kpi_IOPMrootDomain_registerPMSettingController(IOService *root, const OSSymbol *settings[],
+                                                        IOReturn (*changed)(OSObject *, const OSSymbol *,
+                                                                            OSObject *, uintptr_t),
+                                                        OSObject *target, uintptr_t refcon,
+                                                        OSObject **handle) {
     CHECK(root == reinterpret_cast<IOService *>(&g_root_domain));
     g_registered_settings.clear();
     for (unsigned i = 0u; settings && settings[i]; ++i) {
@@ -305,8 +306,8 @@ int main(int argc, char **argv) {
 
         /* Malformed arguments rejected cleanly. */
         FakeObj short_data{"OSData", &wake_date, 4u, 0u};
-        CHECK(g_pm_cb(g_pm_target, find_symbol("WakeByCalendarDate"), reinterpret_cast<OSObject *>(&short_data),
-                      g_pm_refcon) == kIOReturnBadArgument);
+        CHECK(g_pm_cb(g_pm_target, find_symbol("WakeByCalendarDate"),
+                      reinterpret_cast<OSObject *>(&short_data), g_pm_refcon) == kIOReturnBadArgument);
         CHECK(send_date("WakeByCalendarDate", rtc::CalendarDate{2026, 2, 29, 0, 0, 0, 0, {}}) ==
               kIOReturnBadArgument);
         CHECK(send_num("WakeRelativeToSleep", 0x100000000ULL) == kIOReturnBadArgument);

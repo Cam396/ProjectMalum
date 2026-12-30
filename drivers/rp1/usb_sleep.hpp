@@ -34,8 +34,9 @@ class StaysOn {
         const auto keep = +[](void *) noexcept {};
         set_vslot(methods, kpi::kSlotDtorD1, keep);
         set_vslot(methods, kpi::kSlotDtorD0, keep);
-        set_vslot(methods, kpi::kSlotGetMetaClass,
-                  +[](const void *) noexcept -> const OSMetaClass * { return g_meta.as_meta(); });
+        set_vslot(
+            methods, kpi::kSlotGetMetaClass,
+            +[](const void *) noexcept -> const OSMetaClass * { return g_meta.as_meta(); });
         g_vptr = methods;
         return true;
     }
@@ -58,7 +59,14 @@ class StaysOn {
          * while IOPMrootDomain drops power for sleep. */
         IOPMPowerState states[2] = {
             {kIOPMPowerStateVersion1, 0u, 0u, 0u, 0u, 0u, 0u, 0u, {0u, 0u, 0u, 0u}},
-            {kIOPMPowerStateVersion1, kIOPMDeviceUsable | kIOPMPowerOn, kIOPMPowerOn, 0u, 0u, 0u, 0u, 0u,
+            {kIOPMPowerStateVersion1,
+             kIOPMDeviceUsable | kIOPMPowerOn,
+             kIOPMPowerOn,
+             0u,
+             0u,
+             0u,
+             0u,
+             0u,
              {0u, 0u, 0u, 0u}},
         };
         kpi_IOService_PMinit(service);

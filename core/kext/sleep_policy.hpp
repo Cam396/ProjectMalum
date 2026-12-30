@@ -114,7 +114,7 @@ constexpr const char *reason_name(uint32_t reason) noexcept {
 }
 
 template <class Hook, uint32_t Capacity = kMaxHooks> class HookTable {
-public:
+  public:
     bool add(const Hook &hook) noexcept {
         if (locked_ || count_ >= Capacity || !hook.name || !hook.name[0]) return false;
         hooks_[count_++] = hook;
@@ -145,7 +145,7 @@ public:
         }
     }
 
-private:
+  private:
     Hook hooks_[Capacity]{};
     uint32_t count_ = 0u;
     bool locked_ = false;

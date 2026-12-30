@@ -325,8 +325,8 @@ static bool rtc_jump_guard() {
 }
 
 static bool rtc_calendar_to_epoch() {
-    using rtc::CalendarDate;
     using rtc::calendar_to_epoch;
+    using rtc::CalendarDate;
     static_assert(calendar_to_epoch(CalendarDate{2026, 12, 28, 13, 24, 59, 0, {}}) == 1798464299u);
     static_assert(calendar_to_epoch(CalendarDate{2028, 2, 29, 0, 0, 0, 0, {}}) == 1835395200u);
     static_assert(calendar_to_epoch(CalendarDate{2000, 2, 29, 12, 0, 0, 0, {}}) == 951825600u);

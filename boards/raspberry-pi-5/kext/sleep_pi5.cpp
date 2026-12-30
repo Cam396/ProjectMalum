@@ -41,7 +41,7 @@ WakeInfo hvc_wake_info() noexcept {
     register uint64_t x0 __asm__("x0") = sleep_policy::kHvcWakeInfo;
     register uint64_t x1 __asm__("x1") = 0u;
     register uint64_t x2 __asm__("x2") = 0u;
-    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2) :: "memory");
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2)::"memory");
     return {x0, x1, x2};
 }
 #else

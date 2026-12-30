@@ -11,37 +11,37 @@
 #include <stdint.h>
 #include "wol_packet.h"
 
-#define PSCI_CPU_OFF          0x84000002ULL
+#define PSCI_CPU_OFF 0x84000002ULL
 #define PSCI_SYSTEM_SUSPEND64 0xc400000eULL
-#define PSCI_DENIED           ((uint64_t)-3LL)
-#define PSCI_ALREADY_ON       ((uint64_t)-4LL)
+#define PSCI_DENIED ((uint64_t) - 3LL)
+#define PSCI_ALREADY_ON ((uint64_t) - 4LL)
 
 #define MALUM_HVC_SLEEP_ENABLE 0x77770030ULL
-#define MALUM_HVC_WAKE_SPI     0x77770031ULL
-#define MALUM_HVC_WAKE_AT      0x77770032ULL
-#define MALUM_HVC_WAKE_INFO    0x77770033ULL
-#define MALUM_HVC_SLEEP_KIND   0x77770034ULL
-#define MALUM_HVC_WAKE_NET     0x77770035ULL
+#define MALUM_HVC_WAKE_SPI 0x77770031ULL
+#define MALUM_HVC_WAKE_AT 0x77770032ULL
+#define MALUM_HVC_WAKE_INFO 0x77770033ULL
+#define MALUM_HVC_SLEEP_KIND 0x77770034ULL
+#define MALUM_HVC_WAKE_NET 0x77770035ULL
 
 enum {
-    SLEEP_KIND_NONE  = 0u,
+    SLEEP_KIND_NONE = 0u,
     SLEEP_KIND_LIGHT = 1u,
-    SLEEP_KIND_DEEP  = 2u,
+    SLEEP_KIND_DEEP = 2u,
 };
 
 enum {
-    SLEEP_REASON_NEVER     = 0u,
-    SLEEP_REASON_BUTTON    = 1u,
+    SLEEP_REASON_NEVER = 0u,
+    SLEEP_REASON_BUTTON = 1u,
     SLEEP_REASON_INTERRUPT = 2u,
-    SLEEP_REASON_TIME      = 3u,
-    SLEEP_REASON_NETWORK   = 4u,
+    SLEEP_REASON_TIME = 3u,
+    SLEEP_REASON_NETWORK = 4u,
 };
 
 enum {
-    SLEEP_SPI_FIRST      = 32u,
-    SLEEP_SPI_LIMIT      = 512u,
-    SLEEP_SPI_WORDS      = SLEEP_SPI_LIMIT / 32u,
-    SLEEP_GICD_ISPENDR   = 0x200u / 4u,
+    SLEEP_SPI_FIRST = 32u,
+    SLEEP_SPI_LIMIT = 512u,
+    SLEEP_SPI_WORDS = SLEEP_SPI_LIMIT / 32u,
+    SLEEP_GICD_ISPENDR = 0x200u / 4u,
     SLEEP_GICD_CPENDSGIR = 0xf10u / 4u,
 };
 
@@ -59,7 +59,7 @@ enum {
 #endif
 
 #define SLEEP_WDOG_ACTION_MASK 0x30u
-#define SLEEP_WDOG_FULL_RESET  0x20u
+#define SLEEP_WDOG_FULL_RESET 0x20u
 
 /* Single policy point for how the stub waits; a deeper kind can be added here later. */
 static inline uint32_t sleep_choose_kind(int sleep_enabled) {
@@ -148,9 +148,8 @@ static inline int sleep_deadline_reached(uint64_t wake_at, uint64_t now) {
 }
 
 /* Translate boot_args.deviceTreeP (virtual) to physical RAM and bounds-check the span. */
-static inline int sleep_dt_phys_addr(uint64_t virt_base, uint64_t phys_base, uint64_t dt_va,
-                                     uint32_t dt_len, uint64_t ram_start, uint64_t ram_end,
-                                     uint64_t *dt_pa_out) {
+static inline int sleep_dt_phys_addr(uint64_t virt_base, uint64_t phys_base, uint64_t dt_va, uint32_t dt_len,
+                                     uint64_t ram_start, uint64_t ram_end, uint64_t *dt_pa_out) {
     if (dt_len < 8u || dt_len > (16u << 20)) return 0;
     if (dt_va < virt_base) return 0;
     const uint64_t off = dt_va - virt_base;
@@ -163,9 +162,9 @@ static inline int sleep_dt_phys_addr(uint64_t virt_base, uint64_t phys_base, uin
 
 enum {
     SLEEP_DT_NOT_FOUND = -1,
-    SLEEP_DT_ALREADY   = 0,
-    SLEEP_DT_RENAMED   = 1,
-    SLEEP_DT_NAME_LEN  = 32u,
+    SLEEP_DT_ALREADY = 0,
+    SLEEP_DT_RENAMED = 1,
+    SLEEP_DT_NAME_LEN = 32u,
     SLEEP_DT_MAX_DEPTH = 64u,
 };
 
@@ -219,8 +218,10 @@ static inline int sleep_dt_rename_disabled(uint8_t *dt, uint32_t dt_len) {
                 const uint32_t padded = (len + 3u) & ~3u;
                 if (padded < len || padded > dt_len - pos) return SLEEP_DT_NOT_FOUND;
                 if (pass == 0) {
-                    if (sleep_name_eq(name, "sleep-disabled")) found_old = 1;
-                    else if (sleep_name_eq(name, "sleep-disabled~")) found_new = 1;
+                    if (sleep_name_eq(name, "sleep-disabled"))
+                        found_old = 1;
+                    else if (sleep_name_eq(name, "sleep-disabled~"))
+                        found_new = 1;
                 } else if (sleep_name_eq(name, "sleep-disabled")) {
                     sleep_write_name(name, "sleep-disabled~");
                 }
@@ -239,14 +240,14 @@ static inline int sleep_dt_rename_disabled(uint8_t *dt, uint32_t dt_len) {
 }
 
 enum {
-    SLEEP_NET_MAX_RING    = 512u,
-    SLEEP_NET_DESC_BYTES  = 16u,
-    SLEEP_NET_BUF_SIZE    = 2048u,
-    SLEEP_NET_MAX_RBOF    = 3u,
-    SLEEP_NET_RX_USED     = 1u << 0,
-    SLEEP_NET_RX_SOF      = 1u << 14,
-    SLEEP_NET_RX_EOF      = 1u << 15,
-    SLEEP_NET_RX_WHOLE    = SLEEP_NET_RX_SOF | SLEEP_NET_RX_EOF,
+    SLEEP_NET_MAX_RING = 512u,
+    SLEEP_NET_DESC_BYTES = 16u,
+    SLEEP_NET_BUF_SIZE = 2048u,
+    SLEEP_NET_MAX_RBOF = 3u,
+    SLEEP_NET_RX_USED = 1u << 0,
+    SLEEP_NET_RX_SOF = 1u << 14,
+    SLEEP_NET_RX_EOF = 1u << 15,
+    SLEEP_NET_RX_WHOLE = SLEEP_NET_RX_SOF | SLEEP_NET_RX_EOF,
     SLEEP_NET_RX_LEN_MASK = 0x1fffu,
 };
 
@@ -266,17 +267,18 @@ struct sleep_net_state {
 };
 
 static inline void sleep_net_init(struct sleep_net_cfg *cfg) {
-    cfg->ring_pa  = 0ULL;
+    cfg->ring_pa = 0ULL;
     cfg->dma_mask = 0ULL;
     cfg->ring_len = 0u;
-    cfg->rbof     = 0u;
-    for (uint32_t i = 0u; i < 6u; ++i) cfg->mac[i] = 0u;
-    cfg->enabled  = 0u;
-    cfg->pad      = 0u;
+    cfg->rbof = 0u;
+    for (uint32_t i = 0u; i < 6u; ++i)
+        cfg->mac[i] = 0u;
+    cfg->enabled = 0u;
+    cfg->pad = 0u;
 }
 
 static inline void sleep_net_state_init(struct sleep_net_state *st) {
-    st->head   = 0u;
+    st->head = 0u;
     st->synced = 0u;
 }
 
@@ -285,8 +287,8 @@ static inline uint64_t sleep_net_pack_cfg(uint32_t ring_len, uint32_t rbof) {
 }
 
 static inline uint64_t sleep_net_pack_mac(const uint8_t mac[6]) {
-    return (uint64_t)mac[0] | ((uint64_t)mac[1] << 8) | ((uint64_t)mac[2] << 16) |
-           ((uint64_t)mac[3] << 24) | ((uint64_t)mac[4] << 32) | ((uint64_t)mac[5] << 40);
+    return (uint64_t)mac[0] | ((uint64_t)mac[1] << 8) | ((uint64_t)mac[2] << 16) | ((uint64_t)mac[3] << 24) |
+           ((uint64_t)mac[4] << 32) | ((uint64_t)mac[5] << 40);
 }
 
 /* Arm or disarm (ring_pa == 0) read-only RX ring inspection for Wake on LAN during light sleep. */
@@ -300,19 +302,21 @@ static inline int64_t sleep_net_set(struct sleep_net_cfg *cfg, uint64_t ring_pa,
     if ((ring_pa & 15ULL) != 0ULL) return -2;
     if ((ring_cfg >> 18) != 0ULL || (mac_u64 >> 48) != 0ULL) return -2;
     const uint32_t ring_len = (uint32_t)(ring_cfg & 0xffffu);
-    const uint32_t rbof     = (uint32_t)((ring_cfg >> 16) & 3u);
+    const uint32_t rbof = (uint32_t)((ring_cfg >> 16) & 3u);
     if (ring_len == 0u || ring_len > SLEEP_NET_MAX_RING || rbof > SLEEP_NET_MAX_RBOF) return -2;
     const uint64_t ring_bytes = (uint64_t)ring_len * SLEEP_NET_DESC_BYTES;
     if (ring_pa < ram_start || ring_pa >= ram_end || ring_bytes > ram_end - ring_pa) return -2;
     uint8_t mac[6];
-    for (uint32_t i = 0u; i < 6u; ++i) mac[i] = (uint8_t)(mac_u64 >> (8u * i));
+    for (uint32_t i = 0u; i < 6u; ++i)
+        mac[i] = (uint8_t)(mac_u64 >> (8u * i));
     if (!wol_mac_ok(mac)) return -2;
-    cfg->ring_pa  = ring_pa;
+    cfg->ring_pa = ring_pa;
     cfg->dma_mask = dma_mask;
     cfg->ring_len = ring_len;
-    cfg->rbof     = rbof;
-    for (uint32_t i = 0u; i < 6u; ++i) cfg->mac[i] = mac[i];
-    cfg->enabled  = 1u;
+    cfg->rbof = rbof;
+    for (uint32_t i = 0u; i < 6u; ++i)
+        cfg->mac[i] = mac[i];
+    cfg->enabled = 1u;
     return 0;
 }
 
@@ -324,13 +328,13 @@ static inline int sleep_net_match_frame(const volatile uint8_t *buf, uint32_t rb
     if (flen < 14u + WOL_PACKET_BYTES || flen > SLEEP_NET_BUF_SIZE - rbof) return 0;
     uint64_t aligned[SLEEP_NET_BUF_SIZE / 8u];
     uint8_t *frame = (uint8_t *)aligned;
-    for (uint32_t i = 0u; i < flen; ++i) frame[i] = buf[rbof + i];
+    for (uint32_t i = 0u; i < flen; ++i)
+        frame[i] = buf[rbof + i];
     return wol_find(frame, flen, mac);
 }
 
 /* Find the oldest USED descriptor in ring order (first USED after a free slot, or 0 if full). */
-static inline int sleep_net_find_start(const volatile uint32_t *ring, uint32_t ring_len,
-                                       uint32_t *out) {
+static inline int sleep_net_find_start(const volatile uint32_t *ring, uint32_t ring_len, uint32_t *out) {
     int any_used = 0;
     for (uint32_t i = 0u; i < ring_len; ++i) {
         if ((ring[i * 4u] & SLEEP_NET_RX_USED) == 0u) continue;
@@ -368,28 +372,27 @@ static inline void sleep_net_rearm_desc(volatile uint32_t *d, uint32_t addr) {
 /* Inspect newly received (USED=1) GEM 64-bit RX descriptors in ring order, returning each
  * non-matching descriptor to the MAC so watching never stops. Returns 1 on a magic packet. */
 static inline int sleep_net_poll_ring(const struct sleep_net_cfg *cfg, struct sleep_net_state *st,
-                                      volatile uint32_t *ring, uint64_t ram_start,
-                                      uint64_t ram_end,
+                                      volatile uint32_t *ring, uint64_t ram_start, uint64_t ram_end,
                                       const volatile uint8_t *(*pa_to_ptr)(uint64_t pa, void *ctx),
                                       void *ctx) {
     if (!cfg || !cfg->enabled || !st || !ring || !pa_to_ptr) return 0;
     if (!st->synced) {
         uint32_t start = 0u;
         if (!sleep_net_find_start(ring, cfg->ring_len, &start)) return 0;
-        st->head   = start;
+        st->head = start;
         st->synced = 1u;
     }
     for (uint32_t n = 0u; n < cfg->ring_len; ++n) {
-        const uint32_t i     = st->head;
+        const uint32_t i = st->head;
         volatile uint32_t *d = ring + i * 4u;
-        const uint32_t addr  = d[0];
+        const uint32_t addr = d[0];
         if ((addr & SLEEP_NET_RX_USED) == 0u) break;
 #if defined(__aarch64__)
         __asm__ volatile("dmb ld" ::: "memory");
 #else
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
 #endif
-        const uint32_t ctrl  = d[1];
+        const uint32_t ctrl = d[1];
         const uint32_t addrh = d[2];
         if ((ctrl & SLEEP_NET_RX_WHOLE) == SLEEP_NET_RX_WHOLE) {
             const uint32_t flen = ctrl & SLEEP_NET_RX_LEN_MASK;

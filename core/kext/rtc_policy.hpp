@@ -185,8 +185,8 @@ constexpr uint32_t calendar_to_epoch(const CalendarDate &d) noexcept {
     const uint32_t y = d.year - (d.month <= 2u ? 1u : 0u);
     const uint32_t era = y / 400u;
     const uint32_t yoe = y - era * 400u;
-    const uint32_t m_adj = d.month > 2u ? static_cast<uint32_t>(d.month - 3u)
-                                        : static_cast<uint32_t>(d.month + 9u);
+    const uint32_t m_adj =
+        d.month > 2u ? static_cast<uint32_t>(d.month - 3u) : static_cast<uint32_t>(d.month + 9u);
     const uint32_t doy = (153u * m_adj + 2u) / 5u + d.day - 1u;
     const uint32_t doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
     const uint64_t days = static_cast<uint64_t>(era) * 146097ULL + doe - 719468ULL;

@@ -327,8 +327,8 @@ malum::IOReturn kpi_IOService_addPowerChild(malum::IOService *parent, malum::IOS
 void kpi_IOPMrootDomain_publishFeature(malum::IOService *root, const char *feature, uint32_t where,
                                        uint32_t *id);
 void *kpi_registerPrioritySleepWakeInterest(
-    malum::IOReturn (*handler)(void *target, void *refCon, uint32_t messageType,
-                               malum::IOService *provider, void *messageArgument, unsigned long argSize),
+    malum::IOReturn (*handler)(void *target, void *refCon, uint32_t messageType, malum::IOService *provider,
+                               void *messageArgument, unsigned long argSize),
     void *self, void *ref);
 const malum::OSSymbol *kpi_OSSymbol_withCString(const char *cString);
 malum::IOReturn kpi_IOPMrootDomain_registerPMSettingController(

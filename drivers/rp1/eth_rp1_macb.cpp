@@ -756,8 +756,8 @@ void set_running(bool up) noexcept {
  * causes: what the interrupt has reported since the last call. */
 uint32_t poll_rx_batch(uint32_t causes) noexcept {
     kpi_IOLockLock(g_drv->rx_lock);
-    if (__atomic_load_n(&g_drv->sleep_filter, __ATOMIC_ACQUIRE) ||
-        !(g_drv->running || g_drv->raw_on) || !g_drv->ifp) {
+    if (__atomic_load_n(&g_drv->sleep_filter, __ATOMIC_ACQUIRE) || !(g_drv->running || g_drv->raw_on) ||
+        !g_drv->ifp) {
         kpi_IOLockUnlock(g_drv->rx_lock);
         return 0u;
     }
@@ -1381,8 +1381,8 @@ bool wait_for_interrupt(uint64_t us) noexcept {
     /* A frame that came after the last look and before the enable: the interrupt should find it too. And an
      * interrupt from the round before whose handler ran late, after the last look: it has cleared the cause
      * and its wakeup found nobody asleep. */
-    const bool rx_ready = !sleeping && (g_drv->running || g_drv->raw_on) &&
-                          (g_drv->rx_ring[g_drv->rx_tail].addr & kRxAddrUsed);
+    const bool rx_ready =
+        !sleeping && (g_drv->running || g_drv->raw_on) && (g_drv->rx_ring[g_drv->rx_tail].addr & kRxAddrUsed);
     kpi_IOLockUnlock(g_drv->rx_lock);
     if (rx_ready || __atomic_load_n(&g_drv->irq_status, __ATOMIC_ACQUIRE))
         (void)kpi_thread_wakeup_prim(&g_drv->irq_hits, true, kThreadAwakened);

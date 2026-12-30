@@ -447,11 +447,10 @@ void before_power_off() noexcept {
     }
 
     uint32_t held = 0u, enabled = 0u;
-    const bool armed = mbox::set_rtc_reg(mbox::kRtcRegAlarmPending, 1u) &&
-                       mbox::set_rtc_reg(mbox::kRtcRegAlarm, when) &&
-                       mbox::set_rtc_reg(mbox::kRtcRegAlarmEnable, 1u) &&
-                       mbox::get_rtc_reg(mbox::kRtcRegAlarm, &held) && held == when &&
-                       mbox::get_rtc_reg(mbox::kRtcRegAlarmEnable, &enabled) && (enabled & 1u) != 0u;
+    const bool armed =
+        mbox::set_rtc_reg(mbox::kRtcRegAlarmPending, 1u) && mbox::set_rtc_reg(mbox::kRtcRegAlarm, when) &&
+        mbox::set_rtc_reg(mbox::kRtcRegAlarmEnable, 1u) && mbox::get_rtc_reg(mbox::kRtcRegAlarm, &held) &&
+        held == when && mbox::get_rtc_reg(mbox::kRtcRegAlarmEnable, &enabled) && (enabled & 1u) != 0u;
     if (armed) {
         klog("[PI5-RTC] scheduled start armed for epoch=%u (in %u s; requires POWER_OFF_ON_HALT=1 in Pi 5 "
              "EEPROM)\n",
