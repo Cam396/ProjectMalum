@@ -180,6 +180,8 @@ far_text = [
     "sleep_pi5.cpp",
     "wake_on_lan_pi5.cpp",
     "nvme_sleep.cpp",
+    "pwrbtn_bcm2712.cpp",
+    "rtc_bcm2712.cpp",
     "sleep_pi5.cpp",
     "wake_on_lan_pi5.cpp",
 ]
