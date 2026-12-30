@@ -138,6 +138,32 @@ Linux v6.14 Panthor files ("GPL-2.0 or MIT"), used here under the
 - `g610_tables.hpp` uses memory attributes from `panthor_mmu.c` alongside Arm DDI 0487B.a D4.
 - `g610_mcu.hpp` follows `panthor_fw.c`, `panthor_fw.h` (Copyright 2023 Collabora ltd.) and
   `panthor_regs.h`.
+- `rk3588_mali_csf_proto.hpp` follows `panthor_fw.h` and `panthor_sched.c` (Copyright 2023
+  Collabora ltd.), Mesa 26.3.2 `v10.xml` (MIT), and retains parts of 0x6e3078's Project Malum
+  work (`5322ce30`, MIT).
+- `rk3588_mali_queue.hpp` follows `panthor_sched.c` and `panthor_mmu.c`.
+- `g610_stream.hpp` and `g610_queue.cpp` follow `panthor_sched.c`, `panthor_fw.c`,
+  `panthor_fw.h` and `panthor_regs.h`.
+- `rk3588_mali_heap.hpp` follows `panthor_heap.c` (Copyright 2023 Collabora ltd.) for chunk
+  header and link layout and `panthor_sched.c` (`group_process_tiler_oom()`) for growth limits.
+- `g610_service.cpp` follows feature register reads from `panthor_gpu.c`, `panthor_regs.h`,
+  `panthor_fw.c` and `panthor_fw.h`.
+- `rk3588_mali_uapi.h` retains parts of 0x6e3078's Project Malum work (`5322ce30`, MIT).
+
+The libdrm layer in `drivers/experimental/mali-g610/metal/drm/` is under
+[BSD-2-Clause-Patent](drivers/experimental/mali-g610/metal/drm/bsd-2-clause-patent.txt), except for
+`malum_drm_chain.c` and `.h` (MIT). It derives from
+[Ken-u/MaliMetal](https://github.com/Ken-u/MaliMetal/blob/ed4d549635fe993e3a24c85a63727399521c3ef6/darwin-drm/drm_darwin.c)
+at `ed4d549` (Copyright (c) 2026, Ken-u) and from
+[MordorMinion/ProjectMalum](https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/malum_drm_mali.c)
+at `bfaf2db`. A binary with this layer has to come with that notice. The Raspberry Pi 5's plug-in has nothing of it.
+
+The patches in `drivers/experimental/mali-g610/metal/mesa-patches/` apply to Mesa 26.3.2 (MIT). `0001`, `0002` and
+`0003` adapt patches from
+[MordorMinion/ProjectMalum](https://github.com/MordorMinion/ProjectMalum/tree/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches)
+at `bfaf2db` (MIT), and each names its sources at the top. `mesa_clc_llvm.py` next to them takes its compiler options
+and OpenCL extensions from Mesa's `src/compiler/clc/clc_helpers.cpp` (MIT, Copyright 2012-2016 Francisco Jerez,
+2012-2016 Advanced Micro Devices, Inc., 2014-2016 Jan Vesely, 2014-2015 Serge Martin, 2015 Zoltan Gilian).
 
 The arch10.8 Mali CSF firmware (`mali_csffw.bin`) is not tracked in this repository.
 `drivers/experimental/mali-g610/g610_firmware.py` downloads it from `linux-firmware` under
@@ -275,6 +301,8 @@ patch's context lines do not change the result. Summary:
 | Patches to this repository's own probe kext and tools, and the two empty host-source placeholders | `MIT` |
 | `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
 | `drivers/v3d71/metal/mesa/patches/*.patch`, `drivers/v3d71/metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
+| `drivers/experimental/mali-g610/metal/mesa-patches/*.patch` (Mesa, applied at build time), `drivers/experimental/mali-g610/metal/air.patch` | `MIT` |
+| `drivers/experimental/mali-g610/metal/drm/` without `malum_drm_chain.c` and `.h` | `BSD-2-Clause-Patent` |
 | `boards/raspberry-pi-5/boot/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
 | `boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |
 
@@ -286,3 +314,17 @@ Files with their own `SPDX-License-Identifier` header, such as
 is MIT under `LICENSE`. The repository does not carry a `LICENSES/` directory, so it
 is not yet fully REUSE-compliant. `tests/test_notices.py` checks that `REUSE.toml`
 covers every tracked patch and names only files that exist.
+
+## RK3588 display
+
+`drivers/experimental/rk3588/rk3588_hdmi_hw.hpp` adapts display setup and DDC from
+edk2-rk3588 under [BSD-2-Clause-Patent](licenses/experimental/BSD-2-Clause-Patent.txt).
+Malum additions are MIT. The combined file is marked `BSD-2-Clause-Patent AND MIT`.
+The source files are from commit `bc21dd8f263bf053d5eca18894767fd27966637d` of
+https://github.com/edk2-porting/edk2-rk3588 and have these SHA-256 digests.
+
+    4b4ff13ad889f3946aa320a7c07568cb5768ac6f0a7310c8c3f04e949321a8db  DwHdmiQpLib.c
+    f3d9bc3990f00bedbd5ddff7439ac6f4ae4ef6e46852c4c6d1391f6fa70e0d37  Vop2Dxe.c
+    c9ac1c257497f99d21a53f161b126b6900e410701099593310bb5af087539f84  DwHdmiQpLib.h
+    6565c721d33026569440f6e80df4a30cbb6eb003d54605b45d7173b3c8667156  Vop2Dxe.h
+    d3a9458e1ca4f442692c745122f47916214b8161287bbe2db9be8d2d2ea0d94a  Vop2Regs.h
