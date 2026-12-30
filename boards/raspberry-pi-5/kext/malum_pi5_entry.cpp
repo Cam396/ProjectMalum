@@ -430,6 +430,7 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                         malum::eth::leave_sleep_filter();
                     },
                 });
+                if (!malum::apple_usb::selected()) malum::xhci::register_sleep();
             }
             malum::sleep::enable();
         }

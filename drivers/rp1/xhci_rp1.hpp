@@ -5,6 +5,8 @@
 namespace malum::xhci {
 
 bool register_usb() noexcept;
+/* Register the "usb" light-sleep wake hook (only when malum::sleep::requested()). */
+void register_sleep() noexcept;
 /* Halt/restart path only: halt both controllers (RS off, wait HCH) and leave them offline. */
 void quiesce() noexcept;
 

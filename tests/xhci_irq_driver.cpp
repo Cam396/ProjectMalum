@@ -112,6 +112,11 @@ struct XhciController {
     volatile uint32_t irq_hits = 0u;
     volatile uint32_t irq_empty = 0u;
     volatile uint32_t irq_pending = 0u;
+    bool sleep_armed = false;
+    bool sleep_started_irq = false;
+    bool sleep_saved_ewe = false;
+    bool sleep_early_wake = false;
+    uint32_t sleep_saved_imod = 0u;
 };
 
 struct UsbDriverState {
@@ -121,6 +126,7 @@ struct UsbDriverState {
     uint64_t rp1_bar1_pa = 0x1c00000000ULL;
     uint32_t irq_wake = 0u;
     bool irq_on = false;
+    bool sleeping = false;
     uint32_t irq_wakeups = 0u;
     uint32_t irq_late = 0u;
     uint32_t irq_storms = 0u;
@@ -466,6 +472,9 @@ DeviceDone stop_bulk_locked(XhciController &, BulkTransportCtx &) {
     return {};
 }
 void release_bulk_memory(BulkTransportCtx &, DeviceDone) {}
+uint64_t read_cntpct_nonzero() {
+    return 1ULL;
+}
 
 } // namespace malum::xhci
 
@@ -474,6 +483,10 @@ unsigned usb_interrupts() {
     return malum::xhci::g_h->fdt_usb_mask;
 }
 } // namespace malum::bootdev
+
+namespace malum::sleep {
+void set_wake_time(uint64_t) noexcept {}
+} // namespace malum::sleep
 
 namespace malum::rp1::msi {
 bool prepare(uint64_t) noexcept {

@@ -54,4 +54,8 @@ void detach_slot(uint8_t hc_idx, uint8_t slot_id) noexcept;
  * deferred and hot-plugged disks are published as "External" (removable, ejectable). */
 void root_device_resolved() noexcept;
 
+/* Send SCSI SYNCHRONIZE CACHE to every active USB disk (used before light sleep).
+ * Logs any disk that fails the flush and returns false if any failed. */
+bool flush_all_caches() noexcept;
+
 } // namespace malum::usb_stor

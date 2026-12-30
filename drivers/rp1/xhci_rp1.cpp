@@ -21,6 +21,7 @@
 #include "malum_platform.hpp"
 #include "quiesce_policy.hpp"
 #include "rp1_msi.hpp"
+#include "sleep_pi5.hpp"
 #include "usb_protocol.hpp"
 #include "usb_bulk_storage.hpp"
 #include "usb_config.hpp"
@@ -59,6 +60,7 @@ inline constexpr uint32_t kCapRtsoff = 0x18u;
 /* xHCI Operational registers (relative to op_base) */
 inline constexpr uint32_t kOpUsbCmd = 0x00u;
 inline constexpr uint32_t kOpUsbCmdInte = (1u << 2);
+inline constexpr uint32_t kOpUsbCmdEwe = (1u << 10);
 inline constexpr uint32_t kOpUsbSts = 0x04u;
 inline constexpr uint32_t kOpUsbStsEint = (1u << 3);
 inline constexpr uint32_t kOpCrcrLo = 0x18u;
@@ -67,6 +69,8 @@ inline constexpr uint32_t kOpDcbaapLo = 0x30u;
 inline constexpr uint32_t kOpDcbaapHi = 0x34u;
 inline constexpr uint32_t kOpConfig = 0x38u;
 inline constexpr uint32_t kOpPortScBase = 0x400u;
+inline constexpr uint32_t kOpPortScPreserveMask = 0x0E01C3E0u;
+inline constexpr uint32_t kOpPortScChangeMask = 0x00FE0000u; /* CSC|PEC|WRC|OCC|PRC|PLC|CEC */
 
 /* xHCI Interrupter 0 registers (relative to rt_base + 0x20) */
 inline constexpr uint32_t kIrIman = 0x00u;
@@ -223,6 +227,11 @@ struct XhciController {
     volatile uint32_t irq_hits;
     volatile uint32_t irq_empty;
     volatile uint32_t irq_pending;
+    bool sleep_armed;
+    bool sleep_started_irq;
+    bool sleep_saved_ewe;
+    bool sleep_early_wake;
+    uint32_t sleep_saved_imod;
 };
 
 inline constexpr uint32_t kMaxBulkDevs = 4u;
@@ -270,12 +279,15 @@ struct UsbDriverState {
     uint64_t rp1_bar1_pa;
     uint32_t irq_wake;
     bool irq_on;
+    bool sleeping;
     uint32_t irq_wakeups;
     uint32_t irq_late;
     uint32_t irq_storms;
 };
 
 UsbDriverState *g_usb = nullptr;
+bool g_sleep_hook_added = false;
+bool g_sleep_warned_no_wake = false;
 
 inline uint64_t to_rp1_dma(uint64_t host_pa) noexcept {
     return host_pa | kRp1DmaHiMask;
@@ -1768,21 +1780,42 @@ bool has_pending_hid_output() noexcept {
     return false;
 }
 
+uint64_t read_cntpct_nonzero() noexcept {
+#if defined(__aarch64__)
+    uint64_t now = 0u;
+    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
+    return now ? now : 1ULL;
+#else
+    return 1ULL;
+#endif
+}
+
 /* Masks Interrupter 0, clears USBSTS.EINT before IMAN.IP (xHCI 1.1 §5.4.2), flushes posted MMIO writes
  * across PCIe2/RP1 AXI before optional level-mode APBS IACK, and wakes the worker thread. */
 void xhci_interrupt(OSObject *, void *refCon, IOService *, int) noexcept {
     auto *hc = static_cast<XhciController *>(refCon);
     if (!hc || !hc->online) return;
+    const bool sleep_armed = __atomic_load_n(&hc->sleep_armed, __ATOMIC_ACQUIRE);
     const uint32_t sts = op_rd32(*hc, kOpUsbSts);
     if ((sts & kOpUsbStsEint) != 0u) op_wr32(*hc, kOpUsbSts, kOpUsbStsEint);
     const uint32_t iman = ir_rd32(*hc, kIrIman);
     ir_wr32(*hc, kIrIman, kIrImanIp); /* RW1C IP, IE=0 until worker drains and re-arms */
     (void)ir_rd32(*hc, kIrIman);      /* flush posted writes before APBS acknowledge */
     if (hc->irq_level) rp1::msi::acknowledge(kXhciMsiLines[hc->idx]);
-    if ((sts & kOpUsbStsEint) == 0u && (iman & kIrImanIp) == 0u)
-        __atomic_fetch_add(&hc->irq_empty, 1u, __ATOMIC_RELAXED);
+    const bool real_evt = (sts & kOpUsbStsEint) != 0u || (iman & kIrImanIp) != 0u;
+    if (!real_evt) __atomic_fetch_add(&hc->irq_empty, 1u, __ATOMIC_RELAXED);
     __atomic_fetch_add(&hc->irq_hits, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&hc->irq_pending, 1u, __ATOMIC_RELEASE);
+    if (sleep_armed) {
+        /* An event arrived while falling asleep (or right as XNU resumed before did_wake).
+         * Masking IMAN.IE above prevents a second MSI-X, so end the upcoming sleep immediately
+         * via set_wake_time; did_wake clears wake_at if we already woke. */
+        if (real_evt) {
+            __atomic_store_n(&hc->sleep_early_wake, true, __ATOMIC_RELEASE);
+            sleep::set_wake_time(read_cntpct_nonzero());
+        }
+        return;
+    }
     if (g_usb) {
         __atomic_fetch_add(&g_usb->irq_wake, 1u, __ATOMIC_RELEASE);
         (void)kpi_thread_wakeup_prim(&g_usb->irq_wake, true, kThreadAwakened);
@@ -1978,12 +2011,12 @@ bool wait_for_xhci_interrupt(uint64_t us) noexcept {
     kpi_nanoseconds_to_absolutetime(us * 1000ULL, &delta);
     if (kpi_assert_wait_deadline(&g_usb->irq_wake, kThreadUnint, at + delta) != kThreadWaiting) return false;
 
-    bool wake_now = has_pending_hid_output();
+    bool wake_now = has_pending_hid_output() || __atomic_load_n(&g_usb->sleeping, __ATOMIC_ACQUIRE);
     for (uint32_t c = 0u; c < kNumControllers; ++c) {
         XhciController &hc = g_usb->hc[c];
         if (!hc.online || !hc.irq_enabled) continue;
         platform::ScopedIoLock guard(hc.lock);
-        if (!hc.online) {
+        if (!hc.online || __atomic_load_n(&g_usb->sleeping, __ATOMIC_ACQUIRE)) {
             wake_now = true;
             continue;
         }
@@ -2002,7 +2035,7 @@ bool wait_for_xhci_interrupt(uint64_t us) noexcept {
         XhciController &hc = g_usb->hc[c];
         if (!hc.online || !hc.irq_enabled) continue;
         platform::ScopedIoLock guard(hc.lock);
-        if (hc.online) {
+        if (hc.online && !__atomic_load_n(&g_usb->sleeping, __ATOMIC_ACQUIRE)) {
             ir_wr32(hc, kIrIman, kIrImanIp);
             (void)ir_rd32(hc, kIrIman);
         }
@@ -2037,6 +2070,10 @@ void xhci_worker_thread(void *) {
     bool timed_out = false;
 
     for (;;) {
+        if (__atomic_load_n(&g_usb->sleeping, __ATOMIC_ACQUIRE)) {
+            kpi_IOSleep(5u);
+            continue;
+        }
         const uint64_t loop_now = now_usec();
         const bool do_port_scan =
             (last_port_scan_us == 0u) || (loop_now - last_port_scan_us >= kIrqHotplugScanUs);
@@ -2055,7 +2092,8 @@ void xhci_worker_thread(void *) {
             total_empty += __atomic_load_n(&hc.irq_empty, __ATOMIC_RELAXED);
 
             platform::ScopedIoLock guard(hc.lock);
-            if (!hc.online) continue; /* quiesce() halted it while we waited for the lock */
+            if (!hc.online || __atomic_load_n(&g_usb->sleeping, __ATOMIC_ACQUIRE))
+                continue; /* quiesce() halted it or will_sleep() paused it while we waited */
             /* 1. Drain live Interrupt-IN HID transfer events & Port Status Change events */
             Trb ev{};
             bool drained = false;
@@ -2112,6 +2150,11 @@ void xhci_worker_thread(void *) {
                         if (hc.slot_live[s] && hc.hub[s].ports != 0u) scan_hub_locked(hc, s, false);
                 if (do_port_scan) hid_watchdog_locked(hc);
             }
+        }
+
+        if (__atomic_load_n(&g_usb->sleeping, __ATOMIC_ACQUIRE)) {
+            kpi_IOSleep(5u);
+            continue;
         }
 
         /* 3. Resume USB storage units still becoming ready, outside hc.lock (their SCSI commands take it). */
@@ -2350,7 +2393,172 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
     return hc.online;
 }
 
+bool usb_sleep_ready(sleep::Kind kind) noexcept {
+    if (kind != sleep::Kind::Light) return false;
+    if (bootdev::usb_interrupts() == 0u) {
+        if (!__atomic_exchange_n(&g_sleep_warned_no_wake, true, __ATOMIC_ACQ_REL))
+            klog("[malum:sleep] usb: keyboard and mouse will not wake "
+                 "(firmware FDT has no RP1 USB MSI-X wiring)\n");
+    }
+    return true;
+}
+
+void usb_will_sleep(sleep::Kind kind) noexcept {
+    if (kind != sleep::Kind::Light) return;
+    if (!g_usb) {
+        if (!__atomic_exchange_n(&g_sleep_warned_no_wake, true, __ATOMIC_ACQ_REL))
+            klog("[malum:sleep] usb: keyboard and mouse will not wake (no online xHCI controller)\n");
+        return;
+    }
+
+    /* Flush active USB disks before pausing the worker or arming wake interrupts. */
+    (void)usb_stor::flush_all_caches();
+
+    /* Pause the worker thread before touching controller interrupt state so it cannot mask IMAN.IE. */
+    __atomic_store_n(&g_usb->sleeping, true, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&g_usb->irq_wake, 1u, __ATOMIC_RELEASE);
+    (void)kpi_thread_wakeup_prim(&g_usb->irq_wake, true, kThreadAwakened);
+
+    const unsigned fdt_usb_mask = bootdev::usb_interrupts();
+    if (fdt_usb_mask == 0u) {
+        if (!__atomic_exchange_n(&g_sleep_warned_no_wake, true, __ATOMIC_ACQ_REL))
+            klog("[malum:sleep] usb: keyboard and mouse will not wake "
+                 "(firmware FDT has no RP1 USB MSI-X wiring)\n");
+        return;
+    }
+
+    uint32_t online_count = 0u;
+    for (uint32_t c = 0u; c < kNumControllers; ++c) {
+        XhciController &hc = g_usb->hc[c];
+        __atomic_store_n(&hc.sleep_armed, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&hc.sleep_early_wake, false, __ATOMIC_RELEASE);
+        hc.sleep_started_irq = false;
+        hc.sleep_saved_ewe = false;
+        if (!hc.online) continue;
+        ++online_count;
+
+        if (!hc.irq_enabled) {
+            if (!start_controller_interrupt(hc, g_usb->rp1_bar1_pa, hc.irq_level, fdt_usb_mask)) {
+                klog("[malum:sleep] usb: keyboard and mouse on xHCI%u will not wake "
+                     "(MSI-X interrupt setup failed)\n",
+                     hc.idx);
+                continue;
+            }
+            hc.sleep_started_irq = true;
+        }
+
+        bool armed = false;
+        {
+            platform::ScopedIoLock guard(hc.lock);
+            if (hc.online && hc.irq_enabled) {
+                /* Mask interrupter while clearing stale state. */
+                ir_wr32(hc, kIrIman, kIrImanIp);
+                (void)ir_rd32(hc, kIrIman);
+
+                /* Keep frame-counter wrap events off (USBCMD.EWE) and INTE on. */
+                const uint32_t cmd = op_rd32(hc, kOpUsbCmd);
+                hc.sleep_saved_ewe = (cmd & kOpUsbCmdEwe) != 0u;
+                const uint32_t sleep_cmd = (cmd & ~kOpUsbCmdEwe) | kOpUsbCmdInte;
+                if (sleep_cmd != cmd) {
+                    op_wr32(hc, kOpUsbCmd, sleep_cmd);
+                    (void)op_rd32(hc, kOpUsbCmd);
+                }
+
+                /* Clear stale RW1C port change bits so old status does not wake immediately,
+                 * while leaving new connect/disconnect events able to wake. */
+                for (uint32_t p = 0u; p < hc.max_ports && p < 16u; ++p) {
+                    const uint32_t p_off = kOpPortScBase + p * 0x10u;
+                    const uint32_t psc = op_rd32(hc, p_off);
+                    if (psc != 0xFFFFFFFFu && (psc & kOpPortScChangeMask) != 0u) {
+                        op_wr32(hc, p_off, (psc & kOpPortScPreserveMask) | (psc & kOpPortScChangeMask));
+                    }
+                }
+
+                /* Drain stale event TRBs (re-arming completed HID endpoints). */
+                Trb stale{};
+                while (poll_event(hc, stale)) {
+                    if (((stale.ctrl >> 10) & 0x3Fu) == kTrbXferEvt)
+                        dispatch_hid_xfer_event_locked(hc, stale);
+                }
+
+                /* Clear EHB, USBSTS.EINT, IMAN.IP (xHCI 1.1 §5.4.2), drop moderation, arm IE. */
+                hc.sleep_saved_imod = ir_rd32(hc, kIrImod);
+                ir_wr32(hc, kIrImod, 0u);
+                flush_erdp(hc);
+                op_wr32(hc, kOpUsbSts, kOpUsbStsEint);
+                __atomic_store_n(&hc.sleep_armed, true, __ATOMIC_RELEASE);
+                ir_wr32(hc, kIrIman, kIrImanIp | kIrImanIe);
+                (void)ir_rd32(hc, kIrIman);
+                if (hc.irq_level) rp1::msi::acknowledge(kXhciMsiLines[hc.idx]);
+                armed = true;
+            }
+        }
+
+        if (armed) {
+            const uint32_t intid = rp1::msi::intid(kXhciMsiVectorBase + hc.idx);
+            if (!sleep::add_wake_spi(intid)) {
+                __atomic_store_n(&hc.sleep_armed, false, __ATOMIC_RELEASE);
+                if (__atomic_exchange_n(&hc.sleep_early_wake, false, __ATOMIC_ACQ_REL))
+                    sleep::set_wake_time(0ULL);
+                {
+                    platform::ScopedIoLock guard(hc.lock);
+                    if (hc.online) {
+                        ir_wr32(hc, kIrIman, kIrImanIp);
+                        ir_wr32(hc, kIrImod, hc.sleep_saved_imod);
+                        if (hc.sleep_saved_ewe) op_wr32(hc, kOpUsbCmd, op_rd32(hc, kOpUsbCmd) | kOpUsbCmdEwe);
+                        (void)ir_rd32(hc, kIrIman);
+                    }
+                    if (hc.sleep_started_irq) {
+                        stop_controller_interrupt(hc);
+                        hc.sleep_started_irq = false;
+                    }
+                }
+                klog("[malum:sleep] usb: keyboard and mouse on xHCI%u will not wake "
+                     "(add_wake_spi %u failed)\n",
+                     hc.idx, intid);
+            }
+        }
+    }
+
+    if (online_count == 0u && !__atomic_exchange_n(&g_sleep_warned_no_wake, true, __ATOMIC_ACQ_REL)) {
+        klog("[malum:sleep] usb: keyboard and mouse will not wake (no online xHCI controller)\n");
+    }
+}
+
+void usb_did_wake(sleep::Kind, sleep::Reason) noexcept {
+    if (!g_usb) return;
+    for (uint32_t c = 0u; c < kNumControllers; ++c) {
+        XhciController &hc = g_usb->hc[c];
+        const bool was_armed = __atomic_exchange_n(&hc.sleep_armed, false, __ATOMIC_ACQ_REL);
+        if (__atomic_exchange_n(&hc.sleep_early_wake, false, __ATOMIC_ACQ_REL))
+            sleep::set_wake_time(0ULL);
+        if (!was_armed && !hc.sleep_started_irq) continue;
+        platform::ScopedIoLock guard(hc.lock);
+        if (was_armed && hc.online) {
+            ir_wr32(hc, kIrIman, kIrImanIp);
+            ir_wr32(hc, kIrImod, hc.sleep_saved_imod);
+            if (hc.sleep_saved_ewe) op_wr32(hc, kOpUsbCmd, op_rd32(hc, kOpUsbCmd) | kOpUsbCmdEwe);
+            (void)ir_rd32(hc, kIrIman);
+            if (hc.irq_level) rp1::msi::acknowledge(kXhciMsiLines[hc.idx]);
+        }
+        if (hc.sleep_started_irq) {
+            stop_controller_interrupt(hc);
+            hc.sleep_started_irq = false;
+        }
+    }
+    __atomic_store_n(&g_usb->sleeping, false, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&g_usb->irq_wake, 1u, __ATOMIC_RELEASE);
+    (void)kpi_thread_wakeup_prim(&g_usb->irq_wake, true, kThreadAwakened);
+}
+
 } // namespace
+
+void register_sleep() noexcept {
+    if (!sleep::requested()) return;
+    if (__atomic_exchange_n(&g_sleep_hook_added, true, __ATOMIC_ACQ_REL)) return;
+    const sleep::Hook hook = {"usb", usb_sleep_ready, usb_will_sleep, usb_did_wake};
+    if (!sleep::add_hook(hook)) klog("[MALUM-USB] could not register sleep hook\n");
+}
 
 bool register_usb() noexcept {
     if (g_usb) return true;

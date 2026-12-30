@@ -497,4 +497,22 @@ void root_device_resolved() noexcept {
     __atomic_store_n(&g_root_resolved, true, __ATOMIC_SEQ_CST);
 }
 
+bool flush_all_caches() noexcept {
+    bool all_ok = true;
+    for (auto &slot : g_disks) {
+        const auto id = slot.attachment.current();
+        const uint32_t gen = id.generation();
+        if (!gen || !slot.attachment.available(gen) || !slot.lock) continue;
+        platform::ScopedIoLock guard(slot.lock);
+        if (!slot.attachment.available(gen)) continue;
+        if (!flush_locked(slot)) {
+            klog("[malum:sleep] usb storage flush failed (%s %s, VID=%04x PID=%04x)\n",
+                 slot.vendor[0] ? slot.vendor : "USB", slot.product[0] ? slot.product : "disk",
+                 slot.cfg.vid, slot.cfg.pid);
+            all_ok = false;
+        }
+    }
+    return all_ok;
+}
+
 } // namespace malum::usb_stor
