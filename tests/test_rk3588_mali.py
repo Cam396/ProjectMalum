@@ -163,3 +163,8 @@ class TestMaliMetal(unittest.TestCase):
                         *(METAL / name for name in ("mali_air_nir.c", "mali_imageblock.c", "mali_shader_cache.c"))],
                        {"air": ("fs_builtins", "vs_ids", "cs_levels", "cs_block", "fs_fbfetch", "cs_tile"),
                         "shader_cache": ("vs_main", "fs_tex")})
+
+    def test_backend(self):
+        # Without metal/drm: the tests put a model of the kernel under its queues.
+        self.run_tests(sorted(METAL.glob("mali_*.c")),
+                       {"compute": ("cs_levels", "cs_block")})
