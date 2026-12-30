@@ -613,8 +613,8 @@ void test_polling_mode_two_sleeps() {
     assert(!st.irq_on);
     assert(h.unregister_calls.load() == 2u);
     for (uint32_t c = 0; c < kNumControllers; ++c) {
-        assert(st.hc[c].irq_routed);      /* stays routed */
-        assert(!st.hc[c].irq_enabled);    /* back to polling */
+        assert(st.hc[c].irq_routed);   /* stays routed */
+        assert(!st.hc[c].irq_enabled); /* back to polling */
         assert(!st.hc[c].sleep_armed);
         assert(!st.hc[c].sleep_started_irq);
         assert((h.hw[c].iman & kIrImanIe) == 0u);

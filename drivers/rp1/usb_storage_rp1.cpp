@@ -507,8 +507,8 @@ bool flush_all_caches() noexcept {
         if (!slot.attachment.available(gen)) continue;
         if (!flush_locked(slot)) {
             klog("[malum:sleep] usb storage flush failed (%s %s, VID=%04x PID=%04x)\n",
-                 slot.vendor[0] ? slot.vendor : "USB", slot.product[0] ? slot.product : "disk",
-                 slot.cfg.vid, slot.cfg.pid);
+                 slot.vendor[0] ? slot.vendor : "USB", slot.product[0] ? slot.product : "disk", slot.cfg.vid,
+                 slot.cfg.pid);
             all_ok = false;
         }
     }

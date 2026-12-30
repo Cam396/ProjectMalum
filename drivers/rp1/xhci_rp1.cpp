@@ -2530,8 +2530,7 @@ void usb_did_wake(sleep::Kind, sleep::Reason) noexcept {
     for (uint32_t c = 0u; c < kNumControllers; ++c) {
         XhciController &hc = g_usb->hc[c];
         const bool was_armed = __atomic_exchange_n(&hc.sleep_armed, false, __ATOMIC_ACQ_REL);
-        if (__atomic_exchange_n(&hc.sleep_early_wake, false, __ATOMIC_ACQ_REL))
-            sleep::set_wake_time(0ULL);
+        if (__atomic_exchange_n(&hc.sleep_early_wake, false, __ATOMIC_ACQ_REL)) sleep::set_wake_time(0ULL);
         if (!was_armed && !hc.sleep_started_irq) continue;
         platform::ScopedIoLock guard(hc.lock);
         if (was_armed && hc.online) {
