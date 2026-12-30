@@ -40,6 +40,7 @@ void check(bool ok, int line) {
 
 int g_resources = 0;
 int g_root_domain = 0;
+IOService *g_started_svc = nullptr;
 uint32_t g_rtc_regs[8]{};
 uint32_t g_rtc_write_count[8]{};
 uint32_t g_rtc_refuse_write_mask = 0u;
@@ -169,7 +170,8 @@ bool kpi_IOService_init(IOService *, OSDictionary *) {
 bool kpi_IOService_attach(IOService *, IOService *) {
     return true;
 }
-bool kpi_IOService_start(IOService *, IOService *) {
+bool kpi_IOService_start(IOService *svc, IOService *) {
+    g_started_svc = svc;
     return true;
 }
 void kpi_IOService_registerService(IOService *, IOOptionBits) {}
@@ -341,6 +343,16 @@ int main(int argc, char **argv) {
         FakeObj wrong_type{"OSData", &wake_date, sizeof(wake_date), 0u};
         CHECK(g_pm_cb(g_pm_target, find_symbol("WakeRelativeToSleep"),
                       reinterpret_cast<OSObject *>(&wrong_type), g_pm_refcon) == kIOReturnBadArgument);
+
+        /* After >30 days of sleep (CNTPCT advances while uptime stays paused), RTC stores succeed. */
+        CHECK(g_started_svc != nullptr);
+        const uint64_t sleep_secs = 31ULL * 86400ULL;
+        g_cntpct = 1000000ULL + sleep_secs * g_cntfrq;
+        const uint32_t after_sleep = 1798460000u + static_cast<uint32_t>(sleep_secs);
+        auto **vtbl = *reinterpret_cast<void ***>(g_started_svc);
+        auto set_gmt = reinterpret_cast<void (*)(void *, long)>(vtbl[kpi::kSlotRtcSetGMTTimeOfDay]);
+        set_gmt(g_started_svc, static_cast<long>(after_sleep));
+        CHECK(g_rtc_regs[mbox::kRtcRegTime] == after_sleep);
         return 0;
     }
 

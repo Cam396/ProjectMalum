@@ -11,6 +11,7 @@
  */
 
 #include "rtc_bcm2712.hpp"
+#include "clock_sleep_policy.hpp"
 #include "rtc_policy.hpp"
 #include "sleep_pi5.hpp"
 #include "vc_mailbox.hpp"
@@ -97,6 +98,32 @@ long rtc_getGMTTimeOfDay(void *) noexcept {
     return static_cast<long>(epoch);
 }
 
+uint64_t read_cntpct() noexcept {
+#if defined(__aarch64__)
+    uint64_t v = 0u;
+    __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(v));
+    return v;
+#else
+    return host_test_cntpct();
+#endif
+}
+
+uint64_t read_cntfrq() noexcept {
+#if defined(__aarch64__)
+    uint64_t v = 0u;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
+    return v;
+#else
+    return host_test_cntfrq();
+#endif
+}
+
+/* Continuous time from CNTPCT: uptime pauses during sleep, which would trip JumpGuard after 30 days. */
+uint64_t continuous_usec() noexcept {
+    const uint64_t freq = read_cntfrq();
+    return freq ? clock_policy::ticks_to_usecs(read_cntpct(), freq) : now_usec();
+}
+
 /* Skipped writes are counted in RTCWritesSkipped, not logged: they come in bursts. */
 bool skip_write(uint32_t epoch, uint64_t now_us) noexcept {
     if (g_write_limiter.should_write(epoch, now_us)) return false;
@@ -106,7 +133,7 @@ bool skip_write(uint32_t epoch, uint64_t now_us) noexcept {
 }
 
 void store_time(const char *name, uint32_t epoch) noexcept {
-    const uint64_t now = now_usec();
+    const uint64_t now = continuous_usec();
     if (!g_jump_guard.may_store(epoch, now)) {
         klog("[PI5-RTC] %s(%u) -> not stored, more than 30 days ahead of the RTC\n", name, epoch);
         return;
@@ -210,26 +237,6 @@ OSObject *g_pm_setting_handle = nullptr;
 uint32_t g_power_on_epoch = 0u;
 uint32_t g_wake_epoch = 0u;
 uint32_t g_wake_relative_sec = 0u;
-
-uint64_t read_cntpct() noexcept {
-#if defined(__aarch64__)
-    uint64_t v = 0u;
-    __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(v));
-    return v;
-#else
-    return host_test_cntpct();
-#endif
-}
-
-uint64_t read_cntfrq() noexcept {
-#if defined(__aarch64__)
-    uint64_t v = 0u;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
-    return v;
-#else
-    return host_test_cntfrq();
-#endif
-}
 
 IOReturn pm_setting_changed(OSObject *, const OSSymbol *type, OSObject *value, uintptr_t) noexcept {
     if (!type || !value) return kIOReturnBadArgument;
@@ -391,7 +398,7 @@ bool register_rtc() noexcept {
         klog("[PI5-RTC] VideoCore firmware RTC mailbox tag unsupported\n");
         return false;
     }
-    g_jump_guard.start(epoch, now_usec());
+    g_jump_guard.start(epoch, continuous_usec());
 
     uint32_t chg_uv = 0u, alarm_en = 0u;
     g_bbat_ok = mbox::get_rtc_reg(mbox::kRtcRegBbatVolts, &g_bbat_uv);
