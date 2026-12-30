@@ -75,6 +75,9 @@ class TestUsbBootAndStorage(unittest.TestCase):
     def test_usb_readiness(self):
         self.run_case("usb_readiness")
 
+    def test_bootdev_cmdline_early(self):
+        self.run_case("bootdev_cmdline_early")
+
 
 if __name__ == "__main__":
     unittest.main()

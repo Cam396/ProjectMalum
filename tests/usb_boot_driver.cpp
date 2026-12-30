@@ -1019,6 +1019,30 @@ void test_usb_readiness() {
     assert(senses == before);
 }
 
+void test_bootdev_cmdline_early() {
+    reset_bootdev_env();
+    FdtBuilder fdt;
+    fdt.begin_node("");
+    fdt.begin_node("chosen");
+    fdt.prop_str("bootargs", "console=serial0 malum_sleep=1");
+    fdt.end_node();
+    fdt.end_node();
+
+    void *buf = nullptr;
+    set_fdt_blob(fdt.finish(), buf);
+    /* Must read /chosen/bootargs before bootdev::init() so early clock hooks see malum_sleep=1. */
+    assert(std::strcmp(malum::bootdev::firmware_cmdline(), "console=serial0 malum_sleep=1") == 0);
+
+    /* Survives malum_bootdev=0 and normal bootdev::init(). */
+    g_bootdev_arg = 0;
+    malum::bootdev::init();
+    assert(std::strcmp(malum::bootdev::firmware_cmdline(), "console=serial0 malum_sleep=1") == 0);
+    g_bootdev_arg = 1;
+    malum::bootdev::init();
+    assert(std::strcmp(malum::bootdev::firmware_cmdline(), "console=serial0 malum_sleep=1") == 0);
+    std::free(buf);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1043,6 +1067,8 @@ int main(int argc, char **argv) {
         test_usb_bot();
     else if (c == "usb_readiness")
         test_usb_readiness();
+    else if (c == "bootdev_cmdline_early")
+        test_bootdev_cmdline_early();
     else {
         std::fprintf(stderr, "unknown case: %s\n", argv[1]);
         return 2;

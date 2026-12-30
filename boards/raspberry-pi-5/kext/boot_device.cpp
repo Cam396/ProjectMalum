@@ -88,9 +88,10 @@ struct State {
     uint32_t pcie1_speed;  /* max-link-speed on /axi/pcie@1000110000, 0 = not given */
     bool have_eth_mac;     /* ethernet@100000 carried local-mac-address / mac-address */
     uint8_t eth_mac[6];
-    char *cmdline; /* /chosen bootargs, NUL-terminated; on the heap, the kext's RW segment is small */
 };
 State g{};
+/* Cached /chosen "bootargs" outside `g` so early callers and malum_bootdev=0 see cmdline.txt. */
+const char *g_cmdline = nullptr;
 
 inline uint32_t be32(const uint8_t *p) noexcept {
     return firmware::load_be32(p);
@@ -173,14 +174,31 @@ const char *transport_name(Transport t) noexcept {
     }
 }
 
+const char *store_cmdline(const uint8_t *s, uint32_t len) noexcept {
+    if (const char *cur = __atomic_load_n(&g_cmdline, __ATOMIC_ACQUIRE)) return cur;
+    const char *buf = "";
+    char *heap = nullptr;
+    if (s && len > 0u && len < 4096u) {
+        heap = static_cast<char *>(kpi_IOMallocData(len + 1u));
+        if (!heap) return "";
+        mem_copy(heap, s, len);
+        heap[len] = '\0';
+        buf = heap;
+    }
+    const char *expected = nullptr;
+    if (__atomic_compare_exchange_n(&g_cmdline, &expected, buf, false, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE)) {
+        return buf;
+    }
+    if (heap) kpi_IOFreeData(heap, len + 1u);
+    return expected;
+}
+
 /* cmdline.txt reaches /chosen "bootargs" (the firmware may prepend its own arguments).
  * The last root=PARTUUID= token wins. */
 void parse_bootargs(const uint8_t *s, uint32_t len) noexcept {
     constexpr uint32_t kTokLen = sizeof(kPartUuidToken) - 1u;
-    if (!g.cmdline && len < 4096u && (g.cmdline = static_cast<char *>(kpi_IOMallocData(len + 1u)))) {
-        mem_copy(g.cmdline, s, len);
-        g.cmdline[len] = '\0';
-    }
+    (void)store_cmdline(s, len);
     uint32_t i = 0;
     while (i < len && s[i]) {
         while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r'))
@@ -406,7 +424,10 @@ const char *read_firmware_fdt() noexcept {
     if (why) return why;
     why = walk_fdt(copy, size);
     release_firmware_fdt(copy, size);
-    if (!why) g.fdt_ok = true;
+    if (!why) {
+        g.fdt_ok = true;
+        (void)store_cmdline(nullptr, 0u);
+    }
     return why;
 }
 
@@ -678,7 +699,14 @@ bool ethernet_mac(uint8_t out_mac[6]) noexcept {
 }
 
 const char *firmware_cmdline() noexcept {
-    return g.fdt_ok && g.cmdline ? g.cmdline : "";
+    if (const char *s = __atomic_load_n(&g_cmdline, __ATOMIC_ACQUIRE)) return s;
+    uint8_t *copy = nullptr;
+    uint32_t size = 0;
+    if (copy_firmware_fdt(copy, size)) return store_cmdline(nullptr, 0u);
+    const auto v = firmware::Tree{copy, size}.get("/chosen", "bootargs");
+    const char *s = store_cmdline(v.bytes, v.size);
+    release_firmware_fdt(copy, size);
+    return s;
 }
 
 bool entry_is_recorded_root(const uint8_t *e) noexcept {

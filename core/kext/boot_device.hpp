@@ -65,8 +65,8 @@ uint32_t pcie1_link_speed() noexcept;
  * FDT. False when the tree was not read (malum_bootdev=0) or had neither property. From Pectin. */
 bool ethernet_mac(uint8_t out_mac[6]) noexcept;
 
-/* cmdline.txt as the firmware passed it (/chosen "bootargs"), "" when the tree was not read. For
- * settings a user edits on the boot partition without repacking the kernel's own boot-args. */
+/* cmdline.txt as the firmware passed it (/chosen "bootargs"), "" when unavailable. Reads a bounded
+ * FDT copy lazily, so early callers before init() and malum_bootdev=0 boots see cmdline.txt. */
 const char *firmware_cmdline() noexcept;
 
 /* One big-endian cell 1..3, else 0 ("not given"). */
