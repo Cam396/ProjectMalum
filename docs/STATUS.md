@@ -121,7 +121,7 @@ Do you have another drive? [Tell us](https://github.com/Cam396/ProjectMalum/issu
   account already include it.
 - Don't install macOS updates or Rapid Security Responses. They'd replace the kernel and system files Malum boots
   with, so new images don't fetch them automatically; those fixes come with a new Malum image. XProtect
-  and Gatekeeper data may still update, but [we haven't seen it happen](#switched-off-on-purpose).
+  and Gatekeeper data [don't update by themselves either](#switched-off-on-purpose), as far as we've seen.
 - Don't expect copy-protected (FairPlay) streaming video to play. The macOS service behind it, `lskdd`, quits
   right after every start on a Pi, so new images turn it off.
   [Details](DAEMON-DIET.md#lskdd-and-protected-video), and how to do the same on a running install.
@@ -149,7 +149,7 @@ numbers may be lower now. What you miss is what Apple made the service for; we h
 | Voices for VoiceOver and spoken text | The list of voices and downloads of new ones may not work. | Used almost two cores | `launchctl enable gui/$(id -u)/com.apple.accessibility.axassetsd` |
 | Handoff, shared clipboard, unlocking with an Apple Watch | They don't work with your other Apple devices. AirPlay to the Pi may not either. | Used more than one core | `sudo launchctl enable system/com.apple.rapportd`<br>`launchctl enable gui/$(id -u)/com.apple.rapportd` |
 | Find My | The Pi doesn't show up and can't look for other devices. | No measurement | `sudo launchctl enable system/com.apple.icloud.searchpartyd` |
-| Planner for background work | macOS and apps plan work "for later" with it: hourly backups, regular checks for new XProtect data, clean-ups. Without it, such work may never start. | Filled the log with errors | `sudo launchctl enable system/com.apple.dasd` |
+| Planner for background work | macOS and apps plan work "for later" with it: hourly backups, updates of XProtect and Gatekeeper data, clean-ups. Without it, such work may never start. | Filled the log with errors | `sudo launchctl enable system/com.apple.dasd` |
 | Suggestions in Spotlight, Siri and Safari | Fewer or no suggestions. | Part of the load after sign-in, not measured one by one | `sudo launchctl enable system/com.apple.coreduetd`<br>`launchctl enable gui/$(id -u)/com.apple.duetexpertd`<br>`launchctl enable gui/$(id -u)/com.apple.parsecd` |
 | Siri and Apple Intelligence | They probably don't answer. | Load after sign-in; one runs out of the memory it may use | `launchctl enable gui/$(id -u)/com.apple.intelligenceflowd`<br>`launchctl enable gui/$(id -u)/com.apple.intelligenceplatformd` |
 | Screen Time | No limits and no reports. | Crashes over and over on a Pi | Leave it off |
@@ -163,10 +163,10 @@ Also off, and nobody should miss them: `promotedcontentd` and `adprivacyd` (Appl
 `iomfb_fdr_loader` (built-in screens) and `AppSSODaemon` (single sign-on for companies). The exact list is in
 [the kernel's README](../core/kernel/README.md), the numbers are in [DAEMON-DIET.md](DAEMON-DIET.md).
 
-**XProtect**, Apple's list of known malware, is allowed to update by itself, but we haven't seen it do so. On a test
-install, macOS checked for updates by itself after a restart, although the planner is off. One of its downloads timed
-out, and a few minutes later XProtect was still the older version. Longer than that isn't tested. To see which version
-you have, and to get the newest one:
+**XProtect**, Apple's list of known malware, doesn't seem to update by itself while the planner is off. On a test
+install it stayed old for an hour, although macOS had found the new version. With the planner on, it was updated within
+an hour of the start, and macOS itself stayed as it was. To see which version you have, and to get the newest one (we
+haven't tried the second command on a Pi yet):
 
 ```sh
 xprotect version
