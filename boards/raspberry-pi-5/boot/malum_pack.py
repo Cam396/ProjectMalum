@@ -647,6 +647,8 @@ def main():
     el2_sources = [SRC / "malum_el2.S", SRC / "malum_el2.c"]
     el2_flags = [
         "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror", "-mcpu=cortex-a76",
+        # EL2 doesn't save the kernel's FP registers, and with its MMU off an unaligned access faults.
+        "-mgeneral-regs-only", "-mstrict-align",
         "-DTARGET_PI5", f"-DMALUM_UART_BASE={uart_pa:#x}ULL",
         *(["-DMALUM_EL2_RAMDISK_CHECK"] if args.el2_ramdisk_check else []),
         # Rosetta 2's exec gate (docs/ROSETTA.md): on by default, MALUM_EL2_ROSETTA_AIDR=0 leaves it out.
@@ -654,8 +656,6 @@ def main():
     ]
     el2_bin = WORK / "vma2_el2_pi5.bin"
     if clang_tools.enabled():
-        # EL2 doesn't save the kernel's FP registers, and with its MMU off an unaligned access faults.
-        el2_flags += ["-mgeneral-regs-only", "-mstrict-align"]
         el2_bin.write_bytes(clang_tools.build(WORK / "el2", el2_sources, el2_flags, ld_script.read_text()).binary())
     else:
         el2_elf = str(WORK / "vma2_el2_pi5.elf")
