@@ -854,6 +854,32 @@ bool ControlLink::set_radio_power(bool on) noexcept {
     return rf_ok || mpc_ok;
 }
 
+bool ControlLink::get_power_save(uint32_t &mode) noexcept {
+    constexpr uint32_t kWlcGetPm = 85;
+    uint8_t val[4]{};
+    if (!exchange(kWlcGetPm, false, nullptr, val, sizeof(val), false)) return false;
+    mode = load_le32(val);
+    return true;
+}
+
+bool ControlLink::set_power_save(uint32_t mode) noexcept {
+    constexpr uint32_t kWlcSetPm = 86;
+    uint8_t val[4];
+    store_le32(val, mode);
+    return exchange(kWlcSetPm, true, nullptr, val, sizeof(val), false);
+}
+
+bool ControlLink::get_mpc(uint32_t &value) noexcept {
+    uint8_t val[4]{};
+    if (!iovar(kGetIovar, "mpc", val, sizeof(val))) return false;
+    value = load_le32(val);
+    return true;
+}
+
+bool ControlLink::set_mpc(uint32_t value) noexcept {
+    return station_iovar("mpc", value);
+}
+
 void ControlLink::log_current_peer() noexcept {
     uint8_t current[6]{}, roam[4]{};
     const bool read = read_bssid(current);

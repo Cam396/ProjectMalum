@@ -38,6 +38,10 @@ struct StationEndpoint {
     bool radio_up;
     bool power_pending;
     bool power_target;
+    bool sleep_pending;
+    bool sleep_target;
+    uint32_t sleep_seq;
+    uint32_t sleep_done_seq;
     bool announce_pending;
     bool country_pending;
     char pending_country[3];

@@ -97,6 +97,10 @@ class ControlLink {
     bool read_totals(FirmwareTotals &totals) noexcept;
     bool set_country(const char country[3]) noexcept;
     bool set_radio_power(bool on) noexcept;
+    bool get_power_save(uint32_t &mode) noexcept;
+    bool set_power_save(uint32_t mode) noexcept;
+    bool get_mpc(uint32_t &value) noexcept;
+    bool set_mpc(uint32_t value) noexcept;
     void log_current_peer() noexcept;
     bool disconnect() noexcept;
     bool service() noexcept;

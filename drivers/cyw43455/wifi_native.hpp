@@ -13,4 +13,8 @@ radio::WifiMode requested_mode() noexcept;
  * Without that firmware it returns false before it touches a pin or the SDIO host. */
 bool register_wifi() noexcept;
 
+/* Light-sleep power save: WLC_SET_PM=1 when connected or mpc=1 when idle; restores prior setting on wake. */
+void will_sleep() noexcept;
+void did_wake() noexcept;
+
 } // namespace malum::wifi_native

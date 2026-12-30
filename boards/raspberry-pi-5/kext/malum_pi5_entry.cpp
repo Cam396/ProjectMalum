@@ -431,6 +431,16 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                         malum::wol::eth_phy_did_wake();
                     },
                 });
+                (void)malum::sleep::add_hook({
+                    "wifi",
+                    nullptr,
+                    [](Kind kind) noexcept {
+                        if (kind == Kind::Light) malum::wifi_native::will_sleep();
+                    },
+                    [](Kind kind, Reason) noexcept {
+                        if (kind == Kind::Light) malum::wifi_native::did_wake();
+                    },
+                });
                 if (!malum::apple_usb::selected()) malum::xhci::register_sleep();
             }
             malum::sleep::enable();

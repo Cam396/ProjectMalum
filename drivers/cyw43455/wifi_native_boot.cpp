@@ -1,5 +1,6 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_registry.hpp"
+#include "wifi_native.hpp"
 
 #include "radio_policy.hpp"
 #include "wifi_io80211_26b131.hpp"
@@ -8,6 +9,7 @@
 #include "wifi_native_skywalk.hpp"
 #include "wifi_native_wcl_join.hpp"
 #include "wifi_native_wpa2.hpp"
+#include "wifi_sleep_policy.hpp"
 
 inline void *operator new(size_t, void *memory) noexcept {
     return memory;
@@ -61,8 +63,11 @@ struct NativeStation {
     uint8_t reports_logged{}; // The first few of each connection are shown.
     uint64_t published_us{};
     uint64_t last_traffic_us{};
+    wifi_sleep::Session sleep_session{};
     StationEndpoint endpoint;
 };
+
+NativeStation *g_station = nullptr;
 
 struct ScanDelivery {
     ScanEvents &events;
@@ -508,6 +513,61 @@ void service_power(NativeStation &station) noexcept {
     if (announce && target && ok) (void)publish_mac80211_availability(true);
 }
 
+void service_sleep(NativeStation &station) noexcept {
+    auto &endpoint = station.endpoint;
+    bool pending = false;
+    bool target = false;
+    bool radio_up = false;
+    uint32_t seq = 0u;
+    kpi_IOLockLock(endpoint.lock);
+    if (endpoint.sleep_pending) {
+        pending = true;
+        target = endpoint.sleep_target;
+        seq = endpoint.sleep_seq;
+        radio_up = endpoint.radio_up;
+        endpoint.sleep_pending = false;
+    }
+    kpi_IOLockUnlock(endpoint.lock);
+    if (!pending) return;
+
+    struct Ops {
+        NativeStation &st;
+        bool up;
+        bool ready() const noexcept { return up; }
+        bool connected() const noexcept {
+            const auto s = st.radio.station();
+            return s == ControlLink::Station::Connected || s == ControlLink::Station::Associated ||
+                   s == ControlLink::Station::Roaming;
+        }
+        bool get_power_save(uint32_t &mode) const noexcept { return st.radio.get_power_save(mode); }
+        bool set_power_save(uint32_t mode) const noexcept { return st.radio.set_power_save(mode); }
+        bool get_mpc(uint32_t &value) const noexcept { return st.radio.get_mpc(value); }
+        bool set_mpc(uint32_t value) const noexcept { return st.radio.set_mpc(value); }
+    } ops{station, radio_up};
+
+    const auto res = target ? station.sleep_session.will_sleep(ops) : station.sleep_session.did_wake(ops);
+    switch (res.outcome) {
+    case wifi_sleep::Outcome::EnteredPowerSave:
+        klog("[malum:sleep] wifi pm=1 (was %u)\n", res.previous);
+        break;
+    case wifi_sleep::Outcome::EnteredMpc:
+        klog("[malum:sleep] wifi mpc=1 (was %u)\n", res.previous);
+        break;
+    case wifi_sleep::Outcome::RestoredPowerSave:
+        klog("[malum:sleep] wifi pm=%u\n", res.previous);
+        break;
+    case wifi_sleep::Outcome::RestoredMpc:
+        klog("[malum:sleep] wifi mpc=%u\n", res.previous);
+        break;
+    case wifi_sleep::Outcome::Skipped:
+    case wifi_sleep::Outcome::Failed:
+        break;
+    }
+    kpi_IOLockLock(endpoint.lock);
+    endpoint.sleep_done_seq = seq;
+    kpi_IOLockUnlock(endpoint.lock);
+}
+
 void service_country(NativeStation &station) noexcept {
     auto &endpoint = station.endpoint;
     char cc[3]{};
@@ -866,7 +926,7 @@ bool during_scan(void *context) noexcept {
     (void)service_tx_ring(station);
     kpi_IOLockLock(endpoint.lock);
     const bool stop = endpoint.leave_pending || endpoint.join_pending || endpoint.join_abort_pending ||
-                      endpoint.power_pending || endpoint.scan_abort_pending;
+                      endpoint.power_pending || endpoint.scan_abort_pending || endpoint.sleep_pending;
     kpi_IOLockUnlock(endpoint.lock);
     if (stop) return false;
     const unsigned frames = station.radio.frames_received();
@@ -1004,6 +1064,8 @@ void publish_counters(NativeStation &station) noexcept {
     const bool was_up = endpoint.associated || endpoint.connected;
     mem_copy(bssid, endpoint.active_bss.bssid, sizeof(bssid));
     endpoint.power_pending = false;
+    endpoint.sleep_pending = false;
+    endpoint.sleep_done_seq = endpoint.sleep_seq;
     endpoint.leave_pending = false;
     endpoint.join_abort_pending = false;
     endpoint.associated = false;
@@ -1020,6 +1082,7 @@ void publish_counters(NativeStation &station) noexcept {
     stop_mac80211_requests(endpoint);
     stop_dat1(station);
     forget_handshake(station);
+    station.sleep_session.reset();
     station.roam_pending = false;
     if (was_up)
         post_deauth(endpoint, 1, bssid, true);
@@ -1069,11 +1132,13 @@ void worker(void *context) noexcept {
     }
     station->host.begin_firmware_probe();
     start_dat1(*station);
+    __atomic_store_n(&g_station, station, __ATOMIC_RELEASE);
     auto prev_state = ControlLink::Station::Idle;
     for (;;) {
         station->host.begin_firmware_probe();
         service_leave_and_abort(*station, prev_state);
         service_power(*station);
+        service_sleep(*station);
         service_mac_address(*station);
         service_cipher_keys(*station);
         service_join(*station, prev_state);
@@ -1081,6 +1146,12 @@ void worker(void *context) noexcept {
         const uint64_t sent = station->tx_ok;
         if (!station->radio.service()) {
             if (restart_transport(*station, prev_state)) continue;
+            __atomic_store_n(&g_station, nullptr, __ATOMIC_RELEASE);
+            kpi_IOLockLock(station->endpoint.lock);
+            station->endpoint.accepting = false;
+            station->endpoint.sleep_pending = false;
+            station->endpoint.sleep_done_seq = station->endpoint.sleep_seq;
+            kpi_IOLockUnlock(station->endpoint.lock);
             station->host.shutdown();
             (void)publish_mac80211_availability(false);
             klog("[MALUM-WIFI-NATIVE] native firmware transport stopped; Wi-Fi is off until the next boot\n");
@@ -1304,4 +1375,45 @@ bool start_native_station(bool is_d0, const MmioRegion &firmware, const Firmware
     return false;
 }
 
+void request_sleep_state(bool entering) noexcept {
+    auto *station = __atomic_load_n(&g_station, __ATOMIC_ACQUIRE);
+    if (!station) return;
+    auto &endpoint = station->endpoint;
+    uint32_t seq = 0u;
+    kpi_IOLockLock(endpoint.lock);
+    if (!endpoint.accepting || (entering && !endpoint.radio_up)) {
+        kpi_IOLockUnlock(endpoint.lock);
+        return;
+    }
+    endpoint.sleep_target = entering;
+    endpoint.sleep_pending = true;
+    seq = ++endpoint.sleep_seq;
+    if (endpoint.dat1) endpoint.dat1->kick();
+    kpi_IOLockUnlock(endpoint.lock);
+
+    const uint64_t start = now_usec();
+    while (now_usec() - start < wifi_sleep::kSleepWaitTimeoutUs) {
+        kpi_IOLockLock(endpoint.lock);
+        const bool done = endpoint.sleep_done_seq == seq || !endpoint.accepting;
+        kpi_IOLockUnlock(endpoint.lock);
+        if (done) return;
+        kpi_IOSleep(1u);
+    }
+    kpi_IOLockLock(endpoint.lock);
+    if (endpoint.sleep_pending && endpoint.sleep_seq == seq) endpoint.sleep_pending = false;
+    kpi_IOLockUnlock(endpoint.lock);
+}
+
 } // namespace malum::wifi_native::native
+
+namespace malum::wifi_native {
+
+void will_sleep() noexcept {
+    native::request_sleep_state(true);
+}
+
+void did_wake() noexcept {
+    native::request_sleep_state(false);
+}
+
+} // namespace malum::wifi_native
