@@ -200,7 +200,8 @@ static void rv_composite_as_in_vm(void) {
             malum_public_log(msg);
         }
     }
-    if (gDev.isWindowServer && !gDev.displayDirectedSwaps && gDev.conn && !getenv("MALUM_CPU_ONLY")) {
+    if (malum_scanout_mapped() && gDev.isWindowServer && !gDev.displayDirectedSwaps && gDev.conn &&
+        !getenv("MALUM_CPU_ONLY")) {
         uint64_t version = 2u, outputs = 0u;
         uint32_t count = 1u;
         if (IOConnectCallScalarMethod(gDev.conn, MALUM_ENABLE_DISPLAY_SWAPS, &version, 1u, &outputs,
@@ -210,7 +211,7 @@ static void rv_composite_as_in_vm(void) {
             MALUM_TRACE("IOMFB display-directed hardware swaps enabled");
         }
     }
-    if (gDev.isWindowServer && gDev.conn && !gDisplay.cpu[0] &&
+    if (malum_scanout_mapped() && gDev.isWindowServer && gDev.conn && !gDisplay.cpu[0] &&
         malum_refresh_display(&gDisplay, gDev.conn) == MalumDisplayReplaced) {
         MALUM_TRACE("Mapped display %ux%u pitch=%u size=%u gpuVa=0x%x", gDisplay.mode.width,
                     gDisplay.mode.height, gDisplay.mode.pitch, gDisplay.mode.size, gDisplay.gpuVa);

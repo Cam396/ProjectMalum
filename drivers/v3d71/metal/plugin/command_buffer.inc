@@ -1,5 +1,7 @@
 /* MTLCommandBuffer: ordering, presentation, commit.
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
+#include "v3d/scanout.h"
+
 @interface MalumV3DCommandBuffer (MalumDefer)
 - (void)rvFinishDeferred;
 @end
@@ -1343,13 +1345,13 @@ static int malum_present_timing_fd(void) {
         (void)malum_tex_ensure_gpu_va(_presentTex);
         if (_presentTex->_boHandle) malum_bo_sync(gDev.conn, _presentTex->_boHandle);
     }
-    if (gDev.isWindowServer && !gDev.displayDirectedSwaps)
+    if (malum_scanout_mapped() && gDev.isWindowServer && !gDev.displayDirectedSwaps)
         malum_fb_follow(_presentTex && (_presentTex->_width != gDisplay.mode.width ||
                                         _presentTex->_height != gDisplay.mode.height));
     // With two outputs, IOMobileFramebuffer SwapSubmit carries the
     // authoritative IOSurface and display ID and performs the hardware flip.
-    BOOL doPresent = (!gDev.displayDirectedSwaps && gDisplay.cpu[0] && _presentTex &&
-                      _presentTex->_contents && _presentTex->_width && _presentTex->_height);
+    BOOL doPresent = (malum_scanout_mapped() && !gDev.displayDirectedSwaps && gDisplay.cpu[0] &&
+                      _presentTex && _presentTex->_contents && _presentTex->_width && _presentTex->_height);
     if (doPresent) {
         static uint64_t gLastHighRankTick = 0;
         static NSUInteger gPendR1W = 0, gPendR1H = 0;
@@ -1452,6 +1454,8 @@ static int malum_present_timing_fd(void) {
     if (!overlapJob) {
         if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
         if (folded) rv_render_barrier(self);
+        if (!malum_scanout_mapped() && gIsWindowServer && _presentTex)
+            malum_scanout_publish(gDev.conn, _presentTex, _rvErr[0] != 0);
     }
     if (gDev.displayDirectedSwaps) {
         /* The IOMFB route bypasses doPresent. Count one CA framebuffer
