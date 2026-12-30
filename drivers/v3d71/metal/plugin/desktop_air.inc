@@ -49,7 +49,10 @@ static int rv_ws_air_mode(void) {
     static uint64_t sNext = 0;
     if (sEnv < 0) {
         const char *e = getenv("MALUM_WS_AIR");
-        sEnv = !e ? 1 : e[0] == '0' ? 0 : rv_contains(e, "2m") ? 2 : 1;
+        if (MALUM_GPU_HAS_COMPOSITOR)
+            sEnv = !e ? 1 : e[0] == '0' ? 0 : rv_contains(e, "2m") ? 2 : 1;
+        else
+            sEnv = !e ? 2 : e[0] == '0' ? 0 : rv_contains(e, "1") ? 1 : 2;
     }
     const uint64_t now = rv_uptime_ns();
     if (MALUM_GRAPHICS_DIAGNOSTICS && now >= sNext) {
@@ -1481,8 +1484,8 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
      * A draw without a built-in renderer must not disappear on a cold cache. Nor is glass drawn by the
      * approximation meanwhile: WindowServer redraws only what is damaged, so a menu or the Dock kept that
      * look until something else changed there. "glassdefer" in malum_off: the approximation, as before. */
-    const BOOL waitCompile =
-        w->needsShader || dynamicShader || e->_planes || (w->glass && !rv_off_word("glassdefer"));
+    const BOOL waitCompile = !MALUM_GPU_HAS_COMPOSITOR || w->needsShader || dynamicShader || e->_planes ||
+                             (w->glass && !rv_off_word("glassdefer"));
     const int ready = waitCompile ? 1 : mfrp_draw_ready(&st, err, sizeof(err));
     if (ready < 0) {
         rv_mirror_free(&mir);

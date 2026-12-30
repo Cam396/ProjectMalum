@@ -337,6 +337,15 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
                 const NSUInteger pf = tex->_pixelFormat;
                 if (gIsWindowServer && !rv_off_word("targets"))
                     e->_planes = rv_ws_more_targets(e, atts) || pf == 20u || pf == 30u || pf == 60u;
+                if (!MALUM_GPU_HAS_COMPOSITOR && gIsWindowServer && !e->_targets &&
+                    (loadAct == 2 || loadAct == 0) && malum_tex_ensure_gpu_va(tex) && tex->_boHandle) {
+                    e->_targets = 1;
+                    e->_loads[0] = (uint8_t)loadAct;
+                    e->_clears[0][0] = cc.red;
+                    e->_clears[0][1] = cc.green;
+                    e->_clears[0][2] = cc.blue;
+                    e->_clears[0][3] = cc.alpha;
+                }
                 if (e->_targets) {
                     /* the clears of all attachments belong to the pass (rv_ws_air_pass_open) */
                 } else if (!e->_hwPassActive && loadAct == 2 /* MTLLoadActionClear */) {
