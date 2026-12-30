@@ -23,6 +23,7 @@
 #include "apple_usb_bridge.hpp"
 #include "boot_device.hpp"
 #include "malum_platform.hpp"
+#include "pwrbtn_bcm2712.hpp"
 #include "rp1_endpoint.hpp"
 #include "rp1_msi.hpp"
 #include "sleep_pi5.hpp"
@@ -302,7 +303,7 @@ void usb_will_sleep(sleep::Kind) noexcept {
     __atomic_store_n(&malum_apple_usb_falling_asleep, 1u, __ATOMIC_RELEASE);
 }
 
-void usb_did_wake(sleep::Kind, sleep::Reason) noexcept {
+void usb_did_wake(sleep::Kind, sleep::Reason reason) noexcept {
     __atomic_store_n(&malum_apple_usb_falling_asleep, 0u, __ATOMIC_RELEASE);
     for (uint32_t c = 0; c < kFunctions; ++c) {
         if (!g_hc[c].online) continue;
@@ -311,6 +312,8 @@ void usb_did_wake(sleep::Kind, sleep::Reason) noexcept {
     if (__atomic_exchange_n(&g_early_wake, false, __ATOMIC_ACQ_REL)) {
         sleep::set_wake_time(0ULL);
         klog("[MALUM-AUSB] early interrupt-endpoint transfer ended sleep\n");
+        /* Promote early USB wake (which exits EL2 as Reason::Time) out of DarkWake. */
+        if (reason == sleep::Reason::Time) pwrbtn::on_wake(true);
     }
 }
 

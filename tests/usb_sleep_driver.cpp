@@ -258,6 +258,7 @@ struct Harness {
     std::atomic<uint32_t> add_wake_spi_calls{0u};
     std::atomic<uint64_t> last_wake_time{0u};
     std::atomic<uint32_t> set_wake_time_calls{0u};
+    std::atomic<uint32_t> user_wake_calls{0u};
     uint32_t wake_spi_bitmap[16]{};
 
     sleep::Hook registered_hook{};
@@ -525,6 +526,12 @@ unsigned usb_interrupts() {
 }
 } // namespace malum::bootdev
 
+namespace malum::pwrbtn {
+void on_wake(bool by_button) noexcept {
+    if (by_button) malum::xhci::g_h->user_wake_calls++;
+}
+} // namespace malum::pwrbtn
+
 namespace malum::rp1::msi {
 bool prepare(uint64_t) noexcept {
     return malum::xhci::g_h->msi_prepare_ok;
@@ -767,23 +774,40 @@ void test_concurrent_worker_does_not_disarm() {
     stop_interrupts();
 }
 
-/* 5. Early interrupt arriving while falling asleep triggers set_wake_time(nonzero); did_wake clears it. */
+/* 5. Early interrupt arriving while falling asleep triggers set_wake_time(nonzero); did_wake clears it
+ *    and signals user-activity wake on Reason::Time, but not on cancelled sleep (Reason::Never) or
+ *    timed wake without an early USB event. */
 void test_early_interrupt_while_falling_asleep() {
     UsbDriverState st;
     Harness h;
     reset_env(st, h);
+
+    /* Twice in a row: early USB wake -> Reason::Time signals user wake once per cycle. */
+    for (uint32_t rep = 1u; rep <= 2u; ++rep) {
+        usb_will_sleep(sleep::Kind::Light);
+        post_event_trb(0u, kTrbXferEvt, true);
+        assert(h.last_wake_time.load() != 0u);
+        assert(st.hc[0].sleep_early_wake);
+
+        usb_did_wake(sleep::Kind::Light, sleep::Reason::Time);
+        assert(h.last_wake_time.load() == 0u);
+        assert(!st.hc[0].sleep_early_wake);
+        assert(h.user_wake_calls.load() == rep);
+    }
+
+    /* Cancelled sleep (Reason::Never) with early USB event must NOT signal user wake. */
     usb_will_sleep(sleep::Kind::Light);
-    assert(h.set_wake_time_calls.load() == 0u);
-
-    /* A key press arrives before EL2 suspend runs. */
     post_event_trb(0u, kTrbXferEvt, true);
-    assert(h.set_wake_time_calls.load() == 1u);
-    assert(h.last_wake_time.load() != 0u);
     assert(st.hc[0].sleep_early_wake);
-
-    usb_did_wake(sleep::Kind::Light, sleep::Reason::Time);
+    usb_did_wake(sleep::Kind::Light, sleep::Reason::Never);
     assert(h.last_wake_time.load() == 0u);
     assert(!st.hc[0].sleep_early_wake);
+    assert(h.user_wake_calls.load() == 2u);
+
+    /* Normal timed wake without early USB event must NOT signal user wake. */
+    usb_will_sleep(sleep::Kind::Light);
+    usb_did_wake(sleep::Kind::Light, sleep::Reason::Time);
+    assert(h.user_wake_calls.load() == 2u);
 }
 
 /* 6. Partial failures: add_wake_spi failure on xHCI1 rolls back xHCI1 while keeping xHCI0 armed. */

@@ -19,6 +19,7 @@
 #include "eth_rp1_macb.hpp"
 #include "dwc3_quirks.hpp"
 #include "malum_platform.hpp"
+#include "pwrbtn_bcm2712.hpp"
 #include "quiesce_policy.hpp"
 #include "rp1_msi.hpp"
 #include "sleep_pi5.hpp"
@@ -2585,13 +2586,17 @@ void usb_will_sleep(sleep::Kind kind) noexcept {
     }
 }
 
-void usb_did_wake(sleep::Kind, sleep::Reason) noexcept {
+void usb_did_wake(sleep::Kind, sleep::Reason reason) noexcept {
     if (!g_usb) return;
+    bool early_wake = false;
     for (uint32_t c = 0u; c < kNumControllers; ++c) {
         XhciController &hc = g_usb->hc[c];
         platform::ScopedIoLock guard(hc.lock);
         const bool was_armed = __atomic_exchange_n(&hc.sleep_armed, false, __ATOMIC_ACQ_REL);
-        if (__atomic_exchange_n(&hc.sleep_early_wake, false, __ATOMIC_ACQ_REL)) sleep::set_wake_time(0ULL);
+        if (__atomic_exchange_n(&hc.sleep_early_wake, false, __ATOMIC_ACQ_REL)) {
+            sleep::set_wake_time(0ULL);
+            early_wake = true;
+        }
         if (!was_armed && !hc.sleep_started_irq) continue;
         if (was_armed && hc.online) {
             ir_wr32(hc, kIrIman, kIrImanIp);
@@ -2605,6 +2610,8 @@ void usb_did_wake(sleep::Kind, sleep::Reason) noexcept {
             hc.sleep_started_irq = false;
         }
     }
+    /* Promote early USB wake (which exits EL2 as Reason::Time) out of DarkWake. */
+    if (early_wake && reason == sleep::Reason::Time) pwrbtn::on_wake(true);
     __atomic_store_n(&g_usb->sleeping, false, __ATOMIC_RELEASE);
     __atomic_fetch_add(&g_usb->irq_wake, 1u, __ATOMIC_RELEASE);
     (void)kpi_thread_wakeup_prim(&g_usb->irq_wake, true, kThreadAwakened);
