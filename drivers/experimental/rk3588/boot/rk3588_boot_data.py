@@ -18,7 +18,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / "core/kernel"))
-from appledt import DeviceTree  # noqa: E402
+from appledt import DeviceTree, Property  # noqa: E402
 from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
 
 UART2 = (0xFEB5_0000, 0x1000)
@@ -36,6 +36,7 @@ KERNEL_ENTRY_VA = 0xFFFF_FE00_09ED_0480
 PAGE = 0x4000
 # The kernel's memory starts at PHYS_BASE, and the kernel in it at the same distance as VIRT_BASE has to its own address.
 EL2_PA = 0x4008_0000
+SCANOUT_PA = 0x4100_0000  # two 8 MiB display banks, checked by the dynamic loader
 FDT_PA, FDT_MAX = 0x4200_0000, 0x10_0000  # U-Boot's device tree for our drivers, between the EL2 stub and the kernel's memory
 DMA_PA = 0x4220_0000  # from here to the kernel's memory: for devices that only have 32-bit addresses
 PHYS_BASE = 0x42F0_4000
@@ -65,6 +66,7 @@ class Board:
     soc: str = "RK3588"
     dynamic_ram: bool = False
     nvme: bool = False  # its kernel has the driver for an NVMe drive
+    hdmi: bool = False
 
 
 class LayoutError(ValueError):
@@ -103,8 +105,25 @@ FROM_SYSTEM_VOLUME = (b"<dict><key>IOProviderClass</key><string>AppleAPFSVolume<
                       b"<dict><key>Role</key><array><string>System</string></array></dict></dict>\x00")
 
 
+def add_gpu(dt: DeviceTree) -> None:
+    # RK3588 TRM Part 1 pp.16,24. Absolute INTIDs, level-high, in job/MMU/GPU order.
+    io = "/device-tree/arm-io"
+    path = f"{io}/mali"
+    parent = dt.nodes[f"{io}/gic"].get("AAPL,phandle")
+    if path in dt.nodes or not parent or len(parent.value) != 4 or not any(parent.value):
+        raise LayoutError("unexpected Mali node or missing GIC phandle")
+    dt.nodes[path] = {"name": Property("name", b"mali\0")}
+    dt.children[io].append(path)
+    dt.children[path] = []
+    dt.put(path, "compatible", b"malum,mali-g610\0")
+    dt.put(path, "reg", struct.pack("<QQ", 0xFB00_0000 - ARM_IO[0], 0x100_0000))
+    dt.put(path, "interrupt-parent", parent.value)
+    dt.put(path, "interrupts", struct.pack("<6I", 124, 1, 125, 1, 126, 1))
+
+
 def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
-                        ramdisk_bytes: int = 0, from_drive: bool = False) -> tuple[bytes, dict[str, int]]:
+                        ramdisk_bytes: int = 0, from_drive: bool = False,
+                        *, gpu: bool = False) -> tuple[bytes, dict[str, int]]:
     dt = DeviceTree(stock)
     dt.resolve_placeholders()
     chosen = "/device-tree/chosen"
@@ -154,9 +173,29 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
     dt.set(io, "ranges", struct.pack("<QQQ", 0, *ARM_IO))
     dt.set(f"{io}/uart0", "reg", struct.pack("<QQ", UART2[0] - ARM_IO[0], UART2[1]))
     dt.set(f"{io}/gic", "reg", b"".join(struct.pack("<QQ", at - ARM_IO[0], size) for at, size in (GICD, GICR, GIC_ITS)))
+    if board.hdmi:
+        if not board.dynamic_ram:
+            raise LayoutError("scanout requires the loader's RAM reservation checks")
+        # IOMobileFramebuffer enumerates display-subsystem nodes. VOP is high level, GIC INTID 188
+        # (RK3588 TRM Part 1 pp. 21, 25). Use the stock tree's two-cell interrupt format.
+        node = f"{io}/disp0"
+        dt.children[io].append(node)
+        dt.children[node] = []
+        dt.nodes[node] = {}
+        dt.put(node, "name", b"disp0\x00")
+        dt.put(node, "device_type", b"display-subsystem\x00")
+        dt.put(node, "compatible", b"malum,rk3588-vop2\x00")
+        dt.put(node, "reg", struct.pack("<QQ", 0xFDD9_0000 - ARM_IO[0], 0x10000))
+        dt.put(node, "interrupt-parent", dt.get(f"{io}/gic", "AAPL,phandle"))
+        dt.put(node, "interrupts", struct.pack("<II", 188, 1))
     for name in NOT_THERE:
         _remove(dt, f"{io}/{name}")
     _remove(dt, "/device-tree/port-virtual-1")
+    if gpu:
+        if not board.dynamic_ram:
+            raise LayoutError("GPU firmware requires a dynamic RAM plan")
+        add_gpu(dt)
+        dt.put(f"{io}/mali", "firmware-region", bytes(16))
     blob, locations = dt.serialize_indexed()
     if len(blob) > BA_PA - DT_PA:
         raise LayoutError(f"the device tree has {len(blob)} bytes and would run into boot_args")
@@ -167,11 +206,14 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
         "trustcache": locations[f"{chosen}/memory-map/TrustCache"][0],
         "ramdisk": locations[f"{chosen}/boot-ramdmg-extents"][0] if ramdisk_bytes else 0,
     }
+    if gpu:
+        offsets["gpu"] = locations[f"{io}/mali/firmware-region"][0]
     return blob, offsets
 
 
-def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0, from_drive: bool = False) -> bytes:
-    return device_tree_indexed(stock, board, trustcache_bytes, ramdisk_bytes, from_drive)[0]
+def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0,
+                from_drive: bool = False, *, gpu: bool = False) -> bytes:
+    return device_tree_indexed(stock, board, trustcache_bytes, ramdisk_bytes, from_drive, gpu=gpu)[0]
 
 
 def boot_args(device_tree_bytes: int, ramdisk_bytes: int = 0, extra: str = "") -> bytes:

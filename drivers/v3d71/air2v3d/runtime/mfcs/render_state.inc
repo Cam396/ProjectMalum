@@ -21,10 +21,12 @@ _Static_assert(RP_PARAM_BYTES <= RP_MIP_TABLE, "render mip table overlaps the pa
 #define RP_PARAM_BASE_VERTEX PARAM_GRID       /* render stages have no grid: int baseVertex of the draw */
 #define RP_PARAM_STENCIL_BIT (PARAM_GRID + 4) /* the stencil bit this draw writes (rp_lower_stencil) */
 
-/* V3D has no base-vertex system value: read the draw's baseVertex from the parameter block */
+/* V3D has no base-vertex system value: read the draw's baseVertex from the parameter block. Under both names: air2nir
+ * gives [[base_vertex]] as first_vertex. */
 static bool rp_lower_base_vertex(nir_builder *b, nir_intrinsic_instr *in, void *data) {
     (void)data;
-    if (in->intrinsic != nir_intrinsic_load_base_vertex) return false;
+    if (in->intrinsic != nir_intrinsic_load_base_vertex && in->intrinsic != nir_intrinsic_load_first_vertex)
+        return false;
     b->cursor = nir_before_instr(&in->instr);
     nir_def_replace(&in->def, param(b, RP_PARAM_BASE_VERTEX, 1));
     return true;
@@ -491,12 +493,14 @@ static struct rp_aff rp_aff_of(nir_scalar s, unsigned depth) {
         r = a.ok ? a : b;
         break;
     }
+    case nir_op_u2u16:
+        /* at most its source, wrapped or not */
+        return rp_aff_of(nir_scalar_chase_alu_src(s, 0), depth + 1);
     case nir_op_u2u32:
     case nir_op_u2u64:
     case nir_op_i2i32:
     case nir_op_i2i64: {
-        /* zero extension keeps the value, sign extension one below 2^(source bits - 1), narrowing
-         * one below 2^bits (the lim below) */
+        /* zero extension keeps the value, sign extension one below 2^(source bits - 1) */
         const nir_scalar src = nir_scalar_chase_alu_src(s, 0);
         const unsigned sbits = src.def->bit_size;
         r = rp_aff_of(src, depth + 1);

@@ -62,6 +62,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_cpu_to_processor", "_cpu_to_processor"),
     ("kpi_ml_get_cpu_count", "_ml_get_cpu_count"),
     ("kpi_hz", "_hz"),
+    ("kpi_max_mem", "_max_mem"),
     ("kpi_IOFindBSDRoot", "_IOFindBSDRoot"),
     ("kpi_OSKextLoadKextWithIdentifier", "_OSKextLoadKextWithIdentifier"),
     # OSMetaClass & OSObject (raw preModLoad/postModLoad wrapped in osmetaclass_lock.cpp with sKextLock)
@@ -74,6 +75,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_OSCollectionIterator_getNextObject", "__ZN20OSCollectionIterator13getNextObjectEv"),
     ("kpi_OSObject_retain", "__ZNK8OSObject6retainEv"),
     ("kpi_OSObject_release", "__ZNK8OSObject7releaseEv"),
+    ("kpi_OSObject_getRetainCount", "__ZNK8OSObject14getRetainCountEv"),
     ("kpi_OSData_withBytes", "__ZN6OSData9withBytesEPKvj"),
     # IORegistryEntry, IOService & IOReporter
     ("kpi_IOService_getResourceService", "__ZN9IOService18getResourceServiceEv"),
@@ -114,6 +116,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IORegistryEntry_alloc", "__ZNK15IORegistryEntry9MetaClass5allocEv"),
     ("kpi_IORegistryEntry_init", "__ZN15IORegistryEntry4initEP12OSDictionary"),
     ("kpi_IORegistryEntry_setName", "__ZN15IORegistryEntry7setNameEPKcPK15IORegistryPlane"),
+    ("kpi_IORegistryEntry_setLocation", "__ZN15IORegistryEntry11setLocationEPKcPK15IORegistryPlane"),
     ("kpi_IORegistryEntry_setPropStr", "__ZN15IORegistryEntry11setPropertyEPKcS1_"),
     ("kpi_IORegistryEntry_setPropU64", "__ZN15IORegistryEntry11setPropertyEPKcyj"),
     ("kpi_IORegistryEntry_setPropBool", "__ZN15IORegistryEntry11setPropertyEPKcb"),
