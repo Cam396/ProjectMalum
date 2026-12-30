@@ -559,8 +559,10 @@ void service_sleep(NativeStation &station) noexcept {
     case wifi_sleep::Outcome::RestoredMpc:
         klog("[malum:sleep] wifi mpc=%u\n", res.previous);
         break;
-    case wifi_sleep::Outcome::Skipped:
     case wifi_sleep::Outcome::Failed:
+        klog("[malum:sleep] wifi: the chip didn't take the power setting\n");
+        break;
+    case wifi_sleep::Outcome::Skipped:
         break;
     }
     kpi_IOLockLock(endpoint.lock);
@@ -1390,6 +1392,9 @@ void request_sleep_state(bool entering) noexcept {
     seq = ++endpoint.sleep_seq;
     if (endpoint.dat1) endpoint.dat1->kick();
     kpi_IOLockUnlock(endpoint.lock);
+    /* Waking doesn't wait, and the request stays until the worker gets to it: a busy chip must not stay in
+     * power save. */
+    if (!entering) return;
 
     const uint64_t start = now_usec();
     while (now_usec() - start < wifi_sleep::kSleepWaitTimeoutUs) {

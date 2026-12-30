@@ -31,7 +31,7 @@ struct FakePhy {
     bool return_ffff = false;
     int fail_write_reg = -1;
 
-    uint16_t regs[32]{};
+    uint16_t regs[32]{0x1140u};
     uint32_t reads = 0u;
     uint32_t writes = 0u;
     uint32_t write_regs[16]{};
@@ -70,7 +70,7 @@ void test_normal_sleep_and_exact_restore() {
 
     assert(s.will_sleep(phy) == Outcome::PoweredDown);
     assert(s.powered_down());
-    assert(phy.writes == 1u && phy.write_regs[0] == 0u && phy.write_vals[0] == 0x0800u);
+    assert(phy.writes == 1u && phy.write_regs[0] == 0u && phy.write_vals[0] == 0x1800u);
     assert((phy.regs[0] & 0x0800u) != 0u);
 
     /* Simulate PHY losing regs 4 and 9 across power-down. */
@@ -106,7 +106,7 @@ void test_cancelled_sleep() {
     assert(s.did_wake(phy) == Outcome::Woke);
     assert(!s.powered_down());
     assert(phy.writes == 3u);
-    assert(phy.regs[4] == 0x01A1u && phy.regs[9] == 0x0100u && phy.regs[0] == 0x1200u);
+    assert(phy.regs[4] == 0x01A1u && phy.regs[9] == 0x0100u && phy.regs[0] == 0x1340u);
 }
 
 void test_two_sleeps_in_a_row() {
@@ -117,20 +117,21 @@ void test_two_sleeps_in_a_row() {
     phy.regs[9] = 0x0300u;
     assert(s.will_sleep(phy) == Outcome::PoweredDown);
     assert(s.did_wake(phy) == Outcome::Woke);
-    assert(phy.regs[4] == 0x01E1u && phy.regs[9] == 0x0300u && phy.regs[0] == 0x1200u);
+    assert(phy.regs[4] == 0x01E1u && phy.regs[9] == 0x0300u && phy.regs[0] == 0x1340u);
 
     /* Second sleep sees different register contents and restores those. */
+    phy.regs[0] = 0x2100u; /* 100 Mbit/s set by hand */
     phy.regs[4] = 0x0061u;
     phy.regs[9] = 0x0000u;
     phy.reset_log();
     assert(s.will_sleep(phy) == Outcome::PoweredDown);
-    assert(phy.writes == 1u && phy.regs[0] == 0x0800u);
+    assert(phy.writes == 1u && phy.regs[0] == 0x2900u);
     phy.regs[4] = 0x1234u;
     phy.regs[9] = 0x5678u;
     phy.reset_log();
     assert(s.did_wake(phy) == Outcome::Woke);
     assert(phy.writes == 3u);
-    assert(phy.regs[4] == 0x0061u && phy.regs[9] == 0x0000u && phy.regs[0] == 0x1200u);
+    assert(phy.regs[4] == 0x0061u && phy.regs[9] == 0x0000u && phy.regs[0] == 0x2100u);
 }
 
 void test_no_answer() {
