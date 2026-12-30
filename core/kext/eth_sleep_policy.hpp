@@ -10,10 +10,10 @@ namespace malum::eth_sleep {
 inline constexpr uint32_t kRegBmcr = 0u;
 inline constexpr uint32_t kRegAnar = 4u;
 inline constexpr uint32_t kRegGbcr = 9u;
-inline constexpr uint16_t kBmcrPowerDown = 0x0800u;      /* BMCR bit 11: power down */
-inline constexpr uint16_t kBmcrAutoNeg = 0x1000u;        /* bit 12: auto-negotiation on */
-inline constexpr uint16_t kBmcrRestart = 0x0200u;        /* bit 9: start it again, clears itself */
-inline constexpr uint16_t kBmcrReset = 0x8000u;          /* bit 15, clears itself */
+inline constexpr uint16_t kBmcrPowerDown = 0x0800u; /* BMCR bit 11: power down */
+inline constexpr uint16_t kBmcrAutoNeg = 0x1000u;   /* bit 12: auto-negotiation on */
+inline constexpr uint16_t kBmcrRestart = 0x0200u;   /* bit 9: start it again, clears itself */
+inline constexpr uint16_t kBmcrReset = 0x8000u;     /* bit 15, clears itself */
 
 enum class Outcome : uint8_t {
     Skipped = 0u,
@@ -50,8 +50,8 @@ class PhySession {
         const bool ok4 = ops.phy_write(kRegAnar, saved_anar_);
         const bool ok9 = ops.phy_write(kRegGbcr, saved_gbcr_);
         /* A speed set by hand (auto-negotiation off) comes back as it was. */
-        const bool ok0 = ops.phy_write(
-            kRegBmcr, saved_bmcr_ & kBmcrAutoNeg ? saved_bmcr_ | kBmcrRestart : saved_bmcr_);
+        const bool ok0 =
+            ops.phy_write(kRegBmcr, saved_bmcr_ & kBmcrAutoNeg ? saved_bmcr_ | kBmcrRestart : saved_bmcr_);
         return (ok4 && ok9 && ok0) ? Outcome::Woke : Outcome::Failed;
     }
 
