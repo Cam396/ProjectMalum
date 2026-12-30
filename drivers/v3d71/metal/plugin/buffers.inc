@@ -171,7 +171,8 @@ static int rv_set_owner(uint32_t identity) {
     self = [super init];
     if (!self) return nil;
     _device = dev; _conn = conn; _length = len ? len : 4096;
-    if (gDev.useHwBo && _conn) {
+    const BOOL inBo = gDev.useHwBo || (MALUM_GPU_WS_BUFFERS_IN_BO && gDev.isWindowServer);
+    if (inBo && _conn) {
         uint64_t out3[3] = {0, 0, 0};
         if (rv_create_bo(_conn, _length, out3)) {
             _boHandle = (uint32_t)out3[0]; _gpuVa = (uint32_t)out3[1];

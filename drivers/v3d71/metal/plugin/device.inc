@@ -780,17 +780,9 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
     tex->_rvLevels = levels > 1 ? levels : 1;
     tex->_allocationBytes = total;
     bytes = total; /* _bytesLen describes a single level-zero image */
-    int wantHwBo =
-        gDev.useHwBo || side > 1 || (imgs0 > 1 && bytes <= 64u * 1024u * 1024u) ||
-        (gIsWindowServer &&
-         ((levels > 1 && bytes <= 40u * 1024u * 1024u) ||
-          ((pf == 80u || pf == 81u || pf == 70u || pf == 71u || pf == 554u || pf == 555u || pf == 115u) &&
-           w >= 64 && h >= 64 && bytes <= 40u * 1024u * 1024u) ||
-          (pf == 63u /* RG16Uint render targets */ && w >= 8 && h >= 8 && bytes <= 16u * 1024u * 1024u) ||
-          ((pf == 1u || pf == 10u || pf == 11u) && w >= 8 && h >= 8 && bytes <= 4u * 1024u * 1024u) ||
-          /* RG8, R16 and RG16 that are drawn into: chroma and 10-bit planes on their way into a recording */
-          ((pf == 30u || pf == 20u || pf == 60u) && (rv_msg_u(desc, @selector(usage), 0) & 4u) && w >= 8 &&
-           h >= 8 && bytes <= 40u * 1024u * 1024u)));
+    int wantHwBo = gDev.useHwBo || side > 1 || (imgs0 > 1 && bytes <= 64u * 1024u * 1024u) ||
+                   (gIsWindowServer &&
+                    MALUM_GPU_WS_TEXTURE_IN_BO(pf, levels, w, h, bytes, rv_msg_u(desc, @selector(usage), 0)));
     if (wantHwBo && gDev.conn) {
         uint64_t out3[3] = {0, 0, 0};
         if (rv_create_bo(gDev.conn, bytes, out3)) {
