@@ -322,6 +322,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_kernel_task", "_kernel_task"),
     # Serial (IORS232SerialStreamSync) & sysctl/proc helpers (40-pin UART0 & Bluetooth CYW43455)
     ("kpi_sysctl_handle_int", "_sysctl_handle_int"),
+    ("kpi_sysctl_handle_opaque", "_sysctl_handle_opaque"),
     ("kpi_proc_selfname", "_proc_selfname"),
     ("kpi_PE_get_default", "_PE_get_default"),
     ("kpi_IORS232SerialStreamSync_ctor", "__ZN23IORS232SerialStreamSyncC2EPK11OSMetaClass"),
@@ -924,6 +925,145 @@ def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
     return candidates.pop()
 
 
+INSN_BTI_C = 0xD503245F
+INSN_PACIBSP = 0xD503237F
+PL031_KEXT_ID = "com.apple.driver.ApplePL031RTC"
+PL031_SYSCTL_SPECS = (
+    (
+        "monotonicclock_usecs",
+        "__ZZN13ApplePL031RTC5startEP9IOServiceE33sysctl__kern_monotonicclock_usecs",
+        "__ZN13ApplePL031RTC26_sysctlMicrosecondsHandlerEP10sysctl_oidPviP10sysctl_req",
+    ),
+    (
+        "monotonicclock",
+        "__ZZN13ApplePL031RTC5startEP9IOServiceE27sysctl__kern_monotonicclock",
+        "__ZN13ApplePL031RTC21_sysctlSecondsHandlerEP10sysctl_oidPviP10sysctl_req",
+    ),
+)
+
+
+def _macho_segments(raw: bytes, header: int) -> list[tuple[int, int, int, int, str]]:
+    segs: list[tuple[int, int, int, int, str]] = []
+    for cmd, at in _commands(raw, header):
+        if cmd == 0x19:
+            sn, va, vs, fo, fs = struct.unpack_from("<16s4Q", raw, at + 8)
+            segs.append((va, vs, fo, fs, sn.rstrip(b"\0").decode("latin1")))
+    return segs
+
+
+def _va_to_fileoff(va: int, segs: list[tuple[int, int, int, int, str]], seg_filter: str = "") -> int | None:
+    for va0, _vs, fo, fs, sn in segs:
+        if seg_filter and seg_filter not in sn:
+            continue
+        if va0 <= va < va0 + fs:
+            return fo + (va - va0)
+    return None
+
+
+def _read_cstr_at_va(raw: bytes, va: int, segs: list[tuple[int, int, int, int, str]]) -> bytes | None:
+    off = _va_to_fileoff(va, segs)
+    if off is None:
+        return None
+    end = raw.find(b"\0", off)
+    return raw[off:end] if end >= 0 else None
+
+
+def find_pl031_monotonicclock_handlers(raw: bytes, syms: dict[str, int]) -> tuple[int, int]:
+    """Resolve ApplePL031RTC's kern.monotonicclock_usecs and kern.monotonicclock handlers.
+
+    Checks a dedicated com.apple.driver.ApplePL031RTC fileset entry if present; otherwise resolves
+    ApplePL031RTC's own sysctl_oid / handler symbols inside the shared AppleVirtualPlatform fileset
+    entry (never matching AppleVirtualPlatformRTC's handlers). Fails loudly if either handler does
+    not begin with `bti c` followed by `pacibsp`.
+    """
+    top_segs = _macho_segments(raw, 0)
+    fmt = chained_pointer_format(raw)
+
+    pl031_header: int | None = None
+    for cmd, at in _commands(raw, 0):
+        if cmd != LC_FILESET_ENTRY:
+            continue
+        cmd_size = struct.unpack_from("<I", raw, at + 4)[0]
+        fileoff, name_off = struct.unpack_from("<QI", raw, at + 16)
+        entry_id = raw[at + name_off : at + cmd_size].split(b"\0", 1)[0].decode("latin1")
+        if entry_id == PL031_KEXT_ID:
+            pl031_header = fileoff
+            break
+
+    resolved: list[int] = []
+    if pl031_header is not None:
+        kext_segs = _macho_segments(raw, pl031_header)
+        for oid_name, _oid_sym, _fn_sym in PL031_SYSCTL_SPECS:
+            needle = oid_name.encode("ascii") + b"\0"
+            str_vas: set[int] = set()
+            pos = 0
+            while True:
+                str_off = raw.find(needle, pos)
+                if str_off < 0:
+                    break
+                pos = str_off + 1
+                if str_off > 0 and raw[str_off - 1] != 0:
+                    continue
+                for va0, _vs, fo, fs, _sn in top_segs:
+                    if fo <= str_off < fo + fs:
+                        str_vas.add(va0 + (str_off - fo))
+                        break
+            candidates: set[int] = set()
+            for _va0, _vs, fo, fs, sn in kext_segs:
+                if "DATA" not in sn:
+                    continue
+                for off in range(fo, fo + fs - 16, 8):
+                    name_ptr = decode_chained_ptr(struct.unpack_from("<Q", raw, off)[0], fmt)
+                    if name_ptr not in str_vas:
+                        continue
+                    handler_va = decode_chained_ptr(struct.unpack_from("<Q", raw, off + 8)[0], fmt)
+                    if _va_to_fileoff(handler_va, top_segs, "TEXT_EXEC") is not None:
+                        candidates.add(handler_va)
+            if len(candidates) != 1:
+                raise RuntimeError(
+                    f"Expected unique {PL031_KEXT_ID} handler for {oid_name!r}, "
+                    f"found {sorted(hex(c) for c in candidates)}"
+                )
+            resolved.append(candidates.pop())
+    else:
+        for oid_name, oid_sym, fn_sym in PL031_SYSCTL_SPECS:
+            handler_va: int | None = None
+            if oid_sym in syms:
+                oid_off = _va_to_fileoff(syms[oid_sym], top_segs)
+                if oid_off is None or oid_off + 0x38 > len(raw):
+                    raise RuntimeError(f"ApplePL031RTC sysctl_oid {oid_sym} at {syms[oid_sym]:#x} out of range")
+                name_va = decode_chained_ptr(struct.unpack_from("<Q", raw, oid_off + 0x28)[0], fmt)
+                found_name = _read_cstr_at_va(raw, name_va, top_segs)
+                if found_name != oid_name.encode("ascii"):
+                    raise RuntimeError(
+                        f"ApplePL031RTC {oid_sym} oid_name mismatch: got {found_name!r}, expected {oid_name!r}"
+                    )
+                handler_va = decode_chained_ptr(struct.unpack_from("<Q", raw, oid_off + 0x30)[0], fmt)
+                if fn_sym in syms and syms[fn_sym] != handler_va:
+                    raise RuntimeError(
+                        f"ApplePL031RTC {oid_name} handler mismatch: oid has {handler_va:#x}, "
+                        f"symbol {fn_sym} has {syms[fn_sym]:#x}"
+                    )
+            elif fn_sym in syms:
+                handler_va = syms[fn_sym]
+            if handler_va is None:
+                raise RuntimeError(f"Could not resolve ApplePL031RTC handler for {oid_name!r}")
+            resolved.append(handler_va)
+
+    for (oid_name, _oid_sym, _fn_sym), handler_va in zip(PL031_SYSCTL_SPECS, resolved):
+        exec_off = _va_to_fileoff(handler_va, top_segs, "TEXT_EXEC")
+        if exec_off is None or exec_off + 8 > len(raw):
+            raise RuntimeError(f"ApplePL031RTC {oid_name} handler {handler_va:#x} is not in __TEXT_EXEC")
+        w0, w1 = struct.unpack_from("<II", raw, exec_off)
+        if w0 != INSN_BTI_C or w1 != INSN_PACIBSP:
+            raise RuntimeError(
+                f"Unexpected ApplePL031RTC {oid_name} prologue at {handler_va:#x}: "
+                f"{w0:#010x} {w1:#010x} (expected bti c {INSN_BTI_C:#010x} + pacibsp {INSN_PACIBSP:#010x})"
+            )
+
+    return resolved[0], resolved[1]
+
+
 def find_nvram_dirty_flag(raw: bytes, syms: dict[str, int]) -> tuple[int, int]:
     """Offsets of IODTNVRAM's format handler pointer and of that handler's "changed since the last sync" byte.
 
@@ -970,6 +1110,8 @@ def main() -> None:
         ld_lines.append("PROVIDE(kpi_IODMACommand_setSpecification = 0xfffffe00071f0100);")
         ld_lines.append("PROVIDE(kpi_OSKext_sKextLock = 0xfffffe00071f0200);")
         ld_lines.append("PROVIDE(kpi_io_map = 0xfffffe00071f0300);")
+        ld_lines.append("PROVIDE(kpi_pl031_monotonicclock_usecs_body = 0xfffffe00071f0400);")
+        ld_lines.append("PROVIDE(kpi_pl031_monotonicclock_body = 0xfffffe00071f0500);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -1128,6 +1270,9 @@ def main() -> None:
     ld_lines.append(f"PROVIDE(kpi_OSKext_sKextLock = {s_kext_lock:#018x});")
     io_map_va = find_io_map(raw, syms)
     ld_lines.append(f"PROVIDE(kpi_io_map = {io_map_va:#018x});")
+    pl031_usecs_va, pl031_secs_va = find_pl031_monotonicclock_handlers(raw, syms)
+    ld_lines.append(f"PROVIDE(kpi_pl031_monotonicclock_usecs_body = {pl031_usecs_va + 4:#018x});")
+    ld_lines.append(f"PROVIDE(kpi_pl031_monotonicclock_body = {pl031_secs_va + 4:#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices

@@ -407,6 +407,40 @@ def inject_kext_regions(
 
 
 LINK_ROOTS = ("malum_hv_vmm_present_hook", "malum_halt_hook")  # called only through patched kernel code
+# the same, for a board that has the clock file (light sleep); other boards' kernels don't change
+CLOCK_SOURCE = "clock_sleep_pi5.cpp"
+CLOCK_LINK_ROOTS = ("malum_monotonicclock_usecs_hook", "malum_monotonicclock_hook")
+
+
+def link_roots() -> tuple[str, ...]:
+    return LINK_ROOTS + (CLOCK_LINK_ROOTS if CLOCK_SOURCE in SOURCES else ())
+
+
+def patch_b_hook(
+    kc: bytearray,
+    target_va: int,
+    hook_va: int,
+    name: str,
+    expected: tuple[int, ...] = (0xD503237F, 0xD503245F),
+    virt_base: int = VIRT_BASE,
+) -> None:
+    """Replace the first instruction at target_va with `b hook_va` (idempotent on re-injection)."""
+    off = target_va - virt_base
+    cur = struct.unpack_from("<I", kc, off)[0]
+    new = enc_b(target_va, hook_va)
+    cur_is_kext_b = False
+    if (cur & 0xFC000000) == 0x14000000:
+        imm26 = cur & 0x3FFFFFF
+        if imm26 & (1 << 25):
+            imm26 -= 1 << 26
+        cur_target = target_va + (imm26 << 2)
+        cur_is_kext_b = (
+            (KEXT_RX_VA <= cur_target < KEXT_RX_VA + KEXT_RX_MAX)
+            or (KEXT_RX2_VA <= cur_target < KEXT_RX2_VA + KEXT_RX2_MAX)
+        )
+    if cur not in (*expected, new) and not cur_is_kext_b:
+        raise RuntimeError(f"Unexpected instruction at {name} {target_va:#x}: {cur:#010x}")
+    struct.pack_into("<I", kc, off, new)
 
 
 def lld_link(build: Path, ld_path: Path, objs: list[Path], args) -> tuple[bytes, bytes, bytes, bytes, dict[str, int]]:
@@ -415,7 +449,7 @@ def lld_link(build: Path, ld_path: Path, objs: list[Path], args) -> tuple[bytes,
     elf_path = build / elf_name
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "--icf=safe", "-z", "max-page-size=16384",
-         *(x for root in LINK_ROOTS for x in ("-u", root)), *[str(o) for o in objs], "-o", str(elf_path)],
+         *(x for root in link_roots() for x in ("-u", root)), *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
     )
 
@@ -577,7 +611,7 @@ def main() -> None:
 
     # 4. Get the RO, RX, and RW payloads and verify symbol & size invariants
     if own_linker:
-        linked = elflink.link([(str(o), o.read_bytes()) for o in objs], ld_path.read_text(), keep=LINK_ROOTS, gc=True)
+        linked = elflink.link([(str(o), o.read_bytes()) for o in objs], ld_path.read_text(), keep=link_roots(), gc=True)
         ro_bytes = b"" if args.brk_test_ro else linked.data(".rodata")
         rx_bytes = linked.binary(".text", ".rodata") if args.brk_test_ro else linked.data(".text")
         rw_bytes, rx2_bytes, syms = linked.data(".data"), linked.data(".text_far"), linked.symbols
@@ -646,19 +680,15 @@ def main() -> None:
 
     # Patch sysctl_hv_vmm_present -> malum_hv_vmm_present_hook (no-op unless malum_bt=1)
     vmm_target_va = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, kc_syms)
-    vmm_off = vmm_target_va - VIRT_BASE
-    cur_vmm = struct.unpack_from("<I", kc, vmm_off)[0]
-    new_vmm = enc_b(vmm_target_va, vmm_hook_va)
-    cur_is_kext_b = False
-    if (cur_vmm & 0xfc000000) == 0x14000000:
-        imm26 = cur_vmm & 0x3ffffff
-        if imm26 & (1 << 25):
-            imm26 -= (1 << 26)
-        cur_target = vmm_target_va + (imm26 << 2)
-        cur_is_kext_b = KEXT_RX_VA <= cur_target < KEXT_RX_VA + KEXT_RX_MAX
-    if cur_vmm not in (0xD503237F, 0xD503245F, new_vmm) and not cur_is_kext_b:
-        raise RuntimeError(f"Unexpected instruction at sysctl_hv_vmm_present {vmm_target_va:#x}: {cur_vmm:#010x}")
-    struct.pack_into("<I", kc, vmm_off, new_vmm)
+    patch_b_hook(kc, vmm_target_va, vmm_hook_va, "sysctl_hv_vmm_present")
+
+    # Patch ApplePL031RTC monotonicclock handlers (pass through unless malum_sleep=1)
+    mono = ""
+    if CLOCK_SOURCE in SOURCES:
+        handlers = gen_vma2_kpi.find_pl031_monotonicclock_handlers(ref, kc_syms)
+        for handler_va, root in zip(handlers, CLOCK_LINK_ROOTS):
+            patch_b_hook(kc, handler_va, syms[root], root, expected=(0xD503245F,))
+            mono += f" | {root} {handler_va:#x} -> {syms[root]:#x}"
 
     halt_va = hook_halt(kc, syms["malum_halt_hook"])
     print(f"[PI5-KEXT] halt hook: {f'{halt_va:#x}' if halt_va else 'none, halt_all_cpus is not the shim version'}")
@@ -676,7 +706,7 @@ def main() -> None:
     args.kc_out.write_bytes(kc)
     print(
         f"[PI5-KEXT] Injected into {args.kc_out} | hook {HOOK_BL_VA:#x} -> {entry_va:#x} | "
-        f"vmm_hook {vmm_target_va:#x} -> {vmm_hook_va:#x}"
+        f"vmm_hook {vmm_target_va:#x} -> {vmm_hook_va:#x}{mono}"
     )
 
 

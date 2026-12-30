@@ -67,6 +67,7 @@ sources = [
     "osmetaclass_lock.cpp",
     "shutdown_pi5.cpp",
     "sleep_pi5.cpp",
+    "clock_sleep_pi5.cpp",
     "wake_on_lan_pi5.cpp",
     "watchdog_bcm2712.cpp",
     "pcie2_diag_log.cpp",
@@ -97,6 +98,7 @@ small = [
     "boot_device.cpp",
     "shutdown_pi5.cpp",
     "sleep_pi5.cpp",
+    "clock_sleep_pi5.cpp",
     "wake_on_lan_pi5.cpp",
     "watchdog_bcm2712.cpp",
     "cpu_report.cpp",
@@ -172,6 +174,7 @@ far_text = [
     "wifi_native_registry.cpp",
     "wifi_native_boot.cpp",
     "wifi_native.cpp",
+    "clock_sleep_pi5.cpp",
 ]
 
 # Files whose zero-initialised data goes into RW2 instead of RW: the three largest users. Initialised data stays in RW.

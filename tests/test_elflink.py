@@ -100,7 +100,7 @@ class AgainstLld(unittest.TestCase):
                         "--build-dir", build], check=True, stdout=subprocess.DEVNULL)
         objects = [build / (Path(s).stem + ".o") for s in kext.SOURCES]
         script = kext.generate_linker_script(build / "vma2_kpi_addrs.ld")
-        linked = self.compare(objects, script, keep=kext.LINK_ROOTS)
+        linked = self.compare(objects, script, keep=kext.link_roots())
         self.assertGreater(len(linked.data(".text")), 200_000)
 
     def test_flat_image(self):

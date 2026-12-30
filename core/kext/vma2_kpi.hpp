@@ -616,6 +616,9 @@ malum::IOWorkLoop *kpi_IOWorkLoop_workLoop(void);
 
 /* Serial (IORS232SerialStreamSync) & sysctl/proc helpers */
 int kpi_sysctl_handle_int(void *oidp, void *arg1, int arg2, void *req);
+int kpi_sysctl_handle_opaque(void *oidp, void *arg1, int arg2, void *req);
+int kpi_pl031_monotonicclock_usecs_body(void *oidp, void *arg1, int arg2, void *req);
+int kpi_pl031_monotonicclock_body(void *oidp, void *arg1, int arg2, void *req);
 void kpi_proc_selfname(char *buf, int size);
 bool kpi_PE_get_default(const char *property_name, void *property_ptr, unsigned int max_property);
 void kpi_IORS232SerialStreamSync_ctor(void *self, const malum::OSMetaClass *meta);

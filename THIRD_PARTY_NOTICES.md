@@ -102,6 +102,7 @@ the [MIT license](licenses/pectin.txt): the parking and suspend code in `boards/
 `malum_sleep.h` and the handling of the sleep notices and of the power button after a wake (`sleep_pi5.cpp`,
 `pwrbtn_bcm2712.hpp`) from Pectin 759391f88; USB staying on (`usb_sleep.hpp`, `xhci_handoff.hpp`, `apple_usb.cpp`)
 from 2eafac81b; and the scheduled power-on alarm (`rtc_bcm2712.cpp`, `rtc_policy.hpp`) from b508a96be.
+The monotonic clock sleep accounting (`clock_sleep_pi5.cpp`, `clock_sleep_policy.hpp`) follows Pectin 4c22c4006.
 
 ## Pi 5 system counter
 
