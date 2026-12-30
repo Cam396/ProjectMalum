@@ -244,6 +244,65 @@ void test_wake_press() {
     assert(!wake.step(d, true, ms(100), e, &at) && e == Edge::None);
 }
 
+/* Sleep/wake race & non-button wake tests:
+ * 1. poll_tick running 100 ms with button held BEFORE on_wake(true) must emit only one wake pair.
+ * 2. Non-button wake (timed/USB/cancelled) with button held must emit zero events until released.
+ * 3. Repeated back-to-back button, non-button, and cancelled sleeps stay balanced. */
+void test_sleep_wake_races() {
+    Debouncer d;
+    d.reset(ms(kDefaultDebounceMs));
+    uint64_t t = 0, at = 0;
+    for (; !d.armed; t += ms(kDefaultPollMs))
+        (void)d.step(false, t, &at);
+    WakePress wake;
+
+    auto step_collect = [&](bool pressed, uint64_t dur_ms) {
+        std::vector<Edge> out;
+        const uint64_t end = t + ms(dur_ms);
+        for (; t < end; t += ms(kDefaultPollMs)) {
+            Edge e = Edge::None;
+            const bool emit = wake.step(d, pressed, t, e, &at);
+            if (e == Edge::Release) out.push_back(e);
+            if (emit) {
+                out.push_back(Edge::Press);
+                out.push_back(Edge::Release);
+            }
+            if (e == Edge::Press) out.push_back(e);
+        }
+        return out;
+    };
+
+    /* 1. Button wake twice in a row with poll_tick running before suspend AND before on_wake(true). */
+    const std::vector<Edge> once{Edge::Press, Edge::Release};
+    for (int rep = 0; rep < 2; ++rep) {
+        wake.on_sleep();
+        /* Released for 100 ms while falling asleep must NOT re-arm before suspend. */
+        assert(step_collect(false, 100).empty());
+        /* Button held 100 ms after resume before WillPowerOn arrives must NOT emit Press. */
+        assert(step_collect(true, 100).empty());
+        wake.on_wake(true);
+        /* Still held 100 ms after WillPowerOn -> exactly one wake Press+Release, no hold. */
+        assert(step_collect(true, 100) == once);
+        /* Release and settle -> re-arms without extra events. */
+        assert(step_collect(false, 100).empty());
+        assert(d.armed);
+    }
+
+    /* 2. Non-button wake (timed/USB) and cancelled sleep twice in a row with button held -> 0 events. */
+    for (int rep = 0; rep < 2; ++rep) {
+        wake.on_sleep();
+        assert(step_collect(false, 100).empty());
+        wake.on_wake(false);
+        assert(step_collect(true, 200).empty());
+        assert(step_collect(false, 100).empty());
+        assert(d.armed);
+    }
+
+    /* A fresh press after release still works normally. */
+    assert(step_collect(true, 100) == std::vector<Edge>{Edge::Press});
+    assert(step_collect(false, 100) == std::vector<Edge>{Edge::Release});
+}
+
 } // namespace
 
 int main() {
@@ -260,6 +319,7 @@ int main() {
     test_poll_and_debounce_ranges();
     test_loginwindow_windows();
     test_wake_press();
-    printf("pwrbtn host tests: 13/13 passed\n");
+    test_sleep_wake_races();
+    printf("pwrbtn host tests: 14/14 passed\n");
     return 0;
 }

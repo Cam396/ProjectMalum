@@ -33,6 +33,8 @@ constexpr uint32_t kMaxBaseClassSize = 0x400u;
 constexpr uint32_t kExtraInstanceBytes = 0x10u;
 constexpr uint32_t kPullUp = 2u;
 
+enum PmState : uint32_t { kPmNone = 0u, kPmSleeping = 1u, kPmWokeOther = 2u, kPmWokeButton = 3u };
+
 /* Heap-allocated: static RW stays at one pointer. */
 struct State {
     Mode mode;
@@ -47,7 +49,7 @@ struct State {
     void *svc;
     IOWorkLoop *wl;
     IOTimerEventSource *timer;
-    bool wake_pending;
+    uint32_t pm_state;
     bool armed_logged;
 };
 State *g_st = nullptr;
@@ -123,7 +125,14 @@ void report(Edge e, uint64_t edge_us) noexcept {
 void poll_tick(OSObject *, IOTimerEventSource *timer) noexcept {
     const uint32_t data = g_st->gio.rd32(gio_reg(kPwrGpioBank, kGioRegData));
     const uint64_t now = now_usec();
-    if (__atomic_exchange_n(&g_st->wake_pending, false, __ATOMIC_ACQ_REL)) g_st->wake.on_wake();
+    const uint32_t pm = __atomic_exchange_n(&g_st->pm_state, kPmNone, __ATOMIC_ACQ_REL);
+    if (pm == kPmSleeping) {
+        g_st->wake.on_sleep();
+    } else if (pm == kPmWokeOther) {
+        g_st->wake.on_wake(false);
+    } else if (pm == kPmWokeButton) {
+        g_st->wake.on_wake(true);
+    }
     uint64_t edge_us = 0ULL;
     Edge e = Edge::None;
     const bool emit_wake = g_st->wake.step(g_st->deb, level_is_pressed(data), now, e, &edge_us);
@@ -132,12 +141,13 @@ void poll_tick(OSObject *, IOTimerEventSource *timer) noexcept {
         kpi_IORegistryEntry_setPropBool(g_st->svc, "Armed", true);
         klog("[MALUM-PWRBTN] PWR_GPIO idle high: armed\n");
     }
+    if (e == Edge::Release) report(e, edge_us);
     if (emit_wake) {
         klog("[MALUM-PWRBTN] power button woke the Pi -> HID Consumer/Power press+release\n");
         report(Edge::Press, now);
         report(Edge::Release, now);
     }
-    if (e != Edge::None) report(e, edge_us);
+    if (e == Edge::Press) report(e, edge_us);
     (void)kpi_IOTimerEventSource_setTimeoutMS(timer, g_st->poll_ms);
 }
 
@@ -285,8 +295,22 @@ bool register_power_button() noexcept {
     return true;
 }
 
-void on_button_wake() noexcept {
-    if (g_st) __atomic_store_n(&g_st->wake_pending, true, __ATOMIC_RELEASE);
+void on_will_sleep() noexcept {
+    if (g_st) __atomic_store_n(&g_st->pm_state, kPmSleeping, __ATOMIC_RELEASE);
+}
+
+void on_wake(bool by_button) noexcept {
+    if (!g_st) return;
+    if (by_button) {
+        __atomic_store_n(&g_st->pm_state, kPmWokeButton, __ATOMIC_RELEASE);
+        return;
+    }
+    /* Do not downgrade a pending wake press from another did_wake hook in the same wake. */
+    uint32_t cur = __atomic_load_n(&g_st->pm_state, __ATOMIC_ACQUIRE);
+    while (cur != kPmWokeButton &&
+           !__atomic_compare_exchange_n(&g_st->pm_state, &cur, kPmWokeOther, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+    }
 }
 
 } // namespace malum::pwrbtn

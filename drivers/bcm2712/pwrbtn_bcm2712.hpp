@@ -178,29 +178,46 @@ struct Debouncer {
  * release so macOS turns the display on, and ignore the physical line until it has been stably
  * released once so a still-held or just-released wake press does not put macOS straight back to sleep. */
 struct WakePress {
+    bool sleeping = false;
     bool emit_pending = false;
     bool wait_release = false;
 
-    void on_wake() noexcept {
-        emit_pending = true;
+    void on_sleep() noexcept {
+        sleeping = true;
+        emit_pending = false;
+        wait_release = true;
+    }
+
+    void on_wake(bool by_button = true) noexcept {
+        sleeping = false;
+        if (by_button) emit_pending = true;
         wait_release = true;
     }
 
     /* Run once per poll tick instead of deb.step() directly. Returns true once to report the
-     * wake press and release. While wait_release is true, deb stays disarmed until a stable
-     * release is observed, so out_edge is Edge::None for the physical wake hold/release. */
+     * wake press and release. While sleeping or waiting for release, deb stays disarmed until
+     * a stable release is observed after wake, so wake holds never trigger sleep or shutdown. */
     bool step(Debouncer &deb, bool pressed, uint64_t now_us, Edge &out_edge, uint64_t *edge_us) noexcept {
+        const bool was_down = deb.reported_pressed;
         bool emit = false;
         if (emit_pending) {
             emit_pending = false;
             emit = true;
             deb.reset(deb.debounce_us);
         }
-        if (wait_release) {
-            (void)deb.step(pressed, now_us, edge_us);
-            if (deb.armed) wait_release = false;
-            out_edge = Edge::None;
-            return emit;
+        if (sleeping || wait_release) {
+            if (was_down || deb.armed) deb.reset(deb.debounce_us);
+            if (!sleeping) {
+                (void)deb.step(pressed, now_us, edge_us);
+                if (deb.armed) wait_release = false;
+            }
+            if (was_down) {
+                if (edge_us) *edge_us = now_us;
+                out_edge = Edge::Release;
+            } else {
+                out_edge = Edge::None;
+            }
+            return sleeping ? false : emit;
         }
         out_edge = deb.step(pressed, now_us, edge_us);
         return emit;
@@ -227,7 +244,8 @@ struct PressStats {
  * MalumPi5PowerButton (IOHIDEventService) under IOResources and starts sampling PWR_GPIO on its
  * own work loop. Returns false when disabled (pi5_pwrbtn=0) or when the line is unusable. */
 bool register_power_button() noexcept;
-/* Called when a sleep ended because of the power button (Reason::Button). */
-void on_button_wake() noexcept;
+/* Called from sleep hooks to pause edge reporting across sleep and notify wake. */
+void on_will_sleep() noexcept;
+void on_wake(bool by_button) noexcept;
 
 } // namespace malum::pwrbtn

@@ -388,9 +388,9 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                 (void)malum::sleep::add_hook({
                     "pwrbtn",
                     nullptr,
-                    nullptr,
+                    [](Kind) noexcept { malum::pwrbtn::on_will_sleep(); },
                     [](Kind, Reason reason) noexcept {
-                        if (reason == Reason::Button) malum::pwrbtn::on_button_wake();
+                        malum::pwrbtn::on_wake(reason == Reason::Button);
                     },
                 });
                 (void)malum::sleep::add_hook({
