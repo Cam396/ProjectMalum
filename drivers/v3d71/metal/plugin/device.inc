@@ -155,9 +155,11 @@ static void rv_composite_as_in_vm(void) {
          * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. */
         mfrp_set_compile_threads(1);
         /* render passes and the compositor share the kernel queue (rv_ws_ordered) */
-        mfrp_set_foreign_wait(mfws_wait_queued);
-        mfws_set_pre_flush(rv_ws_pre_flush);
-        if (MALUM_GRAPHICS_DIAGNOSTICS) mf_waitstat_set_extra(rv_ws_gpu_report);
+        if (MALUM_GPU_HAS_COMPOSITOR) {
+            mfrp_set_foreign_wait(mfws_wait_queued);
+            mfws_set_pre_flush(rv_ws_pre_flush);
+        }
+        if (MALUM_GPU_HAS_IOKIT_DIAG && MALUM_GRAPHICS_DIAGNOSTICS) mf_waitstat_set_extra(rv_ws_gpu_report);
     } else {
         /* Apps can opt out with MALUM_NO_METAL_APP.
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */

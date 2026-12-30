@@ -100,6 +100,7 @@ extern uint32_t IOSurfaceGetPixelFormat(void *buffer);
 #include "rv_overlap.h"
 #include "v3d/iokit_probe.h"
 #include "v3d/iokit_bo.h"
+#include "v3d/gpu_caps.h"
 #include "desktop_gpu.h"
 #include "renderer/compute.h"
 #include "renderer/texture.h"

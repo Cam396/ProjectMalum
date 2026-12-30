@@ -353,7 +353,7 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
                         rv_cs_mark(tex->_contents, 0);
                     } else {
                         if (queuedClear) mfrp_desktop_barrier();
-                        mfws_flush();
+                        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
                         if (bpp == 4 &&
                             (!gDev.useHwBo || !v3d_hw_rcl_clear_bgra(_conn, tex, bgra, &_gpuDurationSec))) {
                             rv_tex_sync_for_cpu(tex);
@@ -735,7 +735,8 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
         return none;
     }
     const NSUInteger format = white ? 94u : 80u;
-    if (t->_boHandle && (t->_boHandle != (uint32_t)out[3] || t->_pixelFormat != format))
+    if (MALUM_GPU_HAS_COMPOSITOR && t->_boHandle &&
+        (t->_boHandle != (uint32_t)out[3] || t->_pixelFormat != format))
         mfws_onepass_forget(t->_boHandle);
     t->_device = dev;
     t->_conn = gDev.conn;
@@ -772,6 +773,7 @@ static void rv_overlap_handlers(void *ctx) {
     t_rvOverlapHandlers = NULL;
 }
 static void rv_overlap_finish(void *ctx) {
+    if (!MALUM_GPU_HAS_COMPOSITOR) return;
     struct rv_overlap *o = ctx;
     const int ok = mfws_wait_job(o->seq);
     @autoreleasepool {
@@ -941,6 +943,7 @@ static void rv_app_overlap_finish(void *ctx) {
 
 static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture *source, BOOL mayOverlap,
                                      uint64_t *job) {
+    if (!MALUM_GPU_HAS_COMPOSITOR) return;
     if (!source || !source->_iosurface || source->_pixelFormat != 115u || source->_width > 4096u ||
         source->_height > 2160u || malum_surface_kind(source) != 1)
         return;
@@ -1311,7 +1314,7 @@ static int malum_present_timing_fd(void) {
     if (appAsync) {
         /* Stage-2 async -commit: kick off any passmerge-kept passes now without stalling;
          * rv_app_overlap_finish will retire the ticket, present drawables, and run handlers. */
-        mfrp_flush_kept(&_renderTicket);
+        if (MALUM_GPU_HAS_PASS_MERGE) mfrp_flush_kept(&_renderTicket);
     } else if (queue) {
         /* rv_render_barrier: below, or once the display's job has run (rv_overlap_finish) */
     } else if (folded) {
@@ -1326,7 +1329,7 @@ static int malum_present_timing_fd(void) {
         return;
     }
     if (gDev.displayDirectedSwaps && _cpuWrotePresent && _presentTex) {
-        mfws_flush();
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
         (void)malum_tex_ensure_gpu_va(_presentTex);
         if (_presentTex->_boHandle) malum_bo_sync(gDev.conn, _presentTex->_boHandle);
     }
@@ -1379,7 +1382,8 @@ static int malum_present_timing_fd(void) {
     if (held) doPresent = NO;
     int directPresented = 0;
     MalumV3DTexture *gpuStage = nil;
-    if (doPresent && gDisplay.gpuVa && mfws_enabled() && (gDisplay.mode.pitch & 3u) == 0) {
+    if (MALUM_GPU_HAS_COMPOSITOR && doPresent && gDisplay.gpuVa && mfws_enabled() &&
+        (gDisplay.mode.pitch & 3u) == 0) {
         NSUInteger ppf = _presentTex->_pixelFormat;
         BOOL sameSize =
             (_presentTex->_width == gDisplay.mode.width && _presentTex->_height == gDisplay.mode.height);
@@ -1387,7 +1391,7 @@ static int malum_present_timing_fd(void) {
                           ppf == 554u || ppf == 555u || ppf == 550u || ppf == 551u);
         if (canGpuSrc && (!sameSize || (ppf != 80u && ppf != 81u))) {
             if (_cpuWrotePresent) {
-                mfws_flush();
+                if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
                 (void)malum_tex_ensure_gpu_va(_presentTex);
                 if (_presentTex->_boHandle) malum_bo_sync(gDev.conn, _presentTex->_boHandle);
             }
@@ -1436,7 +1440,7 @@ static int malum_present_timing_fd(void) {
                                  gIsWindowServer && !_sigCount && !_rvDrawableCount && timingFd < 0,
                                  &overlapJob);
     if (!overlapJob) {
-        mfws_flush();
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
         if (folded) rv_render_barrier(self);
     }
     if (gDev.displayDirectedSwaps) {
@@ -1506,7 +1510,7 @@ static int malum_present_timing_fd(void) {
         uint32_t tfuOutputCount = 1;
         MalumV3DTexture *tfuSrc = NULL;
         const double timingCopyStart = timingFd >= 0 ? rv_host_seconds() : 0.0;
-        if (!directPresented) {
+        if (MALUM_GPU_HAS_TFU && !directPresented) {
             if (gpuStage) tfuSrc = gpuStage;
             if (!tfuSrc && (_presentTex->_pixelFormat == 80u || _presentTex->_pixelFormat == 81u))
                 tfuSrc = _presentTex;
@@ -1771,7 +1775,7 @@ static int malum_present_timing_fd(void) {
             [self release];
             return;
         }
-        mfws_flush();
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
         if (folded) rv_render_barrier(self);
     }
     rv_cb_unuse(self);

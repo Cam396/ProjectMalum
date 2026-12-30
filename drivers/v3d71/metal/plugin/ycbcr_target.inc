@@ -98,7 +98,7 @@ static BOOL rv_ycc_run(MalumV3DCommandBuffer *cb, int kernel, MalumV3DTexture *t
     int host = 0;
     /* what drew into either so far lands first */
     mfrp_desktop_barrier();
-    mfws_flush();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
     (void)malum_tex_ensure_gpu_va(t);
     MalumV3DComputePipelineState *pso = rv_builtin_pipeline(kernel, t->_device, why, sizeof(why));
     MalumV3DBuffer *rgb = pso ? rv_tex_mem(picture, rv_tex_plane(picture, 0), 0, 0, 0, t->_width * 8,
