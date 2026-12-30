@@ -646,7 +646,7 @@ fail:
         }
     }
     /* Real V3D 7.1.7 16-QPU Hardware Compute Dispatch (CSD Selector 6) for Mesa-compiled CS kernels! */
-    if (gDev.hwCtx.initialized && _pso->_fnName) {
+    if (MALUM_GPU_HAS_V3D_RENDERER && gDev.hwCtx.initialized && _pso->_fnName) {
         const char *fn = [_pso->_fnName UTF8String];
         int isSaxpy =
             fn && (!strcmp(fn, "cs_saxpy_f32") || !strcmp(fn, "malum_cs_saxpy") || !strcmp(fn, "saxpy"));

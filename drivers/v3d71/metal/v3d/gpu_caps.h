@@ -8,6 +8,10 @@
 // Capabilities of the V3D 7.1 back end and hardware. Each constant lets the compiler drop
 // paths that a GPU without that feature cannot reach, leaving the V3D object code unchanged.
 enum {
+    MALUM_GPU_HAS_V3D_RENDERER = 1,
+    MALUM_GPU_REQUIRE_REGISTRY_ID = 0,
+    MALUM_GPU_VM_LIMIT = 0,
+    MALUM_GPU_BUFFER_LIMIT = 0,
     MALUM_GPU_HAS_TFU = 1,
     MALUM_GPU_HAS_COMPOSITOR = 1,
     MALUM_GPU_HAS_PASS_MERGE = 1,

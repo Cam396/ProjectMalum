@@ -319,8 +319,8 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
                                 ((uint32_t)(clamp01((float)cc.blue)  * 255.0f));
                 NSUInteger bpp = malum_bpp(tex->_pixelFormat);
                 /* Client 3D Metal apps (MALUM_METAL_APP): open a real batched Hardware V3D 7.1.7 3D pass! */
-                if (!gIsWindowServer && getenv("MALUM_METAL_APP") && gDev.hwCtx.initialized && bpp == 4 &&
-                    (tex->_pitch & 3u) == 0) {
+                if (MALUM_GPU_HAS_V3D_RENDERER && !gIsWindowServer && getenv("MALUM_METAL_APP") &&
+                    gDev.hwCtx.initialized && bpp == 4 && (tex->_pitch & 3u) == 0) {
                     uint32_t dstVa = malum_tex_ensure_gpu_va(tex);
                     const MalumRenderTarget target = {
                         .address = dstVa,

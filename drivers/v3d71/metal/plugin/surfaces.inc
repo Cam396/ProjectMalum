@@ -496,6 +496,7 @@ static void rv_tex_ms_cpu_refused(MalumV3DTexture *t, const char *what) {
     malum_public_log(b);
 }
 static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
+    if (!MALUM_GPU_HAS_UIF_SHADOWS) return 0;
     if (!tex || !gDev.conn || (tex->_pixelFormat != 80u && tex->_pixelFormat != 81u)) return 0u;
     if (tex->_viewOf) return 0u; /* a view's own sampling copy would miss writes through the root */
     if (tex->_width < 64 || tex->_height < 64 || (tex->_width & 15u) != 0 || (tex->_height & 7u) != 0) return 0u;
@@ -583,6 +584,7 @@ static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
 @end
 
 static BOOL v3d_hw_rcl_clear_bgra(mach_port_t conn, MalumV3DTexture *tex, uint32_t bgra, double *outSec) {
+    if (!MALUM_GPU_HAS_V3D_RENDERER) return NO;
     return tex && malum_clear(&gDev.clear, conn,
                               (MalumRenderTarget){
                                   .address = tex->_gpuVa,

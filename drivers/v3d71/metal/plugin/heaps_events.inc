@@ -54,6 +54,7 @@ static BOOL rv_heap_gap(MalumV3DHeap *h, NSUInteger len, NSUInteger align, NSUIn
     return found;
 }
 static id rv_heap_buffer(MalumV3DHeap *h, NSUInteger length, BOOL placed, NSUInteger off) {
+    if (MALUM_GPU_BUFFER_LIMIT && length > MALUM_GPU_BUFFER_LIMIT) return nil;
     const NSUInteger len = ((length ? length : 4) + RV_HEAP_ALIGN - 1) & ~(NSUInteger)(RV_HEAP_ALIGN - 1);
     MalumV3DBuffer *b = nil;
     rv_heap_lock(&h->_lock);
