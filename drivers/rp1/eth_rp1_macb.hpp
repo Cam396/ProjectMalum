@@ -37,6 +37,9 @@ struct SleepRing {
 bool enter_sleep_filter(SleepRing &out) noexcept;
 /* Restart GEM RX from a clean state, restore filters, and resume driver RX after sleep or abort. */
 void leave_sleep_filter() noexcept;
+/* Clause 22 PHY register access; returns -1/false if offline, unready, or network disk is active. */
+int phy_read(uint32_t reg) noexcept;
+bool phy_write(uint32_t reg, uint16_t val) noexcept;
 
 /* For the network disk (netdisk.hpp), which shares the port with en0. raw_prepare() reserves a
  * pool of transmit frames; from then on the hardware stays on while macOS takes en0 down, and

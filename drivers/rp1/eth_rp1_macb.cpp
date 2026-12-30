@@ -2059,4 +2059,14 @@ void leave_sleep_filter() noexcept {
     if (woke) (void)kpi_thread_wakeup_prim(&g_drv->irq_hits, true, kThreadAwakened);
 }
 
+int phy_read(uint32_t reg) noexcept {
+    if (!g_drv || !g_drv->online || g_drv->raw_on || !g_drv->mdio_lock) return -1;
+    return mdio_read(g_drv->phy_addr, reg);
+}
+
+bool phy_write(uint32_t reg, uint16_t val) noexcept {
+    if (!g_drv || !g_drv->online || g_drv->raw_on || !g_drv->mdio_lock) return false;
+    return mdio_write(g_drv->phy_addr, reg, val);
+}
+
 } // namespace malum::eth

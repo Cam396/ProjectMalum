@@ -37,6 +37,11 @@ void on_ethernet_online() noexcept;
 /* True when System Settings > Energy > "Wake for network access" is currently on. */
 bool wake_for_network_enabled() noexcept;
 
+/* Power down the Ethernet PHY during light sleep when Wake for network access is off, and
+ * restore its saved advertisement registers + auto-negotiation on wake or cancelled sleep. */
+void eth_phy_will_sleep() noexcept;
+void eth_phy_did_wake() noexcept;
+
 /* At startup, only if wanted: maps the place of the note, looks up the Ethernet address and tells macOS that this Mac can
  * wake for network access, so the switch is there without Wi-Fi too. */
 void prepare() noexcept;

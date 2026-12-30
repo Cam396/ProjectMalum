@@ -4,6 +4,7 @@
 #include "../boot/wol_packet.h"
 #include "boot_device.hpp"
 #include "eth_rp1_macb.hpp"
+#include "eth_sleep_policy.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::wol {
@@ -22,6 +23,15 @@ uint8_t g_mac[6];
 bool g_ready = false;
 bool g_sleep_enabled = false;
 bool g_feature_published = false;
+eth_sleep::PhySession g_phy_sleep{};
+
+struct PhyOps {
+    bool online() const noexcept { return eth::is_online(); }
+    bool raw_active() const noexcept { return eth::raw_active(); }
+    bool wake_for_network() const noexcept { return wake_for_network_enabled(); }
+    int phy_read(uint32_t reg) const noexcept { return eth::phy_read(reg); }
+    bool phy_write(uint32_t reg, uint16_t val) const noexcept { return eth::phy_write(reg, val); }
+};
 
 volatile uint32_t *words(const MmioRegion &note) noexcept {
     return reinterpret_cast<volatile uint32_t *>(note.raw());
@@ -62,6 +72,21 @@ bool wake_for_network_enabled() noexcept {
     IOReturn result = 0;
     unsigned long value = 0;
     return read_switch(result, value) && wake_for_network_on(result, value);
+}
+
+void eth_phy_will_sleep() noexcept {
+    PhyOps ops{};
+    if (g_phy_sleep.will_sleep(ops) == eth_sleep::Outcome::PoweredDown)
+        klog("[malum:sleep] eth phy power-down\n");
+}
+
+void eth_phy_did_wake() noexcept {
+    PhyOps ops{};
+    const auto out = g_phy_sleep.did_wake(ops);
+    if (out == eth_sleep::Outcome::Woke)
+        klog("[malum:sleep] eth phy wake\n");
+    else if (out == eth_sleep::Outcome::Failed)
+        klog("[malum:sleep] eth phy wake failed\n");
 }
 
 void prepare() noexcept {

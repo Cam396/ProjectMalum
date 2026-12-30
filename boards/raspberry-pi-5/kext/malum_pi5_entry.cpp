@@ -408,8 +408,12 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                     [](Kind kind) noexcept {
                         if (kind != Kind::Light) return;
                         malum::eth::SleepRing ring{};
-                        if (!malum::wol::wake_for_network_enabled() ||
-                            !malum::eth::enter_sleep_filter(ring)) {
+                        if (!malum::wol::wake_for_network_enabled()) {
+                            (void)hvc_wake_net(0u, 0u, 0u, 0u);
+                            malum::wol::eth_phy_will_sleep();
+                            return;
+                        }
+                        if (!malum::eth::enter_sleep_filter(ring)) {
                             (void)hvc_wake_net(0u, 0u, 0u, 0u);
                             return;
                         }
@@ -424,6 +428,7 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                     [](Kind, Reason) noexcept {
                         (void)hvc_wake_net(0u, 0u, 0u, 0u);
                         malum::eth::leave_sleep_filter();
+                        malum::wol::eth_phy_did_wake();
                     },
                 });
                 if (!malum::apple_usb::selected()) malum::xhci::register_sleep();
