@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef MALUM_PI3_SHADOW_MMU_H
+#define MALUM_PI3_SHADOW_MMU_H
+
+#include <stdint.h>
+
+typedef struct {
+    uint64_t x[31];
+    uint64_t elr;
+    uint64_t spsr;
+} TrapFrame;
+
+/* Initialize EL2 1:1 cacheable MMU, Stage-2 4 KiB identity map, and Shadow MMU arena. */
+void shadow_mmu_init(void);
+
+/* Enable per-CPU EL2 MMU + Stage-2 on secondary cores (future SMP). */
+void shadow_mmu_init_cpu(void);
+
+/* Intercept EL1 MSR/MRS sysregs & TLBI operations (EC=0x18). Returns 1 if handled. */
+int shadow_mmu_handle_sysreg(TrapFrame *tf, uint32_t iss);
+
+/* Handle Stage-2 Data Abort on write-protected guest 16 KiB page tables (EC=0x24). Returns 1 if handled. */
+int shadow_mmu_handle_s2_dabt(TrapFrame *tf, uint64_t esr, uint64_t far, uint64_t hpfar);
+
+/* Handle EL1 Software Step completion after single-stepping a complex PT write (EC=0x32). Returns 1 if handled. */
+int shadow_mmu_handle_step(TrapFrame *tf);
+
+/* Re-apply Stage-2 RO protection cleanly when syncing or auditing. */
+void shadow_mmu_sync_active_roots(void);
+
+/* Perform atomic LSE op on Stage-2 write-protected guest PT IPA and sync Shadow MMU. */
+void shadow_mmu_lse_hvc(TrapFrame *tf);
+
+/* Debug dump guest 16K + shadow 4K walk for a TTBR0 user VA. */
+void shadow_mmu_debug_walk_user(uint64_t va);
+
+#endif
