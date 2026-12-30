@@ -290,7 +290,7 @@ void test_two_sleeps_in_a_row() {
 
     const uint64_t abs_elapsed_us =
         malum::clock_policy::ticks_to_usecs((g_cntvct - g_rtclock_base_abstime) - abs0, g_cntfrq);
-    assert_near_us(abs_elapsed_us, 5000000ULL);                  /* 2s + 3s awake only */
+    assert_near_us(abs_elapsed_us, 5000000ULL);                    /* 2s + 3s awake only */
     assert_near_us(xnu.mach_continuous_us() - cont0, 20000000ULL); /* 5s awake + 15s asleep */
     assert_near_us(xnu.wall_us - wall0, 20000000ULL);              /* 5s awake + 15s asleep */
 }
@@ -326,8 +326,8 @@ int kpi_sysctl_handle_opaque(void *oidp, void *arg1, int arg2, void *req) {
     }
     if (req && arg2 > 0) {
         const auto *view = reinterpret_cast<const malum::clock_policy::SysctlReqView *>(req);
-        const size_t copy_n = static_cast<size_t>(arg2) < view->oldlen ? static_cast<size_t>(arg2)
-                                                                       : view->oldlen;
+        const size_t copy_n =
+            static_cast<size_t>(arg2) < view->oldlen ? static_cast<size_t>(arg2) : view->oldlen;
         if (view->oldptr && copy_n > 0) {
             std::memcpy(reinterpret_cast<void *>(view->oldptr), arg1, copy_n);
         }

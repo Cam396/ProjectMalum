@@ -54,7 +54,8 @@ extern "C" int malum_monotonicclock_usecs_hook(void *oid, void *arg1, int arg2, 
     const uint64_t ticks = read_cntvct();
     const uint64_t usecs = malum::clock_policy::ticks_to_usecs(ticks, read_cntfrq());
     uint64_t sample[2] = {usecs, abs_time};
-    const size_t oldlen = req ? reinterpret_cast<const malum::clock_policy::SysctlReqView *>(req)->oldlen : 0u;
+    const size_t oldlen =
+        req ? reinterpret_cast<const malum::clock_policy::SysctlReqView *>(req)->oldlen : 0u;
     const size_t out_bytes = malum::clock_policy::usecs_reply_bytes(oldlen);
     return kpi_sysctl_handle_opaque(oid, sample, static_cast<int>(out_bytes), req);
 }
