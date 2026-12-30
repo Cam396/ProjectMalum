@@ -248,18 +248,16 @@ int main(int argc, char **argv) {
     g_rtc_regs[mbox::kRtcRegTime] = 1798460000u;
     g_rtc_regs[mbox::kRtcRegBbatVolts] = 3000000u;
     g_rtc_regs[mbox::kRtcRegBbatChgVoltsMin] = 1300000u;
-    g_sleep_requested = (mode == "with_sleep");
+    g_sleep_requested = (mode != "no_sleep");
 
     CHECK(rtc::register_rtc());
-    CHECK(g_pm_cb != nullptr);
 
     if (mode == "no_sleep") {
-        /* Never publish wake-from-sleep features when malum_sleep=1 is not active. */
-        CHECK(!g_hook_added);
-        CHECK(g_registered_settings.size() == 1u);
-        CHECK(g_registered_settings[0] == "PowerByCalendarDate");
+        /* Without malum_sleep=1 macOS is offered neither a wake time nor a start time. */
+        CHECK(!g_hook_added && g_pm_cb == nullptr && g_registered_settings.empty());
         return 0;
     }
+    CHECK(g_pm_cb != nullptr);
 
     if (mode == "with_sleep") {
         CHECK(g_hook_added && g_hook.will_sleep != nullptr);

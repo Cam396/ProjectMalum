@@ -298,12 +298,13 @@ void register_schedule(IOService *svc) noexcept {
         nullptr,
     };
     static const OSSymbol *settings[4]{};
+    if (!sleep::requested()) return; /* scheduled wake and start are both part of malum_sleep=1 */
     IOService *root = kpi_IOService_getPMRootDomain();
     if (!root) {
         klog("[PI5-RTC] scheduled wake/start unavailable: no IOPMrootDomain\n");
         return;
     }
-    const bool wake_enabled = sleep::requested() && sleep::add_hook(kSleepHook);
+    const bool wake_enabled = sleep::add_hook(kSleepHook);
     uint32_t n = 0u;
     g_sym_power_cal = kpi_OSSymbol_withCString("PowerByCalendarDate");
     if (!g_sym_power_cal) return;
