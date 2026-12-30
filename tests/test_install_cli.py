@@ -586,7 +586,9 @@ class TestDoctorAndClean(Contract):
         pw = self.dir / "pw.txt"
         pw.write_text("secret\n")
         need_direct = mi.install_linux.SPACE_CACHE + mi.install_linux.SPACE_IMAGE
-        with mock.patch.object(mi.platform, "system", lambda: "Linux"), \
+        # the installer sets MALUM_TOOLS for the whole process
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(mi.platform, "system", lambda: "Linux"), \
                 mock.patch.object(mi.install_linux, "check_host", lambda: None), \
                 mock.patch.object(mi.shutil, "disk_usage", lambda p: SimpleNamespace(free=int(mi.install_linux.SPACE_IMAGE + 100))):
             code, ev, err = run_cli(["--dry-run", "--json", "--cache", str(self.cache), "--out", str(out),
