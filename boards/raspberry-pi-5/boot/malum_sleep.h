@@ -333,7 +333,7 @@ static inline int sleep_net_match_frame(const volatile uint8_t *buf, uint32_t rb
     return wol_find(frame, flen, mac);
 }
 
-/* Find the oldest USED descriptor in ring order (first USED after a free slot, or 0 if full). */
+/* Find the oldest USED descriptor in ring order: 1 = exact start, 2 = full ring (0 guess), 0 = empty. */
 static inline int sleep_net_find_start(const volatile uint32_t *ring, uint32_t ring_len, uint32_t *out) {
     int any_used = 0;
     for (uint32_t i = 0u; i < ring_len; ++i) {
@@ -347,7 +347,7 @@ static inline int sleep_net_find_start(const volatile uint32_t *ring, uint32_t r
     }
     if (any_used) {
         *out = 0u;
-        return 1;
+        return 2;
     }
     return 0;
 }
@@ -378,9 +378,11 @@ static inline int sleep_net_poll_ring(const struct sleep_net_cfg *cfg, struct sl
     if (!cfg || !cfg->enabled || !st || !ring || !pa_to_ptr) return 0;
     if (!st->synced) {
         uint32_t start = 0u;
-        if (!sleep_net_find_start(ring, cfg->ring_len, &start)) return 0;
+        const int found = sleep_net_find_start(ring, cfg->ring_len, &start);
+        if (!found) return 0;
         st->head = start;
-        st->synced = 1u;
+        /* A full ring leaves hardware's RX pointer unknown; stay unsynced to re-sync on the next frame. */
+        if (found == 1) st->synced = 1u;
     }
     for (uint32_t n = 0u; n < cfg->ring_len; ++n) {
         const uint32_t i = st->head;

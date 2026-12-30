@@ -369,7 +369,8 @@ static void test_wake_net(void) {
     ring[mac_pos * 4 + 0] |= SLEEP_NET_RX_USED;
     assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 1);
 
-    /* Full ring (all 16 slots USED=1) at initial sync: starts at 0 and re-arms all 16. */
+    /* Full ring (all 16 slots USED=1) at initial sync: starts at 0, re-arms all 16, and stays unsynced
+     * so a subsequent frame at a non-zero hardware RX pointer is still found. */
     sleep_net_state_init(&st);
     for (uint32_t i = 0u; i < 16u; ++i) {
         fill_magic_frame(bufs + i * SLEEP_NET_BUF_SIZE + 2u, other, 0);
@@ -377,10 +378,17 @@ static void test_wake_net(void) {
         ring[i * 4 + 0] = base_addr[i] | SLEEP_NET_RX_USED;
     }
     assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 0);
-    assert(st.synced && st.head == 0u);
+    assert(!st.synced && st.head == 0u);
     for (uint32_t i = 0u; i < 16u; ++i) {
         assert(ring[i * 4 + 0] == base_addr[i] && ring[i * 4 + 1] == 0u);
     }
+
+    /* Hardware RX pointer was in the middle of the ring (slot 7): a magic packet there must wake. */
+    fill_magic_frame(bufs + 7u * SLEEP_NET_BUF_SIZE + 2u, mac, 0);
+    ring[7 * 4 + 1] = SLEEP_NET_RX_WHOLE | (14u + WOL_PACKET_BYTES);
+    ring[7 * 4 + 0] = base_addr[7] | SLEEP_NET_RX_USED;
+    assert(sleep_net_poll_ring(&cfg, &st, ring, ram_start, ram_end, host_pa_to_ptr, &mem) == 1);
+    assert(st.synced && st.head == 7u);
 }
 
 int main(void) {
