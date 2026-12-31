@@ -30,6 +30,11 @@ python3 tests/test_pi3_shell.py
 python3 core/kext/build_malum_kext.py --board raspberry-pi-3 --experimental --compile-only --synthetic-kpi --build-dir build/pi3/kext
 ```
 
+With clang and qemu-system-aarch64 installed, the test suite also boots a small EL1
+payload without Apple inputs. It checks guest register readback, a live block-to-table
+remap, the atomic HVC and both synchronous exception vectors. Only this synthetic
+guest uses semihosting to report its exit status. QEMU cannot verify A53 cache timing.
+
 The driver entry is compile-tested separately. The RAM disk needs no injected driver.
 Its EL1 trap handler and erratum veneers occupy 16 KiB at 0xfffffe0008d68000 in RX2.
 The build rejects far_text sources on this board. The normal RX entry at
@@ -39,7 +44,8 @@ The build rejects far_text sources on this board. The normal RX entry at
 
 On a Pi 3 Model B (revision 0xa02082), build `e930e6b7b6f2` displayed
 `localhost:/ root#` over HDMI. The recording starts on the firmware splash.
-Only QEMU has been tested with shell commands.
+Only QEMU has been tested with shell commands. This hardware run predates the
+exception forwarding, register trapping, block split and atomic range fixes.
 
 With bootcode.bin, start_cd.elf and fixup_cd.dat in a local firmware directory,
 `python3 "$boot/build_sd_pi3.py" --console screen --firmware /path/to/firmware --out build/pi3/hdmi`
@@ -56,10 +62,10 @@ The table records the source of each change and the limits of the available deve
 | Change | Source and review |
 | --- | --- |
 | Shared ARMv8.0 support | [#129](https://github.com/Cam396/ProjectMalum/pull/129) changes Malum's instruction translation, atomics, PAN and FP16 handling. It removes an unused translation helper. No shadow page-table, fault retry or TLB invalidation changes. |
-| EL2 entry, shadow MMU, layout and virtual interrupts | Pumila's original single-core implementation. The interrupt controller matches 66de8f0 after formatting. After an EL2 data abort on the Pi, the shadow MMU gained bounds and alignment checks before walking guest tables. EL2 now prints the build and firmware board revision and stops on an unhandled system register trap. |
-| LSE, vector and crypto helpers | Pumila's lse_* and crypto_* files match after formatting. The crypto implementation cites the Arm architecture pseudocode. Its original comparison test is [in Pumila](https://github.com/msfbeast/pumila/blob/66de8f08825b163cf621d1380e757e00918e619d/tests/test_pi3_crypto.c). |
+| EL2 entry, shadow MMU, layout and virtual interrupts | Pumila's original single-core implementation. The virtual interrupt controller retains [Pumila’s GICD_IIDR](https://github.com/msfbeast/pumila/blob/66de8f08825b163cf621d1380e757e00918e619d/malum-xlate/pi3/vgic_bcm2837.c#L99) and [GICC_IIDR](https://github.com/msfbeast/pumila/blob/66de8f08825b163cf621d1380e757e00918e619d/malum-xlate/pi3/vgic_bcm2837.c#L139). These are synthetic guest IDs. The available history gives no earlier source for the values. After an EL2 data abort on the Pi, the shadow MMU gained bounds and alignment checks before walking guest tables. EL2 now prints the build and firmware board revision and stops on an unhandled system register trap. |
+| LSE, vector and crypto helpers | Pumila’s EL1 trampoline now branches directly to XNU and checks EL2’s atomic status before changing the saved frame. The crypto implementation cites the Arm architecture pseudocode. Its original comparison test is [in Pumila](https://github.com/msfbeast/pumila/blob/66de8f08825b163cf621d1380e757e00918e619d/tests/test_pi3_crypto.c). |
 | Kernel and userspace traps | Pumila's injector and Cortex-A53 erratum 843419 workaround. This port checks the input digest and RX2 allocation and adds pi3_el0.c using Malum's saved-state ABI and Pumila's operation helpers. |
-| Firmware, UART and HDMI | Pumila's bcm2837_hw and SD boot builder. The original work consulted Malum's malum_pack.py, Raspberry Pi boot and UART documentation, [armstub8.S](https://github.com/raspberrypi/tools/blob/master/armstubs/armstub8.S) and the [mailbox properties](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface). The [LCDWiki display page](https://www.lcdwiki.com/5inch_HDMI_Display) and [LCD-show](https://github.com/goodtft/LCD-show) were consulted for HDMI settings. The earlier 5×7 bitmap has been removed. |
+| Firmware, UART and HDMI | Pumila's bcm2837_hw and SD boot builder. The original work consulted Malum's malum_pack.py, Raspberry Pi boot and UART documentation, [armstub8.S](https://github.com/raspberrypi/tools/blob/master/armstubs/armstub8.S) and the [mailbox properties](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface). The [LCDWiki display page](https://www.lcdwiki.com/5inch_HDMI_Display) and [LCD-show](https://github.com/goodtft/LCD-show) were consulted for numeric settings (800×480 at 60 Hz, CVT parameters, group 2, mode 87, hotplug, drive and boost). The builder writes its own firmware configuration. No LCD-show installer code or prose is included. The earlier 5×7 bitmap has been removed. |
 | Boot lettering | Original MIT stroke lettering in boot_glyph.h. A two-pixel pen traces paths in each 12×16 cell. No external font file or generator is used. tests/pi3_glyph.c checks all byte values and case folding. |
 | Board build and verification | New board manifest and driver entry use Malum's build and KPI contracts. The QEMU launcher and host tests adapt Pumila's launcher and tests/test_pi3_sd.py. Serial command checks, image hashes and slot regression tests are new. |
 
@@ -71,6 +77,9 @@ postdate 66de8f0. This port excludes Pumila's 9df4c40 multicore changes, ebf33b4
 shared tables and 3f1091f refetch fixes. SD storage, USB and VideoCore work are
 also excluded. This review traces the available history, without claiming a clean-room implementation.
 
+* The shadow MMU has 256 root slots. Switching away from a root does not reclaim it.
+  EL2 reclaims an inactive root when it detects reuse of its guest page. A long session
+  can exhaust the slots and stop with `OUT OF SHADOW ROOTS`.
 * The board links Malum's shared shim with the ARMv8.0 options from #129.
   The EL0 adapter uses the saved-state ABI in core/kernel/el0_translate.h and Pumila's
   atomic and SIMD register helpers. It handles aligned, normal-memory accesses on one

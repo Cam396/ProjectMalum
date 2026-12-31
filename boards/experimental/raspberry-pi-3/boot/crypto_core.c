@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* See crypto_common.h. Follows the Arm ARM's pseudocode; tests/test_pi3_crypto.c compares it with the real thing. */
+/* Based on the Arm ARM pseudocode. The board README links the original Pumila comparison test. */
 #include "crypto_common.h"
 
 static const uint8_t aes_sbox[256] = {

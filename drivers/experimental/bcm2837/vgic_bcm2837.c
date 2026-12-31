@@ -5,6 +5,9 @@
 
 #define VGIC_NUM_IRQS 128u
 #define VGIC_NUM_WORDS (VGIC_NUM_IRQS / 32u)
+// Guest-visible software IDs from Pumila 66de8f0, not BCM2837 register reads.
+#define VIRTUAL_GICD_IIDR 0x0102043bu
+#define VIRTUAL_GICC_IIDR 0x0102143bu
 #define HCR_VI (1ULL << 7)
 
 #define ARM_LOCAL_TIMER_CTRL(cpu) (*(volatile uint32_t *)(PI3_ARM_LOCAL_PA + 0x40ULL + 4ULL * (cpu)))
@@ -97,7 +100,7 @@ static uint32_t vgic_read_word(uint64_t ipa) {
         uint32_t w = (off & 0x7fu) >> 2;
         if (off == 0x000u) return g_vgic.gicd_ctlr;
         if (off == 0x004u) return ((PI3_MAX_CPUS - 1u) << 5) | 3u;
-        if (off == 0x008u) return 0x0102043bu;
+        if (off == 0x008u) return VIRTUAL_GICD_IIDR;
         if (off >= 0x080u && off < 0x090u) return g_vgic.igroupr[w];
         if (off >= 0x100u && off < 0x110u) return g_vgic.isenabler[w];
         if (off >= 0x180u && off < 0x190u) return g_vgic.isenabler[w];
@@ -137,7 +140,7 @@ static uint32_t vgic_read_word(uint64_t ipa) {
         return id;
     }
     if (off == 0x018u) return highest_pending_irq();
-    if (off == 0x0fcu) return 0x0102143bu;
+    if (off == 0x0fcu) return VIRTUAL_GICC_IIDR;
     return 0u;
 }
 

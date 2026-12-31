@@ -45,7 +45,7 @@ force_turbo=1
 
 # The LCDWiki MPI5008 (5 inch, 800x480). Other HDMI screens usually scale this mode.
 CONFIG_SCREEN = """\
-# HDMI at 800x480. hdmi_cvt needs its equals sign, though the maker's script leaves it out.
+# Custom 800x480 mode for the MPI5008 panel.
 hdmi_force_hotplug=1
 hdmi_group=2
 hdmi_mode=87
