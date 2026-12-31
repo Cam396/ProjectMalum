@@ -111,6 +111,23 @@ _start:
     cmp x11, #43
     b.ne fail
 
+    // Full-width IPA above 4 GiB whose low 32 bits fall in RAM must be rejected.
+    ldr x9, =0x06008000
+    str xzr, [x9]
+    ldr x0, =0x77770010
+    ldr x1, =0x106008000
+    mov x2, #8
+    mov x3, xzr
+    mov x4, #19
+    hvc #0
+    cbnz x2, fail
+    ldr x9, =0x06008000
+    ldr x9, [x9]
+    cbnz x9, fail
+
+    b stage5_start
+
+stage3_start:
     // Real undefined instructions from EL1h and EL1t exercise both full saves.
     mov x20, #3
     mov x16, #0x123
@@ -122,6 +139,8 @@ _start:
 .global xnu_el1_sp1_sync
 xnu_el1_sp1_sync:
     b.ne fail
+    cmp x20, #5
+    b.eq el1_sp1_lse_reject
     cmp x20, #3
     b.ne fail
     cmp x16, #0x123
@@ -159,3 +178,160 @@ vectors:
     b malum_lse_el1_sp0_entry
 .org 0x580
     b malum_lse_el1_sp1_entry
+
+.org 0xb80
+el1_sp1_lse_reject:
+    cmp x16, #0x555
+    b.ne fail
+    cmp x18, #0x666
+    b.ne fail
+    cmp x0, #0x77
+    b.ne fail
+    cmp x1, #0x88
+    b.ne fail
+    cmp x2, x23
+    b.ne fail
+    cmp sp, x19
+    b.ne fail
+    mrs x9, elr_el1
+    cmp x9, x21
+    b.ne fail
+    add x9, x9, #4
+    msr elr_el1, x9
+    mov x22, #1
+    eret
+
+stage5_start:
+    // Clear guest L3 tables 0x0700c000 and 0x07010000 (16 KiB each).
+    ldr x9, =0x0700c000
+    ldr x10, =0x07014000
+1:
+    stp xzr, xzr, [x9], #16
+    cmp x9, x10
+    b.lo 1b
+
+    ldr x9, =0x1122334455667788
+    ldr x10, =0x08008000
+    str x9, [x10]
+    ldr x9, =0x5555666677778888
+    ldr x10, =0x0800c000
+    str x9, [x10]
+    ldr x9, =0x9999aaaabbbbcccc
+    ldr x10, =0x08010000
+    str x9, [x10]
+
+    // 0x0700c000: L3[0]=RW 0x08004000, L3[1]=unmapped, L3[2]=RO 0x08008000, L3[3]=RW 0x106008000.
+    ldr x9, =0x0700c000
+    ldr x10, =0x08004703
+    str x10, [x9, #0]
+    ldr x10, =0x08008783
+    str x10, [x9, #16]
+    ldr x10, =0x106008703
+    str x10, [x9, #24]
+
+    // Re-enable EL1 MMU with L2[4] pointing to tracked L3 table 0x0700c000.
+    mrs x14, sctlr_el1
+    orr x14, x14, #1
+    dsb sy
+    msr sctlr_el1, x14
+    isb
+
+    // Stage 5: read-only guest mapping is readable, but rejects an atomic write with original frame intact.
+    mov x20, #5
+    ldr x9, =0x08008000
+    ldr x10, [x9]
+    ldr x11, =0x1122334455667788
+    cmp x10, x11
+    b.ne fail
+    mov x16, #0x555
+    mov x18, #0x666
+    mov x0, #0x77
+    mov x1, #0x88
+    ldr x2, =0x08008000
+    mov x23, x2
+    adr x21, ro_lse_site
+    mov x22, xzr
+    cmp x0, x0
+ro_lse_site:
+    .inst 0xf8200041 // ldadd x0, x1, [x2]
+    cmp x22, #1
+    b.ne fail
+    cmp x16, #0x555
+    b.ne fail
+    cmp x18, #0x666
+    b.ne fail
+    cmp x0, #0x77
+    b.ne fail
+    cmp x1, #0x88
+    b.ne fail
+    cmp x2, x23
+    b.ne fail
+    cmp sp, x19
+    b.ne fail
+    ldr x10, [x2]
+    ldr x11, =0x1122334455667788
+    cmp x10, x11
+    b.ne fail
+
+    // Unaligned atomic write to >= 4 GiB IPA must also reject without touching low-32-bit alias 0x06008000.
+    ldr x2, =0x0800c004
+    mov x23, x2
+    adr x21, hi_lse_site
+    mov x22, xzr
+    cmp x0, x0
+hi_lse_site:
+    .inst 0xf8200041 // ldadd x0, x1, [x2]
+    cmp x22, #1
+    b.ne fail
+    ldr x9, =0x06008000
+    ldr x9, [x9]
+    cbnz x9, fail
+
+    // Stage 6: writable guest mapping works under EL2 page-table tracking (tracked L3[1] @ 0x0700c008).
+    mov x20, #6
+    ldr x0, =0x0800c703
+    mov x1, #0x99
+    ldr x2, =0x0700c008
+    .inst 0xf8200041 // ldadd x0, x1, [x2]
+    cbnz x1, fail
+    ldr x9, [x2]
+    cmp x9, x0
+    b.ne fail
+    ldr x9, =0x08004000
+    ldr x10, [x9]
+    ldr x11, =0x5555666677778888
+    cmp x10, x11
+    b.ne fail
+
+    // Stage 7: unlink 0x0700c000 to recycle its shadow L3 page, then map a new L3 table 0x07010000.
+    mov x20, #7
+    ldr x9, =0x07010000
+    ldr x10, =0x08010703
+    str x10, [x9]
+    ldr x13, =0x07008000
+    str xzr, [x13, #32] // unmap L2[4] (0x08000000), freeing its shadow L3 page
+    ldr x10, =0x07010003
+    str x10, [x13, #40]
+    dsb sy
+    isb
+    ldr x9, =0x0a000000
+    ldr x10, [x9]
+    ldr x11, =0x9999aaaabbbbcccc
+    cmp x10, x11
+    b.ne fail
+    at s1e1r, x9
+    isb
+    mrs x10, par_el1
+    tbnz x10, #0, fail
+    ldr x9, =0x0a004000
+    at s1e1r, x9
+    isb
+    mrs x10, par_el1
+    tbz x10, #0, fail
+
+    mrs x14, sctlr_el1
+    bic x14, x14, #1
+    msr sctlr_el1, x14
+    isb
+    b stage3_start
+.ltorg
