@@ -133,8 +133,8 @@ uint64_t bcm_arm_mem_end(void) {
 #define CELL_H 16u
 
 static uint64_t g_fb = 0; /* 0 if there is no screen */
-static uint64_t g_fb_reported = 0;
 #ifdef PI3_SD_TEST
+static uint64_t g_fb_reported = 0;
 static uint32_t g_mode_w = 0, g_mode_h = 0;
 #endif
 static uint32_t g_pitch = 0, g_x = 0, g_y = 0, g_paper = 0;
@@ -194,11 +194,11 @@ void bcm_screen_init(void) {
     if (!vc_call(m)) return;
     const uint64_t fb = m[28] & 0x3fffffffu; /* bus address to physical */
     if (m[5] != SCREEN_W || m[6] != SCREEN_H || m[20] != 32u || m[33] < SCREEN_W * 4u) return;
-    g_fb_reported = fb;
-    /* It must be in the GPU's part of RAM: past what macOS is given, and mapped as RAM by shadow_mmu.c. */
 #ifdef PI3_SD_TEST
+    g_fb_reported = fb;
     if (fb == 0ULL || fb + (uint64_t)m[33] * SCREEN_H > PI3_ARM_IO_BASE) return;
 #else
+    // The guest and the firmware framebuffer must occupy disjoint RAM.
     if (fb < PI3_MEM_TOP || fb + (uint64_t)m[33] * SCREEN_H > PI3_ARM_IO_BASE) return;
 #endif
     g_fb = fb;
