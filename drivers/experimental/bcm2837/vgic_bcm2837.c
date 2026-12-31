@@ -154,7 +154,9 @@ uint32_t vgic_handle_phys_irq(void) {
         g_vgic.unknown_irq_mask |= unexpected;
         vgic_mask_unexpected(unexpected);
         __asm__ volatile("dsb sy\nisb" ::: "memory");
-        remaining = ARM_LOCAL_IRQ_SRC(0) & ~BCM_TIMER_CNTVIRQ_BIT;
+        // A different source may have arrived since the snapshot. Leave it
+        // pending for the next IRQ instead of declaring it stuck.
+        remaining = ARM_LOCAL_IRQ_SRC(0) & unexpected;
     }
     vgic_sync_hcr_vi();
     return remaining;

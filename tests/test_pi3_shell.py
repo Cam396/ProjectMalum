@@ -172,6 +172,7 @@ int main(void) {
 static uint8_t sim_arm_local[0x100];
 static uint8_t sim_armctrl_ic[0x40];
 static uint64_t sim_hcr_el2;
+static uint32_t sim_arriving_mboxes;
 static uint32_t sim_raw_timers, sim_raw_mboxes, sim_raw_gpu1, sim_raw_gpu2, sim_raw_gpub;
 static uint32_t sim_raw_pmu, sim_raw_axi, sim_ltimer_flag, sim_raw_sticky;
 static uint32_t sim_gpu_en1, sim_gpu_en2, sim_gpu_en_basic, sim_pm_en;
@@ -208,6 +209,8 @@ static uint32_t sim_read_irq_src(void) {
     if (sim_raw_axi && (axi_ctrl & (1u << 20))) src |= 1u << 10;
     if (sim_ltimer_flag && (lt_ctrl & (1u << 29))) src |= 1u << 11;
     src |= sim_raw_sticky;
+    sim_raw_mboxes |= sim_arriving_mboxes;
+    sim_arriving_mboxes = 0u;
     return src;
 }
 """
@@ -269,11 +272,21 @@ int main(void) {
     wr_mmio(PI3_VGICC_IPA + 0x010u, 27u);
     if ((*reg32(sim_arm_local, 0x40u) & 0x0fu) != (1u << 3)) return 14;
 
+    /* Mailbox 1 asserts between sampling mailbox 0 and checking its mask. */
+    *reg32(sim_arm_local, 0x50u) = 3u;
+    sim_raw_mboxes = 1u;
+    sim_arriving_mboxes = 2u;
+    if (vgic_handle_phys_irq() != 0u) return 17;
+    if (sim_read_irq_src() != (1u << 5)) return 18;
+    if (vgic_handle_phys_irq() != 0u || sim_read_irq_src() != 0u) return 19;
+    vgic_phys_irq_stats(&last_src, &unk_cnt, &unk_mask);
+    if (last_src != (1u << 5) || unk_cnt != 4u) return 20;
+
     /* Unmaskable / sticky line returns non-zero remaining so EL2 can stop rather than loop silently. */
     sim_raw_sticky = 1u << 12;
     if (vgic_handle_phys_irq() != (1u << 12)) return 15;
     vgic_phys_irq_stats(&last_src, &unk_cnt, &unk_mask);
-    if (unk_cnt != 3u || !(unk_mask & (1u << 12))) return 16;
+    if (unk_cnt != 5u || !(unk_mask & (1u << 12))) return 16;
     return 0;
 }
 """

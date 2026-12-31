@@ -58,8 +58,12 @@ malum_lse_el1_sp1_entry:
     str     x2,       [sp, #256]
     str     x0,       [sp, #264]   // SP0/SP1 vector selector
 
+    // The write probe and nested EL2 faults can both change PAR_EL1.
+    // Guest x19 is already saved and the C call preserves our copy.
+    mrs     x19, par_el1
     mov     x0, sp
     bl      malum_el1_lse_emulate
+    msr     par_el1, x19
     cbz     w0, .Lnot_lse
 
     ldr     x2,       [sp, #256]

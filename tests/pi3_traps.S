@@ -181,6 +181,9 @@ vectors:
 
 .org 0xb80
 el1_sp1_lse_reject:
+    mrs x9, par_el1
+    cmp x9, x24
+    b.ne fail
     cmp x16, #0x555
     b.ne fail
     cmp x18, #0x666
@@ -238,6 +241,12 @@ stage5_start:
 
     // Stage 5: read-only guest mapping is readable, but rejects an atomic write with original frame intact.
     mov x20, #5
+    // Seed PAR with a different successful translation. Check it at XNU entry
+    // and after a successful write through a stage-2 tracked page.
+    at s1e1r, x19
+    isb
+    mrs x24, par_el1
+    tbnz x24, #0, fail
     ldr x9, =0x08008000
     ldr x10, [x9]
     ldr x11, =0x1122334455667788
@@ -294,6 +303,9 @@ hi_lse_site:
     ldr x2, =0x0700c008
     .inst 0xf8200041 // ldadd x0, x1, [x2]
     cbnz x1, fail
+    mrs x9, par_el1
+    cmp x9, x24
+    b.ne fail
     ldr x9, [x2]
     cmp x9, x0
     b.ne fail
