@@ -286,7 +286,7 @@ static uint32_t crc32_of(uint64_t pa, uint64_t len) {
     for (; pa + 8u <= end; pa += 8u)
         __asm__("crc32x %w0, %w0, %1" : "+r"(c) : "r"(*(const volatile uint64_t *)pa));
     for (; pa < end; ++pa)
-        __asm__("crc32b %w0, %w0, %w1" : "+r"(c) : "r"((uint32_t)*(const volatile uint8_t *)pa));
+        __asm__("crc32b %w0, %w0, %w1" : "+r"(c) : "r"((uint32_t)(*(const volatile uint8_t *)pa)));
     return ~c;
 }
 
