@@ -1,14 +1,9 @@
 # System76 Thelio Astra
 
-Experimental. On the machine it has started twice so far: 32 cores, the NVMe drive and macOS's first process (`launchd`) came up on the serial console, and no shell yet.
+Experimental. macOS 27.2.1's Base System starts to a root shell on the serial console, with 32 cores and 256 GiB, from an NVMe drive that stays write-protected. `reboot` works.
+There is no picture, USB or network yet. This was one start, on 2026-12-31; two before it, set up differently, didn't get to a shell ([below](#what-it-looks-like)).
 
-| Started from | `launchd` stopped because |
-|---|---|
-| The Base System, without `-s` | it couldn't add a volume for swap to the write-protected drive |
-| macOS, with `-s` | it couldn't mount the Preboot volume (error 13). macOS has its system libraries there |
-
-The Base System has its libraries on its own volume, so with `-s`, which is the default now, it should get to a shell. That hasn't run on the machine yet.
-They are made from the parts that start macOS on this machine in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). What this board shares with others
+The loader, the EL2 stub and the packer are made from the parts that start macOS on this machine in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). What this board shares with others
 that have an Ampere Altra is in [`drivers/experimental/altra/`](../../../drivers/experimental/altra/README.md).
 
 | | |
@@ -22,7 +17,7 @@ that have an Ampere Altra is in [`drivers/experimental/altra/`](../../../drivers
 
 ## Build
 
-Describe the machine first, on it, in Linux, in a copy of this repository. `lspci -D | grep -i nvme` lists the drives; take the one with macOS on it:
+Describe the machine first, on it, in Linux, in a copy of this repository. `lspci -D | grep -i nvme` lists the drives; take the one with the Base System on it:
 
 ```bash
 sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 > machine.json
@@ -39,13 +34,15 @@ mkdir -p build/work/thelio-astra
 mv machine.json build/work/thelio-astra/
 python3 core/kext/build_malum_kext.py --board thelio-astra --experimental \
     --kc-out build/work/thelio-astra/kernel.img
-python3 boards/experimental/thelio-astra/boot/pack_thelio_astra.py
+python3 core/kernel/fetch_macos27_rootfs.py --groups trustcaches basesystem --out build/work/thelio-astra
+python3 boards/experimental/thelio-astra/boot/pack_thelio_astra.py --volume F8F791DE-D5B6-45E2-8E34-CA058F274722 \
+    --trustcache build/work/thelio-astra/022-22150-178.dmg.aea.trustcache
 boards/experimental/thelio-astra/boot/build_loader.sh
 ```
 
-By default the kernel starts from the first volume with the role System. If the drive has more than one, such as the Base System next to macOS, add
-`--volume` with the volume's UUID (`diskutil info` on a Mac shows it): the Base System's, as long as the drive is write-protected. `--trustcache` adds one of Apple's lists of programs that may run; the
-system's own are among the files that `core/kernel/fetch_macos27_rootfs.py` gets.
+The Base System is what Apple's installer runs in. `022-22150-178.dmg`, which `fetch_macos27_rootfs.py` gets, is a disk image with one APFS partition; copy that partition's content to a
+partition of the same type on the NVMe drive. `--volume` is the UUID of its volume, and `--trustcache` its list of programs that may run. Without
+`--volume` the kernel takes the first volume with the role System.
 
 That makes `payload.bin` and `MalumAltra.efi` in `build/work/thelio-astra/`. Apple's kernel is in the payload, so don't give it to others.
 
@@ -59,4 +56,39 @@ sudo efibootmgr --create-only --disk /dev/nvme1n1 --part 1 --label Malum --loade
 ```
 
 `sudo efibootmgr --bootnext` with the number that this shows starts it at the next restart only. After that, or if the machine is switched off and on, Linux is back.
-The shell should come up on the serial console, as root.
+
+## What it looks like
+
+After about two minutes (shortened):
+
+```text
+Malum for Ampere Altra
+leaving UEFI
+[ALTRA-EL2] macOS 27.2.1 (26B131) midr=0x00000000413fd0c1 mpidr=0x0000000081120000 cntfrq=0x00000000017d7840
+[ALTRA-EL2] interrupt controller redistributors=0x0000000000000080 ours=0x0000000000000024
+[ALTRA-EL2] caches on tables=0x000000000000000d
+[ALTRA-EL2] kernel entry=0x0000080105ed0480 ram=0x0000080102f04000 end=0x0000084102f04000
+Darwin Kernel Version 27.2.0: Wed Oct 14 23:44:09 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_VMAPPLE
+[MALUM-ALTRA] System76 Thelio Astra
+[MALUM-NVME] Online! PCIe1 Gen3 x1 1179:011a 'KXG60ZNV1T02 TOSHIBA' fw=AGGA4104 2000409264 blks x 512B (976762 MiB) TRIM=0 HMB=0/0 SMART=1 temp=34C
+BSD root: disk4s1, major 1, minor 14
+*** Single-user boot ***
+Root device is mounted read-only
+-sh-3.2# mount
+/dev/disk4s1 on / (apfs, sealed, local, read-only, journaled)
+devfs on /dev (devfs, local, nobrowse)
+-sh-3.2# sysctl hw.ncpu hw.activecpu hw.memsize
+hw.ncpu: 32
+hw.activecpu: 32
+hw.memsize: 274877906944
+-sh-3.2# reboot
+[MALUM-NVME] shutdown notification complete in 9 ms (CSTS=0x00000009 RTD3E=500000 us limit=1000 ms)
+[ALTRA-EL2] restart
+```
+
+What doesn't work from a write-protected drive:
+
+| Started from | `launchd` stopped because |
+|---|---|
+| The Base System without `-s` in the boot-args (the packer adds it) | it couldn't add a volume for swap |
+| An installed macOS | it couldn't mount the Preboot volume (error 13), and there was no shell |
