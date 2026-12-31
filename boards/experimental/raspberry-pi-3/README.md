@@ -35,14 +35,18 @@ Its EL1 trap handler and erratum veneers occupy 16 KiB at 0xfffffe0008d68000 in 
 The build rejects far_text sources on this board. The normal RX entry at
 0xfffffe0008d88000 stays available.
 
-## Hardware evidence still needed
+## Hardware verification
+
+On a Pi 3 Model B (revision 0xa02082), build `e930e6b7b6f2` displayed
+`localhost:/ root#` over HDMI. The recording starts on the firmware splash.
+Only QEMU has been tested with shell commands.
 
 With bootcode.bin, start_cd.elf and fixup_cd.dat in a local firmware directory,
 `python3 "$boot/build_sd_pi3.py" --console screen --firmware /path/to/firmware --out build/pi3/hdmi`
 prepares files only. Use a new output folder. The builder checks all three files against the
 pinned firmware revision below and publishes the folder only after a successful build. Record a continuous shot from power-on through the build commit,
 firmware board revision and shell prompt. Use a clean checkout and rebuild both stages
-before recording. No board boot has been verified for this change.
+before recording.
 
 ## Sources and limits
 
@@ -52,7 +56,7 @@ The table records the source of each change and the limits of the available deve
 | Change | Source and review |
 | --- | --- |
 | Shared ARMv8.0 support | [#129](https://github.com/Cam396/ProjectMalum/pull/129) changes Malum's instruction translation, atomics, PAN and FP16 handling. It removes an unused translation helper. No shadow page-table, fault retry or TLB invalidation changes. |
-| EL2 entry, shadow MMU, layout and virtual interrupts | Pumila's original single-core implementation. The MMU and interrupt controller match 66de8f0 after formatting. EL2 now prints the build and firmware board revision and stops on an unhandled system register trap. |
+| EL2 entry, shadow MMU, layout and virtual interrupts | Pumila's original single-core implementation. The interrupt controller matches 66de8f0 after formatting. After an EL2 data abort on the Pi, the shadow MMU gained bounds and alignment checks before walking guest tables. EL2 now prints the build and firmware board revision and stops on an unhandled system register trap. |
 | LSE, vector and crypto helpers | Pumila's lse_* and crypto_* files match after formatting. The crypto implementation cites the Arm architecture pseudocode. Its original comparison test is [in Pumila](https://github.com/msfbeast/pumila/blob/66de8f08825b163cf621d1380e757e00918e619d/tests/test_pi3_crypto.c). |
 | Kernel and userspace traps | Pumila's injector and Cortex-A53 erratum 843419 workaround. This port checks the input digest and RX2 allocation and adds pi3_el0.c using Malum's saved-state ABI and Pumila's operation helpers. |
 | Firmware, UART and HDMI | Pumila's bcm2837_hw and SD boot builder. The original work consulted Malum's malum_pack.py, Raspberry Pi boot and UART documentation, [armstub8.S](https://github.com/raspberrypi/tools/blob/master/armstubs/armstub8.S) and the [mailbox properties](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface). The [LCDWiki display page](https://www.lcdwiki.com/5inch_HDMI_Display) and [LCD-show](https://github.com/goodtft/LCD-show) were consulted for HDMI settings. The earlier 5×7 bitmap has been removed. |
