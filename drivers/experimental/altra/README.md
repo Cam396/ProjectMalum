@@ -7,7 +7,7 @@ for reading an NVMe drive.
 |---|---|
 | `malum_platform.hpp` | How devices reach memory. There are no addresses in it: they come from ACPI |
 | `altra_entry.cpp`, `altra_board.hpp` | Where our code starts in the kernel. It calls the board's own file in `kext/`, which starts and stops the drivers |
-| `nvme_altra.cpp`, `pci_altra.hpp` | The chip's part of core's NVMe driver, read-only. It uses the link and the addresses as UEFI leaves them, and asks the drive instead of waiting for an interrupt |
+| `nvme_altra.cpp`, `pci_altra.hpp` | The chip's part of core's NVMe driver, read-only unless `altra_machine.py --allow-writes` got the drive's serial number. It uses the link and the addresses as UEFI leaves them, and asks the drive instead of waiting for an interrupt |
 | `boot_device_altra.cpp` | Tells core's driver that the kernel may start from the drive |
 | `boot/altra_machine.py` | Runs on the machine and writes down its addresses, from ACPI and Linux |
 | `boot/altra_pack.py` | Makes `payload.bin` for the UEFI loader. Each board has a small script that calls it |
@@ -48,7 +48,8 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 
 ## Not there yet
 
-- Writing to the drive, and its interrupt. Until then only a shell: the rest of macOS needs to write
+- A test of writing to the drive on a real machine: so far that only ran in an emulator, with the Raspberry Pi's part of the driver
+- The drive's interrupt
 - More than 32 cores: the kernel's arrays have to be moved
 - A clock: the kernel reads 1970
 - USB, network, and everything with a picture

@@ -13,7 +13,7 @@ that have an Ampere Altra is in [`drivers/experimental/altra/`](../../../drivers
 | Needs | Linux on another drive, for the steps below and as the way back |
 
 **Nothing on the macOS drive is changed.** macOS sees a write-protected drive, and besides that the driver only sends commands on a short list to it
-([`nvme_read_only.hpp`](../../../core/kext/nvme_read_only.hpp)). Other drives are left alone.
+([`nvme_read_only.hpp`](../../../core/kext/nvme_read_only.hpp)). Other drives are left alone. [Writing](#writing-to-the-drive) can be allowed for one drive.
 
 ## Build
 
@@ -85,6 +85,19 @@ hw.memsize: 274877906944
 [MALUM-NVME] shutdown notification complete in 9 ms (CSTS=0x00000009 RTD3E=500000 us limit=1000 ms)
 [ALTRA-EL2] restart
 ```
+
+## Writing to the drive
+
+An installed macOS needs it. **This has only been tested in an emulator so far, not on the Astra.** Everything on that drive can be lost, so use one that has nothing else on it.
+
+`lsblk -d -o NAME,SERIAL,MODEL` shows the serial numbers. Describe the machine again with the drive's own, and make the payload again:
+
+```bash
+sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 --allow-writes SERIAL > machine.json
+```
+
+The kernel asks the drive for its serial number, too, and only writes if it's the same. The number is then in `machine.json` and `payload.bin`. The packer leaves
+`-s` out, so `launchd` starts all of macOS.
 
 What doesn't work from a write-protected drive:
 
