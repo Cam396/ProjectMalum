@@ -69,6 +69,23 @@ class TestPi3Shell(unittest.TestCase):
                             str(Path(__file__).with_name("pi3_glyph.c")), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=5)
 
+    @unittest.skipUnless(shutil.which("cc"), "needs a host C compiler")
+    def test_guest_table_bounds(self):
+        source = """
+#include "shadow_mmu.h"
+int main(void) {
+    return !guest_table_in_ram(PI3_PHYS_BASE) || !guest_table_in_ram(PI3_PANIC_PA - 16384)
+        || guest_table_in_ram(PI3_PHYS_BASE - 16384) || guest_table_in_ram(PI3_PHYS_BASE + 4096)
+        || guest_table_in_ram(PI3_PANIC_PA) || guest_table_in_ram(PI3_ARM_IO_BASE)
+        || guest_table_in_ram(0xaaa8aaa88000ULL) || guest_table_in_ram(UINT64_MAX - 16383);
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            binary = Path(td, "bounds")
+            subprocess.run(["cc", "-Wall", "-Werror", "-I", str(PI3), "-x", "c", "-", "-o", str(binary)],
+                           input=source, text=True, check=True)
+            subprocess.run([str(binary)], check=True, timeout=5)
+
     def test_slot(self):
         shim.check_handler_slot()
         with patch.object(shim, "PI3_LSE_EL1_VA", shim.kext.KEXT_RX_VA), self.assertRaises(ValueError):

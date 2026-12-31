@@ -256,7 +256,7 @@ static int pt_linked(uint32_t slot, uint64_t pt_pa, uint8_t role, uint32_t va_hi
     if (role == PT_L1) return pa == pt_pa;
     uint64_t e = ((const volatile uint64_t *)pa)[(role == PT_L2 ? va_hi36 : va_hi36 >> 11) & 0x7ffu];
     pa = e & 0x0000ffffffffc000ULL;
-    if ((e & 3ULL) != 3ULL || pa >= 0x40000000ULL) return 0;
+    if ((e & 3ULL) != 3ULL || !guest_table_in_ram(pa)) return 0;
     if (role == PT_L2) return pa == pt_pa;
     e = ((const volatile uint64_t *)pa)[va_hi36 & 0x7ffu];
     return (e & 3ULL) == 3ULL && (e & 0x0000ffffffffc000ULL) == pt_pa;
@@ -304,7 +304,7 @@ static int release_if_dead(uint64_t pt_pa) {
 }
 
 static void register_guest_pt(uint64_t pt_pa, uint8_t role, uint8_t root_slot, uint32_t va_hi36) {
-    if (pt_pa >= 0x40000000ULL) return;
+    /* Callers validate the table before both registration and traversal. */
     volatile GuestPtMeta *m = &g_pt_meta[pt_pa >> 14];
     const int tracked = m->role != PT_NONE;
     if (tracked && pt_is_live(pt_pa)) {
@@ -356,6 +356,9 @@ static void sync_guest_l3_entry(uint8_t root_slot, uint64_t va_32m_base, uint32_
 }
 
 static void sync_guest_l3_table(uint8_t root_slot, uint64_t l3_pa, uint64_t va_32m_base) {
+    // The parent already removed the previous mapping. An out-of-RAM descriptor
+    // leaves it unmapped, even if the low bits resemble a valid table.
+    if (!guest_table_in_ram(l3_pa)) return;
     register_guest_pt(l3_pa, PT_L3, root_slot, (uint32_t)(va_32m_base >> 25));
     const volatile uint64_t *g_l3 = (const volatile uint64_t *)l3_pa;
     for (uint32_t i = 0; i < 2048u; ++i) {
@@ -384,6 +387,7 @@ static void sync_guest_l2_entry(uint8_t root_slot, uint64_t va_64g_base, uint32_
 }
 
 static void sync_guest_l2_table(uint8_t root_slot, uint64_t l2_pa, uint64_t va_64g_base) {
+    if (!guest_table_in_ram(l2_pa)) return;
     register_guest_pt(l2_pa, PT_L2, root_slot, (uint32_t)(va_64g_base >> 36));
     const volatile uint64_t *g_l2 = (const volatile uint64_t *)l2_pa;
     for (uint32_t i = 0; i < 2048u; ++i) {
@@ -403,7 +407,7 @@ static void sync_guest_l1_entry(uint8_t root_slot, uint32_t l1_idx, uint64_t g_p
 
 static uint64_t shadow_root_for_guest(uint64_t guest_ttbr, uint8_t is_ttbr1) {
     uint64_t root_pa = guest_ttbr & 0x0000ffffffffc000ULL;
-    if (root_pa == 0ULL || root_pa >= 0x40000000ULL) return 0ULL;
+    if (!guest_table_in_ram(root_pa)) return 0ULL;
 
     for (uint32_t i = 0; i < g_root_count; ++i) {
         if (g_roots[i].valid && g_roots[i].guest_pa == root_pa && g_roots[i].is_ttbr1 == is_ttbr1) {
@@ -554,17 +558,19 @@ void shadow_mmu_debug_walk_user(uint64_t va) {
     uint64_t g_l1_pa = g_guest_ttbr0 & 0x0000ffffffffc000ULL;
     uart_puts_raw("\n  [GWALK] g_ttbr0=");
     uart_hex_raw(g_guest_ttbr0);
-    if (g_l1_pa && g_l1_pa < 0x40000000ULL) {
+    if (guest_table_in_ram(g_l1_pa)) {
         uint64_t ge1 = ((const volatile uint64_t *)g_l1_pa)[(va >> 36) & 0x7ffu];
         uart_puts_raw(" gL1=");
         uart_hex_raw(ge1);
         if ((ge1 & 3u) == 3u) {
             uint64_t gl2_pa = ge1 & 0x0000ffffffffc000ULL;
+            if (!guest_table_in_ram(gl2_pa)) return;
             uint64_t ge2 = ((const volatile uint64_t *)gl2_pa)[(va >> 25) & 0x7ffu];
             uart_puts_raw(" gL2=");
             uart_hex_raw(ge2);
             if ((ge2 & 3u) == 3u) {
                 uint64_t gl3_pa = ge2 & 0x0000ffffffffc000ULL;
+                if (!guest_table_in_ram(gl3_pa)) return;
                 uint64_t ge3 = ((const volatile uint64_t *)gl3_pa)[(va >> 14) & 0x7ffu];
                 uart_puts_raw(" gL3=");
                 uart_hex_raw(ge3);

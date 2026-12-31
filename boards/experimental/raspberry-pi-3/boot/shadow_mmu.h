@@ -3,6 +3,13 @@
 #define MALUM_PI3_SHADOW_MMU_H
 
 #include <stdint.h>
+#include "pi3_layout.h"
+
+// EL2 reads the complete guest table through its identity mapping. Exclude
+// private EL2 memory below the guest and the panic, video and MMIO regions.
+static inline int guest_table_in_ram(uint64_t pa) {
+    return !(pa & 0x3fffULL) && pa >= PI3_PHYS_BASE && pa <= PI3_PANIC_PA - 0x4000ULL;
+}
 
 typedef struct {
     uint64_t x[31];
