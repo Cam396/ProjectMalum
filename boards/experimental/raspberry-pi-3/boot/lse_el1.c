@@ -36,8 +36,8 @@ static uint64_t el1_va_to_ipa(uint64_t va) {
     return (par & 0x0000fffffffff000ULL) | (va & 0xfffULL);
 }
 
-static void hvc_lse_el2(uint64_t va, uint64_t meta, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
-                        uint64_t *r0, uint64_t *r1) {
+static int hvc_lse_el2(uint64_t va, uint64_t meta, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+                       uint64_t *r0, uint64_t *r1) {
     uint64_t ipa = el1_va_to_ipa(va);
     register uint64_t x0 __asm__("x0") = 0x77770010ULL;
     register uint64_t x1 __asm__("x1") = ipa;
@@ -46,9 +46,12 @@ static void hvc_lse_el2(uint64_t va, uint64_t meta, uint64_t a0, uint64_t a1, ui
     register uint64_t x4 __asm__("x4") = a1;
     register uint64_t x5 __asm__("x5") = a2;
     register uint64_t x6 __asm__("x6") = a3;
-    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x6) : "memory");
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2) : "r"(x3), "r"(x4), "r"(x5), "r"(x6) : "memory");
+    // EL2 returns success in x2. Forward rejected operations with the original frame.
+    if (!x2) return 0;
     *r0 = x0;
     if (r1) *r1 = x1;
+    return 1;
 }
 
 static int crypto_emulate(LseFrame *f, uint32_t w) {
@@ -86,7 +89,7 @@ int malum_el1_lse_emulate(LseFrame *f) {
         if ((addr & (uint64_t)(reg_bytes * 2u - 1u)) != 0ULL ||
             !pi3_lse_casp_aligned_try((volatile void *)addr, reg_bytes, c0, c1, n0, n1, &old0, &old1, 4u)) {
             uint64_t meta = (uint64_t)reg_bytes | (2ULL << 8);
-            hvc_lse_el2(addr, meta, c0, c1, n0, n1, &old0, &old1);
+            if (!hvc_lse_el2(addr, meta, c0, c1, n0, n1, &old0, &old1)) return 0;
         }
         lse_write_reg(f, rs, old0);
         lse_write_reg(f, rs + 1u, old1);
@@ -101,7 +104,7 @@ int malum_el1_lse_emulate(LseFrame *f) {
         if ((addr & (uint64_t)(bytes - 1u)) != 0ULL ||
             !pi3_lse_cas_aligned_try((volatile void *)addr, bytes, cmp_v, new_v, &old_v, 4u)) {
             uint64_t meta = (uint64_t)bytes;
-            hvc_lse_el2(addr, meta, cmp_v, new_v, 0ULL, 0ULL, &old_v, 0);
+            if (!hvc_lse_el2(addr, meta, cmp_v, new_v, 0ULL, 0ULL, &old_v, 0)) return 0;
         }
         lse_write_reg(f, rs, old_v);
         f->elr += 4ULL;
@@ -115,7 +118,7 @@ int malum_el1_lse_emulate(LseFrame *f) {
         if ((addr & (uint64_t)(bytes - 1u)) != 0ULL ||
             !pi3_lse_rmw_aligned_try((volatile void *)addr, bytes, opc, op_v, &old_v, 4u)) {
             uint64_t meta = (uint64_t)bytes | (1ULL << 8) | ((uint64_t)opc << 16);
-            hvc_lse_el2(addr, meta, op_v, 0ULL, 0ULL, 0ULL, &old_v, 0);
+            if (!hvc_lse_el2(addr, meta, op_v, 0ULL, 0ULL, 0ULL, &old_v, 0)) return 0;
         }
         lse_write_reg(f, rt, old_v);
         f->elr += 4ULL;

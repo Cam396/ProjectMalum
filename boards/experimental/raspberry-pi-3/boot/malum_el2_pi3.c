@@ -15,6 +15,7 @@
 #define HCR_TIDCP (1ULL << 20)
 #define HCR_TTLB (1ULL << 25)
 #define HCR_TVM (1ULL << 26)
+#define HCR_TRVM (1ULL << 30)
 #define HCR_RW (1ULL << 31)
 
 static void uart_putc(char c) {
@@ -43,7 +44,7 @@ void uart_hex_raw(uint64_t v) {
 static void el2_setup_cpu(uint64_t cpu_id) {
     uint64_t midr = 0;
     __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
-    uint64_t hcr = HCR_RW | HCR_VM | HCR_IMO | HCR_TVM | HCR_TTLB | HCR_TID3 | HCR_TIDCP | HCR_TSC;
+    uint64_t hcr = HCR_RW | HCR_VM | HCR_IMO | HCR_TVM | HCR_TRVM | HCR_TTLB | HCR_TID3 | HCR_TIDCP | HCR_TSC;
     /* Until the guest turns its MMU on, make its accesses cacheable. EL2 maps the same RAM cacheable, so it could
      * otherwise hold stale copies of the page tables the guest builds. shadow_mmu.c clears this. */
     hcr |= HCR_DC;

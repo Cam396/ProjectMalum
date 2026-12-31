@@ -3,7 +3,7 @@
  *
  * Guest XNU (vma2) builds 3-level 16 KiB Stage-1 page tables (47-bit VA: L1[46:36], L2[35:25], L3[24:14]).
  * Cortex-A53 hardware only supports 4 KiB / 64 KiB granules, so EL2 traps TCR_EL1 / TTBR0_EL1 /
- * TTBR1_EL1 / SCTLR_EL1 / TLBI (via HCR_EL2.TVM | TTLB), mirrors active guest 16 KiB tables into
+ * TTBR1_EL1 / SCTLR_EL1 / TLBI (via HCR_EL2.TVM | TRVM | TTLB), mirrors active guest 16 KiB tables into
  * 4-level 4 KiB shadow tables (47-bit VA: L0[46:39], L1[38:30], L2[29:21], L3[20:12]), and write-protects
  * live guest PT pages in Stage-2 so guest PTE updates stay synchronized before EL1 uses them.
  */
@@ -188,6 +188,12 @@ static void shadow_map_2m_block(uint64_t l0_pa, uint64_t va_2m, uint64_t desc_2m
     dcache_clean_line(&l2[l2_i]);
 }
 
+// Complete the break before publishing a different descriptor type at this VA.
+// Shadow roots can be shared by ASIDs, so invalidate the full EL1 regime.
+static void finish_shadow_break(void) {
+    __asm__ volatile("dsb ish\ntlbi vmalle1is\ndsb ish\nisb" ::: "memory");
+}
+
 static void shadow_unmap_32m(uint64_t l0_pa, uint64_t va_32m) {
     uint32_t l0_i = (uint32_t)((va_32m >> 39) & 0xffu);
     uint32_t l1_i = (uint32_t)((va_32m >> 30) & 0x1ffu);
@@ -197,8 +203,12 @@ static void shadow_unmap_32m(uint64_t l0_pa, uint64_t va_32m) {
     uint64_t *l1 = (uint64_t *)(l0[l0_i] & 0x0000fffffffff000ULL);
     if ((l1[l1_i] & 3ULL) != 3ULL) return;
     uint64_t *l2 = (uint64_t *)(l1[l1_i] & 0x0000fffffffff000ULL);
-    for (uint32_t k = 0; k < 16u; ++k)
+    int removed = 0;
+    for (uint32_t k = 0; k < 16u; ++k) {
+        removed |= (int)(l2[l2_base + k] & 1u);
         shadow_free_entry(l2, l2_base + k, 3u);
+    }
+    if (removed) finish_shadow_break();
 }
 
 static void shadow_unmap_64g(uint64_t l0_pa, uint64_t va_64g) {
@@ -226,12 +236,19 @@ static void shadow_map_4k_page(uint64_t l0_pa, uint64_t va_4k, uint64_t desc_4k)
         uint64_t attrs = (old_block & ~0x0000ffffffe00fffULL) | (old_block & 0xffcULL) | 3ULL;
         uint64_t new_l3 = alloc_shadow_4k();
         uint64_t *l3p = (uint64_t *)new_l3;
-        for (uint32_t m = 0; m < 512u; ++m) {
+        for (uint32_t m = 0; m < 512u; ++m)
             l3p[m] = (blk_pa + ((uint64_t)m << 12)) | attrs;
-            if ((m & 7u) == 0u) dcache_clean_line(&l3p[m]);
-        }
+        l3p[l3_i] = desc_4k;
+        // Finish all eight descriptors in each A53 cache line before cleaning it.
+        for (uint32_t m = 0; m < 512u; m += 8u)
+            dcache_clean_line(&l3p[m]);
+        l2[l2_i] = 0;
+        dcache_clean_line(&l2[l2_i]);
+        finish_shadow_break();
         l2[l2_i] = new_l3 | 3ULL;
         dcache_clean_line(&l2[l2_i]);
+        __asm__ volatile("dsb ish\nisb" ::: "memory");
+        return;
     }
     uint64_t *l3 = shadow_get_or_alloc_table(l2, l2_i);
     l3[l3_i] = desc_4k;
@@ -633,7 +650,33 @@ int shadow_mmu_handle_sysreg(TrapFrame *tf, uint32_t iss) {
         return 1;
     }
 
-    if (is_read) return 0;
+    // TRVM traps reads of both translated and directly backed EL1 registers.
+    if (is_read) {
+        if (op0 != 3u || op1 != 0u) return 0;
+        if (crn == 2u && crm == 0u && op2 <= 2u)
+            val = op2 == 0u ? g_guest_ttbr0 : op2 == 1u ? g_guest_ttbr1 : g_guest_tcr;
+        else if (crn == 1u && crm == 0u && op2 == 0u)
+            val = g_guest_sctlr;
+        else if (crn == 10u && crm == 2u && op2 == 0u)
+            __asm__ volatile("mrs %0, mair_el1" : "=r"(val));
+        else if (crn == 10u && crm == 3u && op2 == 0u)
+            __asm__ volatile("mrs %0, amair_el1" : "=r"(val));
+        else if (crn == 13u && crm == 0u && op2 == 1u)
+            __asm__ volatile("mrs %0, contextidr_el1" : "=r"(val));
+        else if (crn == 5u && crm == 1u && op2 == 0u)
+            __asm__ volatile("mrs %0, afsr0_el1" : "=r"(val));
+        else if (crn == 5u && crm == 1u && op2 == 1u)
+            __asm__ volatile("mrs %0, afsr1_el1" : "=r"(val));
+        else if (crn == 5u && crm == 2u && op2 == 0u)
+            __asm__ volatile("mrs %0, esr_el1" : "=r"(val));
+        else if (crn == 6u && crm == 0u && op2 == 0u)
+            __asm__ volatile("mrs %0, far_el1" : "=r"(val));
+        else
+            return 0;
+        if (rt < 31u) tf->x[rt] = val;
+        tf->elr += 4;
+        return 1;
+    }
 
     /* HCR_EL2.TTLB: TLBI instructions (op0 == 1, crn == 8) */
     if (op0 == 1u && crn == 8u) {
@@ -708,10 +751,19 @@ int shadow_mmu_handle_sysreg(TrapFrame *tf, uint32_t iss) {
             tf->elr += 4;
             return 1;
         }
-        if ((crn == 10u && crm == 3u && op2 == 0u) || (crn == 5u && crm == 1u)) {
-            tf->elr += 4;
-            return 1;
-        }
+        if (crn == 10u && crm == 3u && op2 == 0u)
+            __asm__ volatile("msr amair_el1, %0" ::"r"(val) : "memory");
+        else if (crn == 5u && crm == 1u && op2 == 0u)
+            __asm__ volatile("msr afsr0_el1, %0" ::"r"(val) : "memory");
+        else if (crn == 5u && crm == 1u && op2 == 1u)
+            __asm__ volatile("msr afsr1_el1, %0" ::"r"(val) : "memory");
+        else if (crn == 6u && crm == 0u && op2 == 0u)
+            __asm__ volatile("msr far_el1, %0" ::"r"(val) : "memory");
+        else
+            return 0;
+        __asm__ volatile("isb" ::: "memory");
+        tf->elr += 4;
+        return 1;
     }
     return 0;
 }
@@ -756,18 +808,15 @@ void shadow_mmu_lse_hvc(TrapFrame *tf) {
     uint32_t bytes = (uint32_t)(meta & 0xffu);
     uint32_t kind = (uint32_t)((meta >> 8) & 0xffu);
     uint32_t opc = (uint32_t)((meta >> 16) & 0xffu);
-    if (ipa >= 0x40000000ULL || bytes == 0u || bytes > 8u) {
-        tf->x[0] = 0ULL;
-        tf->x[1] = 0ULL;
-        return;
-    }
+    tf->x[2] = guest_lse_valid(ipa, meta);
+    if (!tf->x[2]) return;
     if (g_pt_meta[ipa >> 14].role != PT_NONE) (void)release_if_dead(ipa & ~0x3fffULL);
     if (kind == 2u) {
         uint64_t old0 = 0, old1 = 0;
         pi3_lse_casp_split((volatile void *)ipa, (volatile void *)ipa, bytes * 2u, bytes, tf->x[3], tf->x[4],
                            tf->x[5], tf->x[6], &old0, &old1);
         sync_guest_pt_entry_at(ipa);
-        if ((ipa & 0x3fffULL) + bytes < 0x4000ULL) sync_guest_pt_entry_at(ipa + bytes);
+        if (bytes == 8u) sync_guest_pt_entry_at(ipa + bytes);
         tf->x[0] = old0;
         tf->x[1] = old1;
         return;

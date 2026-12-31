@@ -74,6 +74,17 @@ class TestPi3Shell(unittest.TestCase):
         source = """
 #include "shadow_mmu.h"
 int main(void) {
+    for (unsigned n = 1; n <= 8; n *= 2) {
+        if (!guest_lse_valid(PI3_PHYS_BASE, n) || !guest_lse_valid(PI3_PANIC_PA - n, n)
+            || guest_lse_valid(PI3_PHYS_BASE - n, n) || guest_lse_valid(PI3_PANIC_PA, n)
+            || !guest_lse_valid(PI3_PHYS_BASE, 0x80100 | n)) return 1;
+    }
+    if (!guest_lse_valid(PI3_PANIC_PA - 16, 0x208) || !guest_lse_valid(PI3_PHYS_BASE, 0x204)
+        || guest_lse_valid(PI3_PANIC_PA - 8, 0x208) || guest_lse_valid(UINT64_MAX - 7, 0x208)
+        || guest_lse_valid(PI3_EL2_ARENA_BASE, 8) || guest_lse_valid(PI3_PHYS_BASE + 1, 4)) return 2;
+    const unsigned bad[] = {0, 3, 9, 0x202, 0x308, 0x90108, 0x10008};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++)
+        if (guest_lse_valid(PI3_PHYS_BASE, bad[i])) return 3;
     return !guest_table_in_ram(PI3_PHYS_BASE) || !guest_table_in_ram(PI3_PANIC_PA - 16384)
         || guest_table_in_ram(PI3_PHYS_BASE - 16384) || guest_table_in_ram(PI3_PHYS_BASE + 4096)
         || guest_table_in_ram(PI3_PANIC_PA) || guest_table_in_ram(PI3_ARM_IO_BASE)
@@ -85,6 +96,24 @@ int main(void) {
             subprocess.run(["cc", "-Wall", "-Werror", "-I", str(PI3), "-x", "c", "-", "-o", str(binary)],
                            input=source, text=True, check=True)
             subprocess.run([str(binary)], check=True, timeout=5)
+
+    @unittest.skipUnless(shutil.which("qemu-system-aarch64") and shutil.which("clang"),
+                         "needs QEMU and clang")
+    def test_el1_traps(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict("os.environ", MALUM_TOOLS="clang"):
+            work = Path(td)
+            sd.base.build_el2(work)
+            entry = 0x05ED0480  # PI3_KC_ENTRY_PA
+            sources = [Path(__file__).with_name("pi3_traps.S"), PI3 / "lse_el1.S", PI3 / "lse_el1.c",
+                       PI3 / "crypto_core.c", PI3 / "crypto_vregs.S"]
+            linked = shim.clang_tools.build(work, sources, shim.PI3_LSE_CFLAGS,
+                                            f"SECTIONS {{ . = {entry:#x}; .text : {{ *(.text*) *(.rodata*) }} }}")
+            (work / "guest.bin").write_bytes(linked.data(".text"))
+            # Only the synthetic test payload uses semihosting to return its result.
+            subprocess.run(["qemu-system-aarch64", "-M", "raspi3b", "-display", "none", "-serial", "stdio",
+                            "-semihosting", "-kernel", "vma2_el2_pi3.bin", "-device",
+                            f"loader,file=guest.bin,addr={entry:#x},force-raw=on"],
+                           cwd=work, check=True, timeout=10)
 
     def test_slot(self):
         shim.check_handler_slot()

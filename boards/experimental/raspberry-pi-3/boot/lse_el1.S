@@ -16,7 +16,7 @@ malum_lse_el1_sp0_entry:
     ldp     x0, x1, [sp], #16
     sub     sp, sp, #288
     stp     x0, x1, [sp, #0]
-    adr     x0, .Lpass_sp0_full
+    mov     x0, #0
     b       .Lcommon_save
 .Lpass_sp0:
     ldp     x0, x1, [sp], #16
@@ -31,7 +31,7 @@ malum_lse_el1_sp1_entry:
     ldp     x0, x1, [sp], #16
     sub     sp, sp, #288
     stp     x0, x1, [sp, #0]
-    adr     x0, .Lpass_sp1_full
+    mov     x0, #1
     b       .Lcommon_save
 .Lpass_sp1:
     ldp     x0, x1, [sp], #16
@@ -56,7 +56,7 @@ malum_lse_el1_sp1_entry:
     mrs     x2, spsr_el1
     stp     x30, x1,  [sp, #240]
     str     x2,       [sp, #256]
-    str     x0,       [sp, #264]   // fallback target if not LSE
+    str     x0,       [sp, #264]   // SP0/SP1 vector selector
 
     mov     x0, sp
     bl      malum_el1_lse_emulate
@@ -85,8 +85,8 @@ malum_lse_el1_sp1_entry:
     eret
 
 .Lnot_lse:
-    ldr     x0,       [sp, #264]
-    ldr     x2,       [sp, #256]
+    ldp     x2, x0,   [sp, #256]
+    msr     nzcv, x2
     ldp     x30, x1,  [sp, #240]
     msr     spsr_el1, x2
     msr     elr_el1,  x1
@@ -104,12 +104,10 @@ malum_lse_el1_sp1_entry:
     ldp     x6,  x7,  [sp, #48]
     ldp     x4,  x5,  [sp, #32]
     ldp     x2,  x3,  [sp, #16]
-    mov     x16, x0
-    ldp     x0,  x1,  [sp, #0]
-    add     sp, sp, #288
-    br      x16
-
-.Lpass_sp0_full:
+    // Select the vector before restoring x0. No guest register is scratch at XNU entry.
+    cbnz    x0, .Lpass_sp1_full
+    ldp     x0, x1, [sp], #288
     b       xnu_el1_sp0_sync
 .Lpass_sp1_full:
+    ldp     x0, x1, [sp], #288
     b       xnu_el1_sp1_sync
