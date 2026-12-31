@@ -51,7 +51,6 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 ## Not there yet
 
 - The drive's interrupt
-- A test of more than 32 cores with Malum on a real machine
 - More than 64 cores: the scheduler keeps a set of cores in one 64-bit word
 - A clock: the kernel reads 1970
 - USB, network, and everything with a picture
