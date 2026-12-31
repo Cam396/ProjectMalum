@@ -52,7 +52,6 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 ## Not there yet
 
 - The drive's interrupt
-- A test of more than 32 cores with Malum on a real machine
 - More than 126 cores: the kernel's ticket locks count those who wait in 7 bits
 - Turning cores off, when there are more than 64
 - A clock: the kernel reads 1970
