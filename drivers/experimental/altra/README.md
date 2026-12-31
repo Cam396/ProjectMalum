@@ -1,7 +1,7 @@
 # Ampere Altra
 
 What the machines with Ampere's Altra and Altra Max share. So far it is enough for a kernel that prints to the serial console, on up to 32 cores, and
-for reading an NVMe drive.
+for an NVMe drive.
 
 | File | What it does |
 |---|---|
@@ -48,7 +48,6 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 
 ## Not there yet
 
-- A test of writing to the drive on a real machine: so far that only ran in an emulator, with the Raspberry Pi's part of the driver
 - The drive's interrupt
 - More than 32 cores: the kernel's arrays have to be moved
 - A clock: the kernel reads 1970
