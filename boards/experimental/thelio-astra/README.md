@@ -76,6 +76,21 @@ Add `--apple-usb-coherent --build-dir build/work/thelio-astra/kext` to `build_ma
 [MALUM-AUSB] xHCI 1.1, id=0x30421b21
 ```
 
+## Network
+
+**Not tried with Malum yet.** The same way of giving the built-in Intel I210 to Apple's driver works in macos-on-ampere. It needs USB as above, and an installed macOS with
+[writing](#writing-to-the-drive) allowed: the driver runs in user space and needs macOS's background programs, which a shell with `-s` doesn't start. Add the port to the machine's file (`lspci -D | grep I210`):
+
+```bash
+sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 --usb 0003:04:00.0 --i210 0003:05:00.0 > machine.json
+```
+
+The packer does the rest. The driver says so once macOS has found the port:
+
+```text
+[MALUM-I210] ready for Apple's driver
+```
+
 ## What it looks like
 
 After about two minutes (shortened, from a start with `--cpus 32`):
