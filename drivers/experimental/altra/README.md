@@ -9,7 +9,7 @@ for an NVMe drive.
 | `altra_entry.cpp`, `altra_board.hpp` | Where our code starts in the kernel. It calls the board's own file in `kext/`, which starts and stops the drivers |
 | `nvme_altra.cpp`, `pci_altra.hpp` | The chip's part of core's NVMe driver, read-only unless `altra_machine.py --allow-writes` got the drive's serial number. It uses the link and the addresses as UEFI leaves them, and asks the drive instead of waiting for an interrupt |
 | `usb_altra.cpp`, `usb_bridge_altra.hpp` | Gives an xHCI controller to Apple's own USB driver ([how](../../../docs/APPLE-USB-STACK.md)). Only if the kernel and the payload are made for it |
-| `i210_altra.cpp`, `i210_altra.hpp`, `i210_function_altra.hpp` | Gives an Intel I210 network port to Apple's own driver, next to the USB controller. Only if the machine's file has the port. Not tried on a machine yet |
+| `i210_altra.cpp`, `i210_altra.hpp`, `i210_function_altra.hpp` | Gives an Intel I210 network port to Apple's own driver, next to the USB controller. Only if the machine's file has the port |
 | `boot_device_altra.cpp` | Tells core's driver that the kernel may start from the drive |
 | `boot/altra_machine.py` | Runs on the machine and writes down its addresses, from ACPI and Linux |
 | `boot/altra_interrupts.py` | Finds an interrupt that no device uses, in ACPI, for the network port |
@@ -72,6 +72,7 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 - Turning cores off, when there are more than 64
 - Setting the clock from macOS: it's lost at the next start
 - The USB controller's own interrupt, and more than one controller
-- A test of the network port, and everything with a picture
+- Everything with a picture
+- The network port's own interrupt
 - Page-by-page TLB flushes, which the Raspberry Pi's EL2 stub turns on
 - Machines with two processors
