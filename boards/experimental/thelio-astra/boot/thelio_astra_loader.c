@@ -168,11 +168,13 @@ static efi_status read_at(struct efi_file *file, uint64_t from, void *to, uint64
 static uint32_t now(void) {
     struct efi_time t;
     if (EFI_ERROR(g_system->runtime_services->get_time(&t, 0))) return 0;
-    if (t.year < 1970u || t.year > 2105u || t.month < 1u || t.month > 12u || t.day < 1u || t.day > 31u) return 0;
+    if (t.year < 1970u || t.year > 2105u || t.month < 1u || t.month > 12u || t.day < 1u || t.day > 31u)
+        return 0;
     if (t.hour > 23u || t.minute > 59u || t.second > 59u) return 0;
     /* Years from March on, so that the leap day is the last one */
     const uint64_t year = t.month > 2u ? t.year : t.year - 1u, month = (t.month + 9u) % 12u;
-    const uint64_t days = year * 365u + year / 4u - year / 100u + year / 400u + (month * 153u + 2u) / 5u + t.day - 1u;
+    const uint64_t days =
+        year * 365u + year / 4u - year / 100u + year / 400u + (month * 153u + 2u) / 5u + t.day - 1u;
     int64_t seconds = (int64_t)(days - 719468u) * 86400 + t.hour * 3600 + t.minute * 60 + t.second;
     if (t.zone != EFI_UNSPECIFIED_TIMEZONE) seconds += t.zone * 60;
     return seconds > 0 ? (uint32_t)seconds : 0;
