@@ -895,14 +895,27 @@ def prepare(args, rep, mode: str) -> Plan:
             need_cache += media.ipsw_left(args.cache)
         if not all((args.cache / "images" / n).is_file() for n, _ in media.IMAGES.values()):
             need_cache += SPACE_IMAGES
-    need_image = 0 if p.reuse else (SPACE_BUILD if mode == "build" else SPACE_COMPOSE_MIN)
-    if mode == "direct" and not p.reuse:
+    if p.reuse:
+        need_image = 0
+    elif mode == "build":
+        need_image = SPACE_BUILD
+    elif mode == "direct":
         need_cache, need_image = install_linux.SPACE_CACHE, 0 if p.drive else install_linux.SPACE_IMAGE
+    elif args.base_image and not compose.is_url(args.base_image) and not args.base_image.endswith((".gz", ".xz")) and \
+            Path(args.base_image).expanduser().is_file():
+        base = Path(args.base_image).expanduser()
+        need_image = compose.allocated(base, 0, base.stat().st_size) + SPACE_COMPOSE_MIN
+    else:  # a packed base or one from the internet: what it unpacks to isn't known, but the image has an end
+        need_image = min(SPACE_BUILD, p.size + SPACE_COMPOSE_MIN) if p.size else SPACE_BUILD
+    disks = {}
     for where, need in ((args.cache, need_cache), (p.image.parent, need_image)):
         existing = where
         while not existing.exists():
             existing = existing.parent
         free = shutil.disk_usage(existing).free
+        key = os.stat(existing).st_dev
+        disks[key] = (disks[key][0] + need if key in disks else need, free, existing)
+    for need, free, existing in disks.values():
         if need and free < need:
             raise InstallError(f"{free / 1e9:.0f} GB free in {existing}; this run needs about {need / 1e9:.0f} GB "
                                "there", events.PREFLIGHT)
@@ -1459,8 +1472,9 @@ def doctor(args, rep) -> int:
         clt = subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True).returncode == 0
         if not clt:
             missing.append("Xcode command line tools (xcode-select --install)")
-        check("tools", "ok" if not missing else ("fail" if mode == "build" else "warn"),
-              "all present" if not missing else f"missing {', '.join(missing)}")
+        bad = None if missing or mode != "build" else install_linux.probe_clang("/usr/bin/clang")
+        check("tools", "fail" if bad else ("ok" if not missing else ("fail" if mode == "build" else "warn")),
+              bad or ("all present" if not missing else f"missing {', '.join(missing)}"))
     elif mode == "direct":
         check("tools", *install_linux.tools_check())
     elif hostname == "linux":
@@ -1479,13 +1493,15 @@ def doctor(args, rep) -> int:
     free = shutil.disk_usage(existing).free
     need = 0
     if mode == "build":
-        need += media.ipsw_left(args.cache)
+        if not args.ipsw:
+            need += media.ipsw_left(args.cache)
         if any(v == "missing" for v in state["images"].values()):
             need += SPACE_IMAGES
         need += SPACE_BUILD
     elif mode == "direct":
         need = install_linux.SPACE_CACHE + (install_linux.SPACE_IMAGE if args.out else 0)
-    elif args.base_image and not compose.is_url(args.base_image) and Path(args.base_image).expanduser().is_file():
+    elif args.base_image and not compose.is_url(args.base_image) and not args.base_image.endswith((".gz", ".xz")) and \
+            Path(args.base_image).expanduser().is_file():
         base = Path(args.base_image).expanduser()
         need = compose.allocated(base, 0, base.stat().st_size) + SPACE_COMPOSE_MIN  # the composed copy
     else:
