@@ -107,32 +107,37 @@ int main(void) {
             entry = 0x05ED0480  # PI3_KC_ENTRY_PA
             sources = [Path(__file__).with_name("pi3_traps.S"), PI3 / "lse_el1.S", PI3 / "lse_el1.c",
                        PI3 / "crypto_core.c", PI3 / "crypto_vregs.S"]
-            linked = shim.clang_tools.build(work, sources, shim.PI3_LSE_CFLAGS,
-                                            f"SECTIONS {{ . = {entry:#x}; .text : {{ *(.text*) *(.rodata*) }} }}")
+            script = f"SECTIONS {{ . = {entry:#x}; .text : {{ *(.text*) *(.rodata*) }} }}"
+            linked = shim.clang_tools.build(work, sources, shim.PI3_LSE_CFLAGS, script)
             (work / "guest.bin").write_bytes(linked.data(".text"))
             # Only the synthetic test payload uses semihosting to return its result.
-            subprocess.run(["qemu-system-aarch64", "-M", "raspi3b", "-display", "none", "-serial", "stdio",
-                            "-semihosting", "-kernel", "vma2_el2_pi3.bin", "-device",
-                            f"loader,file=guest.bin,addr={entry:#x},force-raw=on"],
-                           cwd=work, check=True, timeout=10)
-            with self.subTest("reproduces at s1e1r defect"):
-                bad_c = work / "lse_el1_bad.c"
-                bad_c.write_text((PI3 / "lse_el1.c").read_text().replace("at s1e1w", "at s1e1r", 1))
-                bad_linked = shim.clang_tools.build(
-                    work,
-                    [Path(__file__).with_name("pi3_traps.S"), PI3 / "lse_el1.S", bad_c,
-                     PI3 / "crypto_core.c", PI3 / "crypto_vregs.S"],
-                    [*shim.PI3_LSE_CFLAGS, f"-I{PI3}"],
-                    f"SECTIONS {{ . = {entry:#x}; .text : {{ *(.text*) *(.rodata*) }} }}",
-                )
-                (work / "guest_bad.bin").write_bytes(bad_linked.data(".text"))
-                bad_run = subprocess.run(
-                    ["qemu-system-aarch64", "-M", "raspi3b", "-display", "none", "-serial", "stdio",
-                     "-semihosting", "-kernel", "vma2_el2_pi3.bin", "-device",
-                     f"loader,file=guest_bad.bin,addr={entry:#x},force-raw=on"],
-                    cwd=work, capture_output=True, timeout=10,
-                )
-                self.assertNotEqual(bad_run.returncode, 0)
+            qemu = ["qemu-system-aarch64", "-M", "raspi3b", "-display", "none", "-serial", "stdio",
+                    "-semihosting", "-kernel", "vma2_el2_pi3.bin", "-device",
+                    f"loader,file=guest.bin,addr={entry:#x},force-raw=on"]
+            subprocess.run(qemu, cwd=work, check=True, timeout=10)
+            probe = "if (!el1_translate_write(addr, &ipa)) return 0;"
+            mutations = (
+                ("read probe", (("at s1e1w", "at s1e1r"),)),
+                ("fault forwarded as an undefined instruction",
+                 (('__asm__ volatile("msr far_el1, %0\\nmsr esr_el1, %1" ::"r"(va), "r"(esr) : "memory");',
+                   "(void)esr;"),)),
+                ("probe only before the HVC",
+                 ((probe, ""), ("if (!hvc_lse_el2(ipa,", "if (!el1_translate_write(addr, &ipa) || !hvc_lse_el2(ipa,"))),
+            )
+            for name, changes in mutations:
+                with self.subTest(name):
+                    source = (PI3 / "lse_el1.c").read_text()
+                    for old, new in changes:
+                        self.assertIn(old, source)
+                        source = source.replace(old, new)
+                    bad_c = work / "lse_el1_bad.c"
+                    bad_c.write_text(source)
+                    linked = shim.clang_tools.build(
+                        work, [bad_c if src.name == "lse_el1.c" else src for src in sources],
+                        [*shim.PI3_LSE_CFLAGS, f"-I{PI3}"], script)
+                    (work / "guest.bin").write_bytes(linked.data(".text"))
+                    # A nested abort arrives with the emulator's registers, so the stage number can be anything.
+                    self.assertNotEqual(subprocess.run(qemu, cwd=work, capture_output=True, timeout=10).returncode, 0)
 
     @unittest.skipUnless(shutil.which("qemu-system-aarch64") and shutil.which("clang"),
                          "needs QEMU and clang")
@@ -339,9 +344,20 @@ int main(void) {
                 ("l3[l3_i] = desc_4k;", "model_write_u64(&l3[l3_i], desc_4k);"),
                 ("parent[idx] = 0ULL;", "model_write_u64(&parent[idx], 0ULL);"),
             )
+            # Not reached by the model: halts must fail the test, and stage 2 protection is out of scope.
+            # Without these the slice only assembles on an arm64 host.
+            replacements += (
+                ('__asm__ volatile("wfe");', "__builtin_trap();"),
+                ('__asm__ volatile("tlbi ipas2e1is, %0" ::"r"(ipa_shifted) : "memory");',
+                 "(void)ipa_shifted; __builtin_trap();"),
+                ('__asm__ volatile("dsb ish\\ntlbI vmalle1is\\ndsb ish\\nisb" ::: "memory");', "__builtin_trap();"),
+                ('__asm__ volatile("tlbi ipas2e1is, %0\\ndsb ish\\ntlbi vmalle1is\\ndsb ish\\nisb" '
+                 '::"r"(ipa_shifted)\n                     : "memory");', "(void)ipa_shifted; __builtin_trap();"),
+            )
             for old, new in replacements:
                 self.assertGreaterEqual(patched.count(old), 1, old)
                 patched = patched.replace(old, new)
+            self.assertNotIn("__asm__", patched)
             return patched
 
         preamble = """

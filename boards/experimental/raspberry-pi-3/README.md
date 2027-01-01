@@ -32,7 +32,7 @@ python3 core/kext/build_malum_kext.py --board raspberry-pi-3 --experimental --co
 
 With clang and qemu-system-aarch64 installed, the test suite also boots small synthetic
 payloads without Apple inputs: `pi3_traps.S` checks guest register readback, a live
-block-to-table remap, recycled shadow tables, read-only atomic write rejection,
+block-to-table remap, recycled shadow tables, page fault forwarding and retry for kernel atomics,
 PAR_EL1 preservation on rejection and success, writable atomic tracking under EL2, the atomic HVC (including full-width IPA checks)
 and both synchronous exception vectors; `pi3_vgic_qemu.c` exercises `vgic_bcm2837.c`
 with the virtual timer alone, unexpected local sources alone and both together.

@@ -113,7 +113,7 @@ _start:
 
     // Full-width IPA above 4 GiB whose low 32 bits fall in RAM must be rejected.
     ldr x9, =0x06008000
-    str xzr, [x9]
+    stp xzr, xzr, [x9]
     ldr x0, =0x77770010
     ldr x1, =0x106008000
     mov x2, #8
@@ -156,6 +156,8 @@ xnu_el1_sp1_sync:
 
 .global xnu_el1_sp0_sync
 xnu_el1_sp0_sync:
+    cmp x20, #8
+    b.eq el1_sp0_page_in
     cmp x20, #4
     b.ne fail
     cmp x16, #0x123
@@ -181,6 +183,9 @@ vectors:
 
 .org 0xb80
 el1_sp1_lse_reject:
+    mrs x9, esr_el1
+    cmp x9, x25
+    b.ne fail
     mrs x9, par_el1
     cmp x9, x24
     b.ne fail
@@ -204,6 +209,45 @@ el1_sp1_lse_reject:
     mov x22, #1
     eret
 
+// XNU must see the abort as if the atomic itself took it: registers, both stack
+// pointers and PAR intact. Then map the page and retry, as its fault path does.
+el1_sp0_page_in:
+    mrs x9, esr_el1
+    cmp x9, x25
+    b.ne fail
+    mrs x9, far_el1
+    cmp x9, x23
+    b.ne fail
+    mrs x9, elr_el1
+    cmp x9, x21
+    b.ne fail
+    mrs x9, par_el1
+    cmp x9, x24
+    b.ne fail
+    cmp x0, #1
+    b.ne fail
+    cmp x1, #0x88
+    b.ne fail
+    cmp x2, x23
+    b.ne fail
+    cmp x16, #0x555
+    b.ne fail
+    cmp x18, #0x666
+    b.ne fail
+    cmp sp, x19
+    b.ne fail
+    mrs x9, sp_el0
+    add x9, x9, #0x4000
+    cmp x9, x19
+    b.ne fail
+    str x26, [x27]
+    dsb sy
+    tlbi vmalle1
+    dsb sy
+    isb
+    add x22, x22, #1
+    eret
+
 stage5_start:
     // Clear guest L3 tables 0x0700c000 and 0x07010000 (16 KiB each).
     ldr x9, =0x0700c000
@@ -222,6 +266,11 @@ stage5_start:
     ldr x9, =0x9999aaaabbbbcccc
     ldr x10, =0x08010000
     str x9, [x10]
+    mov x9, #41
+    ldr x10, =0x08014000
+    str x9, [x10]
+    ldr x10, =0x08018000
+    str x9, [x10]
 
     // 0x0700c000: L3[0]=RW 0x08004000, L3[1]=unmapped, L3[2]=RO 0x08008000, L3[3]=RW 0x106008000.
     ldr x9, =0x0700c000
@@ -239,7 +288,7 @@ stage5_start:
     msr sctlr_el1, x14
     isb
 
-    // Stage 5: read-only guest mapping is readable, but rejects an atomic write with original frame intact.
+    // Stage 5: an atomic write to a read-only mapping reaches XNU as a write permission fault, frame intact.
     mov x20, #5
     // Seed PAR with a different successful translation. Check it at XNU entry
     // and after a successful write through a stage-2 tracked page.
@@ -259,6 +308,7 @@ stage5_start:
     ldr x2, =0x08008000
     mov x23, x2
     adr x21, ro_lse_site
+    ldr x25, =0x9600004f // ESR: data abort from EL1, write, level 3 permission fault
     mov x22, xzr
     cmp x0, x0
 ro_lse_site:
@@ -286,6 +336,7 @@ ro_lse_site:
     ldr x2, =0x0800c004
     mov x23, x2
     adr x21, hi_lse_site
+    ldr x25, =0x96000043 // level 3 address size fault: the output address is beyond TCR_EL1.IPS
     mov x22, xzr
     cmp x0, x0
 hi_lse_site:
@@ -294,6 +345,22 @@ hi_lse_site:
     b.ne fail
     ldr x9, =0x06008000
     ldr x9, [x9]
+    cbnz x9, fail
+
+    // EL2 refuses an unaligned atomic on a writable page. XNU gets the undefined instruction, not an abort.
+    ldr x2, =0x06008004
+    mov x23, x2
+    adr x21, unaligned_lse_site
+    mov x25, #0x02000000
+    mov x22, xzr
+    cmp x0, x0
+unaligned_lse_site:
+    .inst 0xf8200041 // ldadd x0, x1, [x2]
+    cmp x22, #1
+    b.ne fail
+    ldr x9, =0x06008000
+    ldp x9, x10, [x9]
+    orr x9, x9, x10
     cbnz x9, fail
 
     // Stage 6: writable guest mapping works under EL2 page-table tracking (tracked L3[1] @ 0x0700c008).
@@ -340,6 +407,54 @@ hi_lse_site:
     isb
     mrs x10, par_el1
     tbz x10, #0, fail
+
+    // Stage 8: an atomic from EL1t on an unmapped, then on a read-only page. XNU resolves the abort
+    // and the retried instruction takes effect once.
+    mov x20, #8
+    ldr x27, =0x07010008 // L3[1], unmapped
+    ldr x9, =0x08018783
+    str x9, [x27, #8]    // L3[2], read-only
+    dsb sy
+    isb
+    mrs x24, par_el1
+    msr spsel, #0
+    mov x16, #0x555
+    mov x18, #0x666
+    mov x0, #1
+    mov x1, #0x88
+    mov x22, xzr
+    ldr x2, =0x0a004000
+    mov x23, x2
+    ldr x25, =0x96000047 // level 3 translation fault
+    ldr x26, =0x08014703
+    adr x21, unmapped_lse_site
+unmapped_lse_site:
+    .inst 0xf8200041 // ldadd x0, x1, [x2]
+    cmp x22, #1
+    b.ne fail
+    cmp x1, #41
+    b.ne fail
+    ldr x9, [x2]
+    cmp x9, #42
+    b.ne fail
+
+    mov x1, #0x88
+    ldr x2, =0x0a008000
+    mov x23, x2
+    ldr x25, =0x9600004f // level 3 permission fault
+    ldr x26, =0x08018703
+    add x27, x27, #8
+    adr x21, cow_lse_site
+cow_lse_site:
+    .inst 0xf8200041 // ldadd x0, x1, [x2]
+    cmp x22, #2
+    b.ne fail
+    cmp x1, #41
+    b.ne fail
+    ldr x9, [x2]
+    cmp x9, #42
+    b.ne fail
+    msr spsel, #1
 
     mrs x14, sctlr_el1
     bic x14, x14, #1

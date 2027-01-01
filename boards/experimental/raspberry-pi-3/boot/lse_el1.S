@@ -2,7 +2,8 @@
 // Pure ARMv8.0-A EL1 trampoline for LSE atomic and cryptography emulation for Cortex-A53 (BCM2837).
 // Installed ahead of XNU's VBAR_EL1+0x000 (el1_sp0_sync) and VBAR_EL1+0x200 (el1_sp1_sync).
 // ESR_EL1 is not put back: the outer value is gone before this code starts (see XNU_FLEH_SAVED_STATE_READS), and
-// EL2 traps writes to it (HCR_EL2.TVM), which would double the cost of every emulated instruction.
+// EL2 traps writes to it (HCR_EL2.TVM), which would double the cost of every emulated instruction. Only an atomic
+// on a page that can't be written sets it, with FAR_EL1, to forward a data abort.
 // Preserves x18 (XNU platform register) and all registers/NZCV when forwarding to XNU.
 .text
 .balign 4
