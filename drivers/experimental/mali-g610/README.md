@@ -26,7 +26,7 @@ the bank along with the VM. Reconnection waits for any outstanding reservation t
 become calls from `rk3588_mali_uapi.h`. No bundle links it yet.
 An Orange Pi 5 has run it with Mesa on top. What to know about it:
 
-- The kernel takes one call at a time per connection, so an allocation waits while a stream runs.
+- The kernel takes one call at a time per connection, and streams beside them. An unmap waits while a stream runs.
 - The registers of the command stream belong to the connection. Only one Mesa context at a time can use it.
 - When a stream fails, everything queued behind it is lost too. The program replaces its Panthor group and then
   calls `malum_drm_clear_loss()`.
@@ -50,8 +50,6 @@ the Pi's shaders stay as they are. There is no Metal plug-in for this GPU yet: o
 
 What is known to be wrong or missing:
 
-- `[[position]]` in fragment functions lacks the half pixel, so it names a pixel's corner.
-- The second color of dual-source blending is taken for a render target of its own.
 - `MTLPixelFormatBGR10_XR` (554) is refused.
 - Nothing is shown on a display: that needs kernel calls which are not in `rk3588_mali_uapi.h`.
 
