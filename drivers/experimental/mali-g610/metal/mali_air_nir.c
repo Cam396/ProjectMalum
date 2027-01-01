@@ -297,8 +297,7 @@ static bool center_frag_coord_cb(nir_builder *b, nir_intrinsic_instr *in, void *
     if (in->intrinsic != nir_intrinsic_load_frag_coord) return false;
     b->cursor = nir_after_instr(&in->instr);
     nir_def *half = nir_imm_vec4(b, 0.5f, 0.5f, 0.0f, 0.0f);
-    nir_def *pos =
-        nir_fadd(b, &in->def, nir_channels(b, half, nir_component_mask(in->def.num_components)));
+    nir_def *pos = nir_fadd(b, &in->def, nir_channels(b, half, nir_component_mask(in->def.num_components)));
     nir_def_rewrite_uses_after(&in->def, pos);
     return true;
 }
