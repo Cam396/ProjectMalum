@@ -102,11 +102,12 @@ Tested with the Base System and a write-protected drive, on 2026-12-31:
 
 More cores don't make everything faster: the jobs in memory got through about 5 GB/s with 64 cores and 1.4 GB/s with 126.
 
-An installed macOS hasn't been started with more than 32 cores yet.
+An installed macOS has been started once with 126 cores and [writing](#writing-to-the-drive) on, for about five minutes. It did the test described there, and 126 processes at once
+wrote 32 MiB and 20 small files each. All checksums were right, also under another kernel, and all volumes were without errors.
 
 ## Writing to the drive
 
-An installed macOS needs it. **It has worked in one start of about five minutes, with 32 cores.** A mistake in the driver could damage everything on that drive, so have a copy of what's on it.
+An installed macOS needs it. **It has worked in two starts of about five minutes, with 32 and with 126 cores.** A mistake in the driver could damage everything on that drive, so have a copy of what's on it.
 
 `lsblk -d -o NAME,SERIAL,MODEL` shows the serial numbers. Describe the machine again with the drive's own, and make the payload again:
 
@@ -117,7 +118,7 @@ sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.
 The kernel asks the drive for its serial number, too, and only writes if it's the same. The number is then in `machine.json` and `payload.bin`. The packer leaves
 `-s` out, so `launchd` starts all of macOS.
 
-In that start a program on the installed macOS wrote 1 GiB and 2,000 small files, emptied the file cache and read them back. All checksums were right, and again
+In the first start a program on the installed macOS wrote 1 GiB and 2,000 small files, emptied the file cache and read them back. All checksums were right, and again
 later under another kernel. A read-only check of all volumes found no errors before or after. From the serial console (shortened):
 
 ```text
