@@ -9,7 +9,7 @@ that have an Ampere Altra is in [`drivers/experimental/altra/`](../../../drivers
 
 | | |
 |---|---|
-| For | Thelio Astra with an Ampere Altra Max with 128 cores, which macOS gets all, and 512 GB |
+| For | Thelio Astra with an Ampere Altra Max with 128 cores, all of which macOS gets, and 512 GB |
 | Serial console | The BMC's serial over LAN, 115,200 baud 8N1 |
 | Needs | Linux on another drive, for the steps below and as the way back |
 
