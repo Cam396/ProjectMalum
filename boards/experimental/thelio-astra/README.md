@@ -58,6 +58,17 @@ sudo efibootmgr --create-only --disk /dev/nvme1n1 --part 1 --label Malum --loade
 
 `sudo efibootmgr --bootnext` with the number that this shows starts it at the next restart only. After that, or if the machine is switched off and on, Linux is back.
 
+## USB
+
+**Not tried on the machine yet.** Describe the machine with the USB controller, too (`lspci -D | grep -i xhci`), and make the kernel and the payload for it:
+
+```bash
+sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 --usb 0003:04:00.0 > machine.json
+```
+
+Add `--apple-usb-coherent --build-dir build/work/thelio-astra/kext` to `build_malum_kext.py`, and `--usb-layout build/work/thelio-astra/kext/apple_usb.json` to
+`pack_thelio_astra.py`. Apple's driver then has the controller to itself.
+
 ## What it looks like
 
 After about two minutes (shortened):
