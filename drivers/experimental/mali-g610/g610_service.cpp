@@ -224,7 +224,8 @@ IOReturn method(void *self, uint32_t selector, IOExternalMethodArguments *a, IOE
     auto &c = state(self);
     auto caller = kpi_current_task();
     if (!caller || c.access.task != caller) return kIOReturnNotPrivileged;
-    if (only_waits(selector) || runs_beside(selector)) return c.access.open(caller) ? dispatch(c, selector, *a) : kIOReturnAborted;
+    if (only_waits(selector) || runs_beside(selector))
+        return c.access.open(caller) ? dispatch(c, selector, *a) : kIOReturnAborted;
     if (!enter(c, caller)) return kIOReturnAborted;
     const auto rc = dispatch(c, selector, *a);
     leave(c);
