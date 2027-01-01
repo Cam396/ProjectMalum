@@ -50,7 +50,6 @@ the Pi's shaders stay as they are. There is no Metal plug-in for this GPU yet: o
 
 What is known to be wrong or missing:
 
-- `[[base_vertex]]` isn't the first vertex in draws without an index buffer.
 - `MTLPixelFormatBGR10_XR` (554) is refused.
 - Nothing is shown on a display: that needs kernel calls which are not in `rk3588_mali_uapi.h`.
 

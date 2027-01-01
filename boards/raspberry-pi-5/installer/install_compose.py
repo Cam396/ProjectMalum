@@ -30,6 +30,7 @@ import uuid
 import zlib
 from pathlib import Path
 
+import apfs_read
 import apfs_xart
 import build_nvme_image as builder
 import fat32
@@ -110,9 +111,11 @@ def load_manifest(path: Path, stamp: bool = False) -> dict:
         m = json.loads(path.read_text())
     except (OSError, ValueError) as error:
         raise ComposeError(f"can't read the image manifest {path}: {error}", events.MEDIA) from None
-    image = m.get("image") if isinstance(m, dict) else None
-    if m.get("format") != MANIFEST_FORMAT or not isinstance(image, dict) or \
-            not str(image.get("sha256", "")).startswith(("sha256:", "unhashed:") if stamp else "sha256:") or not isinstance(image.get("size"), int):
+    if not isinstance(m, dict) or m.get("format") != MANIFEST_FORMAT:
+        raise ComposeError(f"{path} is not a malum-install image manifest ({MANIFEST_FORMAT})", events.MEDIA)
+    image = m.get("image")
+    if not isinstance(image, dict) or not str(image.get("sha256", "")).startswith(("sha256:", "unhashed:") if stamp else "sha256:") or \
+            isinstance(image.get("size"), bool) or not isinstance(image.get("size"), int) or image["size"] < 0:
         raise ComposeError(f"{path} is not a malum-install image manifest ({MANIFEST_FORMAT})", events.MEDIA)
     return m
 
@@ -162,6 +165,15 @@ def check_receipt(name: str | Path, manifest: dict) -> None:
                            events.MEDIA)
 
 
+def _image_grouped(image: Path, apfs: dict) -> bool:
+    """Inspect the APFS container directly when an older manifest omits system_data_grouped."""
+    try:
+        with image.open("rb") as f:
+            return apfs_read.system_data_grouped(f, apfs["first_lba"] * gpt.SECTOR)
+    except (apfs_read.ApfsError, OSError):
+        return False
+
+
 def check_base(image: Path, manifest: dict) -> dict:
     """Size, SHA-256 (stamped after the first check), layout and the xART role."""
     want = manifest["image"]
@@ -176,7 +188,11 @@ def check_base(image: Path, manifest: dict) -> dict:
     if roles.get("xART") != [apfs_xart.XART_ROLE]:
         raise ComposeError(f"{image}: the iSC xART volume has roles {roles.get('xART')}, not xART. Rebuild the "
                            "base on a Mac with this checkout", events.MEDIA)
-    check_receipt(image, manifest)
+    receipt = manifest.get("receipt") or {}
+    if "system_data_grouped" in receipt:
+        check_receipt(image, manifest)
+    elif not _image_grouped(image, lay["apfs"]):
+        raise ComposeError(f"{image}: System and Data aren't volume-grouped. Rebuild the base", events.MEDIA)
     return lay
 
 
@@ -227,6 +243,7 @@ def packed_only(source: str, manifest: dict, cache: Path) -> Path | None:
     """The packed base image, if source is a local one and cache/base has no unpacked copy of it."""
     path = Path(source).expanduser()
     if is_url(source) or path.suffix not in (".gz", ".xz") or not path.is_file() or \
+            "system_data_grouped" not in (manifest.get("receipt") or {}) or \
             media.stamped(cache / "base" / path.name[:-3], manifest["image"]["sha256"]):
         return None
     return path.resolve()
