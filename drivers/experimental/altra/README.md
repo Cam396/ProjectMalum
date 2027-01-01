@@ -20,7 +20,7 @@ for an NVMe drive.
 the EL2 stub as Group 1, and from there to the kernel through the GIC's virtual CPU interface, in the group that the kernel expects.
 
 **The time.** The kernel expects a PL031 clock, which an Altra doesn't have. Its device tree points at a page of RAM instead, and the loader writes UEFI's time there just before it
-leaves UEFI. The kernel reads it once and counts on from there, so it's slow by the seconds in between. A UEFI clock without a time zone is taken as UTC.
+leaves UEFI. The kernel reads it once and counts on from there, so it's slow by the seconds in between: 9 on a Thelio Astra, most of them in the loader. A UEFI clock without a time zone is taken as UTC.
 
 **Core numbers.** Apple's kernel tells cores apart by the lowest 16 bits of `MPIDR_EL1`. Those repeat on the Altra. The stub shows each core the number of its
 GIC redistributor there. The device tree has the same numbers, and three instructions in the kernel find a redistributor by its number instead of its
