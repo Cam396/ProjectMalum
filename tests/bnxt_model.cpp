@@ -710,6 +710,10 @@ bool kpi_PE_get_default(const char *name, void *to, unsigned int size) {
     return true;
 }
 void kpi_OSObject_release(const OSObject *) {}
+int kpi_copyout(const void *from, uint64_t to, size_t size) {
+    memcpy(reinterpret_cast<void *>(to), from, size);
+    return 0;
+}
 int kpi_PE_parse_boot_argn(const char *name, void *value, int) {
     if (!g_no_join || !strcmp(name, "malum_sfp")) return 0;
     *static_cast<uint32_t *>(value) = 0u;
@@ -1077,6 +1081,17 @@ int main(int argc, char **argv) {
         check(g_if[u]->init.ioctl(g_if[u], 0x80206934ul, &mtu) == 0 && g_if[u]->mtu == 9000u, "MTU 9000");
         mtu.mtu = 9001;
         check(g_if[u]->init.ioctl(g_if[u], 0x80206934ul, &mtu) != 0, "MTU 9001 taken");
+        for (const unsigned long command : {0xC02C6938ul, 0xC0306938ul, 0xC02C6948ul, 0xC0306948ul}) {
+            uint8_t media[48] = {};
+            int kinds[2] = {-1, -1}, *list = kinds;
+            media[32] = 2; /* room in the list */
+            memcpy(media + ((command >> 16 & 0xFFu) == 0x30u ? 40 : 36), &list, sizeof(list));
+            check(g_if[u]->init.ioctl(g_if[u], command, media) == 0, "media",
+                  static_cast<long long>(command));
+            check(rd32(media + 24) == 3u && rd32(media + 28) == 0x100020u && rd32(media + 32) == 1u,
+                  "media's state");
+            check(kinds[0] == 0x20 && kinds[1] == -1, "list of media", kinds[0]);
+        }
         g_if[u]->out_packets = 0;
     }
     if (g_mode == "trouble") trouble();

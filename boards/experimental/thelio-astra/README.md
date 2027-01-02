@@ -105,8 +105,9 @@ The packer does the rest. The driver says so once macOS has found the port:
 
 ## SFP28
 
-The two SFP28 ports have a driver, but it hasn't run on the machine with Malum's kernel yet. The same driver works in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/SFP28.md), where it
-moved about 9.2 Gb/s in one direction at a time over a switch with 10 Gb/s.
+Both SFP28 ports started in one start of a write-protected shell with 128 cores on 2027-01-01. The one with a cable came up at 10 Gb/s and received 2607 frames in about 3 minutes without an error. Sending hasn't
+been tried with Malum's kernel yet. The same driver works in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/SFP28.md), where it moved about 9.2 Gb/s in one direction at a time over a
+switch with 10 Gb/s.
 
 Add one or both ports to the machine's file (`lspci -D | grep BCM57414`). Linux's log since its start has to be there, as it says where UEFI put their registers:
 
