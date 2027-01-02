@@ -4,6 +4,8 @@
 // How the plug-in reaches the GPU's kernel driver: its names, and what it does with buffers. Create and import
 // return the handle, the GPU's address and the real size.
 
+#define MALUM_GPU_DEVICE_CLASS "MalumV3DMTLDevice"
+#define MALUM_GPU_SERVICE_NAME "MalumV3DAccelerator"
 #define MALUM_GPU_VENDOR_NAME "Broadcom"
 #define MALUM_GPU_FAMILY_NAME "VideoCore VII"
 #define MALUM_GPU_PRODUCT_NAME "Broadcom VideoCore VII"
@@ -38,6 +40,18 @@ static inline __attribute__((always_inline)) void malum_bo_free(mach_port_t conn
 static inline void malum_bo_sync(mach_port_t conn, uint32_t handle) {
     const uint64_t in = handle;
     IOConnectCallScalarMethod(conn, MALUM_SYNC_BUFFER, &in, 1, NULL, NULL);
+}
+
+// Sync a host-memory mirror BO after uploading bytes for the GPU. A back end whose pre-submit
+// step cleans every job buffer can leave this empty.
+static inline void malum_bo_publish_mirror(mach_port_t conn, uint32_t handle) {
+    malum_bo_sync(conn, handle);
+}
+
+// Clean a texture's BO before the GPU reads it, for MALUM_GPU_CLEAN_TEXTURE_ONCE.
+static inline kern_return_t malum_bo_clean_for_gpu(mach_port_t conn, uint32_t handle) {
+    const uint64_t in = handle;
+    return IOConnectCallScalarMethod(conn, MALUM_SYNC_BUFFER, &in, 1, NULL, NULL);
 }
 
 static inline kern_return_t malum_bo_map_options(mach_port_t conn, uint32_t mem_type, uint32_t options,

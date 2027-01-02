@@ -45,7 +45,7 @@ static MalumV3DTexture *rv_ycc_picture(MalumV3DMTLDevice *dev, NSUInteger w, NSU
         /* WindowServer's textures that are small or above 40 MB (this one at 4K) start in host memory */
         p->_rvBoMissed = 1;
         p->_rvBoRetryNs = 0;
-        if (!malum_tex_ensure_gpu_va(p)) {
+        if (!rv_tex_ensure_bo(p)) {
             [p release];
             return nil;
         }
@@ -98,13 +98,13 @@ static BOOL rv_ycc_run(MalumV3DCommandBuffer *cb, int kernel, MalumV3DTexture *t
     int host = 0;
     /* what drew into either so far lands first */
     mfrp_desktop_barrier();
-    mfws_flush();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
     (void)malum_tex_ensure_gpu_va(t);
     MalumV3DComputePipelineState *pso = rv_builtin_pipeline(kernel, t->_device, why, sizeof(why));
     MalumV3DBuffer *rgb = pso ? rv_tex_mem(picture, rv_tex_plane(picture, 0), 0, 0, 0, t->_width * 8,
                                            t->_height, !store, &off, &pitch, &host, why, sizeof(why))
                               : nil;
-    if (rgb && (!t->_boHandle || !t->_gpuVa || host))
+    if (rgb && (!t->_boHandle || (!MALUM_GPU_BINDS_BY_HANDLE && !t->_gpuVa) || host))
         snprintf(why, sizeof(why), "%s has no GPU memory", host ? "the picture" : "the surface");
     else if (rgb && ((luma | chroma | off | t->_pitch | t->_alphaPitch | pitch) & 3u))
         snprintf(why, sizeof(why), "rows that do not start at a word");
@@ -116,6 +116,7 @@ static BOOL rv_ycc_run(MalumV3DCommandBuffer *cb, int kernel, MalumV3DTexture *t
                                              deallocator:nil];
         planes->_boHandle = t->_boHandle; /* not owned, as in rv_tex_mem */
         planes->_gpuVa = t->_gpuVa;
+        if (MALUM_GPU_BINDS_BY_HANDLE) planes->_iosurface = t->_iosurface;
         id m = (id)IOSurfaceCopyValue(t->_iosurface, (void *)@"IOSurfaceYCbCrMatrix");
         struct malum_ycbcr_planes p =
             malum_ycbcr_planes(f, m && [m isKindOfClass:[NSString class]] ? [(NSString *)m UTF8String] : NULL,
@@ -207,7 +208,7 @@ static void rv_ycc_end(MalumV3DRenderCommandEncoder *e) {
 /* A Y'CbCr surface that a draw into a recording reads (SkyLight copies between such surfaces): its colours, each
  * pixel with its own chroma sample, in a picture that lives as long as the encoder. */
 static MalumV3DTexture *rv_ycc_source(MalumV3DRenderCommandEncoder *e, MalumV3DTexture *t) {
-    if (!e->_planes || !e->_cb || !rv_ycc_on() || !rv_ycc_format(t)) return t;
+    if ((!e->_planes && MALUM_GPU_HAS_COMPOSITOR) || !e->_cb || !rv_ycc_on() || !rv_ycc_format(t)) return t;
     if (e->_yccSourceOf == t) return e->_yccSource;
     if (e->_yccSource) return t; /* one is all SkyLight needs */
     MalumV3DTexture *p = rv_ycc_picture(t->_device, t->_width, t->_height);

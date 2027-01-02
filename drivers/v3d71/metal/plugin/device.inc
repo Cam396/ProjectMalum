@@ -153,11 +153,13 @@ static void rv_composite_as_in_vm(void) {
         /* one background compile at a time in WindowServer, set before its first pipeline (a
          * compile uses up to three threads: fragment, coordinate and vertex shader, at utility
          * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. */
-        mfrp_set_compile_threads(1);
+        mfrp_set_compile_threads(MALUM_GPU_WS_COMPILE_THREADS);
         /* render passes and the compositor share the kernel queue (rv_ws_ordered) */
-        mfrp_set_foreign_wait(mfws_wait_queued);
-        mfws_set_pre_flush(rv_ws_pre_flush);
-        if (MALUM_GRAPHICS_DIAGNOSTICS) mf_waitstat_set_extra(rv_ws_gpu_report);
+        if (MALUM_GPU_HAS_COMPOSITOR) {
+            mfrp_set_foreign_wait(mfws_wait_queued);
+            mfws_set_pre_flush(rv_ws_pre_flush);
+        }
+        if (MALUM_GPU_HAS_IOKIT_DIAG && MALUM_GRAPHICS_DIAGNOSTICS) mf_waitstat_set_extra(rv_ws_gpu_report);
     } else {
         /* Apps can opt out with MALUM_NO_METAL_APP.
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
@@ -170,6 +172,12 @@ static void rv_composite_as_in_vm(void) {
     if (!self) return nil;
     mach_port_t conn = gDev.conn;
     const BOOL opening = !conn;
+    uint64_t registryID = 0;
+    if (MALUM_GPU_REQUIRE_REGISTRY_ID && (IORegistryEntryGetRegistryEntryID(port, &registryID) ||
+                                          !registryID || (!opening && registryID != gDev.registryID))) {
+        [self release];
+        return nil;
+    }
     if (opening && malum_open_gpu(port, &conn) != KERN_SUCCESS) {
         [self release];
         return nil;
@@ -182,14 +190,17 @@ static void rv_composite_as_in_vm(void) {
     }
     gDev.accelPort = port;
     gDev.conn = conn;
-    IORegistryEntryGetRegistryEntryID(port, &gDev.registryID);
+    if (MALUM_GPU_REQUIRE_REGISTRY_ID)
+        gDev.registryID = registryID;
+    else
+        IORegistryEntryGetRegistryEntryID(port, &gDev.registryID);
     gDev.ver = info.ver;
     gDev.iprev = info.iprev;
     gDev.totalQpus = info.total_qpus;
     /* The 3D/2D engine context (about 10 MB of GPU buffers) serves WindowServer's compositor and
      * the experimental application render passes (MALUM_METAL_APP); application compute
      * pipelines use mfcs, which allocates on first use. */
-    if (!gDev.hwCtx.initialized && !getenv("MALUM_CPU_ONLY") &&
+    if (MALUM_GPU_HAS_V3D_RENDERER && !gDev.hwCtx.initialized && !getenv("MALUM_CPU_ONLY") &&
         (gDev.isWindowServer || getenv("MALUM_METAL_APP"))) {
         if (gDev.iprev && malum_initialize(&gDev.hwCtx, gDev.conn, &info)) {
             char msg[96];
@@ -198,7 +209,8 @@ static void rv_composite_as_in_vm(void) {
             malum_public_log(msg);
         }
     }
-    if (gDev.isWindowServer && !gDev.displayDirectedSwaps && gDev.conn && !getenv("MALUM_CPU_ONLY")) {
+    if (malum_scanout_mapped() && gDev.isWindowServer && !gDev.displayDirectedSwaps && gDev.conn &&
+        !getenv("MALUM_CPU_ONLY")) {
         uint64_t version = 2u, outputs = 0u;
         uint32_t count = 1u;
         if (IOConnectCallScalarMethod(gDev.conn, MALUM_ENABLE_DISPLAY_SWAPS, &version, 1u, &outputs,
@@ -208,7 +220,7 @@ static void rv_composite_as_in_vm(void) {
             MALUM_TRACE("IOMFB display-directed hardware swaps enabled");
         }
     }
-    if (gDev.isWindowServer && gDev.conn && !gDisplay.cpu[0] &&
+    if (malum_scanout_mapped() && gDev.isWindowServer && gDev.conn && !gDisplay.cpu[0] &&
         malum_refresh_display(&gDisplay, gDev.conn) == MalumDisplayReplaced) {
         MALUM_TRACE("Mapped display %ux%u pitch=%u size=%u gpuVa=0x%x", gDisplay.mode.width,
                     gDisplay.mode.height, gDisplay.mode.pitch, gDisplay.mode.size, gDisplay.gpuVa);
@@ -328,7 +340,9 @@ static void rv_composite_as_in_vm(void) {
 - (NSString *)name {
     return [self productName];
 }
-- (uint64_t)registryID { return gDev.registryID ? gDev.registryID : 0x27127107ULL; }
+- (uint64_t)registryID {
+    return gDev.registryID || MALUM_GPU_REQUIRE_REGISTRY_ID ? gDev.registryID : 0x27127107ULL;
+}
 - (BOOL)hasUnifiedMemory { return YES; }
 - (BOOL)isLowPower { return NO; }
 - (BOOL)isHeadless { return NO; }
@@ -339,6 +353,7 @@ static void rv_composite_as_in_vm(void) {
 }
 /* an eighth of the memory: 1 GB (the kernel's limit) with 8 GB, 512 MB with 4 GB */
 - (NSUInteger)maxBufferLength {
+    if (MALUM_GPU_BUFFER_LIMIT) return MALUM_GPU_BUFFER_LIMIT;
     extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
     uint64_t m = 0;
     size_t n = sizeof(m);
@@ -346,10 +361,20 @@ static void rv_composite_as_in_vm(void) {
                                                                                 : 512UL * 1024UL * 1024UL;
 }
 - (NSUInteger)currentAllocatedSize { return (NSUInteger)gDev.allocatedBytes; }
-- (MTLSize)maxThreadsPerThreadgroup { MTLSize s = {1024, 1024, 1024}; return s; }
+- (MTLSize)maxThreadsPerThreadgroup {
+    if (MALUM_GPU_MAX_COMPUTE_THREADS) {
+        MTLSize s = {MALUM_GPU_MAX_COMPUTE_THREADS, MALUM_GPU_MAX_COMPUTE_THREADS,
+                     MALUM_GPU_MAX_COMPUTE_THREADS};
+        return s;
+    }
+    const NSUInteger n = rv_max_compute_threads();
+    MTLSize s = {n, n, n};
+    return s;
+}
 /* Memory the GPU works in: system RAM (no VRAM), bounded by V3D's 32-bit MMU address space;
  * 3/4 of RAM is left to the GPU like on other unified-memory Macs. */
 - (uint64_t)sharedMemorySize {
+    if (MALUM_GPU_VM_LIMIT) return MALUM_GPU_VM_LIMIT;
     uint64_t mem = 0;
     size_t len = sizeof(mem);
     if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) != 0 || !mem) mem = 4ULL << 30;
@@ -416,7 +441,7 @@ static void rv_composite_as_in_vm(void) {
 /* V3D's tile buffer holds 1 or 4 samples per pixel (TILE_RENDERING_MODE_CFG multisample_mode_4x);
  * 4x textures, render passes, resolves, sample masks, per-sample shading and texture2d_ms reads */
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count {
-    return count == 1 || count == 4;
+    return count == 1 || (MALUM_GPU_MAX_SAMPLE_COUNT > 1u && count == MALUM_GPU_MAX_SAMPLE_COUNT);
 }
 /* The encoder and pipeline accept one view. V3D has no multiview support. */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count {
@@ -452,6 +477,7 @@ static void rv_composite_as_in_vm(void) {
     return q;
 }
 - (id)newBufferWithLength:(NSUInteger)length options:(NSUInteger)options {
+    if (MALUM_GPU_BUFFER_LIMIT && length > MALUM_GPU_BUFFER_LIMIT) return nil;
     /* private storage (2 << 4): the app gets no pointer, so the CPU maps it only if the driver needs to */
     return [[MalumV3DBuffer alloc] initWithDevice:self
                                              conn:gDev.conn
@@ -471,6 +497,7 @@ static void rv_composite_as_in_vm(void) {
                         length:(NSUInteger)length
                        options:(NSUInteger)options
                    deallocator:(id)dealloc {
+    if (MALUM_GPU_BUFFER_LIMIT && length > MALUM_GPU_BUFFER_LIMIT) return nil;
     (void)options;
     if (!ptr || !length) return [self newBufferWithLength:(length ? length : 4096) options:options];
     return [[MalumV3DBuffer alloc] initNoCopyWithDevice:self bytes:ptr length:length deallocator:dealloc];
@@ -603,12 +630,16 @@ static const char *rv_tex_desc_refusal(id desc, BOOL iosurface, char *buf, size_
         [desc respondsToSelector:@selector(mipmapLevelCount)] ? [desc mipmapLevelCount] : 1u;
     if (tt == 8u)
         snprintf(buf, n, "texture type 8: multisample arrays are not supported");
+    else if (!MALUM_GPU_HAS_COMBINED_DS_TEXTURE && (pf == 260u || pf == 261u))
+        snprintf(buf, n, "combined depth/stencil planes are not supported");
+    else if (MALUM_GPU_MAX_SAMPLE_COUNT == 1u && (tt == 4u || sc > 1u))
+        snprintf(buf, n, "multisample texture storage is not supported");
     else if ((tt == 4u || sc > 1u) && gDev.isWindowServer)
         snprintf(buf, n,
                  "texture type %lu, sample count %lu: WindowServer's compositor renders single-sampled (4x "
                  "render passes are the application encoder's)",
                  (unsigned long)tt, (unsigned long)sc);
-    else if (tt == 4u && sc != 4u)
+    else if (tt == 4u && sc != MALUM_GPU_MAX_SAMPLE_COUNT)
         snprintf(
             buf, n,
             "sample count %lu: V3D's tile buffer holds 1 or 4 samples per pixel (supportsTextureSampleCount)",
@@ -765,17 +796,13 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
     tex->_rvLevels = levels > 1 ? levels : 1;
     tex->_allocationBytes = total;
     bytes = total; /* _bytesLen describes a single level-zero image */
-    int wantHwBo =
-        gDev.useHwBo || side > 1 || (imgs0 > 1 && bytes <= 64u * 1024u * 1024u) ||
-        (gIsWindowServer &&
-         ((levels > 1 && bytes <= 40u * 1024u * 1024u) ||
-          ((pf == 80u || pf == 81u || pf == 70u || pf == 71u || pf == 554u || pf == 555u || pf == 115u) &&
-           w >= 64 && h >= 64 && bytes <= 40u * 1024u * 1024u) ||
-          (pf == 63u /* RG16Uint render targets */ && w >= 8 && h >= 8 && bytes <= 16u * 1024u * 1024u) ||
-          ((pf == 1u || pf == 10u || pf == 11u) && w >= 8 && h >= 8 && bytes <= 4u * 1024u * 1024u) ||
-          /* RG8, R16 and RG16 that are drawn into: chroma and 10-bit planes on their way into a recording */
-          ((pf == 30u || pf == 20u || pf == 60u) && (rv_msg_u(desc, @selector(usage), 0) & 4u) && w >= 8 &&
-           h >= 8 && bytes <= 40u * 1024u * 1024u)));
+    if (MALUM_GPU_BUFFER_LIMIT && bytes > MALUM_GPU_BUFFER_LIMIT) {
+        [tex release];
+        return nil;
+    }
+    int wantHwBo = gDev.useHwBo || side > 1 || (imgs0 > 1 && bytes <= 64u * 1024u * 1024u) ||
+                   (gIsWindowServer &&
+                    MALUM_GPU_WS_TEXTURE_IN_BO(pf, levels, w, h, bytes, rv_msg_u(desc, @selector(usage), 0)));
     if (wantHwBo && gDev.conn) {
         uint64_t out3[3] = {0, 0, 0};
         if (rv_create_bo(gDev.conn, bytes, out3)) {
@@ -855,8 +882,7 @@ static BOOL rv_target_too_large(id desc) {
         rv_iosurface_refused(sid, "x420 needs R16Unorm luma or RG16Unorm chroma at level zero");
         return nil;
     }
-    /* Direct zero-copy userspace IOSurface mapping (plus lazy V3D MMU import via Selector 8
-     * in malum_tex_ensure_gpu_va) so both CPU and VideoCore VII share physical RAM zero-copy! */
+    /* Keep the CPU mapping locked. Import the surface lazily on first GPU use. */
     CFRetain(iosurface);
     uint32_t lockOpts = 0u;
     kern_return_t lkr = IOSurfaceLock(iosurface, 0u, NULL);
@@ -1070,7 +1096,7 @@ static const char *const kRvArgEncoderForms[RV_ARG_ENCODER_FORMS] = {
 static RvNewArgEncoder gRvArgEncoderNext[RV_ARG_ENCODER_FORMS];
 static id rv_fn_arg_encoder(int form, id fn, SEL sel, NSUInteger index, void *a, void *b) {
     id device = [fn device];
-    if (!malum_is_cls(device, "MalumV3DMTLDevice")) return gRvArgEncoderNext[form](fn, sel, index, a, b);
+    if (!malum_is_cls(device, MALUM_GPU_DEVICE_CLASS)) return gRvArgEncoderNext[form](fn, sel, index, a, b);
     if (form >= 1 && form <= 3 && a) *(id *)a = nil; /* the reflection asked for with it */
     return [device newArgumentEncoderWithArguments:nil];
 }
@@ -1668,6 +1694,10 @@ static void malum_warn_stub_library(void) {
         if ([desc respondsToSelector:@selector(storageMode)]) h->_storageMode = (NSUInteger)[desc performSelector:@selector(storageMode)];
         if ([desc respondsToSelector:@selector(cpuCacheMode)]) h->_cpuCacheMode = (NSUInteger)[desc performSelector:@selector(cpuCacheMode)];
     }
+    if (MALUM_GPU_BUFFER_LIMIT && h->_size > MALUM_GPU_BUFFER_LIMIT) {
+        [h release];
+        return nil;
+    }
     return h;
 }
 - (id)newFence {
@@ -1824,7 +1854,7 @@ static void malum_warn_stub_library(void) {
     return 128;
 }
 - (NSUInteger)maxTotalComputeThreadsPerThreadgroup {
-    return 1024;
+    return rv_max_compute_threads();
 }
 - (NSUInteger)maxComputeThreadgroupMemoryAlignmentBytes {
     return 16;
@@ -1887,7 +1917,7 @@ static void malum_warn_stub_library(void) {
 - (id)newBufferWithIOSurface:(void *)surf {
     if (!surf) return nil;
     const size_t sz = IOSurfaceGetAllocSize(surf);
-    if (!sz) return nil;
+    if (!sz || (MALUM_GPU_BUFFER_LIMIT && sz > MALUM_GPU_BUFFER_LIMIT)) return nil;
     CFRetain(surf);
     uint32_t lockOpts = 0u;
     kern_return_t lkr = IOSurfaceLock(surf, 0u, NULL);
@@ -1913,7 +1943,8 @@ static void malum_warn_stub_library(void) {
     buf->_contents = base;
     buf->_length = sz;
     uint32_t h = 0, va = 0;
-    if (gDev.conn && malum_import(gDev.conn, IOSurfaceGetID(surf), &h, &va) && h && va) {
+    if (gDev.conn && malum_import(gDev.conn, IOSurfaceGetID(surf), &h, &va) && h &&
+        (MALUM_GPU_BINDS_BY_HANDLE || va)) {
         buf->_boHandle = h;
         buf->_gpuVa = va;
     } /* else rv_buf_gpu gives GPU jobs a mirror of the surface's memory */

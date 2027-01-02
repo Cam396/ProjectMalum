@@ -49,7 +49,10 @@ static int rv_ws_air_mode(void) {
     static uint64_t sNext = 0;
     if (sEnv < 0) {
         const char *e = getenv("MALUM_WS_AIR");
-        sEnv = !e ? 1 : e[0] == '0' ? 0 : rv_contains(e, "2m") ? 2 : 1;
+        if (MALUM_GPU_HAS_COMPOSITOR)
+            sEnv = !e ? 1 : e[0] == '0' ? 0 : rv_contains(e, "2m") ? 2 : 1;
+        else
+            sEnv = !e ? 2 : e[0] == '0' ? 0 : rv_contains(e, "1") ? 1 : 2;
     }
     const uint64_t now = rv_uptime_ns();
     if (MALUM_GRAPHICS_DIAGNOSTICS && now >= sNext) {
@@ -372,10 +375,12 @@ static void rv_ws_compile_note(const char *line) {
 static void rv_ws_fold_setup(void) {
     static uint32_t done;
     if (!gIsWindowServer || __atomic_exchange_n(&done, 1u, __ATOMIC_RELAXED)) return;
-    static const struct mfrp_fold_ops ops = {mfws_flush_air, mfws_fold, mfws_fold_finish,
-                                             mfws_flush_before_pass};
-    mfrp_set_fold(&ops);
-    mfrp_set_compile_note(rv_ws_compile_note);
+    if (MALUM_GPU_HAS_COMPOSITOR) {
+        static const struct mfrp_fold_ops ops = {mfws_flush_air, mfws_fold, mfws_fold_finish,
+                                                 mfws_flush_before_pass};
+        mfrp_set_fold(&ops);
+    }
+    if (MALUM_GPU_HAS_IOKIT_DIAG) mfrp_set_compile_note(rv_ws_compile_note);
 }
 static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
     RvWsAir *w = (RvWsAir *)pso->_rvAir;
@@ -714,7 +719,7 @@ static void rv_mirror_upload_ranged(struct rv_mirror_set *ms, int ranged, int or
         gRvAirStat.mirCopied += copied;
         gRvAirStat.mirSkipped += b->_length - copied;
         if (!wrote[i]) continue;
-        malum_bo_sync(gDev.conn, b->_mirHandle);
+        malum_bo_publish_mirror(gDev.conn, b->_mirHandle);
     }
     if (ordered) {
         memcpy(ms->rng + from, done + from, (ms->n - from) * sizeof(*done));
@@ -725,7 +730,7 @@ static void rv_mirror_upload_ranged(struct rv_mirror_set *ms, int ranged, int or
     free(done);
 }
 static void rv_ws_air_upload(struct rv_mirror_set *ms, int ranged) {
-    rv_mirror_upload_ranged(ms, ranged, 0);
+    rv_mirror_upload_ranged(ms, ranged, MALUM_GPU_ORDERED_MIRRORS);
 }
 /* Records what one recorded AIR draw can read of each mirrored buffer it uses (mir) in the
  * pass's set. Reads follow mfrp_buffer_reads: a pointer argument the translation bounds reads up
@@ -1122,7 +1127,7 @@ static int rv_glass_dump(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeline
         if (![pso->_fragName hasPrefix:@"glass_background"]) return -1;
     }
     rv_ws_air_pass_end(e);
-    mfws_flush();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
     mfrp_desktop_barrier();
     const MTLScissorRect all = {0, 0, 4096, 4096};
     if (slot >= 0) {
@@ -1189,6 +1194,7 @@ static BOOL rv_ws_air_pass_open(MalumV3DRenderCommandEncoder *e, const struct mf
         ca->pixel_format = (uint32_t)t->_pixelFormat;
         ca->handle = m->handle;
         ca->va = m->va;
+        if (MALUM_GPU_BINDS_BY_HANDLE) ca->alias = m->alias;
         ca->offset = m->offset;
         ca->width = m->width;
         ca->height = m->height;
@@ -1200,9 +1206,10 @@ static BOOL rv_ws_air_pass_open(MalumV3DRenderCommandEncoder *e, const struct mf
         ca->store = 1;
         memcpy(ca->clear, e->_clears[i], sizeof(ca->clear));
     }
-    mfrp_set_bin_window(gIsWindowServer && !e->_planes && !rv_off_word("airwin"));
+    if (MALUM_GPU_HAS_TILE_OPT) mfrp_set_bin_window(gIsWindowServer && !e->_planes && !rv_off_word("airwin"));
     e->_airPass = mfrp_pass_begin(&pd, err, errSize);
     if (!e->_airPass) return NO;
+    if (gIsWindowServer && !e->_planes) malum_gpu_batch_prepare(e->_airPass);
     memset(e->_loads, 1, sizeof(e->_loads));
     e->_airDst = [dst retain];
     return YES;
@@ -1217,7 +1224,7 @@ static void rv_ws_clear_targets(MalumV3DRenderCommandEncoder *e) {
     char err[360] = "";
     rv_app_tex(&mt, e->_colorTex, NULL);
     mfrp_desktop_barrier();
-    mfws_flush();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
     if (!mfcs_init(gDev.conn) || !rv_ws_air_pass_open(e, &mt, err, sizeof(err)))
         rv_ws_air_log("%u colour attachments not cleared: %s", e->_targets,
                       err[0] ? err : "V3D back end unavailable");
@@ -1245,8 +1252,13 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
             if (!rv_ws_mirror_queue()) mfrp_wait_draw(b->_mirHandle);
         }
         rv_ws_air_upload(e->_airMir, gIsWindowServer && !rv_off_word("mirrange"));
+        if (MALUM_GPU_ORDERED_MIRRORS)
+            for (NSUInteger i = e->_airMir->exactFrom; e->_airMir->exact && i < e->_airMir->n; ++i)
+                mfrp_pass_note_range(pass, e->_airMir->b[i]->_mirHandle, e->_airMir->rng[i].lo,
+                                     e->_airMir->rng[i].hi);
     }
-    if (gIsWindowServer && dst && dst->_width >= 1280 && dst->_height >= 720 && !rv_off_word("airbbox"))
+    if (MALUM_GPU_HAS_TILE_OPT && gIsWindowServer && dst && dst->_width >= 1280 && dst->_height >= 720 &&
+        !rv_off_word("airbbox"))
         mfrp_ws_bound_draws(pass, rv_ws_air_uploaded, e->_airMir);
     MalumV3DTexture *root = rv_tex_root(dst);
     uint64_t stored;
@@ -1255,8 +1267,12 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
     const BOOL trackedSurface = gIsWindowServer && !e->_planes && root && root == dst && root->_iosurface &&
                                 root->_boHandle && IOSurfaceGetID(root->_iosurface);
     if (root && e->_cb && !e->_planes && !root->_parentBuf &&
-        (trackedSurface || (!root->_iosurface && (gIsWindowServer || !e->_airMir || !e->_airMir->n))))
-        mfrp_enqueue(pass, &e->_cb->_renderTicket);
+        (trackedSurface || (!root->_iosurface && (gIsWindowServer || !e->_airMir || !e->_airMir->n)))) {
+        if (gIsWindowServer)
+            malum_gpu_batch_enqueue(pass, &e->_cb->_renderTicket);
+        else
+            mfrp_enqueue(pass, &e->_cb->_renderTicket);
+    }
     if (gIsWindowServer)
         mfrp_set_async(rv_ws_pass_order()); /* the copies made at its end (rp_copy_shadows) */
     const int ok = rv_end_color_pass(pass, root, &stored, &us, err, sizeof(err));
@@ -1293,7 +1309,8 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
         sNext = sNext < 4096 ? sNext * 4 : sNext + 4096;
         uint64_t nTr = 0, nCo = 0;
         uint32_t nQ = 0, nTh = 0;
-        mfrp_debug_counts(&nTr, &nCo, &nQ, &nTh); /* each distinct pipeline translated once */
+        if (MALUM_GPU_HAS_IOKIT_DIAG)
+            mfrp_debug_counts(&nTr, &nCo, &nQ, &nTh); /* each distinct pipeline translated once */
         rv_ws_air_log(
             "AIR: %llu draws in %llu passes (last: %u draws, %llu us); hand path: %llu draws while their "
             "variant compiled, %llu declined; %llu lost in failed passes; mfrp: %llu translations, %llu "
@@ -1355,7 +1372,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
                 sb->buffers[i].va = bva;
                 sb->buffers[i].owned_bo = rv_owned_buffer(b);
                 if (b->_iosurface) sb->buffers[i].surface_id = IOSurfaceGetID(b->_iosurface);
-                sb->buffers[i].offset = (uint32_t)off;
+                sb->buffers[i].offset = rv_bind_offset(b, off);
                 sb->buffers[i].size = off < b->_length ? (uint32_t)(b->_length - off) : 0;
                 if (s && b->_contents && off < b->_length)
                     sb->buffers[i].contents = (const uint8_t *)b->_contents + off;
@@ -1432,7 +1449,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
         dr.index_type = (uint8_t)(it == 1u ? 1 : 0);
         dr.index.handle = bh;
         dr.index.va = bva;
-        dr.index.offset = (uint32_t)ibo;
+        dr.index.offset = rv_bind_offset((MalumV3DBuffer *)ibObj, ibo);
         dr.index.owned_bo = rv_owned_buffer((MalumV3DBuffer *)ibObj);
         void *surface = ((MalumV3DBuffer *)ibObj)->_iosurface;
         if (surface) dr.index.surface_id = IOSurfaceGetID(surface);
@@ -1471,14 +1488,14 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
     /* A texture that is also the pass's target is read from it (the
      * readiness check below asks for the variant mfrp_draw will use). */
     st.copy_self_reads = (uint8_t)rv_off_word("selfcopy");
-    if (e->_airPass && e->_airDst == dst)
+    if (MALUM_GPU_HAS_TILE_OPT && e->_airPass && e->_airDst == dst)
         st.raster_fragment_mask |= mfrp_self_read_mask((struct mfrp_pass *)e->_airPass, &st);
     /* mfrp_draw takes over a pending translation or waits for the compiler.
      * A draw without a built-in renderer must not disappear on a cold cache. Nor is glass drawn by the
      * approximation meanwhile: WindowServer redraws only what is damaged, so a menu or the Dock kept that
      * look until something else changed there. "glassdefer" in malum_off: the approximation, as before. */
-    const BOOL waitCompile =
-        w->needsShader || dynamicShader || e->_planes || (w->glass && !rv_off_word("glassdefer"));
+    const BOOL waitCompile = !MALUM_GPU_HAS_COMPOSITOR || w->needsShader || dynamicShader || e->_planes ||
+                             (w->glass && !rv_off_word("glassdefer"));
     const int ready = waitCompile ? 1 : mfrp_draw_ready(&st, err, sizeof(err));
     if (ready < 0) {
         rv_mirror_free(&mir);
@@ -1505,8 +1522,8 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
      * job may stay open: the pass joins it, or mfrp ends it before the pass runs. */
     if (texMirrors || !gIsWindowServer) {
         mfrp_desktop_barrier();
-        mfws_flush();
-    } else {
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
+    } else if (MALUM_GPU_HAS_COMPOSITOR) {
         struct mfws_use uses[2 * (MFCS_MAX_BUFFERS + MFCS_MAX_TEXTURES) + MFRP_MAX_RTS];
         unsigned n = 0;
         for (unsigned i = 1; i < e->_targets; ++i) {
@@ -1562,7 +1579,8 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
             e->_airMir = (struct rv_mirror_set *)calloc(1, sizeof(struct rv_mirror_set));
             if (e->_airMir) e->_airMir->ranged = 1;
         }
-        if (e->_airMir) mfrp_pass_set_prepare_split(e->_airPass, rv_mirror_prepare_render, e->_airMir);
+        if (MALUM_GPU_HAS_PASS_SPLIT && e->_airMir)
+            mfrp_pass_set_prepare_split(e->_airPass, rv_mirror_prepare_render, e->_airMir);
     }
     if (!mfrp_draw((struct mfrp_pass *)e->_airPass, &st, &dr, err, sizeof(err))) {
         /* not recorded; the pass's earlier draws stand */

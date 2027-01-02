@@ -26,6 +26,7 @@
         /* a view owns only its registration, label and kernel mirror; the storage is the root's */
         retire_texture(self);
         if (_csMirH && _conn) {
+            if (MALUM_GPU_CACHES_BUFFER_BOS) mfrp_wait_resource(_csMirH);
             if (_csMirMap) malum_bo_unmap(_conn, _csMirH, (mach_vm_address_t)(uintptr_t)_csMirMap);
             mfcs_invalidate_bo(_csMirH); /* its jobs, and the tiled copies kept under its handle */
             malum_bo_free(_conn, _csMirH);
@@ -37,7 +38,7 @@
     }
     if (_boHandle) {
         mfrp_wait_resource(_boHandle);
-        mfws_flush();
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
     }
     /* A new texture may get this memory: it must not inherit the mark that keeps WindowServer from drawing
      * the output of a kernel that did not run. A surface or buffer may still have other textures. */
@@ -369,7 +370,7 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
     }
 
     if (gIsWindowServer) mfrp_desktop_barrier();
-    mfws_flush();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
     uint8_t *pixels = (uint8_t *)root->_contents + plan.offset;
     if (output) {
         /* the reader takes what a queued pass draws (asyncpass also queues IOSurface targets) */
