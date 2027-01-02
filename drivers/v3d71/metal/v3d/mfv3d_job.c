@@ -1,11 +1,9 @@
-/* mfv3d_job.c - render pass encoder for V3D 7.1: binning control list (BCL),
+/* mfv3d_job.c - render pass encoder for V3D 4.2 and 7.1: binning control list (BCL),
  * rendering control list (RCL), the generic per-tile list, shader state
  * records, uniform streams and texture/sampler state.
  *
  * The packet sequences follow Mesa (MIT): src/gallium/drivers/v3d/v3dx_rcl.c,
- * v3dx_draw.c, v3dx_job.c and src/broadcom/vulkan/v3dvx_cmd_buffer.c, with
- * the V3D 7.1 branches only. One color render target, no depth, no MSAA in
- * stage 1. */
+ * v3dx_draw.c, v3dx_job.c and src/broadcom/vulkan/v3dvx_cmd_buffer.c. */
 #include "mfv3d_cl.h"
 #include "grid.h"
 
@@ -147,6 +145,13 @@ static void rt_internal(enum mf_format f, uint32_t *type, uint32_t *bpp, uint32_
         return;
     case MF_FORMAT_RG16F:
     case MF_FORMAT_R16F:
+#if V3D_VERSION < 71
+        /* 4.2 blends with the alpha the tile holds room for, or with 1: give it four halves */
+        *type = V3D_INTERNAL_TYPE_16F;
+        *bpp = V3D_INTERNAL_BPP_64;
+        *bytes = 8;
+        return;
+#endif
         *type = V3D_INTERNAL_TYPE_16F;
         *bpp = V3D_INTERNAL_BPP_32;
         *bytes = 4;
@@ -584,6 +589,18 @@ bool mf_tfu_raster_to_uif(struct mf_device *dev, const struct mf_surface *src, c
         if (sb || skb) mf_perf_record_sync(0, sb, skb, 0, 0);
     }
     tfu->iia = src->bo->offset + src->offset;
+#if V3D_VERSION < 71
+    /* the same function's 4.2 branch: the output format shares a word with the address */
+    tfu->icfg =
+        (V3D33_TFU_ICFG_FORMAT_RASTER << V3D33_TFU_ICFG_FORMAT_SHIFT) | (otype << V3D33_TFU_ICFG_TTYPE_SHIFT);
+    tfu->ioa = (dst->bo->offset + dst->offset) |
+               ((V3D33_TFU_IOA_FORMAT_LINEARTILE + (mesa_tiling(dst->tiling) - V3D_TILING_LINEARTILE))
+                << V3D33_TFU_IOA_FORMAT_SHIFT);
+    if (dst->tiling == MF_TILING_UIF_NO_XOR || dst->tiling == MF_TILING_UIF_XOR)
+        tfu->icfg |= (dst->padded_height_ub -
+                      DIV_ROUND_UP_U(storage_extent(dst->height, dst->format), 2 * v3d_utile_height(cpp)))
+                     << V3D33_TFU_ICFG_OPAD_SHIFT;
+#else
     tfu->icfg = (V3D71_TFU_ICFG_FORMAT_RASTER << V3D71_TFU_ICFG_IFORMAT_SHIFT) |
                 (otype << V3D71_TFU_ICFG_OTYPE_SHIFT);
     tfu->ioa = dst->bo->offset + dst->offset;
@@ -592,6 +609,7 @@ bool mf_tfu_raster_to_uif(struct mf_device *dev, const struct mf_surface *src, c
         << V3D71_TFU_IOC_FORMAT_SHIFT;
     /* padded height in UIF blocks */
     tfu->v71_ioc |= dst->padded_height_ub << V3D71_TFU_IOC_STRIDE_SHIFT;
+#endif
     tfu->iis = src->stride / cpp;
     return true;
 }
@@ -599,6 +617,18 @@ bool mf_tfu_raster_to_uif(struct mf_device *dev, const struct mf_surface *src, c
 /* ------------------------------------------------------------------------ */
 /* Job begin: BCL prolog                                                     */
 /* ------------------------------------------------------------------------ */
+
+/* 7.1 takes the tile size; 4.2 derives the same one from the targets (v3d_choose_tile_size). */
+#if V3D_VERSION >= 71
+#define MF_BIN_TILES(cfg, job)                                                                               \
+    cfg.log2_tile_width = log2_tile_size((job)->tile_w);                                                     \
+    cfg.log2_tile_height = log2_tile_size((job)->tile_h)
+#else
+#define MF_BIN_TILES(cfg, job)                                                                               \
+    cfg.number_of_render_targets = (job)->bin_targets;                                                       \
+    cfg.multisample_mode_4x = (job)->bin_msaa;                                                               \
+    cfg.maximum_bpp_of_all_render_targets = (job)->max_bpp
+#endif
 
 static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_job_pool *job_pool_arg,
                           const struct mf_surface *color, const struct mf_surface *color1,
@@ -801,6 +831,12 @@ static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_j
     const uint32_t rt_max_bpp = tile_cfg ? tile_cfg[1] : max_bpp;
     const uint32_t rt_total_bpp = tile_cfg ? tile_cfg[2] : total_bpp;
     const bool is_msaa = tile_cfg ? (tile_cfg[3] != 0) : false;
+    if (rt_count > V3D_MAX_RENDER_TARGETS(V3D_VERSION)) return false;
+#if V3D_VERSION == 42
+    job->bin_targets = rt_count;
+    job->max_bpp = rt_max_bpp;
+    job->bin_msaa = is_msaa;
+#endif
     v3d_choose_tile_size(dev->devinfo, rt_count, rt_max_bpp, rt_total_bpp, is_msaa, false, &job->tile_w,
                          &job->tile_h);
     job->draw_tiles_x = DIV_ROUND_UP_U(job->width, job->tile_w);
@@ -869,8 +905,7 @@ static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_j
     mf_cl_emit(&job->bcl, TILE_BINNING_MODE_CFG, cfg) {
         cfg.width_in_pixels = job->width;
         cfg.height_in_pixels = job->height;
-        cfg.log2_tile_width = log2_tile_size(job->tile_w);
-        cfg.log2_tile_height = log2_tile_size(job->tile_h);
+        MF_BIN_TILES(cfg, job);
     }
     /* There's definitely nothing in the VCD cache we want. */
     mf_cl_emit(&job->bcl, FLUSH_VCD_CACHE, bin);
@@ -1235,6 +1270,20 @@ static void pack_texture_state(struct mf_cl *cl, const struct mf_texture_binding
         tex.image_width = s->width;
         tex.image_height = s->height;
         tex.texture_base_pointer = mf_addr(s->bo, s->offset);
+#if V3D_VERSION == 42
+        /* 4.2 has neither the r/b swap nor the transfer function field: the swap goes into the swizzle */
+        tex.srgb = s->format == MF_FORMAT_RGBA8_SRGB || s->format == MF_FORMAT_BGRA8_SRGB ||
+                   s->format == MF_FORMAT_ASTC_8X8_SRGB;
+        if (swap_rb(s->format)) {
+#define MF_SWAP_RB(c) ((c) == SWIZZLE_RED ? SWIZZLE_BLUE : (c) == SWIZZLE_BLUE ? SWIZZLE_RED : (c))
+            tex.swizzle_r = MF_SWAP_RB(tex.swizzle_r);
+            tex.swizzle_g = MF_SWAP_RB(tex.swizzle_g);
+            tex.swizzle_b = MF_SWAP_RB(tex.swizzle_b);
+            tex.swizzle_a = MF_SWAP_RB(tex.swizzle_a);
+#undef MF_SWAP_RB
+        }
+        (void)base;
+#else
         tex.transfer_func = (s->format == MF_FORMAT_RGBA8_SRGB || s->format == MF_FORMAT_BGRA8_SRGB ||
                              s->format == MF_FORMAT_ASTC_8X8_SRGB)
                                 ? TRANSFER_FUNC_SRGB
@@ -1245,6 +1294,7 @@ static void pack_texture_state(struct mf_cl *cl, const struct mf_texture_binding
         tex.chroma_offset_y = 1;
         tex.texture_base_pointer_cb = base >> 6;
         tex.texture_base_pointer_cr = base >> 6;
+#endif
     }
 }
 
@@ -1349,7 +1399,7 @@ static void emit_texture_state(struct draw_ctx *dc, uint32_t unit) {
         rec.base_instance_id_read_by_vertex_shader = _vs->uses_biid;                                         \
     } while (0)
 
-static enum V3D71_Primitive hw_prim_mode(uint8_t p) {
+static enum V3DX(Primitive) hw_prim_mode(uint8_t p) {
     switch (p) {
     case MF_PRIM_TRIANGLE_STRIP:
         return V3D_PRIM_TRIANGLE_STRIP;
@@ -1366,8 +1416,8 @@ static enum V3D71_Primitive hw_prim_mode(uint8_t p) {
     }
 }
 
-static void emit_flat_cb(struct mf_cl *bcl, int off, uint32_t v, enum V3D71_Varying_Flags_Action lo,
-                         enum V3D71_Varying_Flags_Action hi) {
+static void emit_flat_cb(struct mf_cl *bcl, int off, uint32_t v, enum V3DX(Varying_Flags_Action) lo,
+                         enum V3DX(Varying_Flags_Action) hi) {
     mf_cl_emit(bcl, FLAT_SHADE_FLAGS, f) {
         f.varying_offset_v0 = off;
         f.flat_shade_flags_for_varyings_v024 = v;
@@ -1376,8 +1426,8 @@ static void emit_flat_cb(struct mf_cl *bcl, int off, uint32_t v, enum V3D71_Vary
     }
 }
 
-static void emit_nopersp_cb(struct mf_cl *bcl, int off, uint32_t v, enum V3D71_Varying_Flags_Action lo,
-                            enum V3D71_Varying_Flags_Action hi) {
+static void emit_nopersp_cb(struct mf_cl *bcl, int off, uint32_t v, enum V3DX(Varying_Flags_Action) lo,
+                            enum V3DX(Varying_Flags_Action) hi) {
     mf_cl_emit(bcl, NON_PERSPECTIVE_FLAGS, f) {
         f.varying_offset_v0 = off;
         f.non_perspective_flags_for_varyings_v024 = v;
@@ -1386,8 +1436,8 @@ static void emit_nopersp_cb(struct mf_cl *bcl, int off, uint32_t v, enum V3D71_V
     }
 }
 
-static void emit_centroid_cb(struct mf_cl *bcl, int off, uint32_t v, enum V3D71_Varying_Flags_Action lo,
-                             enum V3D71_Varying_Flags_Action hi) {
+static void emit_centroid_cb(struct mf_cl *bcl, int off, uint32_t v, enum V3DX(Varying_Flags_Action) lo,
+                             enum V3DX(Varying_Flags_Action) hi) {
     mf_cl_emit(bcl, CENTROID_FLAGS, f) {
         f.varying_offset_v0 = off;
         f.centroid_flags_for_varyings_v024 = v;
@@ -1397,8 +1447,8 @@ static void emit_centroid_cb(struct mf_cl *bcl, int off, uint32_t v, enum V3D71_
 }
 
 static bool emit_var_flags(struct mf_cl *bcl, uint32_t n, const uint32_t *flags,
-                           void (*cb)(struct mf_cl *, int, uint32_t, enum V3D71_Varying_Flags_Action,
-                                      enum V3D71_Varying_Flags_Action)) {
+                           void (*cb)(struct mf_cl *, int, uint32_t, enum V3DX(Varying_Flags_Action),
+                                      enum V3DX(Varying_Flags_Action))) {
     bool any = false;
     for (uint32_t i = 0; i < n; i++) {
         if (!flags[i]) continue;
@@ -1500,6 +1550,19 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     * starts with the geometry shader's record and parameters (v3dvx_cmd_buffer.c
     * cmd_buffer_emit_gl_shader_state: GL_SHADER_STATE_INCLUDING_GS points at them) */
     struct mf_cl *ind = &job->indirect;
+#if V3D_VERSION == 42
+    /* what 4.2 reads for the components an attribute does not have: 0, 0, 0, 1 of its type */
+    mf_cl_align(ind, 16);
+    const struct mf_addr defaults = mf_cl_address(ind);
+    for (uint32_t i = 0; i < (p->num_vattrs ? p->num_vattrs : 1); i++) {
+        const uint8_t t = i < p->num_vattrs ? draw->attr_type[i] : MF_ATTR_FLOAT;
+        const bool whole = t == MF_ATTR_UINT || t == MF_ATTR_INT || t == MF_ATTR_USHORT ||
+                           t == MF_ATTR_SHORT || t == MF_ATTR_UBYTE || t == MF_ATTR_BYTE;
+        for (int k = 0; k < 3; k++)
+            mf_cl_u32(ind, 0);
+        mf_cl_u32(ind, whole ? 1 : 0x3f800000u);
+    }
+#endif
     mf_cl_align(ind, 32);
     struct mf_addr rec_addr = mf_cl_address(ind);
     if (p->has_gs) {
@@ -1555,13 +1618,19 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             }
         }
     }
+#if V3D_VERSION >= 71
     if (job->dev->has_draw_index_record) {
         mf_cl_emit_struct(ind, GL_SHADER_STATE_RECORD_DRAW_INDEX, rec) {
             FILL_SHADER_RECORD(rec, p, csu, vsu, fsu);
         }
-    } else {
+    } else
+#endif
+    {
         mf_cl_emit_struct(ind, GL_SHADER_STATE_RECORD, rec) {
             FILL_SHADER_RECORD(rec, p, csu, vsu, fsu);
+#if V3D_VERSION == 42
+            rec.address_of_default_attribute_values = defaults;
+#endif
         }
     }
 
@@ -1678,8 +1747,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
         !draw->discard && (draw->cull_mode != MF_CULL_FRONT || draw->prim_type == MF_PRIM_POINTS ||
                            draw->prim_type == MF_PRIM_LINES || draw->prim_type == MF_PRIM_LINE_STRIP);
     const bool cfg_rev = !draw->discard && draw->cull_mode != MF_CULL_BACK;
-    const enum V3D71_Compare_Function cfg_dfunc =
-        draw->depth_enable ? (enum V3D71_Compare_Function)draw->depth_func : V3D_COMPARE_FUNC_ALWAYS;
+    const enum V3DX(Compare_Function) cfg_dfunc =
+        draw->depth_enable ? (enum V3DX(Compare_Function))draw->depth_func : V3D_COMPARE_FUNC_ALWAYS;
     const bool cfg_zupd = draw->depth_enable && draw->depth_write;
     bool cfg_blend = p->blend_enable;
     if (draw->rt) {
@@ -1687,13 +1756,15 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
         for (uint32_t i = 0; i < job->nrt; i++)
             cfg_blend |= draw->rt[i].blend;
     }
-    const uint32_t cfg_key = ((uint32_t)cfg_fwd) | ((uint32_t)cfg_rev << 1) |
-                             ((uint32_t)draw->front_ccw << 2) | ((uint32_t)draw->provoking_first << 3) |
-                             ((uint32_t)draw->wireframe << 4) | ((uint32_t)draw->depth_clamp << 5) |
-                             ((uint32_t)draw->depth_bias_enable << 6) | (((uint32_t)cfg_dfunc & 0x7u) << 7) |
-                             ((uint32_t)cfg_zupd << 10) | ((uint32_t)draw->depth_bounds_enable << 11) |
-                             ((uint32_t)draw->stencil_enable << 12) | ((uint32_t)job->msaa << 13) |
-                             ((uint32_t)cfg_blend << 14);
+    uint32_t cfg_key = ((uint32_t)cfg_fwd) | ((uint32_t)cfg_rev << 1) | ((uint32_t)draw->front_ccw << 2) |
+                       ((uint32_t)draw->provoking_first << 3) | ((uint32_t)draw->wireframe << 4) |
+                       ((uint32_t)draw->depth_clamp << 5) | ((uint32_t)draw->depth_bias_enable << 6) |
+                       (((uint32_t)cfg_dfunc & 0x7u) << 7) | ((uint32_t)cfg_zupd << 10) |
+                       ((uint32_t)draw->depth_bounds_enable << 11) | ((uint32_t)draw->stencil_enable << 12) |
+                       ((uint32_t)job->msaa << 13) | ((uint32_t)cfg_blend << 14);
+#if V3D_VERSION == 42
+    cfg_key |= (uint32_t)(job->ez_state != MF_EZ_DISABLED) << 15;
+#endif
     if (!bc_valid || bc->cfg_bits_key != cfg_key) {
         mf_cl_emit(bcl, CFG_BITS, cfg) {
             /* culling is for triangles, but V3D drops points and lines too without this bit */
@@ -1704,12 +1775,17 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             cfg.clockwise_primitives = draw->front_ccw;
             cfg.direct3d_provoking_vertex = draw->provoking_first;
             cfg.direct3d_wireframe_triangles_mode = draw->wireframe;
+#if V3D_VERSION >= 71
             cfg.z_clipping_mode = V3D_Z_CLIP_MODE_ZERO_TO_ONE;
             cfg.z_clamp_mode = draw->depth_clamp;
+            cfg.depth_bounds_test_enable = draw->depth_bounds_enable;
+#else
+            cfg.early_z_updates_enable = job->ez_state != MF_EZ_DISABLED;
+            cfg.early_z_enable = draw->depth_enable && job->ez_state != MF_EZ_DISABLED;
+#endif
             cfg.enable_depth_offset = draw->depth_bias_enable;
             cfg.depth_test_function = cfg_dfunc;
             cfg.z_updates_enable = cfg_zupd;
-            cfg.depth_bounds_test_enable = draw->depth_bounds_enable;
             cfg.stencil_enable = draw->stencil_enable;
             /* 4x passes rasterise at the sample positions; oversampling needs the perpendicular
              * end-cap line rule (v3dvx_pipeline.c pack_cfg_bits: diamond-exit does not support it) */
@@ -1736,10 +1812,10 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
                 mf_cl_emit(bcl, STENCIL_CFG, st) {
                     st.front_config = !draw->stencil_two_sided || s == 0;
                     st.back_config = !draw->stencil_two_sided || s == 1;
-                    st.stencil_test_function = (enum V3D71_Compare_Function)sf->func;
-                    st.stencil_test_fail_op = (enum V3D71_Stencil_Op)sf->fail_op;
-                    st.depth_test_fail_op = (enum V3D71_Stencil_Op)sf->depth_fail_op;
-                    st.stencil_pass_op = (enum V3D71_Stencil_Op)sf->pass_op;
+                    st.stencil_test_function = (enum V3DX(Compare_Function))sf->func;
+                    st.stencil_test_fail_op = (enum V3DX(Stencil_Op))sf->fail_op;
+                    st.depth_test_fail_op = (enum V3DX(Stencil_Op))sf->depth_fail_op;
+                    st.stencil_pass_op = (enum V3DX(Stencil_Op))sf->pass_op;
                     st.stencil_test_mask = sf->compare_mask;
                     st.stencil_write_mask = sf->write_mask;
                     st.stencil_ref_value = sf->ref;
@@ -1851,6 +1927,9 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             ss.mask = 0xf;
         }
     }
+#if V3D_VERSION < 71
+    if (draw->depth_bounds_enable) job->failed = true; /* the test came with 7.1 */
+#else
     if (draw->depth_bounds_enable) {
         if (!bc_valid || !bc->depth_bounds_valid ||
             !mf_f32_eq(bc->depth_bounds_min, draw->depth_bounds_min) ||
@@ -1864,6 +1943,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             bc->depth_bounds_max = draw->depth_bounds_max;
         }
     }
+#endif
     {
         const float dof = draw->depth_bias_enable ? draw->depth_bias_factor : 0.0f;
         const float dou = draw->depth_bias_enable ? draw->depth_bias_units : 0.0f;
@@ -1960,8 +2040,13 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     }
     if (!bc_valid || !mf_f32_eq(bc->vp_sx, dc.vp_scale[0]) || !mf_f32_eq(bc->vp_sy, dc.vp_scale[1])) {
         mf_cl_emit(bcl, CLIPPER_XY_SCALING, clip) {
+#if V3D_VERSION >= 71
             clip.viewport_half_width_in_1_64th_of_pixel = dc.vp_scale[0] * 64.0f;
             clip.viewport_half_height_in_1_64th_of_pixel = dc.vp_scale[1] * 64.0f;
+#else
+            clip.viewport_half_width_in_1_256th_of_pixel = dc.vp_scale[0] * 256.0f;
+            clip.viewport_half_height_in_1_256th_of_pixel = dc.vp_scale[1] * 256.0f;
+#endif
         }
         bc->vp_sx = dc.vp_scale[0];
         bc->vp_sy = dc.vp_scale[1];
@@ -2035,7 +2120,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             state.number_of_attribute_arrays = num_attrs;
         }
     }
-    const enum V3D71_Primitive prim_mode = hw_prim_mode(draw->prim_type);
+    const enum V3DX(Primitive) prim_mode = hw_prim_mode(draw->prim_type);
     const uint32_t ninst = draw->instance_count > 1 ? draw->instance_count : 1;
     if (draw->base_vertex != 0 || draw->first_instance != 0 || job->base_used) {
         mf_cl_emit(bcl, BASE_VERTEX_BASE_INSTANCE, bv) {
@@ -2159,7 +2244,7 @@ static uint32_t rt_img_format(enum mf_format f) {
     }
 }
 
-static enum V3D71_Internal_Depth_Type internal_depth_type(enum mf_format f) {
+static enum V3DX(Internal_Depth_Type) internal_depth_type(enum mf_format f) {
     switch (f) {
     case MF_FORMAT_D24S8:
         return V3D_INTERNAL_TYPE_DEPTH_24;
@@ -2230,6 +2315,21 @@ bool mf_job_copy_rt0(struct mf_job *job, const struct mf_surface *dst) {
     mf_job_add_bo(job, dst->bo);
     job->rt0_copy = *dst;
     return !job->failed;
+}
+
+static void emit_tile_clear(const struct mf_job *job, struct mf_cl *cl) {
+#if V3D_VERSION >= 71
+    (void)job;
+    mf_cl_emit(cl, CLEAR_RENDER_TARGETS, clear);
+#else
+    /* v3dx_rcl.c: depth and stencil too, unless the early clear does it */
+    const bool early =
+        job->has_zs && !job->zs[0].load && !job->zs[1].load && !job->zs[0].store && !job->zs[1].store;
+    mf_cl_emit(cl, CLEAR_TILE_BUFFERS, clear) {
+        clear.clear_z_stencil_buffer = !early;
+        clear.clear_all_render_targets = true;
+    }
+#endif
 }
 
 static void emit_general_tile_list(struct mf_job *job, uint32_t layer) {
@@ -2315,7 +2415,7 @@ static void emit_general_tile_list(struct mf_job *job, uint32_t layer) {
         }
     }
     /* reset the tile buffer to the clear colours for the next tile */
-    if (any_unloaded || zs_needs_tile_clear(job)) mf_cl_emit(cl, CLEAR_RENDER_TARGETS, clear);
+    if (any_unloaded || zs_needs_tile_clear(job)) emit_tile_clear(job, cl);
     mf_cl_emit(cl, END_OF_TILE_MARKER, end);
     mf_cl_emit(cl, RETURN_FROM_SUB_LIST, ret);
 
@@ -2417,8 +2517,7 @@ static void emit_generic_tile_list(struct mf_job *job, bool covered, bool store0
             store.buffer_to_store = NONE;
         }
     }
-    if ((job->has_color && job->load != MF_LOAD_LOAD) || zs_needs_tile_clear(job))
-        mf_cl_emit(cl, CLEAR_RENDER_TARGETS, clear);
+    if ((job->has_color && job->load != MF_LOAD_LOAD) || zs_needs_tile_clear(job)) emit_tile_clear(job, cl);
     mf_cl_emit(cl, END_OF_TILE_MARKER, end);
     mf_cl_emit(cl, RETURN_FROM_SUB_LIST, ret);
 
@@ -2823,10 +2922,75 @@ static void apply_bin_window(struct mf_job *job) {
     mf_cl_rewrite(&job->bcl, job->bin_cfg_at, TILE_BINNING_MODE_CFG, cfg) {
         cfg.width_in_pixels = job->width;
         cfg.height_in_pixels = job->height;
-        cfg.log2_tile_width = log2_tile_size(job->tile_w);
-        cfg.log2_tile_height = log2_tile_size(job->tile_h);
+        MF_BIN_TILES(cfg, job);
     }
 }
+
+#if V3D_VERSION < 71
+/* v3dx_rcl.c, 4.2: the clear colours of each target, then one packet with the types of all four. The
+ * hardware places the targets in the tile buffer itself. */
+static void emit_targets_v42(struct mf_job *job, struct mf_cl *rcl) {
+    uint32_t type[4] = {0}, bpp[4] = {0}, clamp[4] = {0};
+    const uint32_t n = job->general ? job->nrt : job->has_color1 ? 2 : job->has_color ? 1 : 0;
+    if (n > 4) {
+        job->failed = true;
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        const struct mf_surface *s = job->general ? &job->rt[i].surf : i ? &job->color1 : &job->color;
+        if (!s->bo) continue;
+        uint32_t bytes, w[4] = {0};
+        rt_internal(s->format, &type[i], &bpp[i], &bytes);
+        if (job->general)
+            rt_clear_words(s->format, job->rt[i].clear, w);
+        else if (i == 0 && s->format == MF_FORMAT_BGR10A2_UNORM) {
+            type[i] = V3D_INTERNAL_TYPE_16F;
+            bpp[i] = V3D_INTERNAL_BPP_64;
+            clamp[i] = V3D_RENDER_TARGET_CLAMP_NORM;
+            rt_clear_words(s->format,
+                           (const double[4]){job->clear_color[0], job->clear_color[1], job->clear_color[2],
+                                             job->clear_color[3]},
+                           w);
+        } else if (i == 0 && s->format != MF_FORMAT_RGBA16F)
+            pack_clear_color_rgba8(job->clear_color, w);
+        uint32_t pad = 0;
+        if (s->tiling == MF_TILING_UIF_NO_XOR || s->tiling == MF_TILING_UIF_XOR) {
+            const uint32_t h = v3d_utile_height(format_cpp(s->format)) * 2;
+            if (s->padded_height_ub - DIV_ROUND_UP_U(job->height, h) >= 15) pad = s->padded_height_ub;
+        }
+        mf_cl_emit(rcl, TILE_RENDERING_MODE_CFG_CLEAR_COLORS_PART1, clear) {
+            clear.clear_color_low_32_bits = w[0];
+            clear.clear_color_next_24_bits = w[1] & 0xffffff;
+            clear.render_target_number = i;
+        }
+        if (bpp[i] >= V3D_INTERNAL_BPP_64) {
+            mf_cl_emit(rcl, TILE_RENDERING_MODE_CFG_CLEAR_COLORS_PART2, clear) {
+                clear.clear_color_mid_low_32_bits = (w[1] >> 24) | (w[2] << 8);
+                clear.clear_color_mid_high_24_bits = (w[2] >> 24) | ((w[3] & 0xffff) << 8);
+                clear.render_target_number = i;
+            }
+        }
+        if (bpp[i] >= V3D_INTERNAL_BPP_128 || pad) {
+            mf_cl_emit(rcl, TILE_RENDERING_MODE_CFG_CLEAR_COLORS_PART3, clear) {
+                clear.uif_padded_height_in_uif_blocks = pad;
+                clear.clear_color_high_16_bits = w[3] >> 16;
+                clear.render_target_number = i;
+            }
+        }
+    }
+    mf_cl_emit(rcl, TILE_RENDERING_MODE_CFG_COLOR, rt) {
+#define MF_RT(k)                                                                                             \
+    rt.render_target_##k##_internal_bpp = bpp[k];                                                            \
+    rt.render_target_##k##_internal_type = type[k];                                                          \
+    rt.render_target_##k##_clamp = clamp[k]
+        MF_RT(0);
+        MF_RT(1);
+        MF_RT(2);
+        MF_RT(3);
+#undef MF_RT
+    }
+}
+#endif
 
 bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     struct mf_device *dev = job->dev;
@@ -2852,7 +3016,9 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         config.early_z_disable = !ez_ok;
         config.early_z_test_and_update_direction =
             (job->first_ez_state == MF_EZ_GT_GE) ? EARLY_Z_DIRECTION_GT_GE : EARLY_Z_DIRECTION_LT_LE;
+#if V3D_VERSION >= 71
         config.depth_buffer_disable = !job->has_zs && !job->counted;
+#endif
         if (job->has_zs) {
             config.internal_depth_type = internal_depth_type(job->zs_format);
             config.early_depth_stencil_clear = !zs_needs_load && !zs_needs_store;
@@ -2865,9 +3031,16 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
             job->general ? (job->nrt ? job->nrt : 1) : (job->has_color1 ? 2 : 1);
         config.multisample_mode_4x = job->msaa;
         config.double_buffer_in_non_ms_mode = false; /* it left tiles of old memory on the desktop */
+#if V3D_VERSION >= 71
         config.log2_tile_width = log2_tile_size(job->tile_w);
         config.log2_tile_height = log2_tile_size(job->tile_h);
+#else
+        config.maximum_bpp_of_all_render_targets = job->max_bpp;
+#endif
     }
+#if V3D_VERSION < 71
+    emit_targets_v42(job, rcl);
+#else
     if (job->general) {
         /* every target slot gets a configuration (empty slots a minimal one)
        * so FS output n always lands in tile-buffer target n */
@@ -2962,6 +3135,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
             }
         }
     }
+#endif
     mf_cl_emit(rcl, TILE_RENDERING_MODE_CFG_ZS_CLEAR_VALUES, clear) {
         clear.z_clear_value = job->has_zs ? job->clear_depth : 1.0f;
         clear.stencil_clear_value = job->has_zs ? job->clear_stencil : 0;
@@ -2999,7 +3173,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         mf_cl_emit(rcl, STORE_TILE_BUFFER_GENERAL, store) {
             store.buffer_to_store = NONE;
         }
-        if (i == 0) mf_cl_emit(rcl, CLEAR_RENDER_TARGETS, clear);
+        if (i == 0) emit_tile_clear(job, rcl);
         mf_cl_emit(rcl, END_OF_TILE_MARKER, end);
     }
     mf_cl_emit(rcl, FLUSH_VCD_CACHE, flush);
@@ -3478,7 +3652,8 @@ bool mf_compute_run(struct mf_device *dev, const struct mf_compute_dispatch *dis
                          : (num_batches - 1u);
         sub.cfg[5] = (p->cs.bo->offset + p->cs.code_offset) |
                      (cpd->base.single_seg ? V3D_CSD_CFG5_SINGLE_SEG : 0u) |
-                     (cpd->base.threads == 4 ? V3D_CSD_CFG5_THREADING : 0u);
+                     (cpd->base.threads == 4 ? V3D_CSD_CFG5_THREADING : 0u) |
+                     (dev->devinfo->ver < 71 ? V3D_CSD_CFG5_PROPAGATE_NANS : 0u);
         sub.cfg[6] = unif_bo->offset;
         sub.cfg7 = 0;
 

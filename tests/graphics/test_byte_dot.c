@@ -21,7 +21,7 @@ static nir_def *byte_at(nir_builder *b, nir_def *word, unsigned i, bool sign)
 static bool check(enum variation variant, bool left, bool right)
 {
     nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,
-        &malum_v3d71_options, "byte_dot");
+        &malum_v3d_options, "byte_dot");
     nir_def *x = nir_load_local_invocation_index(&b);
     nir_def *y = nir_load_subgroup_invocation(&b);
     nir_def *other = nir_iadd_imm(&b, x, 23);
@@ -60,7 +60,7 @@ static bool schedule(void)
     mf_offline_init(&gpu);
     if (!mf_device_init(&d, &mf_offline_ops, &gpu)) return false;
     nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,
-        &malum_v3d71_options, "signedness");
+        &malum_v3d_options, "signedness");
     b.shader->info.workgroup_size[0] = 16;
     b.shader->info.workgroup_size[1] = b.shader->info.workgroup_size[2] = 1;
     nir_def *i = nir_load_local_invocation_index(&b);

@@ -33,6 +33,24 @@ image, signs the whole bundle (metadata and notices included) and prints both fi
 translated arm64e environment. Don't read the linker's minimum deployment version as support for older macOS
 releases.
 
+### Experimental Raspberry Pi 4 build
+
+With the same prerequisites, select V3D 4.2 and Cortex-A72 for the plug-in and runtime compiler:
+
+```bash
+MALUM_V3D_VERSION=42 python3 drivers/v3d71/metal/build_malum_metal.py
+bash tests/graphics_v3d42.sh
+```
+
+The host tests check the device probe and decode an offline four-target pass. The build reuses the output
+paths above. Unset `MALUM_V3D_VERSION` and rebuild to return to the Pi 5 defaults before running the
+7.1 tests or packaging a Pi 5 image. The probe rejects a GPU of the other generation.
+
+This builds userspace only. It needs a separate BCM2711 kernel driver implementing the queued
+[V3D interface](../v3d_jobs.h). The 7.1 fixed renderer is disabled on 4.2. The runtime supports up to
+four active color slots (indices 0–3), rejects depth bounds tests and cannot apply depth clamp.
+The image and display instructions below are for Pi 5.
+
 ## Pairing it with the image
 
 Do the [kernel build](../../README.md) and the [packing steps](../../../core/kernel/README.md). The packer

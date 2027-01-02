@@ -18,6 +18,8 @@ PRINCIPAL = "MalumV3DMTLDevice"
 IDENTIFIER = "com.malum.MalumV3DMetal"
 SCRATCH = Path(os.environ.get("MALUM_OUT_DIR", PROJECT / "build/malum-metal")).resolve()
 WORK = PROJECT / "build/graphics" / NAME
+V3D_VERSION = os.environ.get("MALUM_V3D_VERSION", "71")
+CPU = "cortex-a72" if V3D_VERSION == "42" else "cortex-a76"
 CLANG = os.environ.get("MALUM_CLANG", "/opt/homebrew/opt/llvm/bin/clang")
 LD64_LLD = os.environ.get("MALUM_LD64_LLD", "/opt/homebrew/opt/lld/bin/ld64.lld")
 MFWS_LIBS = [OUT / "lib/libmfv3d.a", OUT / "lib/libmalum_mesa.a"]
@@ -216,9 +218,10 @@ size_t strlen(const char *s);
     obj = work / "device.arm64.o"
 
     subprocess.run([
-        CLANG, "-target", "arm64-apple-macos15.0", "-mcpu=cortex-a76", "-x", "objective-c",
+        CLANG, "-target", "arm64-apple-macos15.0", "-mcpu=" + CPU, "-x", "objective-c",
         "-nostdinc", "-I", str(inc), "-I", str(SRC_M.parent), "-isystem", res_inc,
         "-I", str(SRC_M.parent / "freestanding"),
+        f"-DV3D_VERSION={V3D_VERSION}",
         *cflags,
         "-O2", "-fno-stack-protector", "-fno-builtin",
         "-DMALUM_GRAPHICS_DIAGNOSTICS=" + os.environ.get("MALUM_GRAPHICS_DIAGNOSTICS", "0"),
@@ -299,6 +302,8 @@ def main() -> None:
         raise SystemExit(f"Missing {inputs}/mesa-26.3.2.tar.xz. See drivers/v3d71/metal/README.md.")
     if os.environ.get("MALUM_GRAPHICS_DIAGNOSTICS", "0") not in {"0", "1"}:
         raise SystemExit("MALUM_GRAPHICS_DIAGNOSTICS must be 0 or 1")
+    if V3D_VERSION not in {"42", "71"}:
+        raise SystemExit("MALUM_V3D_VERSION must be 42 or 71")
     env = dict(os.environ, MALUM_GRAPHICS_INPUTS=str(inputs))
     for script in ("mesa/build.sh", "build_graphics.sh"):
         subprocess.run(["bash", GRAPHICS / script], cwd=PROJECT, env=env, check=True)

@@ -13,7 +13,8 @@ source "$ROOT/flags.sh"
 mkdir -p "$OUT/obj" "$OUT/lib" "$OUT/bin" "$OUT/generated"
 # Mesa's NIR builders use C compound literals and C99 designators.
 read -ra libs < "$OUT/mesa.libs"
-"$CXX" ${CFLAGS/-std=c11/-std=c++20} -Wno-c++11-narrowing -Wno-c99-designator \
+FIXED="${CFLAGS/-DV3D_VERSION=42/-DV3D_VERSION=71}" # the opt-in fixed renderer is 7.1 only
+"$CXX" ${FIXED/-std=c11/-std=c++20} -Wno-c++11-narrowing -Wno-c99-designator \
     "$ROOT/shaders/compile.cpp" -o "$OUT/bin/compile-fixed" \
     "$OUT/lib/libmalum_mesa.a" "${libs[@]}"
 python3 -B "$ROOT/shaders/link.py" "$OUT/bin/compile-fixed" "$OUT/generated/malum_programs.h"
@@ -39,7 +40,7 @@ LLVM_INC="$("$LLVM_CONFIG" --includedir)"
 "$CC" $CFLAGS -I"$LLVM_INC" -c "$AIR/air_reflect.c" -o "$OUT/obj/air_reflect.o"
 # The clean-up pass pipeline, linked pass by pass (no PassBuilder). Same
 # flags LLVM itself was built with: C++17, no RTTI, no exceptions.
-"$CXX" -arch arm64 -mcpu=cortex-a76 -mmacosx-version-min=15.0 -isysroot "$SDK" -O2 -g -std=c++17 -fno-rtti -fno-exceptions \
+"$CXX" -arch arm64 -mcpu="$cpu" -mmacosx-version-min=15.0 -isysroot "$SDK" -O2 -g -std=c++17 -fno-rtti -fno-exceptions \
   -DNDEBUG -I"$LLVM_INC" -c "$AIR/air2nir_passes.cpp" -o "$OUT/obj/air2nir_passes.o"
 # Metal compute pipelines from AIR (the Metal plug-in links libair2nir.a)
 "$CC" $CFLAGS -c "$AIR/mfcs.c" -o "$OUT/obj/mfcs.o"

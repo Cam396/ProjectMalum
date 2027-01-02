@@ -11,6 +11,11 @@ mkdir -p "$ROOT"
 hash=$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)
 test "$hash" = a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d || { echo "Unexpected Mesa 26.3.2 archive" >&2; exit 1; }
 patches=("$DEPS"/patches/{render,register-pressure,byte-dot,nan-clamp,loop-values,large-shaders}.patch)
+cpu_arg=""
+if [[ "${MALUM_V3D_VERSION:-71}" == 42 ]]; then
+    patches+=("$DEPS/patches/v3d42.patch")
+    cpu_arg="'-mcpu=cortex-a72', "
+fi
 revision=$(cat "${patches[@]}" | shasum -a 256 | cut -d' ' -f1)
 if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; then
     tmp=$(mktemp -d "$ROOT/.mesa.XXXXXX")
@@ -45,8 +50,8 @@ objc = '$CC'
 ar = '$AR'
 pkg-config = '/usr/bin/false'
 [built-in options]
-c_args = ['-arch', 'arm64', '-mmacosx-version-min=15.0', '-isysroot', '$SDK', '-I$DEPS/compat/include']
-cpp_args = ['-arch', 'arm64', '-mmacosx-version-min=15.0', '-isysroot', '$SDK', '-I$DEPS/compat/include']
+c_args = ['-arch', 'arm64', ${cpu_arg}'-mmacosx-version-min=15.0', '-isysroot', '$SDK', '-I$DEPS/compat/include']
+cpp_args = ['-arch', 'arm64', ${cpu_arg}'-mmacosx-version-min=15.0', '-isysroot', '$SDK', '-I$DEPS/compat/include']
 c_link_args = ['-arch', 'arm64', '-mmacosx-version-min=15.0', '-isysroot', '$SDK']
 cpp_link_args = ['-arch', 'arm64', '-mmacosx-version-min=15.0', '-isysroot', '$SDK']
 objc_args = ['-arch', 'arm64', '-mmacosx-version-min=15.0', '-isysroot', '$SDK']

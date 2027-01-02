@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: MIT
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -2035,7 +2035,9 @@
+         assert(num_components != 0);
+ 
+         if (c->fs_key->f32_color_rb & (1 << rt)) {
+-                conf |= TLB_TYPE_F32_COLOR;
++                conf |= c->devinfo->ver < 71 &&
++                        util_format_is_pure_integer(c->fs_key->color_fmt[rt].format) ?
++                        TLB_TYPE_I32_COLOR : TLB_TYPE_F32_COLOR;
+                 conf |= ((num_components - 1) << TLB_VEC_SIZE_MINUS_1_SHIFT);
+         } else {
+                 conf |= TLB_TYPE_F16_COLOR;
+@@ -2776,6 +2778,16 @@
+         bool is_32b_tlb_format = is_int_format ||
+                                  (c->fs_key->f32_color_rb & (1 << rt));
+ 
++        /* Before 7.1 a read has the type the tile buffer holds: 8-bit
++         * targets, which take 32-bit writes, read as zero that way.
++         */
++        const bool pure_int = util_format_is_pure_integer(rt_format);
++        if (c->devinfo->ver < 71) {
++                is_32b_tlb_format = pure_int ||
++                        util_format_get_component_bits(rt_format,
++                                UTIL_FORMAT_COLORSPACE_RGB, 0) == 32;
++        }
++
+         int num_samples = c->fs_key->msaa ? V3D_MAX_SAMPLES : 1;
+ 
+         uint32_t conf = 0xffffff00;
+@@ -2785,7 +2797,8 @@
+ 
+         if (is_32b_tlb_format) {
+                 /* The 7.1 tile buffer shares the 32-bit type for floats and integers. */
+-                conf |= TLB_TYPE_F32_COLOR;
++                conf |= c->devinfo->ver < 71 && pure_int ? TLB_TYPE_I32_COLOR :
++                                                           TLB_TYPE_F32_COLOR;
+ 
+                 conf |= ((num_components - 1) <<
+                          TLB_VEC_SIZE_MINUS_1_SHIFT);

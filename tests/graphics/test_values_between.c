@@ -10,7 +10,7 @@ static struct mf_offline gpu;
 
 static bool check_layer(uint32_t number, uint32_t want)
 {
-   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, &malum_v3d71_options, "layer number");
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, &malum_v3d_options, "layer number");
    nir_def *zero = nir_imm_int(&b, 0);
    nir_store_ssbo(&b, mf_layer_number(&b, nir_imm_int(&b, (int)number)), zero, zero, .align_mul = 4);
    NIR_PASS(_, b.shader, nir_opt_constant_folding);

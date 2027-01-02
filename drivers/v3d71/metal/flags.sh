@@ -1,8 +1,10 @@
 # Common C flags for the driver and offline tests.
 MESA_FLAGS="$(cat "$OUT/mesa.flags" | tr '\n' ' ')"
 
-CFLAGS="-arch arm64 -mcpu=cortex-a76 -mmacosx-version-min=15.0 -isysroot $SDK -O2 -g -std=c11 -D_DARWIN_C_SOURCE -Wall -Wno-unused-function \
- -Wno-missing-field-initializers -Wno-gnu-variable-sized-type-not-at-end -DV3D_VERSION=71 -DMALUM_GRAPHICS_DIAGNOSTICS=${MALUM_GRAPHICS_DIAGNOSTICS:-0} \
+cpu=cortex-a76
+if [[ "${MALUM_V3D_VERSION:-71}" == 42 ]]; then cpu=cortex-a72; fi
+CFLAGS="-arch arm64 -mcpu=$cpu -mmacosx-version-min=15.0 -isysroot $SDK -O2 -g -std=c11 -D_DARWIN_C_SOURCE -Wall -Wno-unused-function \
+ -Wno-missing-field-initializers -Wno-gnu-variable-sized-type-not-at-end -DV3D_VERSION=${MALUM_V3D_VERSION:-71} -DMALUM_GRAPHICS_DIAGNOSTICS=${MALUM_GRAPHICS_DIAGNOSTICS:-0} \
  -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -DMESA_DEBUG=0 -DNDEBUG \
  -DHAVE___BUILTIN_BSWAP32 -DHAVE___BUILTIN_BSWAP64 -DHAVE___BUILTIN_CLZ -DHAVE___BUILTIN_CLZLL \
  -DHAVE___BUILTIN_CTZ -DHAVE___BUILTIN_EXPECT -DHAVE___BUILTIN_FFS -DHAVE___BUILTIN_FFSLL \

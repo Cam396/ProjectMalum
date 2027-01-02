@@ -2,15 +2,18 @@
 
 #include "compiler/nir/nir.h"
 
-/* Adapted from Mesa's v3dv_pipeline_get_nir_options (MIT). Both the fixed
- * programs and the AIR compiler target V3D 7.1 exclusively. Keep these
+/* Adapted from Mesa's v3dv_pipeline_get_nir_options (MIT). The fixed
+ * programs and the AIR compiler target the generation V3D_VERSION names. Keep these
  * fields in Mesa declaration order for C++20. NIR proves operand bounds
  * before selecting the narrow multiply instructions. */
-static const nir_shader_compiler_options malum_v3d71_options = {
+static const nir_shader_compiler_options malum_v3d_options = {
     .lower_fdiv = true,
     .lower_flrp16 = true,
     .lower_flrp32 = true,
     .lower_fpow = true,
+#if V3D_VERSION < 71
+    .lower_fsat = true,
+#endif
     .lower_fsqrt = true,
     .lower_fmod = true,
     .lower_bitfield_extract = true,
@@ -56,9 +59,11 @@ static const nir_shader_compiler_options malum_v3d71_options = {
     .has_umul24 = true,
     .has_fsub = true,
     .has_isub = true,
+#if V3D_VERSION >= 71
     .has_sdot_4x8 = true,
     .has_udot_4x8 = true,
     .has_sudot_4x8 = true,
+#endif
     .has_uclz = true,
     .max_unroll_iterations = 16,
     .force_indirect_unrolling = (nir_var_shader_in | nir_var_function_temp),
