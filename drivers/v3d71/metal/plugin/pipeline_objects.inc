@@ -235,8 +235,10 @@ static int rv_cs_selftest(const char *fn) {
  * requiredThreadsPerThreadgroup leaves it alone - measured) */
 - (NSUInteger)maxTotalThreadsPerThreadgroup {
     /* an app that names its limit gets it whenever such a group can run at all (MPSGraph: 512) */
-    const NSUInteger own = _mfcs ? mfcs_pipeline_max_threads((struct mfcs_pipeline *)_mfcs) : 1024;
-    const NSUInteger most = _mfcs ? mfcs_pipeline_most_threads((struct mfcs_pipeline *)_mfcs) : 1024;
+    const NSUInteger own =
+        _mfcs ? mfcs_pipeline_max_threads((struct mfcs_pipeline *)_mfcs) : rv_max_compute_threads();
+    const NSUInteger most =
+        _mfcs ? mfcs_pipeline_most_threads((struct mfcs_pipeline *)_mfcs) : rv_max_compute_threads();
     return !_rvMaxThreads ? own : _rvMaxThreads < most ? _rvMaxThreads : most;
 }
 - (NSUInteger)threadExecutionWidth {
@@ -294,9 +296,24 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
 - (void)setArgumentBuffer:(id)buf startOffset:(NSUInteger)off arrayElement:(NSUInteger)el {
     [self setArgumentBuffer:buf offset:malum_argument_offset(off, el)];
 }
+// Keep the Objective-C selector at the call sites for the Pi's selector table.
+#define RV_ARGUMENT_BASE(b) (MALUM_GPU_BINDS_BY_HANDLE ? rv_argument_token(b) : [(b) gpuAddress])
+// The CPU resolves argument entries before dispatch. Give each live BO a disjoint
+// range above user pointers, including unmapped private buffers. Never submit this value.
+static inline uint64_t rv_argument_token(MalumV3DBuffer *b) {
+    if (!b->_boHandle) return (uintptr_t)b->_contents;
+    return (1ULL << 63) | ((uint64_t)b->_boHandle << 30) | rv_heap_base(b);
+}
+
 - (void)setBuffer:(id)buf offset:(NSUInteger)off atIndex:(NSUInteger)idx {
     uint8_t *field = argument_field(self, idx);
-    if (field) malum_encode(field, buf ? [(MalumV3DBuffer *)buf gpuAddress] + off : 0);
+    if (!field) return;
+    MalumV3DBuffer *b = buf;
+    if (MALUM_GPU_BINDS_BY_HANDLE && b && off >= b->_length) {
+        malum_encode(field, UINT64_MAX); // Reject on resolution instead of aliasing the next buffer.
+        return;
+    }
+    malum_encode(field, b ? RV_ARGUMENT_BASE(b) + off : 0);
 }
 - (void)setBuffers:(const id *)bufs offsets:(const NSUInteger *)offs withRange:(NSRange)r {
     for (NSUInteger i = 0; i < r.length; ++i)

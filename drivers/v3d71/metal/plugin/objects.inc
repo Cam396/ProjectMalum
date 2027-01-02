@@ -134,6 +134,10 @@
     uint8_t _rvBoMissed;
     uint64_t _rvBoRetryNs;
     void *_rvHostMem;
+#if MALUM_GPU_CLEAN_TEXTURE_ONCE
+    uint64_t _cleanedGen;
+    uint32_t _cleanedHandle;
+#endif
 }
 - (NSUInteger)width;
 - (NSUInteger)height;
@@ -353,7 +357,7 @@ static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
     r->_contentGen = ++gMalumTexGen;
     rv_tex_damage_all(r);
     /* the surface's other textures have generations of their own (WindowServer tracks damage instead) */
-    if (!gIsWindowServer) mfcs_surface_written(rv_surface_alias(r));
+    if (MALUM_GPU_HAS_UIF_SHADOWS && !gIsWindowServer) mfcs_surface_written(rv_surface_alias(r));
 }
 /* a draw whose rectangles the caller reports to rv_sd_draw(). Without 'bump' the GPU is still
  * drawing (a queued pass): the caller moves the seed once it is done (rv_tex_seed_done). */
@@ -367,6 +371,10 @@ static inline void rv_tex_finish_gpu_draw_ex(MalumV3DTexture *t, int skippedPost
     if (t != r) t->_uifDirty = 1;
     if (bump) rv_tex_bump_seed(r);
     if (r->_iosurface) r->_lastIosurfSeed = IOSurfaceGetSeed(r->_iosurface);
+#if MALUM_GPU_CLEAN_TEXTURE_ONCE
+    /* The GPU leaves nothing in the CPU's caches: a texture that was clean stays clean. */
+    if (r->_cleanedGen == r->_contentGen) r->_cleanedGen = gen;
+#endif
     r->_contentGen = gen;
 }
 static inline void rv_tex_finish_gpu_draw(MalumV3DTexture *t, int skippedPostSync, uint64_t gen) {
@@ -386,7 +394,7 @@ static inline void rv_tex_mark_gpu_drew(MalumV3DTexture *t, int skippedPostSync)
 static inline void rv_tex_mark_gpu_wrote(MalumV3DTexture *t, int skippedPostSync) {
     rv_tex_mark_gpu_drew(t, skippedPostSync);
     rv_tex_damage_all(t);
-    if (!gIsWindowServer) mfcs_surface_written(rv_surface_alias(t));
+    if (MALUM_GPU_HAS_UIF_SHADOWS && !gIsWindowServer) mfcs_surface_written(rv_surface_alias(t));
 }
 /* "asyncpass" in malum_off: an application's passes wait as before - for their mirrors'
  * writeback, and on IOSurface targets - and texture copies and dependent passes run after a
@@ -411,12 +419,31 @@ static inline void rv_tex_sync_for_cpu(MalumV3DTexture *t) {
         r->_gpuNeedsCpuSync = 0;
     }
 }
+#if MALUM_GPU_CLEAN_TEXTURE_ONCE
+static inline int rv_tex_cleaned(MalumV3DTexture *r) {
+    if (!r->_boHandle || (!gIsWindowServer && r->_iosurface)) return 0;
+    if (!r->_contentGen) r->_contentGen = ++gMalumTexGen;
+    if (r->_cleanedGen == r->_contentGen && r->_cleanedHandle == r->_boHandle) return 1;
+    const uint64_t gen = r->_contentGen;
+    /* Not while queued work uses it. A clean texture the GPU then drew stays clean and doesn't get here. */
+    mfrp_wait_queued_access(r->_boHandle, r->_iosurface ? IOSurfaceGetID(r->_iosurface) : 0u, 1);
+    if (malum_bo_clean_for_gpu(r->_conn, r->_boHandle)) return 0;
+    r->_cleanedGen = gen;
+    r->_cleanedHandle = r->_boHandle;
+    return 1;
+}
+#endif
 static inline int rv_tex_is_gpu_clean(MalumV3DTexture *t) {
-    if (!gIsWindowServer || !t) return 0;
+    if (!MALUM_GPU_CLEAN_TEXTURE_ONCE && !gIsWindowServer) return 0;
+    if (!t) return 0;
     MalumV3DTexture *r = rv_tex_root(t);
     if (!r || r->_parentBuf) return 0;
     rv_tex_refresh_iosurf(r);
+#if MALUM_GPU_CLEAN_TEXTURE_ONCE
+    return (gIsWindowServer && r->_cpuDirty == 0) || rv_tex_cleaned(r);
+#else
     return r->_cpuDirty == 0;
+#endif
 }
 static inline uint64_t rv_tex_gen(MalumV3DTexture *t) {
     if (!t) return 0;
@@ -746,7 +773,7 @@ struct rv_drawable {
 - (NSError *)error;
 @end
 static inline void rv_cb_wait_tfu(MalumV3DCommandBuffer *cb) {
-    if (!cb || !cb->_lastTfuSeqno || !cb->_conn) return;
+    if (!MALUM_GPU_HAS_TFU || !cb || !cb->_lastTfuSeqno || !cb->_conn) return;
     uint64_t in[2] = {cb->_lastTfuSeqno, 5000000ULL};
     uint64_t out[6];
     uint32_t no = 6;

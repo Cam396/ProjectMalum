@@ -98,8 +98,8 @@ extern uint32_t IOSurfaceGetPixelFormat(void *buffer);
 
 #include "rv_handlers.h"
 #include "rv_overlap.h"
-#include "v3d/iokit_probe.h"
 #include "v3d/iokit_bo.h"
+#include "v3d/gpu_caps.h"
 #include "desktop_gpu.h"
 #include "renderer/compute.h"
 #include "renderer/texture.h"
@@ -131,6 +131,19 @@ extern void *method_setImplementation(void *m, void *imp);
 extern SEL sel_registerName(const char *name);
 #include "mfcs.h"       /* Metal compute pipelines from AIR on V3D (CSD) */
 #include "air_stitch.h" /* AIR reflection ([[stitchable]] functions, function constants) */
+
+/* A multisampled texture's pixel is a 2x2 block of the stored rows (_rvKind). */
+_Static_assert(MALUM_GPU_MAX_SAMPLE_COUNT == 1u || MALUM_GPU_MAX_SAMPLE_COUNT == 4u,
+               "1 or 4 samples per pixel");
+/* -rvFlushForDispatch then returns before it flushes the compositor. */
+_Static_assert(!MALUM_GPU_BACKEND_ORDERS_CS_SYNC || !MALUM_GPU_HAS_COMPOSITOR,
+               "the compositor needs its flush before a dispatch");
+_Static_assert(!MALUM_GPU_BINDS_BY_HANDLE ||
+                   (!MALUM_GPU_HAS_V3D_RENDERER && !MALUM_GPU_HAS_COMPOSITOR && !MALUM_GPU_HAS_TFU),
+               "the V3D renderer, the compositor and the TFU need GPU addresses");
+static inline NSUInteger rv_max_compute_threads(void) {
+    return MALUM_GPU_MAX_COMPUTE_THREADS ? MALUM_GPU_MAX_COMPUTE_THREADS : mfcs_pipeline_max_threads(NULL);
+}
 extern void *_os_log_default_sym __asm__("__os_log_default");
 extern void _os_log_impl(void *dso, void *log, uint8_t type, const char *format, uint8_t *buf, uint32_t size);
 extern char __dso_handle[];

@@ -286,6 +286,22 @@ MALUM_COMMAND_ERRORS("compute command encoder")
  * memory already (no host mirror to fill now) and no buffer is the application's own memory. */
 - (BOOL)rvFlushForDispatch {
     BOOL queue = rv_ws_cs_queue() && !_usesIndirect;
+    if (MALUM_GPU_BACKEND_ORDERS_CS_SYNC) {
+        /* the CPU copies a surface that has no BO, and a queued pass may draw it through another import */
+        for (int i = 0; i < 16 && queue; ++i) {
+            MalumV3DTexture *t = _boundTexs[i];
+            if (!t) continue;
+            MalumV3DBuffer *b = t->_parentBuf;
+            if (!b) (void)malum_tex_ensure_gpu_va(t);
+            if (b ? b->_iosurface && !b->_boHandle : t->_iosurface && !t->_boHandle) queue = NO;
+        }
+        for (int i = 0; i < 31 && queue; ++i) {
+            MalumV3DBuffer *b = _csBytesLen[i] ? nil : _boundBufs[i];
+            if (b && b->_iosurface && !b->_boHandle) queue = NO;
+        }
+        if (!queue && gIsWindowServer) mfrp_desktop_barrier();
+        return queue;
+    }
     for (int i = 0; i < 16 && queue; ++i) {
         MalumV3DTexture *r = rv_tex_root(_boundTexs[i]);
         if (r && (r->_parentBuf || !r->_boHandle || !r->_gpuVa)) queue = NO;
@@ -303,6 +319,10 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             mfrp_wait_queued_access(r->_boHandle, r->_iosurface ? IOSurfaceGetID(r->_iosurface) : 0u,
                                     !rv_tex_is_gpu_clean(r));
         }
+    }
+    if (!MALUM_GPU_HAS_COMPOSITOR) {
+        if (!queue && gIsWindowServer) mfrp_desktop_barrier();
+        return queue;
     }
     struct mfws_use h[47];
     unsigned n = 0;
@@ -386,7 +406,9 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             b->buffers[i].handle = bh;
             b->buffers[i].owned_bo = rv_owned_buffer(bb);
             b->buffers[i].va = bva;
-            b->buffers[i].offset = (uint32_t)_boundOffs[i];
+            b->buffers[i].offset = rv_bind_offset(bb, _boundOffs[i]);
+            if (MALUM_GPU_BINDS_BY_HANDLE && bb->_iosurface)
+                b->buffers[i].alias = IOSurfaceGetID(bb->_iosurface);
             if (i < 2) b->buffers[i].touch_bytes = _rvTouch[i];
             b->buffers[i].size = _boundOffs[i] < bb->_length ? (uint32_t)(bb->_length - _boundOffs[i]) : 0;
         }
@@ -400,10 +422,10 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             if (rv_buf_gpu(t->_parentBuf, &bh, &bva)) rv_mirror_note(&mir, t->_parentBuf);
             mt->handle = bh;
             mt->va = bva;
-            mt->offset = (uint32_t)(t->_parentBufOff + t->_rvViewBaseOff);
+            mt->offset = rv_heap_base(t->_parentBuf) + (uint32_t)(t->_parentBufOff + t->_rvViewBaseOff);
         } else {
             (void)malum_tex_ensure_gpu_va(t); /* IOSurface: imported into the GPU address space */
-            mt->handle = t->_boHandle;
+            mt->handle = rv_tex_handle(t);
             mt->va = t->_gpuVa;
             if (t->_iosurface && IOSurfaceGetBaseAddress(t->_iosurface))
                 mt->offset =
@@ -411,9 +433,9 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             else
                 mt->offset = (uint32_t)t->_rvViewBaseOff;
         }
-        if (!mt->va) mt->handle = 0;
-        if (!mt->va && rv_cs_tex_mirror(mt, t)) texMir |= 1u << i;
-        if (!mt->va) {
+        if (!MALUM_GPU_BINDS_BY_HANDLE && !mt->va) mt->handle = 0;
+        if (!malum_gpu_storage(mt->handle, mt->va) && rv_cs_tex_mirror(mt, t)) texMir |= 1u << i;
+        if (!malum_gpu_storage(mt->handle, mt->va)) {
             /* the kernel log says why a buffer or import was refused */
             const char *why = t->_parentBuf   ? "its buffer has none"
                               : t->_iosurface ? "IOSurface not imported, no mirror"
@@ -479,6 +501,9 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             gthreads[1] = (uint32_t)threads->height;
             gthreads[2] = (uint32_t)threads->depth;
         }
+        if (MALUM_GPU_BACKEND_ORDERS_CS_SYNC && texMir) b->ticket = NULL;
+        if (MALUM_GPU_CS_QUEUE_GPU_BUFFERS && b->ticket && !mir.n)
+            b->queue_behind = MALUM_GPU_CS_QUEUE_GPU_BUFFERS;
         rv_mirror_upload(&mir);
         const double t0 = rv_host_seconds();
         int ok = mfcs_dispatch((struct mfcs_pipeline *)_pso->_mfcs, b, tgs, tpg, threads ? gthreads : NULL,
@@ -623,7 +648,7 @@ fail:
         }
     }
     /* Real V3D 7.1.7 16-QPU Hardware Compute Dispatch (CSD Selector 6) for Mesa-compiled CS kernels! */
-    if (gDev.hwCtx.initialized && _pso->_fnName) {
+    if (MALUM_GPU_HAS_V3D_RENDERER && gDev.hwCtx.initialized && _pso->_fnName) {
         const char *fn = [_pso->_fnName UTF8String];
         int isSaxpy =
             fn && (!strcmp(fn, "cs_saxpy_f32") || !strcmp(fn, "malum_cs_saxpy") || !strcmp(fn, "saxpy"));
@@ -785,6 +810,6 @@ fail:
     [self dispatchThreadgroups:grid threadsPerThreadgroup:tg];
 }
 - (void)endEncoding {
-    mfws_submit_async();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_submit_async();
 }
 @end
