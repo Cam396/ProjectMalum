@@ -51,7 +51,7 @@ bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, voi
     g_init_dev = dev;
     bool ok = v3d_get_device_info(-1, dev->devinfo, mf_devinfo_ioctl);
     g_init_dev = NULL;
-    if (!ok || dev->devinfo->ver != 71) {
+    if (!ok || dev->devinfo->ver != V3D_VERSION) {
         free(dev->devinfo);
         dev->devinfo = NULL;
         return false;

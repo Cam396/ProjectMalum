@@ -1,4 +1,4 @@
-/* mfv3d.h - V3D 7.1 back end.
+/* mfv3d.h - V3D 4.2 and 7.1 back end.
  *
  * This is the hardware layer a real Metal driver sits on: buffer objects in the
  * V3D's GPU address space, control-list (CL) encoding for binning/rendering
@@ -610,6 +610,10 @@ struct mf_job {
     float clear_color[4];
     uint32_t width, height;
     uint32_t tile_w, tile_h, draw_tiles_x, draw_tiles_y;
+#if V3D_VERSION == 42
+    uint32_t bin_targets, max_bpp; /* what 4.2 derives the tile size from */
+    bool bin_msaa;
+#endif
     uint32_t draw_count;
     bool failed;
     bool pooled; /* per-job BOs belong to a struct mf_job_pool */

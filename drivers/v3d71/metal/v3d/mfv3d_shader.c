@@ -45,7 +45,7 @@
 
 const struct nir_shader_compiler_options *mf_nir_options(struct mf_device *dev) {
     (void)dev;
-    return &malum_v3d71_options;
+    return &malum_v3d_options;
 }
 
 static unsigned type_size_vec4(const struct glsl_type *type, bool bindless) {

@@ -7,10 +7,15 @@
 #define MALUM_GPU_DEVICE_CLASS "MalumV3DMTLDevice"
 #define MALUM_GPU_SERVICE_NAME "MalumV3DAccelerator"
 #define MALUM_GPU_VENDOR_NAME "Broadcom"
+#if V3D_VERSION == 42
+#define MALUM_GPU_FAMILY_NAME "VideoCore VI"
+#define MALUM_GPU_ARCH_NAME "broadcom_v3d42"
+#else
 #define MALUM_GPU_FAMILY_NAME "VideoCore VII"
-#define MALUM_GPU_PRODUCT_NAME "Broadcom VideoCore VII"
-#define MALUM_GPU_PRODUCT_FMT "Broadcom VideoCore VII (V3D %u.%u.%u)"
 #define MALUM_GPU_ARCH_NAME "broadcom_v3d71"
+#endif
+#define MALUM_GPU_PRODUCT_NAME "Broadcom " MALUM_GPU_FAMILY_NAME
+#define MALUM_GPU_PRODUCT_FMT MALUM_GPU_PRODUCT_NAME " (V3D %u.%u.%u)"
 #define MALUM_MFB_SERVICE_NAME "MalumPi5MobileFramebuffer"
 
 enum {

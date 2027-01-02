@@ -5,10 +5,14 @@
 // Mali alone needs extra texture ivars to record cache maintenance.
 #define MALUM_GPU_CLEAN_TEXTURE_ONCE 0
 
-// Capabilities of the V3D 7.1 back end and hardware. Each constant lets the compiler drop
+// Capabilities of the V3D back end and hardware. Each constant lets the compiler drop
 // paths that a GPU without that feature cannot reach, leaving the V3D object code unchanged.
 enum {
+#if V3D_VERSION == 42
+    MALUM_GPU_HAS_V3D_RENDERER = 0, // The fixed renderer emits 7.1 packets.
+#else
     MALUM_GPU_HAS_V3D_RENDERER = 1,
+#endif
     MALUM_GPU_BINDS_BY_HANDLE = 0,
     MALUM_GPU_REQUIRE_REGISTRY_ID = 0,
     MALUM_GPU_VM_LIMIT = 0,
@@ -46,13 +50,18 @@ static inline uint32_t malum_gpu_storage(uint32_t handle, uint32_t va) {
     return va;
 }
 
-// Keep the Pi's placement expression intact, including the lazy usage query for
-// RG8, R16 and RG16 recording targets. Only usage may have side effects.
+// Small Pi 4 render targets also need GPU storage to avoid a CPU draw and upload.
+// Keep the usage query lazy on Pi 5.
+#if V3D_VERSION == 42
+#define MALUM_GPU_WS_COLOR_TARGET(w, h, usage) (((w) >= 64 && (h) >= 64) || ((usage) & 4u))
+#else
+#define MALUM_GPU_WS_COLOR_TARGET(w, h, usage) ((w) >= 64 && (h) >= 64)
+#endif
 #define MALUM_GPU_WS_TEXTURE_IN_BO(pf, levels, w, h, bytes, usage)                                           \
     (((levels) > 1 && (bytes) <= 40u * 1024u * 1024u) ||                                                     \
      (((pf) == 80u || (pf) == 81u || (pf) == 70u || (pf) == 71u || (pf) == 554u || (pf) == 555u ||           \
        (pf) == 115u) &&                                                                                      \
-      (w) >= 64 && (h) >= 64 && (bytes) <= 40u * 1024u * 1024u) ||                                           \
+      MALUM_GPU_WS_COLOR_TARGET(w, h, usage) && (bytes) <= 40u * 1024u * 1024u) ||                           \
      ((pf) == 63u /* RG16Uint render targets */ && (w) >= 8 && (h) >= 8 &&                                   \
       (bytes) <= 16u * 1024u * 1024u) ||                                                                     \
      (((pf) == 1u || (pf) == 10u || (pf) == 11u) && (w) >= 8 && (h) >= 8 &&                                  \

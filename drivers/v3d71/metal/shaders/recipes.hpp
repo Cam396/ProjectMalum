@@ -17,7 +17,7 @@ struct Stage {
     unsigned reads = 0, writes = 0;
 
     Stage(mesa_shader_stage stage, const char *name, unsigned constants = 0, unsigned buffers = 0)
-        : ir(nir_builder_init_simple_shader(stage, &malum_v3d71_options, "%s", name)) {
+        : ir(nir_builder_init_simple_shader(stage, &malum_v3d_options, "%s", name)) {
         ir.shader->info.num_ubos = constants;
         ir.shader->info.num_ssbos = buffers;
     }

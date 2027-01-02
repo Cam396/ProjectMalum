@@ -20,6 +20,10 @@ The shared request definitions live in `drivers/v3d71/v3d_jobs.h`.
 The port adapts kernel interfaces, display mailbox handling, boot device tree and packaging
 to Malum. It omits the HEVC provider and its kernel calls.
 
+The experimental V3D 4.2 support in `drivers/v3d71/metal/` adapts the
+[Pi 4 patch](https://github.com/Bill-git1/pectin-pi4/blob/285a71f868f7c258a30038428aeaf166d1a61ea4/platform/bcm2711/v3d/metal/malum-v3d42.patch)
+against Malum `add7cab` (copyright 2026 pectin contributors, [MIT](licenses/pectin.txt)).
+
 The V3D renderer, NIR options and compiler patches derive from Mesa 26.3.2.
 See the [Mesa](licenses/mesa.txt), [Mesa runtime](licenses/mesa-runtime.txt)
 and [LLVM and compiler-rt](licenses/llvm.txt) notices. These notices ship
