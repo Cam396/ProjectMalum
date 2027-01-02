@@ -4,9 +4,10 @@
 (Apple silicon or Intel) or a Linux computer does all of it: it downloads macOS from Apple, builds the kernel and the
 disk, and writes the card.
 
-**Use an SD card or an NVMe drive.** That's what we test macOS with. The installer writes an NVMe drive in a USB
-enclosure; then you move it to the Pi. It can also write a USB drive, but nobody has tried a USB stick or a USB SSD as
-the start drive. The installer says so before it erases one.
+**Use an SD card or an NVMe drive.** That's what we test macOS with. The installer can write an NVMe drive in a USB
+enclosure before you move it to the Pi. It can also write a USB drive and warns you before erasing it.
+In [one community test](#first-boot-over-ssh), a Pi 5 booted a customized image from a Crucial MX300 SATA SSD
+connected over USB. That test used a separate program to write the drive.
 
 The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is used with its
 author's permission.
@@ -500,7 +501,7 @@ Including the [Wi-Fi firmware](#wi-fi-and-bluetooth) doesn't tell macOS which ne
    For example, with that file in the current directory, this makes an image and asks for a new password:
 
    ```bash
-   ./malum-install --out ~/malum-ssh.img --account tester --ssh-key ./tester.pub --hostname malum
+   ./malum-install --out ~/malum-ssh.img --size 28g --account tester --ssh-key ./tester.pub --hostname malum
    ```
 
    Use a fresh output path. Keep the private key on the second computer. You don't need automatic login
@@ -601,7 +602,7 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 - Starting a Pi from a drive that a real Mac built and wrote, or from an image made on an Intel Mac.
 - Starting from a card or drive written on Linux, by us. It has worked for two people ([#54](https://github.com/Cam396/ProjectMalum/issues/54), [#109](https://github.com/Cam396/ProjectMalum/issues/109)). In our own
   tests the kernel came over the network.
-- Starting from a USB stick or USB SSD.
+- Starting from a USB stick. For the USB SSD boot report, see [First boot over SSH](#first-boot-over-ssh).
 - Starting from an NVMe drive alone, by us. In our tests the kernel came over the network and macOS from the drive. It has
   worked for three people, two of them on a Pi 5 ([what we know](STATUS.md#nvme)).
 - Writing real drives other than one SD card. Otherwise the drive code ran against attached disk images and a virtual USB
