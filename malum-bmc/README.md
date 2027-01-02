@@ -36,16 +36,16 @@ plug-in is [drivers/v3d71/metal](../drivers/v3d71/metal/README.md).
 | 1 (`GP0`) | Pin 10 (`GPIO 15`) | Serial to the Pi |
 | 2 (`GP1`) | Pin 8 (`GPIO 14`) | Serial from the Pi |
 | 3 (`GND`) | Pin 6 (`GND`) | Ground |
-| 4 (`GP2`) | `J2`, round hole | Power button |
+| 4 (`GP2`) | `J2`, square hole | Power button |
 
 Serial on the header needs `dtparam=uart0_console` in `config.txt`. The Pi's debug connector `J14` between the HDMI ports works too:
 Pico pin 1 to its pin 3, pin 2 to its pin 1, pin 3 to its pin 2.
 
 ### `J2`, the power button
 
-![The two J2 holes sit between USB-C and HDMI. The round one is the power button](j2-power-button.png)
+![The two J2 holes sit between USB-C and HDMI. The square one is the power button](j2-power-button.png)
 
-Two small holes between the USB-C and the first HDMI port. Only the round one gets a wire. Raspberry Pi's own Active Cooler leaves
+Two small holes between the USB-C and the first HDMI port. Only the square one gets a wire. Raspberry Pi's own Active Cooler leaves
 them free. A bigger cooler may cover them from above; then solder the wire from below.
 
 ### Six more
@@ -73,8 +73,8 @@ This stops the Pico backpowering the Pi if the Pico's USB is unplugged.
 
 ```text
 Pico WH GP2 (Pin 4) ──[ 1 kΩ ]──► Base (2N2222 / BC547 NPN)
-                                   Collector ──► Pi 5 J2 Round Pad (PWR_BTN)
-                                   Emitter   ──► Common GND (Pico Pin 3 & Pi 5 J2 Square Pad)
+                                   Collector ──► Pi 5 J2 Square Pad (PWR_BTN)
+                                   Emitter   ──► Common GND (Pico Pin 3 & Pi 5 J2 Round Pad)
 ```
 
 With an NPN transistor (or a 2N7000 N-MOSFET), set `PWR_BTN_ACTIVE_HIGH_DRIVER = True` in `firmware/config.py`.

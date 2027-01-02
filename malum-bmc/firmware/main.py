@@ -2007,19 +2007,22 @@ class PicoBMC:
             except Exception:
                 pass
 
+    def _has_wifi_settings(self):
+        import os as _os
+
+        try:
+            _os.stat(self._wifi_settings_path or "/wifi_settings.json")
+            return True
+        except OSError:
+            return False
+
     async def wifi_task(self):
         if network is None:
             return
-        # Load wifi_web lazily only when Wi-Fi settings exist or WIFI_SSID is set.
-        has_saved = False
-        try:
-            import os as _os
-            _os.stat(self._wifi_settings_path or "/wifi_settings.json")
-            has_saved = True
-        except OSError:
-            has_saved = False
-        if not config.WIFI_SSID and not has_saved:
-            return
+        # Load wifi_web lazily: only once Wi-Fi settings exist or WIFI_SSID is set.
+        # Keep looking, so the first "wifi set" works without restarting the Pico.
+        while not config.WIFI_SSID and not self._has_wifi_settings():
+            await asyncio.sleep_ms(2000)
         wm = self._get_wifi()
         await wm.run()
 

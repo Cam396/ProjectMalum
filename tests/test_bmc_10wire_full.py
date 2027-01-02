@@ -931,6 +931,34 @@ class TestWiFiWoLAndHTTPAuth(unittest.TestCase):
         self.assertEqual(r["action"], "ignored")
         self.assertEqual(r["pi_state"], "unknown")
 
+    def test_first_wifi_set_works_without_restarting_the_pico(self):
+        main = self.env["main"]
+        bmc = main.PicoBMC(
+            blackbox_dir=os.path.join(self.tmp.name, "bb2"),
+            wifi_settings_path=os.path.join(self.tmp.name, "wifi-new.json"),
+            state_path=os.path.join(self.tmp.name, "boot_state2.json"),
+        )
+        started, sleeps = [], []
+
+        class FakeWifi:
+            async def run(self):
+                started.append(True)
+
+        async def fake_sleep(ms):
+            sleeps.append(ms)
+            if len(sleeps) == 3:
+                Path(bmc._wifi_settings_path).write_text("{}", encoding="utf-8")
+            if len(sleeps) > 10:
+                raise AssertionError("Wi-Fi never started")
+
+        bmc._get_wifi = FakeWifi
+        with mock.patch.object(main.asyncio, "sleep_ms", fake_sleep), mock.patch.object(
+            main.config, "WIFI_SSID", ""
+        ):
+            asyncio.run(bmc.wifi_task())
+        self.assertEqual(started, [True])
+        self.assertEqual(len(sleeps), 3)
+
 
 class TestSafeUpdatesAndSafetyInvariants(unittest.TestCase):
     def setUp(self):

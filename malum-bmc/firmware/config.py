@@ -4,7 +4,7 @@
 # Physical Pin 1 = GP0 (UART0 TX) -> Pi 5 J14 Pin 3 (RX)  [or 40-pin Pin 10 / GPIO15]
 # Physical Pin 2 = GP1 (UART0 RX) -> Pi 5 J14 Pin 1 (TX)  [or 40-pin Pin 8  / GPIO14]
 # Physical Pin 3 = GND            -> Pi 5 J14 Pin 2 (GND) [or 40-pin Pin 6  / GND]
-# Physical Pin 4 = GP2 (PWR_BTN)  -> Pi 5 J2 Round Pad (active-low open-drain; NPN/N-MOSFET recommended)
+# Physical Pin 4 = GP2 (PWR_BTN)  -> Pi 5 J2 Square Pad (active-low open-drain; NPN/N-MOSFET recommended)
 # Physical Pin 5 = GP3 (PWR_SENSE)-> Pi 5 40-pin Pin 1 (3V3_SYS) via 10k series resistor (optional)
 
 UART_ID = 0
