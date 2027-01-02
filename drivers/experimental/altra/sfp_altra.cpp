@@ -71,7 +71,7 @@ constexpr uint32_t kOffloadLargeSend = 0x200000u | 0x400000u; /* over IPv4 and I
 constexpr uint32_t kLargeSend4 = 0x100000u, kLargeSend6 = 0x200000u;             /* a packet's request */
 constexpr uint32_t kSumIpGood = 0x100u | 0x200u, kSumDataDone = 0x400u | 0x800u; /* checked, and right */
 
-struct MediaRequest { /* ifmediareq up to its list, which is never filled in */
+struct MediaRequest { /* ifmediareq up to the address of its list */
     char name[16];
     int current, mask, status, active, count;
 };
@@ -236,13 +236,19 @@ errno_t ioctl(ifnet_t ifp, unsigned long command, void *data) {
     case kGetXMedia64: {
         if (!data) return kEinval;
         auto *r = static_cast<MediaRequest *>(data);
+        const int room = r->count;
+        /* Where the program's list is: after the count, 8 bytes, or with a gap before them, or 4 bytes from a 32-bit one */
+        const bool narrow = command == kGetMedia32 || command == kGetXMedia32;
+        const bool gap = command == kGetMedia64 || command == kGetXMedia64;
+        uint64_t list = 0;
+        __builtin_memcpy(&list, static_cast<const uint8_t *>(data) + (gap ? 40u : 36u), narrow ? 4u : 8u);
         const bool link = p->link.up;
         r->current = kMediaEther;
         r->mask = 0;
         r->status = kMediaValid | (link ? kMediaActive : 0);
         r->active = kMediaEther | (link ? kMediaFull : 0); /* the speed is in the baud rate */
-        r->count = 0;
-        return 0;
+        r->count = 1; /* the firmware picks the speed, so there is nothing to choose */
+        return list != 0u && room > 0 ? kpi_copyout(&kMediaEther, list, sizeof(kMediaEther)) : 0;
     }
     default:
         return kpi_ether_ioctl(ifp, static_cast<uint32_t>(command), data);
@@ -478,7 +484,8 @@ void run(void *arg) {
         bnxt::Link link{};
         if (!nic.link(&link)) break;
         kpi_IOLockLock(p->lock);
-        const bool changed = !(link == p->link), stuck = link.up && !changed && nic.stuck();
+        /* The first answer counts as a change, so that macOS knows of a port without a cable. */
+        const bool changed = tick == 0u || !(link == p->link), stuck = link.up && !changed && nic.stuck();
         p->link = link;
         kpi_IOLockUnlock(p->lock);
         if (changed) report_link(p, link);
