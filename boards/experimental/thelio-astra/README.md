@@ -103,6 +103,19 @@ The packer does the rest. The driver says so once macOS has found the port:
 [MALUM-I210] ready for Apple's driver
 ```
 
+## SFP28
+
+The two SFP28 ports have a driver, but it hasn't run on the machine with Malum's kernel yet. The same driver works in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/SFP28.md), where it
+moved about 9.2 Gb/s in one direction at a time over a switch with 10 Gb/s.
+
+Add one or both ports to the machine's file (`lspci -D | grep BCM57414`). Linux's log since its start has to be there, as it says where UEFI put their registers:
+
+```bash
+sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 --sfp 0002:03:00.0,0002:03:00.1 > machine.json
+```
+
+macOS then has the interfaces `bnxt0` and `bnxt1`. The boot-arg `malum_sfp=0` leaves the ports alone. Don't reset the PCI bus of the ports in Linux: the chip was gone until the next power cycle.
+
 ## What it looks like
 
 After about two minutes (shortened, from a start with `--cpus 32`):
