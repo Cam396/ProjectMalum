@@ -87,7 +87,10 @@ constexpr bool paced() {
     for (uint32_t i = 0u; i < kBusyTicks; ++i)
         if (!p.busy() || !p.next(1u, 0u)) return false;
     if (p.busy() || p.next(1u, 0u) || !p.next(1u, 1u)) return false;
-    return !p.next(0xFFFFFFFFu, 1u) && !p.next(1u, 0xFFFFFFFFu) && p.busy();
+    /* No answer in the middle of traffic: no interrupt, and no busy waiting until the chip is back. */
+    if (!p.busy() || p.next(0xFFFFFFFFu, 1u) || p.busy()) return false;
+    if (!p.next(2u, 1u) || !p.busy() || p.next(2u, 0xFFFFFFFFu) || p.busy()) return false;
+    return p.next(0u, 0u) && p.busy();
 }
 static_assert(paced());
 
