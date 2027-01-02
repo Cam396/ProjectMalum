@@ -25,7 +25,7 @@ static unsigned slots(const struct glsl_type *type, bool bindless) {
 /* Every section is optional at run time and changes a few of the live values, like the modes of
  * an uber shader. */
 static nir_shader *build(void) {
-    nir_builder builder = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, &malum_v3d71_options, "large");
+    nir_builder builder = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, &malum_v3d_options, "large");
     nir_builder *b = &builder;
     nir_shader *s = b->shader;
     nir_variable *v[Live];

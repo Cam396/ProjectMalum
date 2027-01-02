@@ -8,7 +8,7 @@
 static bool check_predicate(LLVMRealPredicate predicate, unsigned bits, float value)
 {
    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,
-      &malum_v3d71_options, "unordered comparison");
+      &malum_v3d_options, "unordered comparison");
    nir_def *zero = nir_imm_int(&b, 0);
    nir_def *x = nir_load_ssbo(&b, 1, 32, zero, zero, .align_mul = 4);
    nir_def *a = bits == 16 ? nir_f2f16(&b, x) : x;
