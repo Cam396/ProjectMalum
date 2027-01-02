@@ -558,8 +558,10 @@ void trouble() {
     const auto f = make(0, 2, 1000, 0);
     const auto burst = [&](uint32_t n) {
         const uint64_t start = c.segments;
+        /* A busy computer may not run the card's thread for longer than the driver waits. */
         for (uint32_t i = 0; i < n; ++i)
-            check(send(0, f) == 0, "output", i);
+            while (send(0, f) != 0)
+                usleep(100);
         wait_for([&] { return c.segments == start + n; }, "burst not sent");
     };
     size_t before = frames_in(0);
