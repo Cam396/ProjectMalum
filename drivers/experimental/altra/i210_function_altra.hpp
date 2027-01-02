@@ -60,7 +60,10 @@ struct Pace {
 
     /* Whether to raise the interrupt now */
     constexpr bool next(uint32_t receive, uint32_t send) noexcept {
-        if (receive == 0xFFFFFFFFu || send == 0xFFFFFFFFu) return false; /* in reset, or gone */
+        if (receive == 0xFFFFFFFFu || send == 0xFFFFFFFFu) {
+            quiet = kBusyTicks; /* In reset, or gone: wait for it asleep. */
+            return false;
+        }
         const uint32_t now = (receive & 0xFFFFu) | send << 16;
         if (now != heads) {
             heads = now;
